@@ -55,12 +55,12 @@ describe('readCredentialNotLinked', () => {
   it('names the grantor only for grantor_not_linked', () => {
     const info = readCredentialNotLinked({
       code: 'CREDENTIAL_NOT_LINKED',
-      credential: { ...payload, reason: 'grantor_not_linked', grantorUsername: 'ibrahim' },
+      credential: { ...payload, reason: 'grantor_not_linked', grantorUsername: 'idris' },
     });
-    expect(info).toMatchObject({ reason: 'grantor_not_linked', grantorUsername: 'ibrahim' });
+    expect(info).toMatchObject({ reason: 'grantor_not_linked', grantorUsername: 'idris' });
 
     const stray = readCredentialNotLinked({
-      code: 'CREDENTIAL_NOT_LINKED', credential: { ...payload, grantorUsername: 'ibrahim' },
+      code: 'CREDENTIAL_NOT_LINKED', credential: { ...payload, grantorUsername: 'idris' },
     });
     expect(stray?.grantorUsername).toBeNull();
   });

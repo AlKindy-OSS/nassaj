@@ -53,6 +53,7 @@ const EXACT_REASONS = Object.freeze({
     resource_ceiling_cpu: 'resource_busy',
     resource_ceiling_memory: 'resource_busy',
     resource_unavailable: 'resource_busy',
+    aborted_resources: 'resource_busy',
     failed_backoff: 'backoff',
     failed_gave_up: 'failed',
     superseded: 'interrupted',

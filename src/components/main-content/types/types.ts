@@ -1,4 +1,4 @@
-import type { Dispatch, SetStateAction } from 'react';
+import type { Dispatch, ReactNode, SetStateAction } from 'react';
 
 import type { AppTab, Project, ProjectSession } from '../../../types/app';
 import type { SessionNavigationOptions } from '../../chat/types/types';
@@ -33,6 +33,8 @@ export type MainContentProps = {
   onShowSettings: (dest?: import('../../settings/types/types').SettingsDeepLink) => void;
   externalMessageUpdate: number;
   newSessionTrigger: number;
+  /** One line above the model picker of a new chat (ADR-281: opened from a reminder). */
+  newChatNotice?: ReactNode;
   /** يُستدعى من تنبيه خمول الجلسة (T-1764) ليبدأ محادثة جديدة. */
   onNewSession?: () => void;
   // Standalone terminals (T-939) — rendered full-area when activeTab==='terminal',

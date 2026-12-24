@@ -6,7 +6,9 @@
  * a real process that was SIGKILLed mid-update, and bootstrap runs as its own
  * process with a real listening socket: a non-OPEN gate must answer 503 on
  * /health and never import the application, and must not exit (pm2 would turn
- * an exit into a crash-loop with nothing listening — qa-critic C1).
+ * an exit into a crash-loop with nothing listening — qa-critic C1). A gate that
+ * recovery opened ends the process once instead (ADR-283 §3.3); the starts that
+ * follow, with real releases on disk, are in bootstrap.automatic-return.test.js.
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -15,7 +17,7 @@ import net from 'node:net';
 import path from 'node:path';
 import test from 'node:test';
 
-import { createActivationFixture, killedOwnerAt, readJournal } from './services/tests/source-activation-fixture.js';
+import { createActivationFixture, generationsAt, killedOwnerAt, readJournal } from './services/tests/source-activation-fixture.js';
 import { createUpdateMaintenanceGate } from './services/update-maintenance-gate.js';
 
 const BOOTSTRAP_URL = new URL('./bootstrap.js', import.meta.url).href;
@@ -60,6 +62,15 @@ async function health(port, booted) {
     return null;
 }
 
+/** The gate is open on the previous release, and this process imported nothing. */
+function assertReturned(fixture, booted) {
+    assert.match(booted.stderr(), /update_recovery_restart_required/);
+    assert.equal(fs.existsSync(booted.marker), false);
+    assert.deepEqual((({ state, gateClosed, recovery }) => ({ state, gateClosed, recovery }))(readJournal(fixture)),
+        { state: 'OPEN', gateClosed: false, recovery: 'ROLLED_BACK' });
+    assert.notEqual(generationsAt(fixture), 'target');
+}
+
 async function withTimeout(promise, ms, label) {
     let timer;
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms); });
@@ -97,11 +108,15 @@ test('a real crash whose rollback cannot run boots to 503 on /health, then opens
         .reopenOnPreviousGeneration({ waitMs: 2_000, dryRun: false });
     assert.equal(reopened.applied, true);
     assert.equal(reopened.to.degraded, 'source_tree_at_target');
-    assert.equal(await withTimeout(booted.exited, 10_000, 'bootstrap release'), 0);
-    assert.equal(fs.readFileSync(booted.marker, 'utf8'), 'loaded', 'the same process imports the application once the gate opens');
+    // Changed on purpose (ADR-283 §3.3): the same process used to import the application here.
+    assert.equal(await withTimeout(booted.exited, 10_000, 'bootstrap release'), 1);
+    assert.match(booted.stderr(), /update_recovery_restart_required/);
+    assert.equal(fs.existsSync(booted.marker), false, 'the release on disk is loaded by the next start, never by this one');
 });
 
-test('a handoff the replacement refuses is MANUAL after one exit, and the next boot serves 503', async (t) => {
+// Changed on purpose (ADR-283 §3.4): the refused target never ran, so the next boot returns the
+// previous release and ends, instead of serving 503 until a person acts.
+test('a handoff the replacement refuses is MANUAL after one exit, and the next boot returns it', async (t) => {
     const fixture = createActivationFixture();
     t.after(() => fixture.cleanup());
     await killedOwnerAt(fixture, 'HANDOFF');
@@ -118,11 +133,8 @@ test('a handoff the replacement refuses is MANUAL after one exit, and the next b
     const port = await freePort();
     const second = boot(fixture, port);
     t.after(() => second.kill());
-    const response = await health(port, second);
-    assert.equal(second.running(), true, `a refused handoff must not crash-loop: ${second.stderr()}`);
-    assert.equal(response?.status, 503);
-    assert.equal((await response.json()).degradedPhase, 'RESTARTING_HANDOFF');
-    assert.equal(fs.existsSync(second.marker), false);
+    assert.equal(await withTimeout(second.exited, 10_000, 'second boot'), 1);
+    assertReturned(fixture, second);
 });
 
 /*
@@ -130,9 +142,10 @@ test('a handoff the replacement refuses is MANUAL after one exit, and the next b
  * journal to RESTARTING_HANDOFF before its descriptor is durable, so a crash
  * or write error in between leaves a handoff journal with no descriptor.
  * Bootstrap used to read it outside any recovery and exit with ENOENT on every
- * pm2 restart; an unreadable descriptor now takes the recovery path (MANUAL).
+ * pm2 restart; an unreadable descriptor now takes the recovery path. Changed on
+ * purpose (ADR-283 §3.4): that path returns the previous release, once, and ends.
  */
-test('a handoff journal whose descriptor never landed serves 503, not exit', async (t) => {
+test('a handoff journal whose descriptor never landed is returned once, not looped', async (t) => {
     const fixture = createActivationFixture();
     t.after(() => fixture.cleanup());
     await killedOwnerAt(fixture, 'HANDOFF_TORN');
@@ -141,7 +154,6 @@ test('a handoff journal whose descriptor never landed serves 503, not exit', asy
     const port = await freePort();
     const booted = boot(fixture, port);
     t.after(() => booted.kill());
-    const response = await health(port, booted);
-    assert.equal(booted.running(), true, `bootstrap exited on a torn handoff (pm2 crash-loop): ${booted.stderr().trim()}`);
-    assert.equal(response?.status, 503);
+    assert.equal(await withTimeout(booted.exited, 10_000, 'torn handoff'), 1);
+    assertReturned(fixture, booted);
 });

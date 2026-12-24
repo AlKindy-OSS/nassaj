@@ -120,6 +120,8 @@ import {
   setSessionProcessState,
 } from '../../../stores/sessionProcessStateStore';
 
+import { noteSessionBorn, resetCredentialTurns, setPickedCredential, turnCredentialId } from '../../credential-switch/credentialTurns';
+
 import { useChatComposerState } from './useChatComposerState';
 import { __resetUiPreferencesStoreForTests, useUiPreferences } from '../../../hooks/useUiPreferences';
 import { readServerErrorCode, readServerErrorDetail } from './useChatRealtimeHandlers';
@@ -158,6 +160,7 @@ function harness(
     authoritative?: boolean;
     processState?: 'running' | 'frozen' | 'idle';
     excerptInclude?: string[];
+    credentialGate?: { mustChoose: boolean; requestOpen: () => void };
   } = {},
 ) {
   const state: Harness = { sent: [], withdrawn: [], withdrawnIds: [], added: [] };
@@ -178,7 +181,7 @@ function harness(
     engineProvider: null,
     permissionMode: 'default',
     cyclePermissionMode: () => {},
-    cursorModel: 'cur', claudeModel: 'sonnet-live', codexModel: 'cx',
+    claudeModel: 'sonnet-live', codexModel: 'cx',
     antigravityModel: 'ag', opencodeModel: 'oc', hermesModel: 'hm', kimiModel: 'km',
     deepseekModel: 'ds', glmModel: 'glm',
     isLoading: false,
@@ -205,6 +208,7 @@ function harness(
     },
     outboxHistory: options.history,
     verifyMessageDelivered: options.verify ?? (async () => options.delivered ?? false),
+    credentialGate: options.credentialGate,
     getExcerptInclude: options.excerptInclude ? () => options.excerptInclude! : undefined,
   };
 
@@ -899,7 +903,7 @@ function renderHookWithModel(claudeModel: string) {
     engineProvider: null,
     permissionMode: 'default',
     cyclePermissionMode: () => {},
-    cursorModel: 'cur', claudeModel, codexModel: 'cx',
+    claudeModel, codexModel: 'cx',
     antigravityModel: 'ag', opencodeModel: 'oc', hermesModel: 'hm', kimiModel: 'km',
     deepseekModel: 'ds', glmModel: 'glm',
     isLoading: false,
@@ -1373,7 +1377,7 @@ describe('T-1936 — الفقاعة قبل الحفظ الدائم', () => {
       engineProvider: null,
       permissionMode: 'default',
       cyclePermissionMode: () => {},
-      cursorModel: 'cur', claudeModel: 'sonnet-live', codexModel: 'cx',
+      claudeModel: 'sonnet-live', codexModel: 'cx',
       antigravityModel: 'ag', opencodeModel: 'oc', hermesModel: 'hm', kimiModel: 'km',
       deepseekModel: 'ds', glmModel: 'glm',
       isLoading: false,
@@ -1561,4 +1565,55 @@ describe('turn capability contract', () => {
       expect(getOutboxSnapshot()[0].id).toBe('unsupported-dsh');
     },
   );
+});
+
+describe('ADR-273: the credential a turn names', () => {
+  const send = async (rendered: ReturnType<typeof harness>, text = 'hello') => {
+    act(() => { rendered.result.current.setInput(text); });
+    await act(async () => { await rendered.result.current.handleSubmit(fakeEvent); });
+  };
+  beforeEach(() => { resetCredentialTurns(); });
+
+  it('a new chat names the pick, and the chat it opens keeps it until the pin is known', async () => {
+    setPickedCredential({ sessionId: null, provider: 'claude', engine: null }, 'ckey');
+    const rendered = harness({ sessionId: null });
+    await send(rendered);
+    const { options } = rendered.state.sent[0];
+    expect(options.credentialId).toBe('ckey');
+    noteSessionBorn(options.clientMsgId, 'born');
+    expect(turnCredentialId({ sessionId: 'born', provider: 'claude', engine: null })).toBe('ckey');
+  });
+
+  it('a chat whose account is not on screen names none', async () => {
+    setPickedCredential({ sessionId: null, provider: 'claude', engine: null }, 'ckey');
+    const rendered = harness({ sessionId: SESSION_ID });
+    await send(rendered);
+    expect('credentialId' in rendered.state.sent[0].options).toBe(false);
+  });
+
+  it('nothing is sent while a choice is needed; the text stays and the choice opens', async () => {
+    const requestOpen = vi.fn();
+    const rendered = harness({ sessionId: SESSION_ID, credentialGate: { mustChoose: true, requestOpen } });
+    await send(rendered, 'keep me');
+    expect(rendered.state.sent).toHaveLength(0);
+    expect(rendered.result.current.input).toBe('keep me');
+    expect(rendered.result.current.sendError).toBeNull(); // the notice above the composer says it
+    expect(requestOpen).toHaveBeenCalledOnce();
+  });
+
+  it('a Codex refusal keeps the message and resends it in a new chat on the named credential', async () => {
+    const rendered = harness({ sessionId: SESSION_ID, provider: 'codex' });
+    await send(rendered, 'move me');
+    act(() => {
+      consumeOutboxIngressVerdict({
+        kind: 'complete', success: false, notStarted: true, sessionId: SESSION_ID, clientMsgId: rendered.state.sent[0].options.clientMsgId,
+        code: 'CREDENTIAL_SWITCH_NEEDS_NEW_CHAT', error: 'server sentence',
+        credential: { code: 'CREDENTIAL_SWITCH_NEEDS_NEW_CHAT', provider: 'codex', action: 'start_new_chat', credentialId: 'ckey' },
+      });
+    });
+    const [entry] = getOutboxSnapshot();
+    expect(entry).toMatchObject({ text: 'move me', status: 'failed', reasonDetail: null, credentialChoice: { kind: 'needsNewChat', credentialId: 'ckey' } });
+    await act(async () => { await rendered.result.current.retryOutboxEntry(entry.id); });
+    expect(rendered.state.sent[1]).toMatchObject({ command: 'move me', options: { resume: false, credentialId: 'ckey' } });
+  });
 });

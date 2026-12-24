@@ -2,8 +2,7 @@
  * ADR-173 review fixes on a legacy_shared conversation (a shared cwd, no overlay
  * manifest), at the websocket launch boundary with the production transcript bridge.
  *
- * CRIT-1: a member removed after writing (enforcement off: still a participant through
- * message_authors, so the legacy resolver and attestation admit him) or any resume
+ * CRIT-1: a member removed after writing (ADR-282: refused before launch) or any resume
  * under the kill switch must not write into the creator's file through the bridge link
  * an earlier shared turn left in his tree.
  *
@@ -23,6 +22,7 @@ import type { WebSocketWriter } from '@/modules/websocket/services/websocket-wri
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 import { chatImageStoreDatabaseLinkStubs } from '../../../../tests/helpers/chat-image-store-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
 import { dispatchAuthorizedProviderCommand } from './chat-websocket.permission-test-helper.js';
 
 const BASE = fs.realpathSync(fs.mkdtempSync(path.join('/var/tmp', 'nassaj-shared-legacy-')));
@@ -42,18 +42,20 @@ const participants = new Set<number>([MEMBER]);
 const owners: Array<{ userId: number; username: string }> = [];
 const spawnRows = new Set<number>();
 
+const projectAt = (candidate: string) => (candidate === projectPath
+    ? { project_id: 'project-legacy', created_by: CREATOR } : null);
+await mockProjectFolders(projectAt);
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
     ...chatImageStoreDatabaseLinkStubs(),
     projectsDb: {
-      getProjectPath: (candidate: string) => (candidate === projectPath
-        ? { project_id: 'project-legacy', created_by: CREATOR } : null),
+      getProjectPath: projectAt,
       isProjectVisibleToUser: () => true,
       isProjectWritableByUser: (_projectId: string, userId: number) => userId === CREATOR || members.has(userId),
     },
     projectMembersDb: { getRole: (_projectId: string, userId: number) => (members.has(userId) ? 'member' : null) },
-    // ADR-104 participant arm (enforcement off): a removed member who wrote stays a participant.
+    // A removed member who wrote stays a participant, which grants reading only (ADR-282).
     participantsDb: {
       resolveStrictSpawnOwnerUserId: () => spawnRows.has(CREATOR) ? CREATOR : null,
       isParticipant: (_sessionId: string, userId: number) => participants.has(userId),
@@ -77,6 +79,10 @@ mock.module('@/modules/database/index.js', {
 const service = await import('./chat-websocket.service.js');
 // eslint-disable-next-line boundaries/dependencies -- the full providers barrel needs exports this DB mock omits.
 const bridge = await import('../../providers/list/claude/claude-resume-bridge.js');
+const { claudeParticipantContext } = await import(
+  // eslint-disable-next-line boundaries/dependencies -- the run path's own recordSpawn context.
+  '../../providers/list/claude/claude-participant-context.js'
+);
 bridge.configureClaudeResumeBridge({ isSharedWriter: service.isSharedSessionWriter });
 const dispatchProviderCommand = dispatchAuthorizedProviderCommand.bind(null, service.dispatchProviderCommand as never);
 
@@ -155,8 +161,7 @@ test('CRIT-1: member removed after a shared turn is refused through the stale li
     const before = fs.readFileSync(recorded, 'utf8');
     members.delete(MEMBER);
     const after = await resume(MEMBER);
-    assert.equal(after.options?.sharedResume, false, 'no longer a shared writer');
-    assert.equal(after.refusal, 'shared_writing_forbidden');
+    assert.equal(after.options, undefined, 'ADR-282: the provider is never started');
     assert.equal(fs.readFileSync(recorded, 'utf8'), before, 'nothing written into the creator\'s file');
   }));
 
@@ -176,10 +181,6 @@ test('the creator keeps resuming his own legacy conversation', withLegacyConvers
   assert.match(fs.readFileSync(recorded, 'utf8'), /"author":1\}\n\{"author":1\}/u);
 }));
 
-const { claudeParticipantContext } = await import(
-  // eslint-disable-next-line boundaries/dependencies -- the run path's own recordSpawn context.
-  '../../providers/list/claude/claude-participant-context.js'
-);
 /** Whether the run would record the sender as a shared_write participant (never owner). */
 const recordedAsParticipant = (seen: Seen) => claudeParticipantContext(seen.options ?? {}, '/').sharedWriter;
 
@@ -220,14 +221,14 @@ test('R3: row-less session in a shared (operator) tree: creator not inferable, s
     assert.equal(recordedAsParticipant(creatorSeen), true, 'not inferable for anyone');
   }, path.join(BASE, 'operator', '.claude')));
 
-test('qa r2 #2: a non-writer sender in another member\'s conversation is a participant, never owner',
+test('qa r2 #2: a non-writer sender in another member\'s conversation starts nothing and is never recorded',
   withLegacyConversation(async () => {
-    // Removed member (enforcement off: author arm) on an owner-row conversation. Recorded as
-    // 'spawn' he could demote a provenance owner and take ownership (B-477 demote path).
+    // Removed member on an owner-row conversation. Before ADR-282 he launched and had to be
+    // recorded as a participant so he could not take ownership (B-477 demote path).
     members.delete(MEMBER);
     const seen = await resume(MEMBER);
-    assert.equal(seen.options?.sharedResume, false, 'no shared resume for a non-writer');
-    assert.equal(recordedAsParticipant(seen), true, 'shared_write participant: no ownership, no consent');
+    assert.equal(seen.options, undefined);
+    assert.equal(seen.wrote, undefined);
   }));
 
 test('qa r2 #2: kill switch 0 does not let a non-creator take a spawn row either', withLegacyConversation(async () => {
@@ -271,5 +272,6 @@ test('Codex: only an authorized writer can resume the original, and revocation i
     assert.throws(check);
     await send();
     assert.equal(calls.length, 1);
-    assert.equal(frames.filter(f => f.code === 'shared_writing_unsupported' && f.canFork === true).length, 3);
+    assert.equal(frames.filter(f => f.code === 'shared_writing_unsupported' && f.canFork === true).length, 2);
+    assert.equal(frames.at(-1)?.code, 'project_write_required', 'the removed member (ADR-282)');
   }));

@@ -12,7 +12,8 @@
  *
  * The App Server runs with no key in its env and the vendor-contacting features
  * and analytics off. The answer is cached in the home, keyed by the hooks.json
- * bytes and the CLI path, so a spawn reads it once per change.
+ * bytes and the Codex build (T-2261: not its path, which an update in place keeps),
+ * so a spawn reads it once per change.
  *
  * B-1790: a cloud chat runs on the member's own CODEX_HOME, whose config.toml
  * nassaj does not own. ensureCodexHomeHookTrust trusts there exactly the hooks in
@@ -38,8 +39,13 @@ import { resolveCoreRoot } from './codex-shared-skills.js';
 import { FILE_TOO_LARGE, MAX_CONFIG_FILE_BYTES, readRegularFileSync, readRegularTextSync } from './read-regular-file-sync.js';
 
 const TRUST_CACHE = '.nassaj-hook-trust.json';
-const CACHE_VERSION = 'v5';
-const LIST_TIMEOUT_MS = 15_000;
+const CACHE_VERSION = 'v6';
+/**
+ * The limit of each try at one listing (listHomeHooks), 25 s in all; a turn makes at most two
+ * listings (read and confirm). Usually 0.3 s; measured slow when a new home's first Codex start
+ * creates its databases on a busy disk, which the second try no longer has to do (B-2114).
+ */
+const LIST_TRY_LIMITS_MS = [15_000, 10_000];
 /** The tag sync-harness-homes ends each nassaj hook command with (any suffix). */
 const NASSAJ_TAG = /# nassaj-service-gate(?::[a-z-]+)?$/u;
 /**
@@ -110,6 +116,14 @@ const RESTORE_FIX = 'start the chat again (nassaj restores its hooks in your Cod
 const ENV_PASSTHROUGH = ['NASSAJ_LIVE_ROOT_GUARD', 'NASSAJ_LIVE_ROOT', 'PM2_HOME', 'NASSAJ_TMPFS_GUARD',
   'NASSAJ_TMPFS_GUARD_ENFORCE', 'NASSAJ_ZERO_RULE_ENFORCE', 'NASSAJ_RUNNER_SESSION'];
 const ENGINE_TIMEOUT_SEC = 8;
+/** The strict wrapper kills an engine that ignored the stop signal after this long; both limits stay below the handler's. */
+const ENGINE_KILL_SEC = 2;
+/**
+ * T-2261 (ADR-275 S6a): what every guard handler this server installs carries. Without
+ * `onFailure: "block"` Codex runs the call when the hook crashes or times out; the limit leaves
+ * the wrapper time to report its own 8 s one.
+ */
+export const CODEX_GUARD_ON_FAILURE = Object.freeze({ timeout: 15, onFailure: 'block' });
 /** The head of the dist wrapper: the nassaj-core path and the engine name. */
 const WRAPPER_HEAD = /^PATH=\/usr\/bin:\/bin; f=(\/[A-Za-z0-9._/-]+)\/hooks\/([a-z-]+)\.js; /u;
 const CORE_TOKEN = '@NASSAJ_CORE@';
@@ -122,17 +136,27 @@ export const CODEX_HOOK_TRUST_CODE = 'CODEX_HOOK_TRUST_FAILED';
  * scripts/lib/service_gate_config.py native_hook_command renders it (T-2128 qa H1): the
  * engine and both normaliser libs must be readable, node runs under `timeout` and `env -i`,
  * and every engine status other than 0 becomes exit 2 with a stderr reason.
+ *
+ * `strict` (B-2114) is the form this server installs in member homes whatever form its nassaj-core
+ * ships: Codex also runs the call when a hook exits 0 with plain text, so only empty output or a
+ * JSON object passes, an empty engine file blocks, and an engine deaf to the stop signal is killed.
  * @param {string} core absolute nassaj-core path
  * @param {string} engine guard engine name (a key of NASSAJ_ENGINE_TAGS)
+ * @param {{strict?: boolean}} [form]
  * @returns {string}
  */
-function distWrapper(core, engine) {
+export function codexGuardCommand(core, engine, { strict = false } = {}) {
   const keep = ENV_PASSTHROUGH.map((name) => `\${${name}+"${name}=$${name}"}`).join(' ');
+  const limit = strict ? `-k ${ENGINE_KILL_SEC} ${ENGINE_TIMEOUT_SEC}` : ENGINE_TIMEOUT_SEC;
+  const run = `timeout ${limit} env -i HOME="$HOME" PATH=/usr/bin:/bin ${keep} "$n" "$f" --harness codex`;
+  const answer = strict
+    ? `o=$(${run}); r=$?; if [ $r = 0 ]; then case "$o" in "") exit 0;; "{"*"}") printf '%s\\n' "$o"; exit 0;; esac; `
+      + `echo "${engine}: unreadable answer; blocked fail-closed" >&2; exit 2; fi; `
+    : `${run}; r=$?; [ $r = 0 ] && exit 0; `;
   return `PATH=/usr/bin:/bin; f=${core}/hooks/${engine}.js; l=${core}/hooks/lib; n=/usr/bin/node; `
-    + `[ -r "$f" ] && [ -r "$l/harness-hook.js" ] && [ -r "$l/harness-normalise.js" ] && [ -x "$n" ] || `
-    + `{ echo "${engine}: engine $f, its libs in $l or $n missing; shell call blocked fail-closed" >&2; exit 2; }; `
-    + `timeout ${ENGINE_TIMEOUT_SEC} env -i HOME="$HOME" PATH=/usr/bin:/bin ${keep} "$n" "$f" --harness codex; r=$?; `
-    + `[ $r = 0 ] && exit 0; [ $r = 2 ] || echo "${engine}: engine failed (exit $r); blocked fail-closed" >&2; `
+    + `[ -r "$f" ] && ${strict ? '[ -s "$f" ] && ' : ''}[ -r "$l/harness-hook.js" ] && [ -r "$l/harness-normalise.js" ] && [ -x "$n" ] || `
+    + `{ echo "${engine}: engine $f, its libs in $l or $n missing${strict ? ' or empty' : ''}; shell call blocked fail-closed" >&2; exit 2; }; `
+    + `${answer}[ $r = 2 ] || echo "${engine}: engine failed (exit $r); blocked fail-closed" >&2; `
     + `exit 2 # nassaj-service-gate${NASSAJ_ENGINE_TAGS.get(engine)}`;
 }
 
@@ -148,7 +172,8 @@ function parseNassajHook(command) {
   if (!match) return null;
   const [, core, engine] = match;
   if (!NASSAJ_ENGINE_TAGS.has(engine)) return null;
-  return command === distWrapper(core, engine) ? { core, engine } : null;
+  const known = [false, true].some((strict) => command === codexGuardCommand(core, engine, { strict }));
+  return known ? { core, engine } : null;
 }
 
 /**
@@ -158,6 +183,17 @@ function parseNassajHook(command) {
  */
 export function isNassajCodexHookCommand(command) {
   return parseNassajHook(command) !== null;
+}
+
+/**
+ * A guard's dist handler as this server installs it (B-2114): the strict wrapper for the same core
+ * and engine, blocking on failure. A v2.3.3.4 wrapper keeps its command (trusted byte for byte only).
+ * @param {{command: string}} handler
+ */
+export function blockingGuardHandler(handler) {
+  const native = parseNassajHook(handler.command);
+  const command = native ? codexGuardCommand(native.core, native.engine, { strict: true }) : handler.command;
+  return { ...handler, command, ...CODEX_GUARD_ON_FAILURE };
 }
 
 /** realpath of `p`, or its resolved form when it does not exist. */
@@ -224,6 +260,7 @@ const KNOWN_DIST_SHA256 = new Set([
   'e35e0038747f1bc31a64212e1375b268858b88e12978007b29e2f5545a474cbf', // owner.patch (T-2128 r2): + key-path
   '72dbfa3bd2e98b6e3d6f89d525517141555be3c2dfc2818e3c8e19d0d9c7e950', // owner-patch-2 (T-2134): all 7
   '9fce8cff6507f28349d5b8a0672fdf7ff3a1ea21bc97e99e14d779920312bfc7', // owner-m7 (T-1801 M7): all 7 + PostToolUse redaction
+  '090e8a7a832499d6606584751c7f10dd3496954750ad935619918273d80e8943', // B-2114, the next nassaj-core dist: the same, blocking (strict)
 ]);
 /** Read-only view of the known released dists. */
 export const KNOWN_RELEASED_CODEX_DISTS = Object.freeze({ has: (sha) => KNOWN_DIST_SHA256.has(sha) });
@@ -262,7 +299,7 @@ function hookPlacements(hooks) {
     for (const group of groups) {
       const handlers = isPlainObject(group) && Array.isArray(group.hooks) ? group.hooks : [null];
       for (const handler of handlers) {
-        placements.push({ event, matcher: group?.matcher, command: handler?.command, ...classifyHandler(handler?.command) });
+        placements.push({ event, matcher: group?.matcher, command: handler?.command, handler, ...classifyHandler(handler?.command) });
       }
     }
   }
@@ -274,6 +311,14 @@ function misplacement({ event, matcher, engine }, expected = pinnedMatcher(engin
   const want = eventOf(engine);
   if (event === want && (matcher === expected || older.includes(matcher))) return null;
   return `${engine} runs on ${event} matcher ${JSON.stringify(matcher)}, not ${want} ${JSON.stringify(expected)}`;
+}
+
+/** Why Codex would run a call this PreToolUse guard failed on, or null (T-2261). */
+function guardGap({ event, engine, handler }) {
+  if (event !== NASSAJ_HOOK_EVENT) return null;
+  const want = blockingGuardHandler(handler);
+  if (['command', 'timeout', 'onFailure'].every((key) => handler[key] === want[key])) return null;
+  return `${engine} would not stop a call when it fails`;
 }
 
 /** Why a dist is tampered or incoherent (not a released older set), or null. */
@@ -419,8 +464,10 @@ function coreDistOrRefuse(known, hooksFile) {
  * @param {string} text the home's hooks.json
  * @param {string} hooksFile its path, for the refusal text
  * @param {Record<string, string>} [expected] engine → matcher the server installed
+ * @param {boolean} [requireBlocking] the server installs this home's guards, so each must also
+ *   stop the call when it fails (CODEX_GUARD_ON_FAILURE)
  */
-export function assertHomeHookPlacement(text, hooksFile, expected = {}) {
+export function assertHomeHookPlacement(text, hooksFile, expected = {}, requireBlocking = false) {
   let doc;
   try { doc = JSON.parse(text); } catch {
     throw trustRefusal(`your Codex hooks.json (${hooksFile}) is not valid JSON; delete it or fix it, then retry.`);
@@ -428,7 +475,8 @@ export function assertHomeHookPlacement(text, hooksFile, expected = {}) {
   const placements = hookPlacements(doc?.hooks);
   if (!placements) throw trustRefusal(`your Codex hooks.json (${hooksFile}) has no valid "hooks" object; delete it or fix it, then retry.`);
   const wrong = placements.filter((placement) => placement.kind === 'native' || placement.kind === 'released')
-    .map((placement) => misplacement(placement, expected[placement.engine] ?? pinnedMatcher(placement.engine)))
+    .map((placement) => misplacement(placement, expected[placement.engine] ?? pinnedMatcher(placement.engine))
+      ?? (requireBlocking ? guardGap(placement) : null))
     .find(Boolean);
   if (wrong) throw trustRefusal(`${hooksFile}: ${wrong}; ${RESTORE_FIX}`);
 }
@@ -487,15 +535,80 @@ export function assertNoGuardsDeclared(hooksFile, coreRoot) {
   throw trustRefusal(`${hooksFile} ${what}, so Codex would run without the nassaj guard(s) ${declared.join(', ')}; ${RESTORE_FIX}`);
 }
 
+/** Codex gave no answer about its hooks: nothing is known, so nothing is trusted and nothing is remembered. */
+class CodexListingUnanswered extends Error {
+  /** @param {string} detail for the log only; the member reads the message */
+  constructor(detail) {
+    super('لم يستجب Codex في الوقت المناسب، فلم تبدأ المحادثة. أرسل رسالتك مرة أخرى.'
+      + ' / Codex did not respond in time, so the chat did not start. Send your message again.');
+    this.code = CODEX_HOOK_TRUST_CODE;
+    this.detail = detail;
+  }
+}
+
+/** True when a trust refusal only means Codex did not answer, so the same message may be sent again. */
+export const isCodexListingUnanswered = (error) => error instanceof CodexListingUnanswered;
+
+/** Listings now running, by the files and the build they read: the answer, the chats waiting for it, and its end. */
+const runningListings = new Map();
+
+const stoppedWait = () => Object.assign(new Error('Codex run aborted'), { name: 'AbortError' });
+
+/** listHomeHooksOnce, asked a second time only when the CLI gave no answer; an answer, "untrusted" included, is final. */
+async function listHomeHooksTwice(input, signal) {
+  try { return await listHomeHooksOnce(input, LIST_TRY_LIMITS_MS[0], signal); } catch (error) {
+    if (!isCodexListingUnanswered(error) || signal.aborted) throw error;
+    console.warn('[Codex] hook listing gave no answer; asking once more', { codexHome: input.codexHome, detail: error.detail });
+    return listHomeHooksOnce(input, LIST_TRY_LIMITS_MS[1], signal);
+  }
+}
+
+/**
+ * The hooks of a home. Chats that start at the same time share one listing; `signal` (the member's
+ * Stop) ends this chat's wait at once, and the CLI itself only when no other chat waits for it.
+ * @param {{ codexBin: string, codexHome: string, cwd: string, spawnImpl?: typeof spawn, codexDigest?: string, signal?: AbortSignal }} input
+ * @returns {ReturnType<typeof listHomeHooksOnce>}
+ */
+function listHomeHooks(input) {
+  if (input.signal?.aborted) return Promise.reject(stoppedWait());
+  const key = sha256Of(input.codexHome, codexBuild(input), readHomeHooksText(path.join(input.codexHome, 'hooks.json')), readConfig(input.codexHome).text);
+  let listing = runningListings.get(key);
+  if (!listing) {
+    const end = new AbortController();
+    listing = { waiting: 0, end, answer: listHomeHooksTwice(input, end.signal) };
+    runningListings.set(key, listing);
+  }
+  return waitForListing(key, listing, input.signal);
+}
+
+/** The answer of a running listing, until this chat is stopped. */
+async function waitForListing(key, listing, signal) {
+  let stop = () => {};
+  const stopped = new Promise((_resolve, reject) => { stop = () => reject(stoppedWait()); });
+  signal?.addEventListener('abort', stop, { once: true });
+  listing.waiting += 1;
+  try { return await Promise.race([listing.answer, stopped]); } finally {
+    signal?.removeEventListener('abort', stop);
+    listing.waiting -= 1;
+    // The last one leaves: a new chat starts its own listing, and a CLI still running is ended.
+    if (listing.waiting === 0) {
+      if (runningListings.get(key) === listing) runningListings.delete(key);
+      listing.end.abort();
+    }
+  }
+}
+
 /**
  * Hooks of the home's own hooks.json as the CLI lists them.
  * @param {{ codexBin: string, codexHome: string, cwd: string, spawnImpl?: typeof spawn }} input
+ * @param {number} limitMs how long to wait for the answer
+ * @param {AbortSignal} signal ends the CLI when nobody waits for the answer any more
  * `core` and `engine` are the nassaj-core path and guard of a hook in the exact form
  * nassaj installs (else null), `tagged` whether the command carries the nassaj tag at
  * all, `trusted` the CLI's own verdict for the home's current config.toml.
  * @returns {Promise<Array<{key: string, hash: string, core: string|null, engine: string|null, tagged: boolean, trusted: boolean}>>}
  */
-function listHomeHooks({ codexBin, codexHome, cwd, spawnImpl = spawn }) {
+async function listHomeHooksOnce({ codexBin, codexHome, cwd, spawnImpl = spawn }, limitMs, signal) {
   const features = CODEX_LOCAL_DISABLED_FEATURES.flatMap((name) => ['-c', `features.${name}=false`]);
   const child = spawnImpl(codexBin, [...features, '-c', 'analytics.enabled=false', 'app-server'], {
     env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '', CODEX_HOME: codexHome },
@@ -503,10 +616,13 @@ function listHomeHooks({ codexBin, codexHome, cwd, spawnImpl = spawn }) {
   });
   const send = (message) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('hooks/list timed out')); }, LIST_TIMEOUT_MS);
-    const done = (fn, value) => { clearTimeout(timer); child.kill('SIGTERM'); fn(value); };
-    child.on('error', (error) => done(reject, error));
-    child.on('exit', () => done(reject, new Error('hooks/list ended without an answer')));
+    const giveUp = (error) => { clearTimeout(timer); signal.removeEventListener('abort', stopped); child.kill('SIGKILL'); reject(error); };
+    const timer = setTimeout(() => giveUp(new CodexListingUnanswered(`no answer in ${limitMs} ms`)), limitMs);
+    const stopped = () => giveUp(stoppedWait());
+    signal.addEventListener('abort', stopped, { once: true });
+    const done = (fn, value) => { clearTimeout(timer); signal.removeEventListener('abort', stopped); child.kill('SIGTERM'); fn(value); };
+    child.on('error', (error) => done(reject, new CodexListingUnanswered(error.message)));
+    child.on('exit', (code, signal) => done(reject, new CodexListingUnanswered(`ended without an answer (${signal ?? code})`)));
     child.stdin.on('error', () => { /* a CLI that exited early is reported by 'exit' */ });
     createInterface({ input: child.stdout }).on('line', (line) => {
       let message;
@@ -536,29 +652,61 @@ function listHomeHooks({ codexBin, codexHome, cwd, spawnImpl = spawn }) {
 }
 
 /**
+ * Read-only lookup for a side query or terminal. An unknown home must not
+ * cause a launch to disable any hook, including an entry with a copied tag.
+ * @param {{codexBin:string,codexDigest?:string,codexHome:string,cwd:string,spawnImpl?:typeof spawn}} input
+ */
+export async function readTrustedHomeRedactor(input) {
+  try {
+    const file = path.join(input.codexHome, 'hooks.json');
+    if (!readHomeHooksText(file)?.includes('# nassaj-service-gate:secret-redact')) return null;
+    const entries = await listHomeHooks({ ...input, signal: AbortSignal.timeout(3000) });
+    const prefix = `${file}:post_tool_use:`;
+    const exact = entries.filter(entry => entry.trusted && entry.engine === REDACT_ENGINE
+      && entry.key.startsWith(prefix) && /^\d+:\d+$/u.test(entry.key.slice(prefix.length)));
+    return exact.length === 1 ? exact[0] : null;
+  } catch { return null; }
+}
+
+/** The Codex build a trust answer belongs to: its release digest, else what an in-place update changes. */
+function codexBuild({ codexBin, codexDigest }) {
+  if (codexDigest) return codexDigest;
+  const stat = fs.statSync(codexBin, { bigint: true, throwIfNoEntry: false });
+  return stat ? [codexBin, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':') : codexBin;
+}
+
+const sha256Of = (...parts) => crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+
+/** The trust cache text this process wrote, by file. */
+const writtenCaches = new Map();
+
+/**
  * Trust entries for the home's hooks.json; [] when the home has none. Cached by
- * content (the CLI's trust verdict is not cached). Throws when hooks exist but the
+ * content for this server process (the CLI's trust verdict is not cached). Throws when hooks exist but the
  * CLI cannot list them.
- * @param {{ codexBin: string, codexHome: string, cwd: string, spawnImpl?: typeof spawn }} input
+ * @param {{ codexBin: string, codexDigest?: string, codexHome: string, cwd: string, spawnImpl?: typeof spawn }} input
  * @returns {Promise<Array<{key: string, hash: string, core: string|null, tagged: boolean}>>}
  */
 export async function readCodexHookTrust(input) {
   const hooksFile = path.join(input.codexHome, 'hooks.json');
   const text = readHomeHooksText(hooksFile);
   if (text === null) return [];
-  const fingerprint = crypto.createHash('sha256')
-    .update(CACHE_VERSION).update('\0').update(text).update('\0').update(input.codexBin).digest('hex');
+  const fingerprint = sha256Of(CACHE_VERSION, text, codexBuild(input));
   const cacheFile = path.join(input.codexHome, TRUST_CACHE);
   try {
-    const cached = JSON.parse(readRegularTextSync(cacheFile));
-    if (cached.fingerprint === fingerprint && Array.isArray(cached.entries)) return cached.entries;
+    const stored = readRegularTextSync(cacheFile);
+    const cached = JSON.parse(stored);
+    // The file lies in the member's home: only what this process wrote there is believed (B-2114).
+    if (writtenCaches.get(cacheFile) === stored && cached.fingerprint === fingerprint && Array.isArray(cached.entries)) return cached.entries;
   } catch { /* no cache yet (or not a small regular file: rebuilt below) */ }
   const entries = (await listHomeHooks(input)).map(({ trusted, ...entry }) => entry);
   // Staged + renamed: a FIFO or link planted under the cache name is replaced, never opened.
-  try { replaceFile(cacheFile, `${JSON.stringify({ fingerprint, entries })}\n`, 0o600); } catch (error) {
+  const written = `${JSON.stringify({ fingerprint, entries })}\n`;
+  try { replaceFile(cacheFile, written, 0o600); } catch (error) {
     logRefusal(cacheFile, error);
     throw trustRefusal(`${cacheFile} could not be written (${error?.code ?? 'error'}); check that your Codex home is writable, then retry.`);
   }
+  writtenCaches.set(cacheFile, written);
   return entries;
 }
 
@@ -566,7 +714,9 @@ export async function readCodexHookTrust(input) {
  * readCodexHookTrust for a local run's derived home (T-2128 qa M5): when the home has a
  * nassaj-tagged hook, its nassaj hooks must come from the server's nassaj-core and cover
  * every guard that core declares, or this throws the typed refusal. Member hooks stay listed.
- * @param {{ codexBin: string, codexHome: string, cwd: string, coreRoot?: string|null, spawnImpl?: typeof spawn }} input
+ * @param {{ codexBin: string, codexDigest?: string, codexHome: string, cwd: string, coreRoot?: string|null,
+ *   requireBlocking?: boolean, spawnImpl?: typeof spawn, signal?: AbortSignal }} input `requireBlocking`: see
+ *   assertHomeHookPlacement; `signal` is the member's Stop
  * @returns {Promise<Array<{key: string, hash: string, core: string|null, tagged: boolean}>>}
  */
 export async function readCompleteCodexHookTrust(input) {
@@ -576,7 +726,7 @@ export async function readCompleteCodexHookTrust(input) {
     const coreRoot = 'coreRoot' in input ? input.coreRoot : resolveCoreRoot();
     if (coreRoot) entries = promoteReleased(entries, coreDistOrRefuse(realOrResolved(coreRoot), hooksFile), realOrResolved(coreRoot));
     const dist = assertNassajHookSet(entries.filter((entry) => entry.core), hooksFile, coreRoot);
-    assertHomeHookPlacement(readHomeHooksText(hooksFile) ?? '', hooksFile, dist.matchers);
+    assertHomeHookPlacement(readHomeHooksText(hooksFile) ?? '', hooksFile, dist.matchers, input.requireBlocking);
   }
   return entries;
 }
@@ -682,10 +832,10 @@ async function nassajEntries(input, hooksFile, text) {
   const coreRoot = 'coreRoot' in input ? input.coreRoot : resolveCoreRoot();
   const known = coreRoot ? realOrResolved(coreRoot) : null;
   const dist = known ? coreDistOrRefuse(known, hooksFile) : null;
-  assertHomeHookPlacement(text, hooksFile, dist?.matchers ?? {});
+  assertHomeHookPlacement(text, hooksFile, dist?.matchers ?? {}, input.requireBlocking);
   let all;
   try { all = await readCodexHookTrust(input); } catch (error) {
-    if (error?.code === CODEX_HOOK_TRUST_CODE) throw error;
+    if (error?.code === CODEX_HOOK_TRUST_CODE || input.signal?.aborted) throw error;
     logRefusal(hooksFile, error);
     throw trustRefusal(`Codex could not list the hooks in ${hooksFile}; check that it is valid JSON and that the Codex CLI starts, then retry.`);
   }
@@ -703,29 +853,59 @@ async function nassajEntries(input, hooksFile, text) {
   return entries;
 }
 
+/** Trust this process wrote that no CLI has confirmed yet, by config file: what was there, and the chats waiting for the answer. */
+const unconfirmedWrites = new Map();
+
 /** Asks the CLI whether every entry is trusted now; restores the member file and refuses if not. */
-async function confirmOrRestore(input, config, entries) {
+async function confirmOrRestore(input, config, entries, next) {
+  // Trust that was already there is the member's file as it is: he may be editing it meanwhile.
+  if (next !== (config.text ?? '')) unconfirmedWrites.set(config.file, { ...config, next, waiting: 0 });
+  const write = unconfirmedWrites.get(config.file);
+  const forget = () => { if (unconfirmedWrites.get(config.file) === write) unconfirmedWrites.delete(config.file); };
+  const restore = () => {
+    if (!write || unconfirmedWrites.get(config.file) !== write) return;
+    forget();
+    if (readConfig(input.codexHome).text === write.next) replaceFile(write.file, write.text, write.mode);
+  };
+  if (write) write.waiting += 1;
   let listed = [];
-  try { listed = await listHomeHooks(input); } catch (error) { logRefusal(config.file, error); }
+  try { listed = await listHomeHooks(input).finally(() => { if (write) write.waiting -= 1; }); } catch (error) {
+    if (input.signal?.aborted) {
+      if (write?.waiting === 0) restore(); // another chat may still be waiting for this very trust
+      throw error;
+    }
+    logRefusal(config.file, error?.detail ?? error);
+    if (isCodexListingUnanswered(error)) {
+      restore();
+      throw error;
+    }
+  }
   const trusted = new Set(listed.filter((hook) => hook.trusted).map((hook) => `${hook.key}\0${hook.hash}`));
-  if (entries.every((entry) => trusted.has(`${entry.key}\0${entry.hash}`))) return;
-  replaceFile(config.file, config.text, config.mode);
+  if (entries.every((entry) => trusted.has(`${entry.key}\0${entry.hash}`))) { forget(); return; }
+  restore();
+  fs.rmSync(path.join(input.codexHome, TRUST_CACHE), { force: true }); // the next launch reads the trust again
   logRefusal(config.file, 'the CLI did not confirm the trust');
   throw trustRefusal(`Codex did not accept the trust written to ${config.file}; check that it is valid TOML and holds no other `
     + `[hooks.state] entry for ${path.join(input.codexHome, 'hooks.json')}, then retry.`);
 }
+
+/** What this process last confirmed for each home (build, hooks.json and config.toml), so a turn asks once per change. */
+const confirmedHomes = new Map();
 
 /**
  * B-1790: before a cloud Codex spawn, makes the member home's config.toml trust
  * exactly nassaj's own guard hooks in its hooks.json, so the B-95 service gate and
  * the live-root guard run. Without a nassaj hook the CLI is not run and only a stale
  * managed block is removed. Writes only on change (atomic, mode kept, through a
- * symlink to its target), then the CLI confirms the trust or the file is restored.
+ * symlink to its target), then the CLI confirms the trust or the file is restored. T-2261: trust
+ * already in the file is confirmed too, once per server process and change.
  * T-2128 qa M5: the hooks must come from the server's nassaj-core (`coreRoot`, default
  * resolveCoreRoot()) and cover every guard its dist/codex/hooks.json declares, or the spawn
  * is refused. T-2136: a missing or untagged hooks.json is refused too when that core declares
  * guards (assertNoGuardsDeclared).
- * @param {{ codexBin: string, codexHome: string, cwd: string, coreRoot?: string|null, spawnImpl?: typeof spawn }} input
+ * @param {{ codexBin: string, codexDigest?: string, codexHome: string, cwd: string, coreRoot?: string|null,
+ *   requireBlocking?: boolean, spawnImpl?: typeof spawn, signal?: AbortSignal }} input `requireBlocking`: see
+ *   assertHomeHookPlacement; `signal` is the member's Stop
  * @returns {Promise<Array<{key: string, hash: string, core: string|null, tagged: boolean}>>} the trusted entries
  */
 export async function ensureCodexHomeHookTrust(input) {
@@ -736,11 +916,16 @@ export async function ensureCodexHomeHookTrust(input) {
   const entries = tagged ? await nassajEntries(input, hooksFile, text) : [];
   const config = readConfig(input.codexHome);
   const next = withHookTrustBlock(config.text ?? '', entries, config.file);
-  if (next === (config.text ?? '')) return entries;
-  try { replaceFile(config.file, next, config.mode); } catch (error) {
-    logRefusal(config.file, error);
-    throw trustRefusal(`${config.file} could not be written; check its permissions, then retry.`);
+  if (next !== (config.text ?? '')) {
+    try { replaceFile(config.file, next, config.mode); } catch (error) {
+      logRefusal(config.file, error);
+      throw trustRefusal(`${config.file} could not be written; check its permissions, then retry.`);
+    }
   }
-  if (entries.length > 0) await confirmOrRestore(input, config, entries);
+  const state = sha256Of(codexBuild(input), text, next);
+  if (entries.length > 0 && confirmedHomes.get(input.codexHome) !== state) {
+    await confirmOrRestore(input, config, entries, next);
+    confirmedHomes.set(input.codexHome, state);
+  }
   return entries;
 }

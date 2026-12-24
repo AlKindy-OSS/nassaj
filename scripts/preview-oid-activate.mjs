@@ -25,6 +25,7 @@ import { assertOidSourceSnapshot } from './server-preview-from-oid.mjs';
 import { recordPreviewLedgerEvent } from './local-preview-ledger.mjs';
 import { assertNoNonterminalOidTransaction } from './oid-control-journal.mjs';
 import { gitControlPath } from './git-control-root.mjs';
+import { exchangePaths } from './lib/atomic-exchange-capability.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -96,7 +97,7 @@ function writeTransaction(root, group, transaction) {
 }
 
 function exchange(left, right, run = spawnSync) {
-    const result = run('mv', ['--exchange', '--no-copy', '-T', left, right], { encoding: 'utf8' });
+    const result = exchangePaths(left, right, { run });
     if (result.status !== 0) throw new Error(`OID candidate atomic exchange failed: ${(result.stderr || result.stdout || '').trim()}`);
 }
 

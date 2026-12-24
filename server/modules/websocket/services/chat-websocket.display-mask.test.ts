@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test, { after } from 'node:test';
 
-import { initializeDatabase, sessionsDb } from '@/modules/database/index.js';
+import { initializeDatabase, sessionOutcomesDb, sessionsDb } from '@/modules/database/index.js';
 // eslint-disable-next-line boundaries/no-unknown -- ADR-210 test seam of the display masking leaf service.
 import { configureDisplayMaskForTests } from '@/services/display-secret-mask.js';
 
@@ -16,6 +16,7 @@ import { configureDisplayMaskForTests } from '@/services/display-secret-mask.js'
 import { SessionRegistry } from '../../../session-registry.js';
 
 import { handleChatConnection, withClientMsgIdEcho } from './chat-websocket.service.js';
+import { applyOutcomePayload } from './session-outcome.service.js';
 import { WebSocketWriter } from './websocket-writer.service.js';
 
 await initializeDatabase();
@@ -43,16 +44,16 @@ function makeFakeWs() {
 
 function makeDeps(overrides: Record<string, unknown>) {
   return {
-    queryClaudeSDK: async () => {}, spawnCursor: async () => {}, queryCodex: async () => {},
+    queryClaudeSDK: async () => {}, queryCodex: async () => {},
     spawnAntigravity: async () => {}, spawnOpenCode: async () => {}, getSessionProvider: () => null,
-    abortClaudeSDKSession: () => false, abortCursorSession: () => false, abortCodexSession: () => false,
+    abortClaudeSDKSession: () => false, abortCodexSession: () => false,
     abortAntigravitySession: () => false, abortOpenCodeSession: () => false, resolveToolApproval: () => {},
-    isClaudeSDKSessionActive: () => true, isCursorSessionActive: () => false, isCodexSessionActive: () => false,
+    isClaudeSDKSessionActive: () => true, isCodexSessionActive: () => false,
     isAntigravitySessionActive: () => false, isOpenCodeSessionActive: () => false,
     reconnectSessionWriter: () => false, isPrimarySocketAlive: () => true,
     attachAntigravitySession: () => 0, attachClaudeSDKSession: () => 0,
     getPendingApprovalsForSession: () => [],
-    getActiveClaudeSDKSessions: () => [], getActiveCursorSessions: () => [], getActiveCodexSessions: () => [],
+    getActiveClaudeSDKSessions: () => [], getActiveCodexSessions: () => [],
     getActiveAntigravitySessions: () => [], getActiveOpenCodeSessions: () => [],
     ...overrides,
   } as unknown as Parameters<typeof handleChatConnection>[2];
@@ -183,6 +184,28 @@ test('pending-permissions-response: the run owner keeps raw input, every other v
   const mirrorView = mirror.sent.find((m) => m.type === 'pending-permissions-response');
   assert.ok(mirrorView, 'mirrors still receive the listing');
   assert.ok(!mirror.raw.join('').includes(SK), 'a mirror never sees a raw secret');
+});
+
+test('S12: a reconnecting tab gets the open OpenCode question again, and answering it clears the session badge', async () => {
+  const sessionId = 'parity-pending-replay';
+  sessionsDb.createSession(sessionId, 'opencode', PROJECT_PATH);
+  const card = { requestId: 'r-q', provider: 'opencode', toolName: 'AskUserQuestion', ownerUserId: 1, input: { questions: [] }, sessionId };
+  const answers: unknown[] = [];
+  const outcome = () => sessionOutcomesDb.getOutcomesForSessions([sessionId]).get(sessionId)?.outcome;
+  const deps = makeDeps({ isClaudeSDKSessionActive: () => false, isOpenCodeSessionActive: () => true,
+    pendingParityPermissions: () => [card], resolveParityPermission: (...answer: unknown[]) => { answers.push(answer); return true; } });
+  applyOutcomePayload(sessionId, { kind: 'permission_request', requestId: 'r-q', provider: 'opencode' });
+  assert.equal(outcome(), 'question');
+  const owner = makeFakeWs();
+  handleChatConnection(owner as never, { user: { id: 1 } } as never, deps);
+  owner.emit('message', JSON.stringify({ type: 'get-pending-permissions', sessionId }));
+  await settle();
+  const { ownerUserId: _owner, ...shown } = card;
+  assert.deepEqual(owner.sent.find((m) => m.type === 'pending-permissions-response')?.data, [shown]);
+  owner.emit('message', JSON.stringify({ type: 'claude-permission-response', requestId: 'r-q', allow: true }));
+  await settle();
+  assert.equal(answers.length, 1);
+  assert.equal(outcome(), undefined);
 });
 
 test('H2: a mid-stream agy joiner never sees a raw key prefix (seq stamped, live tail not flushed twice)', async () => {

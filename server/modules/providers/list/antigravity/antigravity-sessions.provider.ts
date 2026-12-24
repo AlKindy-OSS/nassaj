@@ -5,6 +5,7 @@ import { providerRunFailuresDb } from '@/modules/database/index.js';
 import type { ProviderRunFailureRow } from '@/modules/database/index.js';
 import type { IProviderSessions } from '@/shared/interfaces.js';
 import type {
+  AnyRecord,
   FetchHistoryOptions,
   FetchHistoryResult,
   NormalizedMessage,
@@ -12,9 +13,14 @@ import type {
 import { createNormalizedMessage, readObjectRecord } from '@/shared/utils.js';
 import { readResponseModel } from '@/modules/providers/shared/response-model.js';
 import {
-  historyTranscript, pinnedReadStream, releaseHistoryTranscript,
+  historyTranscript, pinnedReadStream, releaseHistoryTranscript, type SessionTranscriptHandle,
 } from '@/modules/providers/shared/session-transcript-reader.js';
 
+import { carriesHookText } from '../../../../../shared/hookContext.js';
+// eslint-disable-next-line boundaries/dependencies -- ADR-280: the wrapper's format as a pure leaf; the relay barrel loads this module's callers.
+import { readTrailingPeerWrapperRef } from '../../../peer-relay/peer-wire.js';
+
+import { completeAgyRecords } from './agy-full-transcript.js';
 import {
   agyBrainOfTranscript,
   agyChecklistPlan,
@@ -22,10 +28,13 @@ import {
   lastAgyTurnBaseline,
   readAgyChildTools,
   readAgyTaskFile,
+  shownAgySubagents,
   summarizeAgyProgressStep,
   type AgyProgressStep,
 } from './agy-progress.js';
+import { taggedText } from './agy-tagged-text.js';
 import { agyTranscriptMessageId } from './agy-transcript-identity.js';
+import { extractAgyUserRequest } from './agy-user-request.js';
 
 const PROVIDER = 'antigravity' as const;
 
@@ -43,51 +52,8 @@ type AgyTranscriptLine = {
   content?: string;
   thinking?: string;
   model?: string;
+  truncated_fields?: string[];
 };
-
-const INJECTED_USER_INPUT_TAGS = [
-  'instructions',
-  'nassaj_document_sharing',
-  'nassaj_public_pages',
-  'nassaj_quick_replies',
-  'coordination',
-  'ADDITIONAL_METADATA',
-  'USER_SETTINGS_CHANGE',
-  'SYSTEM_MESSAGE',
-];
-
-const INJECTED_TAGS_PATTERN = new RegExp(
-  INJECTED_USER_INPUT_TAGS.map((tag) => `<${tag}[^>]*>[\\s\\S]*?<\\/\\s*${tag}\\s*>`).join('|'),
-  'gi',
-);
-
-/**
- * Extracts the user-authored text from a USER_INPUT transcript line.
- *
- * agy wraps the actual prompt in `<USER_REQUEST>...</USER_REQUEST>` and appends
- * environment metadata blocks after it. If the markers are missing we fall back
- * to the raw content so we never drop a user turn just because the wrapper drifts.
- *
- * System directives injected by Nassaj/agy (`<instructions>`, `<nassaj_document_sharing>`,
- * `<nassaj_public_pages>`, `<nassaj_quick_replies>`, `<coordination>`, and metadata)
- * are stripped because they are not part of what the human typed, so surfacing them as
- * the user turn would be misleading. The match is global so every injected block is removed.
- */
-function extractUserRequest(rawContent: string | undefined): string {
-  if (!rawContent) {
-    return '';
-  }
-
-  let text = rawContent;
-  const match = rawContent.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/);
-  if (match && typeof match[1] === 'string') {
-    text = match[1];
-  }
-
-  text = text.replace(INJECTED_TAGS_PATTERN, '');
-
-  return text.trim();
-}
 
 /**
  * Pulls the task result body out of a SYSTEM_MESSAGE transcript line.
@@ -101,17 +67,7 @@ function extractSystemResult(rawContent: string | undefined): string {
     return '';
   }
 
-  const taskResult = rawContent.match(/<TASK_RESULT>\s*([\s\S]*?)\s*<\/TASK_RESULT>/);
-  if (taskResult && typeof taskResult[1] === 'string') {
-    return taskResult[1].trim();
-  }
-
-  const result = rawContent.match(/<RESULT>\s*([\s\S]*?)\s*<\/RESULT>/);
-  if (result && typeof result[1] === 'string') {
-    return result[1].trim();
-  }
-
-  return rawContent.trim();
+  return taggedText(rawContent, 'TASK_RESULT') ?? taggedText(rawContent, 'RESULT') ?? rawContent.trim();
 }
 
 /**
@@ -135,7 +91,8 @@ function mapAgyLineToNormalized(
   }
 
   if (line.type === 'USER_INPUT') {
-    const text = extractUserRequest(line.content);
+    const text = extractAgyUserRequest(line);
+    const peerProofRef = line.source === 'USER_EXPLICIT' ? readTrailingPeerWrapperRef(text) : null;
     if (!text) {
       return [];
     }
@@ -149,6 +106,8 @@ function mapAgyLineToNormalized(
         kind: 'text',
         role: 'user',
         content: text,
+        // ADR-280: a relayed message is not the member's words; the relay checks the ref.
+        ...(peerProofRef ? { peerProofRef } : {}),
       }),
     ];
   }
@@ -207,6 +166,8 @@ function mapAgyLineToNormalized(
   }
 
   if (line.type === 'SYSTEM_MESSAGE') {
+    // What the member's own hooks told the model (ADR-275 S13) is not part of the conversation.
+    if (carriesHookText(line.content ?? '')) return [];
     const content = extractSystemResult(line.content);
     if (!content) {
       return [];
@@ -228,54 +189,45 @@ function mapAgyLineToNormalized(
   return [];
 }
 
+/** Parsed steps of a transcript stream; one malformed line never hides the others. */
+async function readAgyRecords(input: Readable): Promise<AnyRecord[]> {
+  const records: AnyRecord[] = [];
+  for await (const rawLine of readline.createInterface({ input, crlfDelay: Infinity })) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    try {
+      const record = readObjectRecord(JSON.parse(trimmed));
+      if (record) records.push(record);
+    } catch {
+      continue;
+    }
+  }
+  return records;
+}
+
 /**
- * Streams an agy transcript.jsonl file and produces normalized messages.
- *
- * We stream line by line so very large transcripts do not require loading the
- * whole file into memory. Malformed lines are skipped silently to keep one bad
- * row from masking the rest of the conversation.
+ * Normalized messages of a pinned transcript.jsonl, with the long texts agy cut
+ * there restored from its full copy (B-2131). Progress steps come from the
+ * original records, so live and history progress rows stay the same.
  */
 async function readAgyTranscript(
-  openStream: () => Readable,
+  transcript: SessionTranscriptHandle,
   sessionId: string,
   steps: AgyProgressStep[] = [],
 ): Promise<NormalizedMessage[]> {
-  const messages: NormalizedMessage[] = [];
-
   try {
-    const fileStream = openStream();
-    const lineReader = readline.createInterface({
-      input: fileStream,
-      crlfDelay: Infinity,
-    });
-
-    for await (const rawLine of lineReader) {
-      const trimmed = rawLine.trim();
-      if (!trimmed) {
-        continue;
-      }
-
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(trimmed);
-      } catch {
-        continue;
-      }
-
-      const record = readObjectRecord(parsed);
-      if (!record) {
-        continue;
-      }
-
-      messages.push(...mapAgyLineToNormalized(record as AgyTranscriptLine, sessionId));
+    const records = await readAgyRecords(pinnedReadStream(transcript.fd));
+    for (const record of records) {
       const step = summarizeAgyProgressStep(record);
       if (step) steps.push(step);
     }
+    const completed = transcript.root
+      ? await completeAgyRecords(records, { root: transcript.root, cutPath: transcript.realpath })
+      : records;
+    return completed.flatMap((record) => mapAgyLineToNormalized(record as AgyTranscriptLine, sessionId));
   } catch {
     return [];
   }
-
-  return messages;
 }
 
 /**
@@ -291,10 +243,11 @@ async function readLastTurnProgress(
   const brain = agyBrainOfTranscript(transcriptPath);
   if (!brain || steps.length === 0) return [];
   const taskText = await readAgyTaskFile(brain.brainRoot, brain.brainUUID);
-  const childTools = await readAgyChildTools(brain.brainRoot, steps);
+  const afterStepIndex = lastAgyTurnBaseline(steps);
+  const childTools = await readAgyChildTools(brain.brainRoot, shownAgySubagents(steps, afterStepIndex));
   return buildAgyTurnProgressRows({
     steps,
-    afterStepIndex: lastAgyTurnBaseline(steps),
+    afterStepIndex,
     brainUUID: brain.brainUUID,
     sessionId,
     plan: taskText ? agyChecklistPlan(taskText) : null,
@@ -371,7 +324,7 @@ export class AntigravitySessionsProvider implements IProviderSessions {
     try {
       const steps: AgyProgressStep[] = [];
       const { transcript } = pinned;
-      normalized = await readAgyTranscript(() => pinnedReadStream(transcript.fd), sessionId, steps);
+      normalized = await readAgyTranscript(transcript, sessionId, steps);
       normalized = [...normalized, ...await readLastTurnProgress(transcript.realpath, sessionId, steps)];
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

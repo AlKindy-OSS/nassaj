@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { api } from '../../../utils/api';
+import { isConversationSearchUnavailable } from '../../../utils/conversationSearchUnavailable';
 import type { LLMProvider } from '../../../types/app';
 import {
   getIdentityBarrierSnapshot,
@@ -43,6 +44,8 @@ export type MessageSearchResult = {
   projectIds: Set<string>;
   /** True while a scan for the current query is still streaming. */
   isSearching: boolean;
+  /** True when this server cannot search inside conversations at all. */
+  isUnavailable: boolean;
 };
 
 type ProjectResult = {
@@ -63,6 +66,7 @@ const EMPTY: MessageSearchResult = {
   matchBySessionId: new Map(),
   projectIds: new Set(),
   isSearching: false,
+  isUnavailable: false,
 };
 
 export function useSidebarMessageSearch(query: string, enabled: boolean): MessageSearchResult {
@@ -94,7 +98,7 @@ export function useSidebarMessageSearch(query: string, enabled: boolean): Messag
     // Invalidate any in-flight stream before the debounce elapses, so a stale
     // `result` event can never be applied to a newer query.
     seqRef.current++;
-    setResult({ matchBySessionId: new Map(), projectIds: new Set(), isSearching: true });
+    setResult({ ...EMPTY, isSearching: true });
 
     const timer = setTimeout(() => {
       const seq = ++seqRef.current;
@@ -133,13 +137,14 @@ export function useSidebarMessageSearch(query: string, enabled: boolean): Messag
             matchBySessionId: new Map(matchBySessionId),
             projectIds: new Set(projectIds),
             isSearching: true,
+            isUnavailable: false,
           });
         } catch {
           // Ignore malformed frames — the stream keeps going.
         }
       });
 
-      const finish = () => {
+      const finish = (event: Event) => {
         if (seq !== seqRef.current) {
           return;
         }
@@ -149,6 +154,7 @@ export function useSidebarMessageSearch(query: string, enabled: boolean): Messag
           matchBySessionId: new Map(matchBySessionId),
           projectIds: new Set(projectIds),
           isSearching: false,
+          isUnavailable: isConversationSearchUnavailable(event),
         });
       };
 

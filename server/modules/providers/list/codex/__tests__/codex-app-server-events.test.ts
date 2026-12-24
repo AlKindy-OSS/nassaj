@@ -93,4 +93,13 @@ describe('B-2038 App Server → SDK events', () => {
     assert.deepEqual(mapper.map(note('item/completed', { threadId: 'child', turnId: 'turn-1', item: { type: 'agentMessage', id: 'c', text: 'x' } })).events, []);
     assert.equal(mapper.map(note('remoteControl/status/changed', { status: 'connecting' })).remoteControlStatus, 'connecting');
   });
+
+  it('a turn one of the member\'s hooks ended is a finished turn, even with a steer waiting', () => {
+    const mapper = createCodexAppServerEventMapper(T, { holdCompletion: () => true });
+    mapper.expectTurn();
+    mapper.bindTurn('turn-1');
+    mapper.markHookStopped();
+    const { events, ended } = mapper.map(note('turn/completed', turn('turn-1', 'interrupted')));
+    assert.deepEqual([ended, events.map((event) => event.type), mapper.completionHeld], [true, ['turn.completed'], false]);
+  });
 });

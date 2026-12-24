@@ -15,8 +15,8 @@ import { createPeerDeliveryTurn, createPeerRunState } from '../peer-run.js';
 const deps = (originHop = 0): PeerHookDependencies => ({
   isKnownAgent: () => false,
   agentOriginHop: () => originHop,
-  listOwnSessions: () => [],
-  formatSessionList: () => '',
+  findSessions: () => [],
+  describeSessions: () => '',
   enqueue: () => { throw new Error('no relay in this test'); },
   audit: () => undefined,
 });

@@ -701,7 +701,7 @@ test('manual-build metadata epoch catches change then revert without a watcher g
     }
 });
 
-test('GNU exchange swaps directories without copying', { skip: !EXCHANGE_SUPPORTED }, () => {
+test('the atomic exchange swaps directories without copying', { skip: !EXCHANGE_SUPPORTED }, () => {
     const root = scratch();
     try {
         const live = path.join(root, 'dist');
@@ -715,17 +715,6 @@ test('GNU exchange swaps directories without copying', { skip: !EXCHANGE_SUPPORT
         promoteWithExchange(staged, live);
         assert.equal(readFileSync(path.join(live, 'value'), 'utf8'), 'new');
         assert.equal(readFileSync(path.join(staged, 'value'), 'utf8'), 'old');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
-
-test('atomic publisher fails closed when GNU exchange is unavailable', { skip: EXCHANGE_SUPPORTED }, () => {
-    const root = scratch();
-    try {
-        const live = path.join(root, 'dist');
-        mkdirSync(live);
-        assert.throws(() => assertExchangeSupport(live, root), /GNU mv with --exchange and --no-copy is required/);
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

@@ -89,13 +89,18 @@ function assertManager(req, store, verifyUser, originalProject, canManageProject
   return { user, project };
 }
 
-function createManagementHandler({ getStore, verifyUser, audit, canManageProject }) {
+/** ADR-282: a member shares only files whose own project (one may lie inside this one) admits them. */
+function assertShareable({ user, project, canShareFile }, relativePath) {
+  if (!admin(user) && !canShareFile(path.join(project.project_path, relativePath), user.id)) throw unavailable();
+}
+
+function createManagementHandler({ getStore, verifyUser, audit, canManageProject, canShareFile }) {
   return (handler) => async (req, res) => {
     try {
       const store = getStore();
       const { user, project } = assertManager(req, store, verifyUser, undefined, canManageProject);
       const checkWrite = () => assertManager(req, store, verifyUser, project, canManageProject);
-      await handler(req, res, { store, project, user, audit, checkWrite });
+      await handler(req, res, { store, project, user, audit, checkWrite, canShareFile });
     } catch (error) { respondError(res, error); }
   };
 }
@@ -110,6 +115,7 @@ function registerCreate(router, manage, writer, publicOrigin) {
     if (!['members', 'client'].includes(audience)) throw new DocumentShareError('INVALID_INPUT', 400);
     const expiresAt = expiry(req.body.expiresAt);
     const identity = await inspectSharedDocument(project.project_path, relativePath);
+    assertShareable(context, relativePath);
     checkWrite();
     const id = createShareId();
     const token = audience === 'client' ? createShareToken() : null;
@@ -133,6 +139,7 @@ function registerUpdate(router, manage, writer) {
     const relativePath = req.body.relativePath ?? row.relative_path;
     const expiresAt = Object.hasOwn(req.body, 'expiresAt') ? expiry(req.body.expiresAt) : row.expires_at;
     const identity = await inspectSharedDocument(project.project_path, relativePath);
+    assertShareable(context, relativePath);
     checkWrite();
     if (store.get(row.id)?.revoked_at) throw unavailable();
     if (!store.update(row.id, relativePath, expiresAt, identity).changes) {
@@ -206,10 +213,10 @@ function createReader({ getStore, verifyUser, isMember, buildPreview }) {
 }
 
 /** Build share routes with explicit verified-user and project-membership dependencies. */
-export function createDocumentSharesRouter({ getStore, verifyUser, isMember, canManageProject = () => false, audit = () => {}, writer = (_req, _res, next) => next(), publicOrigin, buildPreview = buildSharedDocumentPreview }) {
+export function createDocumentSharesRouter({ getStore, verifyUser, isMember, canManageProject = () => false, canShareFile = () => false, audit = () => {}, writer = (_req, _res, next) => next(), publicOrigin, buildPreview = buildSharedDocumentPreview }) {
   const router = express.Router();
   router.use(headers, boundedRequests());
-  const manage = createManagementHandler({ getStore, verifyUser, audit, canManageProject });
+  const manage = createManagementHandler({ getStore, verifyUser, audit, canManageProject, canShareFile });
   router.get('/projects/:projectId/document-shares', manage(async (_req, res, { store, project }) => {
     res.json({ shares: store.list(project.project_id).map(publicRow), projectPath: project.project_path });
   }));

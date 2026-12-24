@@ -29,7 +29,7 @@ const SNAPSHOT = {
   users: [
     {
       userId: '1',
-      username: 'ibrahim',
+      username: 'idris',
       active: true,
       activeSessionId: 'abc',
       activeProjectPath: '/workspace/sample-project',
@@ -53,7 +53,7 @@ describe('usePresence across a remount (B-332)', () => {
 
     const second = renderHook(() => usePresence());
     expect(second.result.current.users).toHaveLength(1);
-    expect(second.result.current.users[0].username).toBe('ibrahim');
+    expect(second.result.current.users[0].username).toBe('idris');
     expect(second.result.current.activeConversations?.total).toBe(2);
     second.unmount();
   });

@@ -29,6 +29,7 @@ import {
   type CredentialFileSnapshot,
   type CredentialFileSpec,
 } from '@/modules/providers/services/provider-credential-files.js';
+import { CREDENTIAL_HOMES_DIR, extraLivesInOwnHome, isExtraCredentialId } from '@/services/isolation/credential-extras.js';
 import { userConfigDir } from '@/services/isolation/provision-user-dirs.js';
 
 type LogFn = (line: string) => void;
@@ -54,6 +55,8 @@ export type CredentialFileWatcher = {
 type Entry = {
   spec: CredentialFileSpec;
   userId: string;
+  /** Set for the home of an extra Codex key (ADR-273). */
+  credentialId?: string;
   dir: string;
   file: string;
   snapshot: CredentialFileSnapshot;
@@ -68,14 +71,27 @@ function defaultUsersRoot(): string {
   return path.dirname(userConfigDir('0'));
 }
 
-function listMemberIds(usersRoot: string): string[] {
+/** Names of the real directories in `root` that `accepts` takes; none when it cannot be read. */
+function listDirs(root: string, accepts: (name: string) => boolean): string[] {
   try {
-    return fs.readdirSync(usersRoot, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && MEMBER_DIR.test(entry.name))
+    return fs.readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && accepts(entry.name))
       .map((entry) => entry.name);
   } catch {
     return [];
   }
+}
+
+type WatchTarget = Pick<Entry, 'spec' | 'userId' | 'credentialId' | 'dir'>;
+
+/** What one member's tree is watched for: each provider dir, and each extra Codex key's own home. */
+function memberTargets(memberDir: string, userId: string, specs: ReadonlyArray<CredentialFileSpec>): WatchTarget[] {
+  const targets: WatchTarget[] = specs.map((spec) => ({ spec, userId, dir: path.join(memberDir, spec.dir) }));
+  const codex = specs.find((spec) => extraLivesInOwnHome(spec.provider));
+  if (!codex) return targets;
+  const homes = path.join(memberDir, CREDENTIAL_HOMES_DIR);
+  return [...targets, ...listDirs(homes, isExtraCredentialId).map((credentialId) =>
+    ({ spec: codex, userId, credentialId, dir: path.join(homes, credentialId, 'codex') }))];
 }
 
 /** Creates the watcher; nothing is watched until start(). */
@@ -108,6 +124,7 @@ export function createCredentialFileWatcher(options: CredentialFileWatcherOption
       event: 'credential_file_change',
       provider: entry.spec.provider,
       userId: entry.userId,
+      ...(entry.credentialId ? { credentialId: entry.credentialId } : {}),
       path: entry.file,
       mtime: current.mtimeMs === null ? null : new Date(current.mtimeMs).toISOString(),
       size: current.size,
@@ -176,15 +193,14 @@ export function createCredentialFileWatcher(options: CredentialFileWatcherOption
 
   async function rescan(): Promise<void> {
     if (!running) return;
-    for (const userId of listMemberIds(usersRoot)) {
-      for (const spec of specs) {
-        const key = `${userId}\u0000${spec.provider}`;
+    for (const userId of listDirs(usersRoot, (name) => MEMBER_DIR.test(name))) {
+      for (const target of memberTargets(path.join(usersRoot, userId), userId, specs)) {
+        const key = [userId, target.spec.provider, target.credentialId ?? ''].join('\u0000');
         let entry = entries.get(key);
         if (!entry) {
-          const dir = path.join(usersRoot, userId, spec.dir);
-          const file = path.join(dir, spec.file);
+          const file = path.join(target.dir, target.spec.file);
           // First sight is the baseline: silent, so a restart does not flood the log.
-          entry = { spec, userId, dir, file, snapshot: readCredentialFileSnapshot(spec, file) };
+          entry = { ...target, file, snapshot: readCredentialFileSnapshot(target.spec, file) };
           entries.set(key, entry);
         } else {
           safeEvaluate(entry);

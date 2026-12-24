@@ -12,6 +12,9 @@ const WAKEUP_CLOSED_REASONS: ReadonlySet<string> = new Set([
 /** T-2113: disk errors the CLI names on `session_writes_lost`. */
 const WRITES_LOST_REASONS: ReadonlySet<string> = new Set(['ENOSPC', 'EDQUOT']);
 
+/** T-2273: why a chat started with a warning (server claude-redaction-gate.js). */
+const REDACTION_START_REASONS: ReadonlySet<string> = new Set(['unprotected', 'busy', 'stale', 'foreign_hook', 'codex_transport']);
+
 /** T-2113: the cause, then one sentence per kind of write that was lost. */
 function writesLostText(message: Pick<ChatMessage, 'noticeReason' | 'lostWrites'>, t: TFunction): string {
   const reason = WRITES_LOST_REASONS.has(message.noticeReason ?? '') ? message.noticeReason : 'unknown';
@@ -36,9 +39,14 @@ export function noticeText(
     return t(`chatNotice.hookNoVerdict.${message.noticeReason === 'timed_out' ? 'timed_out' : 'no_answer'}`);
   }
   if (message.noticeCode === 'hook_failed') return t('chatNotice.hookFailed');
-  if (message.noticeCode === 'redaction_hook_drift') return t('chatNotice.redactionHookDrift');
+  if (message.noticeCode === 'redaction_hook_drift') {
+    return t(REDACTION_START_REASONS.has(message.noticeReason ?? '')
+      ? `chatNotice.redactionStart.${message.noticeReason}` : 'chatNotice.redactionHookDrift');
+  }
   // ADR-269: a shared writer's turn landed in a private copy; the link was restored.
   if (message.noticeCode === 'shared_write_link_replaced') return t('chatNotice.sharedWriteLinkReplaced');
+  // B-2183: in `common`, the one chat text file every locale has.
+  if (message.noticeCode === 'agy_conversation_unidentified') return t('common:chatNotice.agyConversationUnidentified');
   if (message.noticeCode === 'session_writes_lost') return writesLostText(message, t);
   // B-1132: a drain proved the held background task gone and ended the wait.
   if (message.noticeCode === 'background_hold_closed' && message.noticeReason === 'drain_proven_idle') {

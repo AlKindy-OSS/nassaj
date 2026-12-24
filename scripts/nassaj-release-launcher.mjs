@@ -14,7 +14,7 @@ const HEX40 = /^[a-f0-9]{40}$/;
 const HEX64 = /^[a-f0-9]{64}$/;
 const CAPABILITY_SCHEMA = 'nassaj-update-capability/v1';
 const RUNTIME_SCHEMA = 'nassaj-release-runtime/v1';
-const PERMISSION_CAPABILITY_DIGEST = 'sha256:04e6930c169893b2623c505d906ff10467dc5296834d57ade252739585131857';
+const PERMISSION_CAPABILITY_DIGEST = 'sha256:4ab350e226104c7d53871f736bbc876e7d805bd4da02affb9e82356e063e34e8';
 const PERMISSION_RELEASE_FIELDS = Object.freeze([
     'permissionProfile', 'permissionContractVersion', 'permissionProfileDigest',
     'permissionCapabilityDigest', 'permissionProtocolGeneration', 'minimumPermissionBuild',

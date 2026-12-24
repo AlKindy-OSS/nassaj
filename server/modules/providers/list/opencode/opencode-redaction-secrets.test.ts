@@ -36,9 +36,9 @@ mock.module('@/modules/providers/services/provider-secrets.service.js', {
     providerSecretsService: { getVendorRedactionSecrets: (userId: number) => slots[String(userId)] ?? [] },
   },
 });
-mock.module('@/services/isolation/credential-principal.js', {
+mock.module('@/services/isolation/credential-choice.js', {
   namedExports: {
-    resolveCredentialPrincipal: (userId: number) => {
+    credentialChoiceOf: (userId: number) => {
       const owner = grants[String(userId)];
       return owner ? { principalId: owner, grantedBy: owner } : { principalId: userId, grantedBy: null };
     },

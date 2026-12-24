@@ -22,7 +22,10 @@
     "info": "Information",
     "new": "New",
     "markRead": "Mark as read",
-    "markAll": "Mark all as read",
+    "markAll": "Read all",
+    "markGroup": "Mark group as read",
+    "agentUpdates": "Agent updates ({{total}})",
+    "maintenanceSteps": "Maintenance activity ({{total}})",
     "error": "Could not load maintenance notifications.",
     "sync": "Last sync",
     "retry": "Retry",
@@ -72,14 +75,13 @@
       "up_to_date": "Up to date",
       "not_updatable": "Manual update unavailable",
       "probe_failed": "Version check unavailable",
+      "new_generation": "New generation out, not installed automatically",
       "owner_lost": "Maintenance access lost",
       "confirmation_required": "Individual confirmation needed",
       "rolled_back": "Previous version restored",
       "recovery_failed": "Safe recovery failed. Operator repair is required.",
       "rollback_failed": "Rollback failed. Owner attention required.",
       "verification_failed": "Post-update verification failed",
-      "store_processes_unchecked": "Some processes could not be checked for open data files",
-      "store_access_unprovable": "Could not verify that file permissions prevent other users from accessing the data",
       "target_not_reached": "reached {{to}}; {{target}} not reached",
       "failed": "Update failed",
       "operator_override": "Server path override",
@@ -147,6 +149,7 @@
     "managedExternal": "This tool is managed outside Nassaj.",
     "current": "Running the latest version.",
     "unverified": "The latest version could not be checked.",
+    "newGeneration": "A new generation of this tool is out. It is not installed automatically.",
     "available": "A newer version is available.",
     "pinned": "The armed version pin blocks updates.",
     "liveBusy": "A session is active. Check again after it ends.",
@@ -204,6 +207,7 @@
     "rollback": {
       "button": "Revert the last update",
       "withData": "With data",
+      "programOnly": "This returns the program only. Your conversations stay as they are. With an older version, sending in some of them may fail until you update the tool again.",
       "panelToggle": "Rollback options",
       "loading": "Loading rollback snapshots…",
       "none": "No rollback snapshot is available for this tool."
@@ -221,21 +225,13 @@
     },
     "actionError": {
       "STORE_IN_USE": "The tool is using its data files right now; close it, then retry.",
-      "STORE_ACCESS_UNPROVABLE_UNKNOWN": "Could not confirm the tool's data files are protected from other users on this device; the update did not run.",
-      "STORE_ACCESS_UNPROVABLE_PROCESSES_one": "Could not confirm the tool is not using its data files: access to the following process was not permitted: {{processes}}. Close it, or retry later.",
-      "STORE_ACCESS_UNPROVABLE_PROCESSES_other": "Could not confirm the tool is not using its data files: access to the following processes was not permitted: {{processes}}. Close them, or retry later.",
+      "STORE_IN_USE_BY": "The tool's data files are open now in: {{programs}}. Close what is listed, then retry.",
       "INSUFFICIENT_STORAGE": "Not enough storage is available to update this tool safely.",
       "CROSSING_UNAVAILABLE": "Moving to OpenCode 2 is not available now.",
       "CROSSING_ROLLBACK_NEEDS_DATA": "A member’s data has moved to OpenCode 2; choose “with data”.",
-      "OPENCODE_GEN2_UPDATE_PINNED": "OpenCode 2 is pinned to a reviewed version and updates with Nassaj releases.",
-      "RESTORE_COMPATIBLE_CROSSED": "OpenCode 2 is installed; to go back to OpenCode 1, roll back the move to OpenCode 2.",
+      "RESTORE_COMPATIBLE_CROSSED": "OpenCode 2 is already installed. Choose a compatible backup.",
+      "ROLLBACK_GENERATION_CHANGED": "This snapshot belongs to another OpenCode generation, so it cannot be restored now. Choose a backup compatible with OpenCode 2.",
       "generic": "The action could not be completed."
-    },
-    "uncheckedMore_one": "+{{count}} more",
-    "uncheckedMore_other": "+{{count}} more",
-    "uncheckedReason": {
-      "fd_unreadable": "open files unreadable",
-      "identity_unverified": "identity not confirmed"
     },
     "integrationUpdate": {
       "checking": "Checking the new version before switching:",
@@ -267,6 +263,9 @@
       "retryFailed": "The hold could not be cleared. Try again in a moment."
     },
     "crossing": {
+      "dataRestoreOffered": "A member’s data was converted to the OpenCode 2 format before the move failed, and we did not replace it. To bring back its earlier copy, open “Rollback options”. The replaced data is kept aside for 7 days.",
+      "dataRestoreButton": "Restore conversations from before OpenCode 2",
+      "dataRestoreNote": "Copy saved on {{date}}, before a move that did not finish. It is kept until {{expires}}. OpenCode returns to version {{version}}, and only data that OpenCode 2 converted or that is damaged changes. You will see the count before you confirm.",
       "button": "Move to OpenCode {{version}}",
       "available": "OpenCode {{version}} is available.",
       "reason": {
@@ -275,31 +274,6 @@
         "platform_unsupported": "No pinned build for this machine.",
         "data_home_override": "The server sets its own XDG_DATA_HOME; remove it first."
       }
-    }
-  },
-  "prestageSettings": {
-    "title": "Nassaj updates",
-    "description": "How this server gets ready for new Nassaj releases.",
-    "loading": "Loading…",
-    "enabledLabel": "Prepare updates in advance",
-    "enabledHelp": "Prepares the new release in the background so updating is faster",
-    "hoursLabel": "Wait before preparing (hours)",
-    "hoursHint": "0 = immediately",
-    "hoursError": "Enter a whole number from {{min}} to {{max}}.",
-    "lockedByEnv": "Turned off by server settings",
-    "overriddenByEnv": "Set by server settings",
-    "save": "Save",
-    "saving": "Saving…",
-    "saved": "Setting saved.",
-    "loadFailed": "Could not load the update preparation setting.",
-    "retry": "Retry",
-    "errors": {
-      "settingsInvalid": "The server rejected an incomplete setting. Reload the page and save again.",
-      "enabledInvalid": "Invalid prepare-in-advance value. Reload the page and save again.",
-      "hoursInvalid": "The wait must be a whole number from {{min}} to {{max}} hours.",
-      "rateLimited": "Too many save attempts. Wait a minute and try again.",
-      "forbidden": "Only the owner can change this setting.",
-      "saveFailed": "Could not save the setting. Your changes are kept; you can save again."
     }
   },
   "peerRelayBudget": {
@@ -355,6 +329,12 @@
     "alreadyLifted": "The fence no longer exists."
   },
   "storagePolicy": {
+    "closedInvalid": "Enter a whole number from 1 to 365.",
+    "closedOff": "The general period applies. Changing this setting pauses cleanup until you confirm.",
+    "closedHint": "Count from closure or the latest activity, whichever came later. Reopening restores the general period. Confirm cleanup again after a change.",
+    "daysUnit": "days",
+    "closedDays": "Closed session retention in days",
+    "closedLabel": "Closed sessions",
     "title": "Storage & retention",
     "description": "How long a conversation is kept before it is deleted for good, and the limits on images attached to its messages.",
     "warning": "Once you confirm below, the daily automatic cleanup deletes every conversation older than the period. Deletion is final: the transcript and its images together, with no trash bin.",
@@ -518,6 +498,7 @@
     "hideSchedulingTools": "Hide scheduling tools",
     "autoScrollToBottom": "Auto-scroll to bottom",
     "showHardwareUsage": "Show hardware usage",
+    "showSidebarSearch": "Show search & archive switcher",
     "dragHandle": {
       "dragging": "Dragging handle",
       "closePanel": "Close settings panel",
@@ -1536,7 +1517,7 @@
     "apiDocsLink": "API Documentation",
     "documentation": {
       "title": "External API Documentation",
-      "description": "Learn how to use the external API to trigger Claude/Cursor sessions from your applications.",
+      "description": "Learn how to use the external API to trigger Claude sessions from your applications.",
       "viewLink": "View API Documentation →"
     },
     "loading": "Loading...",
@@ -1747,8 +1728,7 @@
       "codexDeepseek": "Same reason: no Responses endpoint to point Codex at.",
       "codexZen": "Zen does expose /responses, but this pair has never been run.",
       "kimiGlm": "Works on the terminal. Inside nassaj it waits on its config guard.",
-      "agyClosed": "Antigravity resolves its own model inside its CLI and accepts no external engine.",
-      "cursorClosed": "Cursor resolves its own model server-side and accepts no external engine."
+      "agyClosed": "Antigravity resolves its own model inside its CLI and accepts no external engine."
     },
     "managedInAccount": "Managed in this agent’s Account tab",
     "openVendorAccount": "Open {{agent}}’s Account tab",
@@ -1843,7 +1823,6 @@
     "title": "MCP Servers",
     "description": {
       "claude": "Model Context Protocol servers provide additional tools and data sources to Claude",
-      "cursor": "Model Context Protocol servers provide additional tools and data sources to Cursor",
       "codex": "Model Context Protocol servers provide additional tools and data sources to Codex",
       "opencode": "Model Context Protocol servers provide additional tools and data sources to OpenCode"
     },
@@ -2054,6 +2033,9 @@
         "result": {
           "title": "Execution result",
           "exitCode": "Exit code: {{code}}",
+          "copy": "Copy",
+          "copied": "Copied",
+          "copyFailed": "Copy failed",
           "stdout": "Output (stdout)",
           "stderrChannel": "Diagnostic output (stderr)",
           "stderrChannelHint": "Many command-line tools write their normal progress and result reports to this channel. Judge the run by the exit code above, not by the presence of text here.",
@@ -2279,7 +2261,6 @@
   "providerLogin": {
     "title": {
       "claude": "Claude CLI Login",
-      "cursor": "Cursor CLI Login",
       "codex": "Codex CLI Login",
       "opencode": "OpenCode CLI Login",
       "antigravity": "Antigravity (agy) Configuration",
@@ -2750,9 +2731,9 @@
     "creditUnits": "{{formattedCount}} credit units"
   },
   "credentialGrants": {
-    "heading": "Credential sharing",
+    "heading": "Account sharing",
     "given": {
-      "title": "Your credential",
+      "title": "Your account",
       "placeholder": "Add a member…",
       "noMembers": "No other members yet",
       "noMatch": "No matching member",
@@ -2762,10 +2743,10 @@
     },
     "received": {
       "title": "Shared with you",
-      "ownOption": "My own credential",
-      "grantOption": "{{owner}}'s credential",
-      "inUse": "Running on {{owner}}'s credential: usage and limits are theirs, conversations are stored with theirs, terminals stay on your own.",
-      "inUseOwnDir": "Running on {{owner}}'s credential: usage and limits are theirs; your conversations, settings, rules and hooks stay yours; terminals stay on your own."
+      "ownOption": "My own account",
+      "grantOption": "{{owner}}'s account",
+      "inUse": "Running on {{owner}}'s account: usage and limits are theirs, conversations are stored with theirs, terminals stay on your own.",
+      "inUseOwnDir": "Running on {{owner}}'s account: usage and limits are theirs; your conversations, settings, rules and hooks stay yours; terminals stay on your own."
     },
     "grantorMode": {
       "subscription": "Subscription",
@@ -2801,8 +2782,11 @@
         "grant_unavailable": "The share was withdrawn, so your next message has no subscription to run on.",
         "grantor_not_linked": "Its owner's Claude account is no longer linked, so your next message has no subscription to run on.",
         "own_fallback": "You're back on your own subscription.",
-        "own_settings_credential": "Your Claude settings hold a key, token or apiKeyHelper. Claude Code uses it before a shared subscription, so your messages run on your own credential."
+        "own_settings_credential": "Your Claude settings hold a key, token or apiKeyHelper. Claude Code uses it before a shared subscription, so your messages run on your own account."
       },
+      "confirmOwn": "Keep my own subscription",
+      "confirmingOwn": "Saving…",
+      "confirmOwnFailed": "Could not confirm your choice. Try again.",
       "chooseGrant": "Choose another subscription",
       "titleOwnSettings": "Your own Claude settings take precedence"
     },
@@ -2819,6 +2803,89 @@
     "usageSource": {
       "own": "Your subscription's quota",
       "grant": "{{owner}}'s subscription quota"
+    },
+    "named": {
+      "heading": "{{agent}} accounts",
+      "loading": "Loading accounts…",
+      "loadFailed": "Could not load your accounts.",
+      "intro": "New conversations run on the account you select.",
+      "ownTitle": "Your accounts",
+      "kind": {
+        "subscription": "Subscription",
+        "api_key": "API key"
+      },
+      "notLinked": "Not linked",
+      "noKey": "No key yet",
+      "ownerNotLinked": "Its owner needs to link it again",
+      "declined": "You stopped using it",
+      "notShared": "Not shared",
+      "sharedWith": "Shared with {{members}}",
+      "from": "From {{owner}}",
+      "manage": "Manage",
+      "manageNamed": "Manage {{name}}",
+      "accept": "Accept share",
+      "acceptNamed": "Accept share: {{name}}",
+      "decline": "Stop using it",
+      "declineNamed": "Stop using it: {{name}}",
+      "shareWith": "Share with",
+      "rename": "Rename",
+      "replaceKey": "Replace key",
+      "addKey": "Add key",
+      "delete": "Delete",
+      "nameLabel": "Account name",
+      "nameHint": "Optional. Members you share it with see this name.",
+      "renameHint": "Members you share it with see this name. Leave it empty for the automatic name.",
+      "keyLabel": "API key",
+      "keyHint": "After you save it, the key is not shown again.",
+      "add": "Add an API key",
+      "unavailable": "Adding keys for this agent is turned off on this server. The server administrator can turn it on.",
+      "save": "Save",
+      "cancel": "Cancel",
+      "notice": {
+        "created": "Key added. Only you can see it until you share it.",
+        "keySaved": "Key saved."
+      },
+      "deleteTitle": "Delete {{name}}?",
+      "deleteBody": "Its key is removed, and everyone you shared it with loses it at once. This cannot be undone.",
+      "usageTitle": "Who used this account",
+      "lost": {
+        "title": "Choose another account",
+        "grant_unavailable": "The share you had chosen was withdrawn.",
+        "grantor_not_linked": "The account you had chosen is no longer linked by its owner.",
+        "selected_credential_unavailable": "The account you had chosen was deleted or has no key.",
+        "own_settings_credential": "Your own Claude settings hold a key, token or apiKeyHelper, and Claude Code uses it before a shared subscription.",
+        "other": "The account you had chosen can no longer be used."
+      },
+      "error": {
+        "NETWORK": "No connection to the server. Try again.",
+        "CREDENTIAL_RATE_LIMITED": "Too many changes. Try again in a minute.",
+        "CREDENTIAL_NOT_FOUND": "This account is no longer available.",
+        "CREDENTIAL_NAME_INVALID": "A name has 1 to 64 characters, with no line breaks or hidden characters.",
+        "CREDENTIAL_NAME_TAKEN": "You already have an account with this name.",
+        "CREDENTIAL_DELIVERY_OFF": "Keys for this agent cannot be saved on this server now. Ask the server administrator.",
+        "CREDENTIAL_GRANTEE_INVALID": "A chosen member can no longer receive accounts. Reload the page and choose again.",
+        "CREDENTIAL_HAS_NO_KEY": "Add a key to this account first.",
+        "CREDENTIAL_KEY_CHANGED_OUTSIDE": "This key was changed outside Nassaj, so it was left as it is and nothing was deleted.",
+        "INVALID_API_KEY": "Enter a valid API key: no spaces, at most 1024 characters.",
+        "SUBSCRIPTION_TOKEN_FORBIDDEN_TARGET": "This is a Claude subscription token, not an API key. Enter an API key.",
+        "PROVIDER_SECRETS_STORE_UNREADABLE": "The server could not read its key store. Ask the server administrator.",
+        "CREDENTIAL_LIMIT_REACHED": "You have reached the limit of extra keys here. Delete one to add another.",
+        "NAME_HIDDEN_CHARACTERS": "This name has hidden characters, often picked up by copying. Type it again by hand.",
+        "GENERIC": "The change was not saved. Try again."
+      },
+      "vendorHeading": "Extra keys by vendor",
+      "vendorIntro": "The selected key runs your work with that vendor. A key shared with you is used only for tasks delegated to the vendor; your conversations on its models use your own keys.",
+      "vendorInUse": "Tasks delegated to this vendor run on {{owner}}'s key: usage and limits are theirs.",
+      "extraInUse": "New conversations run on {{name}}. The usage of that key is not shown here.",
+      "deleteAnywayTitle": "Delete {{name}} anyway?",
+      "deleteAnywayBody": "Nassaj cannot confirm that the key in this account is the one it saved. It may have been changed outside Nassaj. If you continue, that key is deleted too, and this cannot be undone.",
+      "deleteAnyway": "Delete anyway",
+      "deleteNamed": "Delete {{name}}",
+      "leftover": {
+        "title": "Extra keys saved earlier",
+        "intro": "Extra keys are turned off on this server, so nothing runs on these. You can delete them.",
+        "none": "No saved keys are left here."
+      }
     }
   },
   "localModels": {
@@ -2874,6 +2941,15 @@
     "removeFailed": "Could not delete the server. Try again.",
     "connectionFailed": "Could not connect. Check the URL, key and running service, then try again.",
     "authFailed": "The model server key is incorrect. Check the API key in the server settings.",
+    "switch": {
+      "stateOn": "On: shown in the Agents tab",
+      "stateOff": "Off: hidden from the Agents tab and the model picker",
+      "offTitle": "Turn off local models?",
+      "offMessage": "Local models will be hidden from the Agents tab in Settings and from the model picker, and chats running on a local server cannot continue until you turn it on again. Saved servers are kept.",
+      "offConfirm": "Turn off",
+      "onTitle": "Turn on local models?",
+      "onConfirm": "Agree and turn on"
+    },
     "settingsFailed": "Could not save the activation setting. Try again.",
     "bodies": "Coding agents on local servers",
     "bodiesDescription": "Each agent stays off until you turn it on here. A chat on a local server sends its messages and files only to the member's own server and never moves to the cloud.",
@@ -3474,12 +3550,13 @@
       "integrity": "The secret list could not be verified, so Claude tool results are withheld until it is rewritten. To fix: save the switch below again.",
       "switchMac": "The saved switch value could not be verified, so it is treated as on. To fix: save the switch again.",
       "eventsUnreadable": "The secret-hiding log could not be read safely, so the counts below may be incomplete. If this stays, restart the server.",
-      "nativeHook": "Secret hiding for {{harnesses}} is not installed on this server, so it hides nothing right now. To fix: update the shared Nassaj tools (nassaj-core) on this server.",
+      "nativeHook": "Nassaj could not verify secret masking for {{harnesses}}. Check the chat warnings before sharing sensitive data.",
       "coreGuards": "Some Nassaj checks for Codex commands are missing on this server ({{guards}}). To fix: update the shared Nassaj tools (nassaj-core) on this server.",
       "claudeHook": {
         "not_installed": "Secret hiding for Claude is not installed on this server, so Claude sessions reach the AI without hiding. To fix: update Nassaj with the update button, or restart the server.",
         "drift": "The secret-hiding files for Claude were changed or are incomplete, so Claude sessions may reach the AI without hiding. To fix: update Nassaj with the update button, or restart the server.",
-        "unknown": "Secret hiding for Claude has not been checked yet. It is checked when the first Claude session starts."
+        "unknown": "Secret hiding for Claude has not been checked yet. It is checked when the first Claude session starts.",
+        "armed": "Secret hiding for Claude has a problem. Claude does not start where secrets would not be hidden. The cause and the fix are under “Secret hiding for Claude” below."
       }
     },
     "coverage": {
@@ -3509,7 +3586,7 @@
       "mcp_errors": "Error messages from connected tools (MCP)",
       "claude_monitor": "Claude: background monitoring output",
       "opencode_pure": "OpenCode started with --pure (no plugins)",
-      "codex_unhooked_output": "Codex: output of a command still running when Codex hands it back, and interactive shell input (write_stdin)",
+      "codex_unhooked_output": "Codex may receive background command output, terminal input, SDK tool results and earlier unprotected chat history. Rotate any exposed key and start a new conversation.",
       "agy_unhooked_output": "Antigravity: tool error messages, and the first output of a command that moves to the background"
     },
     "confirmOff": {
@@ -3530,9 +3607,67 @@
       "states": {
         "ok": "Active",
         "not_installed": "Not installed",
-        "drift": "Changed",
+        "drift": "Has a problem",
         "unknown": "Not checked"
+      },
+      "causes": {
+        "entries": {
+          "cause": "The secret-hiding lines are missing or changed in a member's Claude settings.",
+          "fix": "Nassaj writes them again whenever a chat starts. If this stays, check that the member's settings.json can be written and that the disk is not full."
+        },
+        "bundle": {
+          "cause": "The secret-hiding files on this server are missing or changed, and Nassaj could not restore them.",
+          "fix": "Update Nassaj with the update button, or restart the server."
+        },
+        "node": {
+          "cause": "There is no working Node program to run the check.",
+          "fix": "Restart the server. If this stays, install Node on the server at /usr/bin/node."
+        },
+        "tools": {
+          "cause": "A system tool that the check needs is missing: /usr/bin/env or /usr/bin/timeout.",
+          "fix": "Install the coreutils package on the server."
+        },
+        "hooks_disabled": {
+          "cause": "disableAllHooks is on in the settings of a member or a project and turns off the check in their chats only. In the server-wide settings it turns it off for everyone.",
+          "fix": "Remove disableAllHooks from the settings.json it was written in."
+        },
+        "settings_env": {
+          "cause": "A value under env (such as HOME) in a member's Claude settings turns off the check in that member's chats only.",
+          "fix": "Remove that value from the member's settings.json."
+        },
+        "foreign_hook": {
+          "cause": "Another hook in the Claude settings also changes tool output. The chat starts, but hiding secrets in it cannot be guaranteed.",
+          "fix": "Remove that hook from settings.json if the member does not need it."
+        },
+        "check": {
+          "cause": "The check could not finish because one of its files could not be read.",
+          "fix": "Make sure the members' settings.json files are valid and readable, then restart the server."
+        },
+        "secret_list": {
+          "cause": "The list of known secrets on this server is missing or damaged.",
+          "fix": "Nassaj writes it again whenever a chat starts. If this stays, check that the disk is not full, then restart the server."
+        },
+        "stale_list": {
+          "cause": "The list of known secrets has not been refreshed for a while. The chat starts, but a newly added secret may not be hidden.",
+          "fix": "It usually refreshes on its own. If this stays, restart the server."
+        },
+        "busy": {
+          "cause": "The server was too busy to finish testing the hiding. The chat starts; if the check runs late in it, the whole tool output is withheld.",
+          "fix": "Nothing to do if it happens once. If it repeats, reduce the load on the server."
+        },
+        "self_test": {
+          "cause": "Nassaj tried the hiding with a made-up secret and it was not hidden properly.",
+          "fix": "Restart the server. If this stays, update Nassaj with the update button."
+        },
+        "other": {
+          "cause": "A problem this version cannot explain.",
+          "fix": "Restart the server. If this stays, send the code below to support."
+        }
       }
+    },
+    "claudeStart": {
+      "armed": "Enforced since {{when}}: Claude does not start on this server when secrets would not be hidden.",
+      "notYet": "Not enforced yet: Claude starts even when hiding does not work, and a warning appears when the state changes, not in every chat. It becomes enforced on its own after the first check that passes."
     }
   },
   "harnessAvailability": {
@@ -3586,14 +3721,14 @@
   },
   "codexTransport": {
     "title": "How Codex runs",
-    "description": "Codex runs through its App Server by default, which lets you steer Codex while it works. Turn the switch off to run Codex the earlier way (codex exec); Codex then cannot be steered while it works.",
+    "description": "Codex runs through its App Server by default, which lets you steer Codex while it works. It also applies Claude's permission rules and cards to Codex. With the switch off, Codex chats do not start while Claude has any deny or ask rule, because the earlier way (codex exec) cannot apply them.",
     "toggleLabel": "Run Codex through the App Server",
     "isDefault": "Default",
     "state": {
       "on": "On: the next Codex turn runs through the App Server.",
-      "off": "Off: the next Codex turn runs the earlier way."
+      "off": "Off: Codex chats that Claude's rules apply to are refused; only chats with no rule run the earlier way."
     },
-    "note": "The change applies from the next turn; a turn that is already running finishes the way it started. If the App Server cannot start before a turn begins, that turn runs the earlier way on its own.",
+    "note": "The change applies from the next turn; a turn that is already running finishes the way it started. If the App Server cannot start before a turn begins, the turn is refused with a clear message so you can try again; it never runs without Claude's rules.",
     "loading": "Loading…",
     "retry": "Try again",
     "errors": {
@@ -3604,6 +3739,8 @@
     }
   },
   "retentionSweep": {
+    "closedConfirm": "Permanently delete {{count}} conversations now and run cleanup daily? General period: {{days}} days. Closed sessions: {{closedDays}} days. Conversations pinned by any member are kept.",
+    "closedPreview": "Eligible for deletion: {{count}}. General period: {{days}} days. Closed sessions: {{closedDays}} days.",
     "label": "Automatic cleanup",
     "hint": "Once a day Nassaj deletes conversations past the period, the same way for every agent tool. A conversation pinned by any member is never deleted automatically.",
     "mode": {
@@ -3613,7 +3750,7 @@
     },
     "hold": {
       "first_run": "Nothing is deleted until you confirm the count below once.",
-      "retention_lowered": "The period was shortened, so more conversations are past it. Confirm the new count to resume.",
+      "retention_lowered": "Retention changed. Review the new count and confirm to resume cleanup.",
       "cap_exceeded": "The last run found more than the safety limit of {{cap}} conversations and deleted nothing. Review the count and confirm to release one run.",
       "policy_invalid": "The retention period could not be read, so automatic cleanup is stopped. Enter the period again."
     },

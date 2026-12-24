@@ -50,7 +50,7 @@ test('not-started retry dispatches once more, terminal retry replays verdict, mi
           runWriter.send({ kind: 'complete', success: true, exitCode: 0, content: 'done' } as never);
         }
       },
-      spawnCursor: async () => {}, queryCodex: async () => {},
+      queryCodex: async () => {},
       spawnAntigravity: async () => {}, spawnKimi: async () => {},
       spawnGlm: async () => {}, spawnOpenCode: async () => {},
       getSessionProvider: () => 'claude', getActiveClaudeSDKSessions: () => [],

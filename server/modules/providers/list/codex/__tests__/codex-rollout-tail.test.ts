@@ -190,6 +190,28 @@ test('rotation, replacement, symlink swap and truncation each stop the tail and 
   }
 });
 
+test('B-2182: the phase says closed only once the fd is released', async () => {
+  for (const how of ['rotation', 'stop']) {
+    const { sessionsRoot, file } = freshRoot();
+    fs.writeFileSync(file, META);
+    const { handle } = tail(sessionsRoot);
+    await until(() => handle.phase === 'tailing');
+    let phase = 'tailing';
+    const openAtClosed: number[] = [];
+    Object.defineProperty(handle, 'phase', {
+      get: () => phase,
+      set: (next: string) => {
+        phase = next;
+        if (next === 'closed') openAtClosed.push(fdsOn(fs.realpathSync(sessionsRoot)));
+      },
+    });
+    if (how === 'rotation') fs.renameSync(file, `${file}.1`); else await handle.stop();
+    await until(() => handle.phase === 'closed');
+    await handle.stop();
+    assert.deepEqual(openAtClosed, [0], how);
+  }
+});
+
 test('a symlinked rollout and a stored path outside the principal root are never opened', async () => {
   const { sessionsRoot, file } = freshRoot();
   const target = path.join(sessionsRoot, 'real.jsonl');

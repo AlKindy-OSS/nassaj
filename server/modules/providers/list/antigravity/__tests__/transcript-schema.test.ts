@@ -8,6 +8,8 @@ import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/datab
 import { AGY_BRAIN_UNDER_HOME } from '@/modules/providers/list/antigravity/agy-brain-layout.js';
 import { AntigravitySessionsProvider } from '@/modules/providers/list/antigravity/antigravity-sessions.provider.js';
 
+import { hookContextBlock, hookContinuation } from '../../../../../../shared/hookContext.js';
+
 const SESSION_ID = '11111111-2222-3333-4444-555555555555';
 const PROJECT_PATH = '/__antigravity__';
 
@@ -471,4 +473,16 @@ test('fetchHistory honours offset/limit and reports hasMore based on the slice',
       assert.equal(secondPage.hasMore, false);
     },
   );
+});
+
+test('what the member\'s Claude hooks told agy\'s model is not shown as part of the conversation (ADR-275 S13)', async () => {
+  const system = (step: number, text: string) => ({ step_index: step, type: 'SYSTEM_MESSAGE', status: 'DONE', created_at: '2026-12-22T00:00:00Z', content: text });
+  await withTranscriptFixture([
+    system(1, `<SYSTEM_MESSAGE>\nThe following system message was injected by a PreInvocation hook:\n${hookContextBlock(['HOOK-NOTE'])}\n</SYSTEM_MESSAGE>`),
+    system(2, `<SYSTEM_MESSAGE>\nStop hook blocked termination: ${hookContinuation(['KEEP'])}\n</SYSTEM_MESSAGE>`),
+    system(3, 'the task is done'),
+  ], async (provider) => {
+    const { messages } = await provider.fetchHistory(SESSION_ID);
+    assert.deepEqual(messages.map((message) => message.content), ['the task is done']);
+  });
 });

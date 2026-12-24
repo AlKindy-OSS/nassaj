@@ -16,7 +16,8 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
 
-import { killProcessTree, type ParityTurnIo, startParityTurnWith } from '../../opencode-parity-runtime.js';
+import { killChildTree, type ParityTurnIo, startParityTurnWith } from '../../opencode-parity-runtime.js';
+import { TURN_PID_EVENT, continuedRunArgs } from '../continued-run.js';
 import type { OpenCodeSpawnTurnInput, OpenCodeStartedTurn, OpenCodeTurnProcess } from '../opencode-adapter.js';
 
 import { assertGen2Argv, gen2RunArgvFor } from './argv.js';
@@ -32,6 +33,9 @@ export class Gen2TurnProcess extends EventEmitter implements OpenCodeTurnProcess
   private closed = false;
   /** B-2081: set by `kill`; no `run` is spawned after it. */
   private killed = false;
+  /** ADR-275 S13b: asks the Stop hooks after a `run` whether the turn goes on (set once the parity side exists). */
+  nextRun: OpenCodeStartedTurn['parityTurn']['nextRun'] = async () => null;
+  endCode: OpenCodeStartedTurn['parityTurn']['endCode'] = (code) => code;
 
   constructor(private readonly serve: ServeProcess, private readonly input: OpenCodeSpawnTurnInput) {
     super();
@@ -54,9 +58,9 @@ export class Gen2TurnProcess extends EventEmitter implements OpenCodeTurnProcess
   }
 
   /** Step 5: `run --server` with the released prompt on stdin. */
-  startRun(prompt: string): void {
+  startRun(prompt: string, args: string[] = this.input.args): void {
     if (this.killed || this.closed || !this.serverUrl) { this.kill(); return; }
-    const argv = gen2RunArgvFor(this.serverUrl, this.input.args);
+    const argv = gen2RunArgvFor(this.serverUrl, args);
     assertGen2Argv(argv);
     const run = this.input.spawn(this.input.binary, argv, { cwd: this.input.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: true,
       env: { ...this.input.env, [OPENCODE2_PASSWORD_ENV]: this.serve.password } });
@@ -64,7 +68,7 @@ export class Gen2TurnProcess extends EventEmitter implements OpenCodeTurnProcess
     run.stdout?.pipe(this.stdout, { end: false });
     run.stderr?.pipe(this.stderr, { end: false });
     run.once('error', (error) => this.emit('error', error));
-    run.once('close', (code) => { void this.finishClose(code); });
+    run.once('close', (code) => { void this.runClosed(code); });
     run.stdin?.on('error', () => {});
     run.stdin?.end(prompt);
   }
@@ -72,15 +76,29 @@ export class Gen2TurnProcess extends EventEmitter implements OpenCodeTurnProcess
   /** Kills run's tree and serve now. */
   kill(): boolean {
     this.killed = true;
-    if (this.run?.pid) void killProcessTree(this.run.pid);
-    void this.serve.stop();
+    // Stop the tool host first. A graceful shutdown may unload its plugin before the turn ends.
+    void this.serve.stop(true);
+    // Windows: no group is left to signal, and the number of a run that ended may be another process's.
+    const hasEnded = (this.run?.exitCode ?? this.run?.signalCode ?? null) !== null;
+    if (this.run?.pid && !(hasEnded && process.platform === 'win32')) void killChildTree(this.run);
     return true;
   }
 
   /** After close: nothing of the turn survives. */
   async cleanup(): Promise<void> {
-    if (this.run?.pid && this.run.exitCode === null && this.run.signalCode === null) await killProcessTree(this.run.pid);
+    if (this.run?.pid && this.run.exitCode === null && this.run.signalCode === null) await killChildTree(this.run);
     await this.serve.stop();
+  }
+
+  /** `run` ended: a Stop hook may send the model back to work in another one, on the same `serve`. */
+  private async runClosed(code: number | null): Promise<void> {
+    // The launcher reads this run's last events from the pass-through before the hooks are asked.
+    while (this.stdout.readableFlowing && this.stdout.readableLength > 0) await new Promise((resolve) => { setImmediate(resolve); });
+    this.emit(TURN_PID_EVENT, null);
+    const next = await this.nextRun(code);
+    if (next === null || this.killed) { await this.finishClose(code); return; }
+    this.startRun(next.prompt, continuedRunArgs(this.input.args, next.sessionId));
+    this.emit(TURN_PID_EVENT, this.pid ?? null);
   }
 
   private async finishClose(code: number | null): Promise<void> {
@@ -89,7 +107,7 @@ export class Gen2TurnProcess extends EventEmitter implements OpenCodeTurnProcess
     await this.serve.stop();
     this.stdout.end();
     this.stderr.end();
-    this.emit('close', code);
+    this.emit('close', this.endCode(code));
   }
 }
 
@@ -98,7 +116,7 @@ export function spawnOpenCode2Turn(input: OpenCodeSpawnTurnInput): OpenCodeStart
   const serve = spawnOpenCodeServe({ spawn: input.spawn, binary: input.binary, cwd: input.cwd, env: input.env });
   const process = new Gen2TurnProcess(serve, input);
   const io: ParityTurnIo = {
-    channel: serve.child.stdio[3] as ParityTurnIo['channel'],
+    channel: serve.pipe ? serve.pipe.connected : serve.child.stdio[3] as ParityTurnIo['channel'],
     exited: serve.exited,
     ready: serve.listening.then(({ url }) => { process.onListening(url); return true; }, () => false),
     helloPolicy: (nonce) => gen2HelloPolicy({ nonce, pluginDigest: input.turn.pluginDigest, cwd: input.cwd }),
@@ -108,5 +126,8 @@ export function spawnOpenCode2Turn(input: OpenCodeSpawnTurnInput): OpenCodeStart
     cleanup: () => process.cleanup(),
     callIdOf: (part) => part.id,
   };
-  return { process, parityTurn: startParityTurnWith(input.prepared, input.turn, io) };
+  const parityTurn = startParityTurnWith(input.prepared, input.turn, io);
+  process.nextRun = parityTurn.nextRun;
+  process.endCode = parityTurn.endCode;
+  return { process, parityTurn };
 }

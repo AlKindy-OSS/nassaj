@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { api } from '../../../utils/api';
+import { isConversationSearchUnavailable } from '../../../utils/conversationSearchUnavailable';
 import type { LLMProvider } from '../../../types/app';
 import {
   getIdentityBarrierSnapshot,
@@ -35,6 +36,7 @@ export function useSessionMessageSearch(
   enabled: boolean,
 ) {
   const [items, setItems] = useState<SessionMessageMatch[]>([]);
+  const [unavailable, setUnavailable] = useState(false);
   const seqRef = useRef(0);
   const esRef = useRef<EventSource | null>(null);
   const identityBarrier = useSyncExternalStore(
@@ -86,8 +88,9 @@ export function useSessionMessageSearch(
         }
       });
 
-      const finish = () => {
+      const finish = (event: Event) => {
         if (seq !== seqRef.current) return;
+        setUnavailable(isConversationSearchUnavailable(event));
         es.close();
         esRef.current = null;
       };
@@ -123,5 +126,5 @@ export function useSessionMessageSearch(
     return () => window.removeEventListener('auth:identity-changing', closeForIdentityChange);
   }, []);
 
-  return items;
+  return { items, unavailable };
 }

@@ -10,12 +10,16 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { mock } from 'node:test';
 
 import { AckTokenService } from '../confirmation.js';
 import { parseVersionOutput } from '../descriptors.js';
 import type { ReleaseAssetSpec } from '../opencode-asset.js';
 import { hashFile } from '../snapshot/durable-fs.js';
-import { makeFixtureRoot, writeFixtureFile } from '../snapshot/__tests__/fixtures.js';
+import { loadManifest, writeManifest } from '../snapshot/manifest.js';
+import { assertNoStoreHolders, procFsReader } from '../snapshot/open-handles.js';
+import { enumerateStoreCoverage, storesFingerprint, type StoreSpec } from '../snapshot/store-backup.js';
+import { legacyStoreBackup, makeFixtureRoot, writeFixtureFile } from '../snapshot/__tests__/fixtures.js';
 import type { SnapshotRuntime } from '../snapshot-runtime.js';
 import { SpawnLedger } from '../spawn-ledger.js';
 import type { RunResult } from '../update-jobs.js';
@@ -150,6 +154,38 @@ export function writeStore(file: string, content: string): void {
   writeFixtureFile(file, content, 0o644);
 }
 
+/**
+ * Turns a finished ordinary run into one of a version before ADR-275: its snapshot carries the
+ * stores as they were before the update, and `migrate` is what the update did to them.
+ */
+export function carryLegacyStores(world: World, dir: string, spec: StoreSpec, migrate: () => void): void {
+  const record = legacyStoreBackup(enumerateStoreCoverage([spec], world.home), dir);
+  migrate();
+  writeManifest(dir, { ...loadManifest(dir), stores: { ...record, postFingerprint: storesFingerprint(record.coverage) } });
+}
+
+/** The fixture `/proc` pid that belongs to another user (a container process). */
+export const FOREIGN_PID = 4243;
+
+/** One process of the fixture `/proc`; without `holds` its fd dir is unreadable. */
+export function fakeProcess(proc: string, pid: number, comm: string, holds?: string): void {
+  const dir = path.join(proc, String(pid));
+  fs.mkdirSync(path.join(dir, 'fd'), { recursive: true });
+  writeFixtureFile(path.join(dir, 'comm'), `${comm}\n`);
+  if (holds) fs.symlinkSync(holds, path.join(dir, 'fd', '3'));
+  else fs.chmodSync(path.join(dir, 'fd'), 0o000);
+}
+
+/** The production holder scan over a fixture `/proc` that `neighbours` fills. */
+export function realHolderScan(world: World, neighbours: (proc: string) => void): (paths: string[]) => void {
+  const proc = path.join(world.root, 'proc');
+  fs.mkdirSync(proc);
+  neighbours(proc);
+  const files = procFsReader(proc);
+  const reader = { ...files, ownerUid: (pid: string) => (pid === String(FOREIGN_PID) ? 100_999 : files.ownerUid(pid)) };
+  return (paths) => assertNoStoreHolders(paths, { reader });
+}
+
 /** A release asset spec whose pin is `content` (restore-compatible tests). */
 export function fakeAsset(file: string, version: string): ReleaseAssetSpec {
   return {
@@ -161,4 +197,14 @@ export function fakeAsset(file: string, version: string): ReleaseAssetSpec {
 /** Parsed fake `--version` of a live binary path. */
 export function liveVersion(binary: string): string | null {
   return parseVersionOutput(fs.readFileSync(fs.realpathSync(binary), 'utf8'));
+}
+
+/** Makes every rename that puts a staged copy of `store` in place fail, until the returned undo runs. */
+export function failStoreSwap(store: string): () => void {
+  const real = fs.renameSync;
+  const broken = mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === store && String(from).includes('.nassaj-restore-')) throw Object.assign(new Error('swap failed'), { code: 'EIO' });
+    real(from, to);
+  });
+  return () => broken.mock.restore();
 }

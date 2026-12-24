@@ -4,8 +4,9 @@
  * call id and the serve survivors' reconcile. The real-binary suite proves the same turn live.
  */
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import childProcess, { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -73,12 +74,12 @@ const L1 = JSON.stringify({ agents: { build: { permissions: [{ action: 'execute'
 test('env: only measured-effective OPENCODE_* variables reach the child; the config carries their work', () => {
   const inline = { plugin: ['old'], plugins: ['/member/plugin'], agents: { build: { permissions: [{ action: '*', resource: '*', effect: 'allow' }] } } };
   const env = applyOpenCode2ParityEnv({
-    HOME: '/h', XDG_CACHE_HOME: path.join(scratch, 'cache'), OPENCODE_PERMISSION: '{}', OPENCODE_PURE: '1',
+    HOME: '/h', XDG_CACHE_HOME: path.join(scratch, 'cache'), OPENCODE_PERMISSION: '{}', OPENCODE_PURE: '1', OPENCODE_DISABLE_AUTOUPDATE: '1',
     OPENCODE_DISABLE_LSP_DOWNLOAD: '1', OPENCODE_EXPERIMENTAL_X: '1', OPENCODE_DB: '/db', OPENCODE_SERVER_PASSWORD: 'leak',
     NASSAJ_OPENCODE_PARITY_NONCE: 'n', OPENCODE_CONFIG_CONTENT: JSON.stringify(inline),
   }, { l1Text: L1, pluginFile: '/state/plugin-abc/index.js' });
   const opencodeVars = Object.keys(env).filter((key) => key.startsWith('OPENCODE_')).sort();
-  assert.deepEqual(opencodeVars, ['OPENCODE_CONFIG_CONTENT', 'OPENCODE_DB', 'OPENCODE_DISABLE_PROJECT_CONFIG']);
+  assert.deepEqual(opencodeVars, ['OPENCODE_CONFIG_CONTENT', 'OPENCODE_DB', 'OPENCODE_DISABLE_AUTOUPDATE', 'OPENCODE_DISABLE_PROJECT_CONFIG']);
   assert.ok(opencodeVars.every((key) => OPENCODE2_EFFECTIVE_ENV.includes(key)));
   assert.equal(env.NASSAJ_OPENCODE_PARITY_NONCE, undefined);
   const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT as string);
@@ -167,5 +168,42 @@ test('serve: boot kills a survivor of a dead server, never a reused pid or a dra
     assert.deepEqual(fs.readdirSync(dir), [`${draining.pid}.json`]);
   } finally {
     for (const child of sleepers) child.kill('SIGKILL');
+  }
+});
+
+test('Windows keeps the record and skips taskkill when owner or child lookup fails', async (t) => {
+  const dir = fs.mkdtempSync(path.join(scratch, 'win-'));
+  const file = path.join(dir, '12346.json');
+  const record = JSON.stringify({ owner: { pid: 12345, startTime: '11' }, serve: { pid: 12346, startTime: '22' } });
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const kills: string[] = [];
+  let owner: Error | string = new Error('timeout');
+  let serve: Error | string = '22';
+  const exec = t.mock.method(childProcess, 'execFile', (binary: string, args: string[], _opts: object, cb: (error: Error | null, output?: string) => void) => {
+    if (binary.endsWith('taskkill.exe')) { kills.push(args[1]); cb(null); return; }
+    const response = args.at(-1)?.includes('12345') ? owner : serve;
+    if (response instanceof Error) cb(response);
+    else cb(null, response);
+  });
+  syncBuiltinESMExports();
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  try {
+    fs.writeFileSync(file, record);
+    assert.equal(await reconcileOpenCodeServeSurvivors(dir), 0);
+    assert.deepEqual(kills, []);
+    assert.equal(fs.readFileSync(file, 'utf8'), record);
+    owner = 'absent';
+    for (serve of [new Error('access denied'), '']) {
+      assert.equal(await reconcileOpenCodeServeSurvivors(dir), 0);
+      assert.equal(fs.readFileSync(file, 'utf8'), record);
+    }
+    serve = '22';
+    assert.equal(await reconcileOpenCodeServeSurvivors(dir), 1);
+    assert.deepEqual(kills, ['12346']);
+    assert.equal(fs.existsSync(file), false);
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    exec.mock.restore();
+    syncBuiltinESMExports();
   }
 });

@@ -16,13 +16,19 @@
  *    `execute` (Code Mode) is refused here whatever the config says (ADR-268 §4a);
  *  - `tool.execute.after` → `post` → the server's redacted text replaces the result
  *    (`result.content` text items and `result.output`); no reply → the fixed WITHHELD text;
- *  - `session.context` → `scrub`: every tool-result text and every attached file (`run --file`
- *    inlines it into the user's text as a `<file>` block) in the request history is redacted
- *    before the model request (errored results skip `execute.after`);
+ *  - the `question` tool → `question` → the member's answers, or the words of a question without
+ *    an answer (ADR-275 S12);
+ *  - `session.context`, `session.compaction` (the request that sums a long chat up) and
+ *    `session.generate` → `scrub`: every tool-result text, every attached file (`run --file`
+ *    inlines it into the user's text as a `<file>` block) and all tool output quoted in a message
+ *    of the user (B-2208) in the request history is redacted before the model request (errored
+ *    results skip `execute.after`);
  *  - `session.title`: a fixed title, so no title request carries the first message unredacted;
  *  - `shell.create.before`: every NASSAJ_* variable and OPENCODE_SERVER_PASSWORD is unset for
  *    shell children; `setup` also deletes the password from `process.env` (local MCP servers
  *    started by `serve` inherit it otherwise).
+ * Windows (T-2255): the channel is a pipe named in the environment. A second load for the same folder shares the
+ * first connection and says no second hello; one for another folder gets none, so no tool runs there.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { fstatSync, readFileSync } from 'node:fs';
@@ -74,8 +80,24 @@ function deepFreeze(value) {
   return value;
 }
 
+/**
+ * Windows (T-2255): the pipe named in the environment, see server/platform/policy-channel.js. The server closes it
+ * unless the nonce comes first. Both values leave the environment here, before any tool.
+ */
+function openPipe() {
+  const { NASSAJ_POLICY_PIPE: name, NASSAJ_POLICY_NONCE: nonce } = process.env;
+  delete process.env.NASSAJ_POLICY_PIPE;
+  delete process.env.NASSAJ_POLICY_NONCE;
+  if (!name || !nonce) return null;
+  const socket = net.connect(name);
+  socket.setEncoding('utf8');
+  socket.once('connect', () => socket.write(`${JSON.stringify({ type: 'hello', nonce })}\n`));
+  return socket;
+}
+
 /** The fd 3 socket, or null. Bun (OpenCode) needs net.connect; Node needs the Socket ctor. */
 function openSocket() {
+  if (process.platform === 'win32') return openPipe();
   try {
     if (!fstatSync(CHANNEL_FD).isSocket()) return null;
     return process.versions.bun ? net.connect({ fd: CHANNEL_FD }) : new net.Socket({ fd: CHANNEL_FD, readable: true, writable: true });
@@ -158,6 +180,12 @@ const resultTexts = (result) => (Array.isArray(result?.content) ? result.content
   .filter((item) => item?.type === 'text' || isResourceText(item))
   .map((item) => String(item.type === 'text' ? item.text ?? '' : item.resource.text));
 
+/** What a tool result may hold. Windows withholds a result with anything else, because nobody checked that. */
+const ITEM_TYPES = new Set(['text', 'image', 'audio', 'file', 'resource', 'resource_link']);
+const isKnownItem = (item) => ITEM_TYPES.has(item?.type)
+  && (item.type === 'text' ? typeof item.text === 'string' : item.type !== 'resource' || ['text', 'blob'].some((key) => typeof item.resource?.[key] === 'string'));
+const hasUnknownItem = (content) => process.platform === 'win32' && !content.every(isKnownItem);
+
 /** Writes the server's texts (or WITHHELD) into the result: content items, then output. */
 function applyReply(result, reply, slots) {
   const valid = Array.isArray(reply?.replacedContent) && reply.replacedContent.length >= slots
@@ -217,15 +245,44 @@ function beforeHook(channel, live, agentOf) {
 function afterHook(channel, live, agentOf) {
   return async (input) => {
     if (input?.status !== 'completed' || !input.result || typeof input.result !== 'object') return;
+    if (Array.isArray(input.result.content) && hasUnknownItem(input.result.content)) {
+      applyReply(input.result, { withheld: 'unknown_shape' }, 0);
+      return;
+    }
     const texts = resultTexts(input.result);
     if (!live() || texts.reduce((sum, text) => sum + text.length, 0) > MAX_TEXT_CHARS) {
       applyReply(input.result, live() ? { withheld: 'oversize' } : null, texts.length);
       return;
     }
+    const exit = input.result.metadata?.exit;
     const reply = await channel.request({ type: 'post', sessionID: input.sessionID, callID: input.id, tool: String(input.tool ?? ''),
-      hash: argumentHash(input.input), content: texts, ...(await agentOf(input.sessionID, input.agent)) });
+      hash: argumentHash(input.input), content: texts, ...(Number.isInteger(exit) ? { exit } : {}), ...(await agentOf(input.sessionID, input.agent)) });
     applyReply(input.result, reply, texts.length);
   };
+}
+
+/** The body of `question`: the member answers it in Nassaj; no answer throws the server's words. */
+function questionExecute(channel, live) {
+  return async (_input, call) => {
+    const reply = live() ? await channel.request({ type: 'question', sessionID: call?.sessionID, callID: call?.id }) : null;
+    if (!Array.isArray(reply?.answers)) throw new Error(reply?.message ?? 'nassaj: the question could not reach the user');
+    return { output: { answers: reply.answers }, content: [{ type: 'text', text: reply.text }], metadata: { answers: reply.answers } };
+  };
+}
+
+/**
+ * `run` cancels OpenCode's own question form (measured on 2.6.7), so only the body of `question`
+ * is replaced; its name, schema and description stay OpenCode's. If this fails, `run` still
+ * cancels the question and the turn goes on, as before.
+ */
+async function replaceQuestion(ctx, channel, live) {
+  const execute = questionExecute(channel, live);
+  try {
+    await ctx.tool.transform((draft) => {
+      const builtin = draft.get('question');
+      if (builtin && builtin.execute !== execute) draft.add({ ...builtin, execute });
+    });
+  } catch { /* the question stays cancelled by `run` */ }
 }
 
 /** A tool result as one slot; the scrubbed text replaces the whole result. */
@@ -247,19 +304,47 @@ function attachmentSlots(part) {
   }));
 }
 
-/** Every redactable text slot of the request history: tool results and attached files. */
+/**
+ * Tool output that OpenCode 2 puts in a message of the user (B-2208), because it came after the call ended:
+ *  - `<background-result kind="…" …>`: a command, sub-agent or other job that went on in the background; before 2.4
+ *    `<shell id="…">`, `<subagent sessionID="…">` and `<codemode id="…">`, which a stored chat may still hold;
+ *  - `<conversation-checkpoint>`: the summary of a long chat, which quotes results, tool errors and files.
+ */
+const QUOTED_OPEN = /<(?:background-result\s|conversation-checkpoint>|shell id="|subagent sessionID="|codemode id=")/gu;
+const QUOTED_CLOSE = /<\/(?:background-result|conversation-checkpoint|shell|subagent|codemode)>/gu;
+
+/**
+ * The slots of a user message. Quoted output is one slot from the first opening tag to the last closing tag, because
+ * the output may hold such tags itself; a text that starts with it is that output as a whole. Without its end it goes
+ * on in the next part. An attached file outside it widens the slot.
+ */
+function userTextSlots(parts) {
+  let isOpen = false;
+  return parts.flatMap((part) => {
+    const { text } = part;
+    const opened = [...text.matchAll(QUOTED_OPEN)].map(({ index }) => index);
+    if (!isOpen && opened.length === 0) return attachmentSlots(part);
+    const files = [...text.matchAll(FILE_BLOCK)].flatMap(({ index, 0: block }) => [index, index + block.length]);
+    const from = isOpen ? 0 : Math.min(...opened, ...files);
+    const closed = [...text.matchAll(QUOTED_CLOSE)].at(-1);
+    isOpen = (closed?.index ?? -1) < (opened.at(-1) ?? 0);
+    const to = isOpen || text.slice(0, from).trim() === '' ? text.length : Math.max(closed.index + closed[0].length, ...files);
+    return [{ tool: 'background', text: text.slice(from, to), write: (scrubbed) => { part.text = text.slice(0, from) + scrubbed + text.slice(to); } }];
+  });
+}
+
+/** Every redactable text slot of the request history: tool results, attached files and quoted tool output. */
 function historySlots(messages) {
   const slots = [];
   for (const message of Array.isArray(messages) ? messages : []) {
-    for (const part of Array.isArray(message?.content) ? message.content : []) {
-      if (part?.type === 'tool-result' && part.result && typeof part.result === 'object') slots.push(toolResultSlot(part));
-      else if (message.role === 'user' && part?.type === 'text' && typeof part.text === 'string') slots.push(...attachmentSlots(part));
-    }
+    const parts = Array.isArray(message?.content) ? message.content : [];
+    slots.push(...parts.filter((part) => part?.type === 'tool-result' && part.result && typeof part.result === 'object').map(toolResultSlot));
+    if (message?.role === 'user') slots.push(...userTextSlots(parts.filter((part) => part?.type === 'text' && typeof part.text === 'string')));
   }
   return slots;
 }
 
-/** session.context: every history text is redacted before the model request. */
+/** session.context, .compaction and .generate: every history text is redacted before the model request. */
 function contextHook(channel, live, cache) {
   return async (input) => {
     const pending = historySlots(input?.messages).filter((slot) => cache.get(slot.text) !== slot.text);
@@ -308,20 +393,40 @@ async function registerHooks(ctx, channel, live) {
   await add('tool', 'execute.before', beforeHook(channel, live, agentOf));
   await add('tool', 'execute.after', afterHook(channel, live, agentOf));
   await add('shell', 'create.before', shellHook);
-  await add('session', 'context', contextHook(channel, live, cache));
+  for (const request of ['context', 'compaction', 'generate']) await add('session', request, contextHook(channel, live, cache));
   await add('session', 'title', async (input) => { input.result = TITLE; });
   return registered;
+}
+
+/**
+ * Windows: the first connection of this process, for a later load of this file: `{ folder, channel, accepted }`,
+ * where `accepted` is the answer to its hello.
+ */
+let shared = null;
+
+/** The channel of this load, and whether it still has to say hello. */
+function openChannel(folder) {
+  if (process.platform === 'win32' && shared) {
+    return { channel: shared.folder === folder ? shared.channel : null, accepted: shared.accepted, isFirst: false };
+  }
+  const socket = openSocket();
+  const channel = socket ? createChannel(socket) : null;
+  let settle;
+  const accepted = new Promise((resolve) => { settle = resolve; });
+  if (channel) shared = { folder, channel, accepted };
+  return { channel, accepted, settle, isFirst: true };
 }
 
 export default {
   id: 'nassaj-claude-parity',
   async setup(ctx) {
     delete process.env[PASSWORD_ENV];
-    const socket = openSocket();
-    const channel = socket ? createChannel(socket) : null;
+    const { channel, accepted: answer, settle, isFirst } = openChannel(ctx?.location?.directory ?? null);
     let accepted = false;
     const live = () => accepted && channel !== null && !channel.closed;
     const hooks = await registerHooks(ctx, channel, live);
-    if (channel) accepted = await sayHello(channel, ctx, hooks);
+    if (channel) await replaceQuestion(ctx, channel, live);
+    if (channel && isFirst) settle(await sayHello(channel, ctx, hooks));
+    if (channel) accepted = await answer;
   },
 };

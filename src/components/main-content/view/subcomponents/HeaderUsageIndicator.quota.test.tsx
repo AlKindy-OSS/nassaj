@@ -148,6 +148,7 @@ type MockQuotaResult = {
   refetch: () => void;
 };
 let codexQuotaResult: MockQuotaResult;
+let agyQuotaResult: MockQuotaResult;
 
 /** span[aria-hidden] whose visible text is exactly the "+" mark. */
 function plusMarks(container: Element): HTMLElement[] {
@@ -168,6 +169,7 @@ vi.mock('../../../quick-settings-panel/hooks/useProviderQuota', () => ({
     if (enabled && provider) quotaEnabledFor.push(provider);
     // المورّد كما يحسمه الخادم: نموذج glm يغلب جسم claude.
     const vendor = activeModel?.startsWith('glm-') ? 'glm' : provider;
+    if (enabled && vendor === 'antigravity') return agyQuotaResult;
     if (enabled && vendor === 'codex') return codexQuotaResult;
     if (!enabled || vendor !== 'glm') {
       return {
@@ -238,6 +240,7 @@ beforeEach(() => {
     isAnthropic: false,
     refetch: () => {},
   };
+  agyQuotaResult = { ...codexQuotaResult };
   // الصف الافتراضي: codex بمرساة مُكتشَفة (الحمولة الحيّة 2026-07-30).
   cyclesRows = [
     {
@@ -268,6 +271,28 @@ function renderHeader(sessionProvider?: string | null) {
 }
 
 describe('HeaderUsageIndicator — نوافذ حصّة المزوّد', () => {
+  it('Antigravity يعرض نسبة الأسبوع في الشريط العلوي', () => {
+    agyQuotaResult = {
+      ...agyQuotaResult,
+      status: 'success',
+      windows: [{
+        key: 'weekly', usedPercent: 97, windowSeconds: 604_800,
+        resetsAt: '2026-08-01T00:04:17.472Z', horizon: { value: 2, unit: 'day' },
+      }],
+    };
+    const { text, badges } = renderHeader('antigravity');
+    assert.equal(badges, 1);
+    assert.ok(text.includes('97%') && text.includes('W'));
+    assert.ok(!cycleEnabledCalls.includes(true));
+  });
+
+  it('Antigravity يعود إلى التجديد الموثوق عند غياب النافذة', () => {
+    cyclesRows = [{ ...cyclesRows[0], provider: 'antigravity', displayName: 'Antigravity' }];
+    renderHeader('antigravity');
+    assert.ok(quotaEnabledFor.includes('antigravity'));
+    assert.ok(screen.getByTestId('provider-cycle-badge'));
+  });
+
   it('يعرض التلميح شريط الحصة والتوقيت مرة واحدة دون الخطة أو تكرار النسبة', () => {
     setSelectedProvider('glm');
     const { container } = renderHeader(null);

@@ -1,7 +1,9 @@
+import type { CredentialHandle } from '@/services/isolation/credential-choice.js';
 import type {
   FetchHistoryOptions,
   FetchHistoryResult,
   LLMProvider,
+  ProviderCatalogReadOptions,
   McpScope,
   NormalizedMessage,
   ProviderSkill,
@@ -60,8 +62,25 @@ export interface IProviderModels {
    * under the user's own resolved environment, so the list reflects THAT
    * subscription's entitlements instead of the operator's. Providers that are not
    * per-user isolated may ignore it.
+   *
+   * `credential` (ADR-273 §4) names the credential the list is for; without it the
+   * member's current choice decides. A provider with one credential ignores it.
+   *
+   * A reader with a breaker honours `options.explicitRefresh`; the others ignore it.
    */
-  getSupportedModels(userId?: string | number | null): Promise<ProviderModelsDefinition>;
+  getSupportedModels(
+    userId?: string | number | null,
+    credential?: CredentialHandle | null,
+    options?: ProviderCatalogReadOptions,
+  ): Promise<ProviderModelsDefinition>;
+
+  /**
+   * The member now runs on another account of this provider (B-2133): drop what the
+   * catalog reader keeps about the old one (breaker, shared in-flight read), so the
+   * next read starts on the new account. Synchronous. Omitted by a provider whose
+   * reader keeps no state per member.
+   */
+  forgetAccount?(userId: string | number): void;
 
   /**
    * Returns the currently active model for one session or provider runtime.

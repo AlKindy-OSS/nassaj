@@ -41,11 +41,11 @@ export function batchSkipReason(status: HarnessVersionStatus): string | null {
   if (status.reason === 'pinned') return 'pinned';
   if (status.state === 'unknown') return 'probe_failed';
   if (!status.installedVersion) return 'missing';
+  if (status.reason === 'new-generation') return 'new_generation';
   if (!status.updatable || status.state !== 'updatable') return 'not_updatable';
   if (status.reason === 'latest-stale' || status.reason === 'probe-failed') return 'probe_failed';
   // DSH compares with the bundled pin. Only its verified native pipeline can check its channel.
   if (status.provider === 'dsh') return null;
   if (status.upToDate) return 'up_to_date';
-  if (status.provider === 'antigravity' && status.reason === 'no-latest-probe') return null;
   return status.latestVersion && status.upToDate === false ? null : 'probe_failed';
 }

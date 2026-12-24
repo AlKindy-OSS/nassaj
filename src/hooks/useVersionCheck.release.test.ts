@@ -70,6 +70,22 @@ describe('private release update indicator', () => {
     });
   });
 
+  it('never looks for or offers a server update in the desktop edition (ADR-276)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => response(200, {
+      sourceVersion: '1.44.0.1', installMode: 'npm', updateMode: 'desktop',
+      restartRequired: false, hasPendingActions: false,
+    })));
+
+    const hook = renderHook(() => useVersionCheck());
+
+    await waitFor(() => expect(hook.result.current.currentVersion).toBe('1.44.0.1'));
+    await act(async () => { await hook.result.current.recheck(); });
+    expect(authenticatedFetch).not.toHaveBeenCalled();
+    expect(hook.result.current.updateAvailable).toBe(false);
+    expect(hook.result.current.updatePrepared).toBe(false);
+    expect(hook.result.current.checkStatus).toBe('idle');
+  });
+
   it('retains the last confirmed source version across a transient health failure', async () => {
     vi.useFakeTimers();
     const healthFetch = vi.fn()

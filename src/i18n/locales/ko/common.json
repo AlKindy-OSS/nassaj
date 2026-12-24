@@ -219,9 +219,9 @@
       "usingProvidedToken": "제공된 토큰 사용",
       "noAuthentication": "인증 없음",
       "sshKey": "SSH 키",
-      "existingInfo": "워크스페이스가 프로젝트 목록에 추가되며 Claude/Cursor 세션에서 사용할 수 있습니다.",
+      "existingInfo": "워크스페이스가 프로젝트 목록에 추가되며 Claude 세션에서 사용할 수 있습니다.",
       "newWithClone": "이 폴더에 저장소가 clone됩니다.",
-      "newEmpty": "워크스페이스가 프로젝트 목록에 추가되며 Claude/Cursor 세션에서 사용할 수 있습니다.",
+      "newEmpty": "워크스페이스가 프로젝트 목록에 추가되며 Claude 세션에서 사용할 수 있습니다.",
       "cloningRepository": "저장소 clone 중..."
     },
     "buttons": {
@@ -270,6 +270,13 @@
     }
   },
   "versionUpdate": {
+    "automaticReturn": {
+      "both": "이 기기에서 {{failed}} 버전을 시작할 수 없어 Nassaj가 {{returned}} 버전으로 자동 복귀했습니다. 데이터는 그대로입니다.",
+      "unknownFailed": "이 기기에서 새 버전을 시작할 수 없어 Nassaj가 {{returned}} 버전으로 자동 복귀했습니다. 데이터는 그대로입니다.",
+      "unknownPrevious": "이 기기에서 {{failed}} 버전을 시작할 수 없어 Nassaj가 이전 버전으로 자동 복귀했습니다. 데이터는 그대로입니다.",
+      "unknown": "이 기기에서 새 버전을 시작할 수 없어 Nassaj가 이전 버전으로 자동 복귀했습니다. 데이터는 그대로입니다.",
+      "dismiss": "알림 닫기"
+    },
     "title": "업데이트 가능",
     "newVersionReady": "새 버전이 준비되었습니다",
     "currentVersion": "현재 버전",
@@ -340,5 +347,30 @@
     "zoom": "다이어그램 확대",
     "zoomedAria": "확대된 Mermaid 다이어그램",
     "close": "닫기"
+  },
+  "notificationCenter": {
+    "title": "알림",
+    "bellLabel_other": "알림, 읽지 않음 {{count}}개",
+    "mentions": "멘션",
+    "markAllRead": "모두 읽음으로 표시",
+    "close": "알림 닫기",
+    "loading": "알림 불러오는 중…",
+    "empty": "아직 알림이 없습니다. 내 리마인더와 팀원의 멘션이 여기에 표시됩니다.",
+    "error": "알림을 불러오지 못했습니다.",
+    "retry": "다시 시도",
+    "unread": "읽지 않음"
+  },
+  "reminders": {
+    "title": "리마인더",
+    "announce": "리마인더: {{text}}",
+    "open": "열기",
+    "dismiss": "리마인더 닫기",
+    "projectLabel": "리마인더 · 프로젝트",
+    "projectMissing": "이 리마인더의 프로젝트를 사용할 수 없습니다. 이 대화는 다른 프로젝트에서 열렸습니다.",
+    "storageFull": "브라우저 저장 공간이 가득 차서 리마인더 내용을 저장하지 못했습니다."
+  },
+  "chatNotice": {
+    "agyConversationUnidentified": "여기에 답한 Antigravity 대화를 확인할 수 없어 이 채팅을 이어갈 수 없습니다. 답변 자체에는 문제가 없습니다. 다음 메시지는 새 채팅에서 보내 주세요. 새 채팅은 이 채팅의 내용을 기억하지 못합니다.",
+    "agyUncheckedSubagent": "권한 확인 없이 시작된 Antigravity 하위 에이전트의 채팅이라 이어갈 수 없으며, 메시지는 전송되지 않았습니다. 새 채팅을 시작해 주세요. 새 채팅은 이 채팅의 내용을 기억하지 못합니다."
   }
 }

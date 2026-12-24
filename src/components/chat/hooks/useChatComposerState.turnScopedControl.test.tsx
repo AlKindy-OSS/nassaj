@@ -62,7 +62,7 @@ function renderComposer(overrides: Record<string, unknown> = {}) {
     currentSessionId: 's1',
     provider: 'claude', displayProvider: 'claude', engineProvider: null,
     permissionMode: 'default', cyclePermissionMode: () => {},
-    cursorModel: 'cursor', claudeModel: 'claude', codexModel: 'gpt-5', antigravityModel: 'ag', opencodeModel: 'oc',
+    claudeModel: 'claude', codexModel: 'gpt-5', antigravityModel: 'ag', opencodeModel: 'oc',
     hermesModel: 'hermes', kimiModel: 'kimi', deepseekModel: 'deepseek', glmModel: 'glm', qwenModel: 'qwen',
     isLoading: true, canAbortSession: true, tokenBudget: null,
     sendMessage: (message: Record<string, unknown>) => { sent.push(message); return { ok: true }; },

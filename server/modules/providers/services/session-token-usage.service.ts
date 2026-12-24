@@ -79,23 +79,12 @@ export async function readSessionTokenUsage(
   }
 
   switch (row.provider) {
-    case 'cursor': return reply(200, CURSOR_UNSUPPORTED);
     case 'opencode': return readOpenCodeUsage(row, (deps.openCodeDatabasePaths ?? existingOpenCodeDatabasePaths)());
     case 'codex': return readCodexUsage(row, deps.codexCompactionStartedAt);
     case 'claude': return readClaudeUsage(row, projectPath, deps.resolveSessionModel);
     default: return TRANSCRIPT_UNAVAILABLE;
   }
 }
-
-const CURSOR_UNSUPPORTED = {
-  used: 0,
-  total: 0,
-  inputTokens: 0,
-  outputTokens: 0,
-  breakdown: { input: 0, output: 0 },
-  unsupported: true,
-  message: 'Token usage tracking not available for Cursor sessions',
-};
 
 /** The session's client-facing model, or null when none is stored or the lookup fails. */
 async function sessionModelOrNull(

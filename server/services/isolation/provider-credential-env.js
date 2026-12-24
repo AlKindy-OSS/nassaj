@@ -53,7 +53,7 @@ export const INHERITED_CREDENTIAL_ENV = Object.freeze([
  * Env knobs that choose a provider's credential tree. The first group is every
  * root resolveProviderEnv sets (kept in parity by provider-credential-env.test.ts);
  * the rest are vendor-documented roots a test must not inherit either.
- * HOME itself is handled by callers (it is the primary knob for agy, cursor,
+ * HOME itself is handled by callers (it is the primary knob for agy,
  * qwen, dsh and every dotfile credential such as ~/.hermes/auth.json).
  * @type {ReadonlyArray<string>}
  */

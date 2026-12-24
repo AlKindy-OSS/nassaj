@@ -1,7 +1,7 @@
 /**
  * ADR-268 §6: what the OpenCode 2 crossing depends on, and whether this node may cross now.
  *
- * Preflight, in order: the platform has a pinned build (linux-x64 with AVX2, glibc; the
+ * Preflight, in order: the platform has a supported build (linux-x64 with AVX2, glibc; the
  * official installer would pick a baseline or musl build otherwise), this release runs
  * OpenCode 2 (the adapter's supported set holds 2), nassaj-core carries the V1+V2 bridge marker
  * (item 7), and the node is still on gen 1. The same answer drives the status offer and the
@@ -12,28 +12,30 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { resolveGovernanceDir } from '@/modules/providers/list/claude/claude-projects-roots.js';
-import { runOpenCode2ParitySelfTest } from '@/modules/providers/list/opencode/adapter/gen2/self-test.js';
+import { type OpenCode2SelfTestResult, runOpenCode2ParitySelfTest } from '@/modules/providers/list/opencode/adapter/gen2/self-test.js';
 import {
   isOpenCodeCrossed,
-  OPENCODE_GEN2_RELEASE,
   openCodeReleaseRunsGen2,
 } from '@/modules/providers/list/opencode/adapter/install-layout.js';
 
 import type { HarnessCrossingOffer, HarnessCrossingRefusal } from '../../../../../shared/harness-update.contract.js';
 import { installCompatAsset, type AssetInstallOptions, type ReleaseAssetSpec } from '../opencode-asset.js';
 
+import { newestGen2Release } from './gen2-release.js';
+
 /** Injected effects of the crossing (tests replace them; never a request field). */
 export interface CrossingDeps {
   releaseSupportsGen2: () => boolean;
   bridgeReady: () => boolean;
-  /** Null when the pinned build runs here, else a short machine reason. */
+  /** Null when the supported build runs here, else a short machine reason. */
   platformRefusal: () => string | null;
   /** True when the server's own XDG_DATA_HOME puts the operator store outside the snapshot. */
   dataHomeOverridden: () => boolean;
-  asset: ReleaseAssetSpec;
+  /** The newest gen-2 release its registry publishes, null when its newest is another generation. */
+  newestAsset: () => Promise<ReleaseAssetSpec | null>;
   installAsset: (opts: AssetInstallOptions) => Promise<void>;
-  /** ADR-268 §6 step 5, on the installed binary; true when the plugin's hello was accepted. */
-  selfTest: (binary: string) => Promise<boolean>;
+  /** ADR-268 §6 step 5, ADR-275 §4: the self-test of the installed binary. */
+  selfTest: (binary: string) => Promise<OpenCode2SelfTestResult>;
 }
 
 /**
@@ -85,7 +87,7 @@ const DEFAULT_DEPS: CrossingDeps = Object.freeze({
   bridgeReady: () => bridgeMarkerReady(),
   platformRefusal: () => hostPlatformRefusal(),
   dataHomeOverridden: () => serverDataHomeOverridden(),
-  asset: OPENCODE_GEN2_RELEASE,
+  newestAsset: () => newestGen2Release(),
   installAsset: installCompatAsset,
   selfTest: (binary: string) => runOpenCode2ParitySelfTest(binary),
 });
@@ -114,8 +116,10 @@ export function crossingRefusal(installedVersion: string | null, deps: CrossingD
 }
 
 /** The status-row offer, shown apart from the ordinary update (never part of "update all"). */
-export function openCodeCrossingOffer(installedVersion: string | null): HarnessCrossingOffer {
+export function openCodeCrossingOffer(installedVersion: string, latest: string | null): HarnessCrossingOffer | null {
   const deps = resolveCrossingDeps();
   const reason = crossingRefusal(installedVersion, deps);
-  return { toVersion: deps.asset.version, available: reason === null, reason };
+  if (reason === 'crossed') return { toVersion: installedVersion, available: false, reason };
+  if (!latest || !/^2\.\d+\.\d+$/u.test(latest)) return null;
+  return { toVersion: latest, available: reason === null, reason };
 }

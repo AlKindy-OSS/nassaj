@@ -6,6 +6,7 @@ import { ReleaseInfo } from "../../../types/sharedTypes";
 import { SOURCE_REPO_URL } from "../../../constants/sourceRepo";
 import type { InstallMode } from "../../../hooks/useVersionCheck";
 import {
+    automaticReturnI18nArgs,
     blockedReasonI18nArgs,
     clearStoredUpdateAttempt,
     createIdempotencyKey,
@@ -15,10 +16,12 @@ import {
     normalizeUpdateJob,
     parseBlockedStorage,
     mergeAbandonFields,
+    normalizeAutomaticReturn,
     readStoredUpdateAttempt,
     safeStatusPath,
     storeUpdateAttempt,
     updateJobRefusalCode,
+    type AutomaticReturn,
     type BlockedStorageFigures,
     type StoredUpdateAttempt,
     type UpdateJobSnapshot,
@@ -141,6 +144,8 @@ export function VersionUpgradeModal({
     const jobRef = useRef<UpdateJobSnapshot | null>(null);
     useEffect(() => { jobRef.current = job; }, [job]);
     const [updateError, setUpdateError] = useState('');
+    // ADR-283: the server's last automatic return, kept on the start frame until the next update begins.
+    const [lastReturn, setLastReturn] = useState<AutomaticReturn | undefined>();
     const [reused, setReused] = useState(false);
     const [capability, setCapability] = useState<UpdateCapability>({ loading: true, ready: false });
     /** Local-main mode only: the second click of its two-step activation is armed. */
@@ -358,6 +363,7 @@ export function VersionUpgradeModal({
                     setUpdateError(t('versionUpdate.errors.authorization'));
                     return;
                 }
+                if (response.ok) setLastReturn(normalizeAutomaticReturn(data.automaticReturn));
                 if (!response.ok || !data.job || typeof data.job !== 'object') return;
                 const active = data.job as Record<string, unknown>;
                 const statusUrl = safeStatusPath(active.statusUrl);
@@ -418,6 +424,7 @@ export function VersionUpgradeModal({
         };
         if (!acceptedAttempt.statusUrl) throw new Error('invalid_status_url');
         storeUpdateAttempt(acceptedAttempt);
+        setLastReturn(undefined);
         setReused(data.reused === true || status === 409);
         const snapshot = normalizeUpdateJob(data, acceptedAttempt.statusUrl);
         setJob({ ...snapshot, targetVersion: snapshot.targetVersion ?? acceptedAttempt.targetVersion });
@@ -542,6 +549,8 @@ export function VersionUpgradeModal({
      * and is its consent; the dead job is never reconfirmed.
      */
     const handleRetryUpdate = useCallback(() => {
+        // The return may have happened with the dialog open; keep saying it on the start frame.
+        setLastReturn(previous => jobRef.current?.automaticReturn ?? previous);
         setJob(null);
         setReused(false);
         setUpdateError('');
@@ -683,6 +692,8 @@ export function VersionUpgradeModal({
         );
     }
 
+    const returned = !job && lastReturn ? automaticReturnI18nArgs(lastReturn) : null;
+
     // `idle` stays startable: the click itself runs the pre-flight first.
     const preflightChecking = preflight.status === 'checking';
     const startDisabled = capability.loading || !capability.ready
@@ -697,7 +708,7 @@ export function VersionUpgradeModal({
     const title = job
         ? t(updateHeadingKey(job, isScheduledUpdate(job), awaitingReleaseConfirmation))
         : t('versionUpdate.title');
-    const capabilityBlocked = installMode === 'git' && !capability.loading && !capability.ready;
+    const capabilityBlocked = !job && installMode === 'git' && !capability.loading && !capability.ready;
     const showPreflight = installMode === 'git' && capability.ready && !jobActive;
     const preflightNotice = <UpdatePreflightNotice state={preflight} onRecheck={() => void runPreflight()} />;
 
@@ -730,6 +741,12 @@ export function VersionUpgradeModal({
                                 {blockedReasonText(t, capability.reason, capability.blockedStorage, t('versionUpdate.errors.capabilityBlocked'))}
                             </UpdateNotice>
                         )}
+                    </div>
+                )}
+
+                {returned && (
+                    <div className="px-6 pb-3">
+                        <UpdateNotice tone="warning" role="status">{t(returned.key, returned.params)}</UpdateNotice>
                     </div>
                 )}
 

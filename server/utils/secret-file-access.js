@@ -13,9 +13,11 @@
  * admin (roleSatisfies(role, 'admin')). An ordinary member gets 403 with
  * SECRET_FILE_ADMIN_ONLY_CODE whether or not the request confirms, so the
  * client never offers a confirmation that cannot succeed. The same holds for
- * renaming, moving, overwriting (upload) or saving a project secret file, and
+ * renaming, moving, overwriting (upload), saving or deleting (also through its
+ * folder, B-2125) a project secret file, and
  * each refusal is audited (SECRET_FILE_DENIED_AUDIT_ACTION, rate-limited, no
- * content).
+ * content). The Git panel's untracked delete answers the same 403 without an
+ * audit row.
  *
  * IS_PLATFORM: platform mode disables authentication and every request runs
  * as the first (owner) account (server/middleware/auth.js), so this role gate
@@ -129,7 +131,7 @@ export function sendSecretFileTooLarge(res) {
  *
  * @param {{ user?: { id?: unknown }, ip?: string, get?: (name: string) => string | undefined }} req
  * @param {{ userId: number | null, projectId: string, projectRoot: string, absolutePath: string,
- *   access: 'read' | 'download' | 'save' | 'rename' | 'upload',
+ *   access: 'read' | 'download' | 'save' | 'rename' | 'upload' | 'delete',
  *   overlayScope?: { overlay: boolean, sessionId: string|null, overlayId: string|null,
  *     protectedRootUnlocked?: boolean } | null }} details
  */

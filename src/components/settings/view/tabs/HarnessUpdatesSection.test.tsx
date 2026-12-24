@@ -27,7 +27,7 @@ vi.mock('../../../../utils/api', () => ({ authenticatedFetch: (...args: unknown[
 vi.mock('../../../auth', () => ({ useAuth: () => ({ user: { role, id: 4 } }) }));
 vi.mock('./PeerRelayBudgetSection', () => ({ default: () => null }));
 vi.mock('./TmpfsCapSection', () => ({ default: () => null }));
-vi.mock('./StoragePolicySection', () => ({ default: () => null }));
+vi.mock('./StoragePolicySection', () => ({ default: () => <div>قسم المالك</div> }));
 vi.mock('./ModelRedactionSection', () => ({ default: () => null }));
 vi.mock('./PermissionFencesSection', () => ({ default: () => null }));
 vi.mock('../../hooks/useHarnessAvailability', () => ({
@@ -39,7 +39,6 @@ vi.mock('../../hooks/useHarnessAvailability', () => ({
 // B-2038: the Codex transport section fetches its own setting; it is tested on its own.
 vi.mock('./CodexTransportSection', () => ({ default: () => null }));
 
-vi.mock('./PrestageSettingsSection', () => ({ default: () => <div>نسّاج</div> }));
 import SystemSettingsTab from './SystemSettingsTab';
 
 const version = (provider: string, extra = {}) => ({
@@ -48,7 +47,7 @@ const version = (provider: string, extra = {}) => ({
 });
 const versions = [
   version('claude'), version('codex'), version('opencode', { upToDate: true, latestVersion: '1.0.0' }),
-  version('antigravity', { latestVersion: null, upToDate: null, reason: 'no-latest-probe' }),
+  version('antigravity'),
   version('dsh', { installedVersion: null, state: 'no-cli', reason: 'not-installed' }),
   version('cursor'),
 ];
@@ -115,7 +114,7 @@ describe('System owner updates', () => {
     role = 'admin';
     render(<SystemSettingsTab />);
     expect(await all()).toBeTruthy();
-    expect(screen.queryByText('نسّاج')).toBeNull();
+    expect(screen.queryByText('قسم المالك')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /خيارات التحديث.*Codex/ }));
     expect(await screen.findByRole('button', { name: 'تحديث' })).toBeTruthy();
   });

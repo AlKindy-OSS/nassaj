@@ -11,7 +11,7 @@ import { closeConnection } from '@/modules/database/connection.js';
 import { initializeDatabase } from '@/modules/database/init-db.js';
 
 const ORDINARY_STEPS = [
-  'guarded_bootstrap', 'apply_schema', 'run_migrations', 'secondary_migrations', 'source_update_deferral',
+  'credential_registry_snapshot', 'guarded_bootstrap', 'apply_schema', 'run_migrations', 'secondary_migrations', 'source_update_deferral',
   'retire_provider_sharing', 'workspace_alias_ratchet', 'connector_substrate', 'universal_conversation',
   'prune_audit_log', 'prune_orphan_session_refs', 'audit_participant_ownership', 'hard_delete_readiness',
   'start_schedulers',

@@ -98,7 +98,7 @@ export class DshTranscriptRecorder {
     await this.chain;
   }
 
-  /** @private */
+  /** Writes the assistant text streamed so far; a turn that goes on starts a new message. */
   flushText(finalAnswer = false) {
     const text = this.text;
     this.text = '';

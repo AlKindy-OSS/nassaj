@@ -29,11 +29,12 @@ const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-cred-writer-'));
 const ORIGINAL_CODEX_HOME = process.env.CODEX_HOME;
 process.env.CODEX_HOME = sandbox;
 
-const { CodexCredentialsWriter } = await import('./codex-credentials.writer.js');
+const { CodexCredentialsWriter, writeCodexAuthVerified } = await import('./codex-credentials.writer.js');
 const { userConfigDir } = await import('@/services/isolation/provision-user-dirs.js');
 // T-1872: `codex login` runs the machine release (a fixture here), never PATH.
 const codexMachine = createCodexMachineFixture(path.join(sandbox, 'codex-machine'));
 process.env.CODEX_PATH = codexMachine.launcher;
+const { resolveCodexEffectiveAuth } = await import('./codex-auth.provider.js');
 
 // The requester's own tree: the operator CODEX_HOME above must stay untouched.
 const ownCodexHome = userConfigDir(principal.id, '.codex');
@@ -180,8 +181,6 @@ test('isConfigured reflects the OPENAI_API_KEY presence in auth.json', async () 
 // So with `tokens` present the writer must merge, never spawn the CLI.
 // ---------------------------------------------------------------------------
 
-const { resolveCodexEffectiveAuth } = await import('./codex-auth.provider.js');
-
 const TOKENS = {
   id_token: 'header.eyJlbWFpbCI6ImR1bW15QGV4YW1wbGUuaW52YWxpZCJ9.sig',
   access_token: 'DUMMY-ACCESS',
@@ -327,8 +326,6 @@ test('S3: a lock file left by a dead process is reclaimed', async () => {
   assert.equal(readAuth().OPENAI_API_KEY, KEY);
   assert.equal(fs.existsSync(`${authPath}.nassaj-lock`), false);
 });
-
-const { writeCodexAuthVerified } = await import('./codex-credentials.writer.js');
 
 test('G1 M-3: a failed verify restores the previous bytes when the file is still ours', () => {
   const original = cliOAuthBytes();

@@ -202,3 +202,29 @@ describe('useResolvedNewWorkHarness', () => {
     expect(result.current).toBe('opencode');
   });
 });
+
+describe('overlapping reads and saves', () => {
+  it.each([503, 0])('ignores a late failure (%i) after a successful save', async (status) => {
+    if (status) fetchMock.mockResolvedValueOnce(json(status, { code: 'harness_availability_unavailable' }));
+    else fetchMock.mockRejectedValueOnce(new Error('offline'));
+    const pending = refreshHarnessAvailability();
+    applyHarnessAvailabilityResponse({ enabled: ['codex'], default: 'codex', revision: 4 });
+    expect(await pending).toMatchObject({ revision: 4, error: null });
+  });
+
+  it('refetches after a broadcast during a pending read', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, { enabled: ['codex'], default: 'codex', revision: 3 }))
+      .mockResolvedValueOnce(json(200, { enabled: ['claude'], default: 'claude', revision: 5 }));
+    const pending = refreshHarnessAvailability();
+    ingestHarnessAvailabilityFrame({ kind: HARNESS_AVAILABILITY_CHANGED_KIND, revision: 5 });
+    await pending;
+    await vi.waitFor(() => expect(getHarnessAvailabilitySnapshot().revision).toBe(5), { timeout: 250 });
+  });
+
+  it('a fresh read can still replace a higher cached revision after a server reset', async () => {
+    applyHarnessAvailabilityResponse({ enabled: ['codex'], default: 'codex', revision: 9 });
+    __resetHarnessAvailabilityStore({ keepCache: true });
+    fetchMock.mockResolvedValueOnce(json(200, { enabled: ['claude'], default: 'claude', revision: 0 }));
+    expect(await refreshHarnessAvailability()).toMatchObject({ default: 'claude', revision: 0, source: 'live' });
+  });
+});

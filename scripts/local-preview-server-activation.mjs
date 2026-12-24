@@ -22,6 +22,7 @@ import {
 } from '../server/services/local-preview-server-control.js';
 import { recordPreviewLedgerEvent } from './local-preview-ledger.mjs';
 import { gitControlPath } from './git-control-root.mjs';
+import { exchangePaths } from './lib/atomic-exchange-capability.mjs';
 
 const ARTIFACT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const candidateParent = path.dirname(ARTIFACT_ROOT);
@@ -157,7 +158,7 @@ export function installExactCandidate(root = ROOT, run = spawnSync) {
     throw new Error('candidate_install_identity_mismatch');
   }
   assertLegacyNodePublication(root);
-  const result = run('mv', ['--exchange', '--no-copy', '-T', live, activating], { encoding: 'utf8' });
+  const result = exchangePaths(live, activating, { run });
   if (result.status !== 0) throw new Error('candidate_atomic_install_failed');
   fsyncDirectory(path.dirname(live));
   fsyncDirectory(path.dirname(activating));
@@ -190,7 +191,7 @@ export function exchangePreviousGeneration(root = ROOT, run = spawnSync) {
   if (liveId !== transaction.expectedServerBuildId || previousId !== transaction.previousServerBuildId) {
     throw new Error('rollback_artifact_identity_mismatch');
   }
-  const result = run('mv', ['--exchange', '--no-copy', '-T', live, previous], { encoding: 'utf8' });
+  const result = exchangePaths(live, previous, { run });
   if (result.status !== 0) throw new Error('rollback_atomic_exchange_failed');
   fsyncDirectory(path.dirname(live));
   fsyncDirectory(path.dirname(previous));

@@ -1,7 +1,6 @@
 import { AntigravityProvider } from '@/modules/providers/list/antigravity/antigravity.provider.js';
 import { ClaudeProvider } from '@/modules/providers/list/claude/claude.provider.js';
 import { CodexProvider } from '@/modules/providers/list/codex/codex.provider.js';
-import { CursorProvider } from '@/modules/providers/list/cursor/cursor.provider.js';
 import { DeepSeekProvider } from '@/modules/providers/list/deepseek/deepseek.provider.js';
 import { GlmProvider } from '@/modules/providers/list/glm/glm.provider.js';
 import { KimiEngineProvider } from '@/modules/providers/list/kimi/kimi-engine.provider.js';
@@ -23,7 +22,6 @@ const providers: Partial<Record<LLMProvider, IProvider>> = {
   antigravity: new AntigravityProvider(),
   claude: new ClaudeProvider(),
   codex: new CodexProvider(),
-  cursor: new CursorProvider(),
   opencode: new OpenCodeProvider(),
   // Hosted vendor providers (single internal user). Registered here so their
   // models surface automatically in /api/providers/:provider/models and the

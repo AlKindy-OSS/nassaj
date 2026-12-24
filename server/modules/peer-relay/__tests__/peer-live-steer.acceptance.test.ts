@@ -145,7 +145,7 @@ beforeEach(async () => {
   getConnection().prepare('DELETE FROM peer_session_cost_totals').run();
   fs.writeFileSync(world.transcript(world.b), `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'hi' } })}\n`);
   fs.rmSync(path.join(world.root, 'supervisor'), { recursive: true, force: true });
-  resetPeerRelayForTests({ canWriteSession: () => true });
+  resetPeerRelayForTests({ canReadSession: () => true });
   peerMessagesDb.setSessionMode(world.b, world.alice, 'bypassPermissions', Date.now());
   peerMessagesDb.setCostTotal(world.b, 3.0, Date.now());
   resumeTurns = 0;
@@ -400,13 +400,9 @@ test('test 20 (T-2212): another member\'s row steers too, unless the run\'s star
   assert.equal(row(id).delivery_path, 'steer');
 });
 
-test('no steer into a run whose mode left the row\'s category, or another member\'s run without consent', async () => {
+test('no steer into another member\'s run without consent', async () => {
   const id = queue();
-  live = await liveRun({ mode: 'default' });
-  await dispatcher().tick();
-  assert.equal(row(id).state, 'queued');
   setSteerConsent(world.bob, { allowSteerOnMyRuns: false });
-  getConnection().prepare('UPDATE peer_messages SET next_attempt_at = NULL WHERE id = ?').run(id);
   live = await liveRun({ starter: world.bob });
   try {
     await dispatcher().tick();
@@ -417,12 +413,12 @@ test('no steer into a run whose mode left the row\'s category, or another member
   }
 });
 
-test('mode gate unchanged: a recorded target mode outside the row\'s category is refused, not steered', async () => {
+test('ADR-280 D1: a row joins a running turn that is in another mode', async () => {
   const id = queue();
   peerMessagesDb.setSessionMode(world.b, world.alice, 'default', Date.now());
+  live = await liveRun({ mode: 'default' });
   await dispatcher().tick();
-  assert.equal(row(id).state, 'refused');
-  assert.equal(row(id).cause, 'mode_mismatch_at_delivery');
+  assert.deepEqual([row(id).state, row(id).delivery_path], ['delivering', 'steer']);
 });
 
 test('drain: a paused dispatcher steers nothing', async () => {

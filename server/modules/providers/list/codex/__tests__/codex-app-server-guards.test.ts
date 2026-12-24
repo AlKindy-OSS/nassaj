@@ -60,10 +60,12 @@ function expectedTrust() {
 function thread(env: Record<string, string>, tool?: { name: string; input: Record<string, unknown> }) {
   const steps = tool ? [{ tool: { ...tool, id: 'call_g1' } }] : [];
   return createCodexAppServerThread({
+    policy: null,
     identity: fake.identity,
     env: { PATH: '/usr/bin:/bin', HOME: fake.dir, CODEX_HOME: codexHome, FAKE_CODEX_DIR: fake.dir,
       FAKE_CODEX_SCRIPT: fake.writeScript(steps), NASSAJ_TMPFS_GUARD_ENFORCE: '1', NASSAJ_ZERO_RULE_ENFORCE: '1', ...env },
     config: { mcp_servers: {} },
+    relay: { url: 'http://127.0.0.1:9/mcp', token: 'nprt_fixture', toolNames: ['list_sessions', 'send_message'] },
     threadOptions: { workingDirectory: fake.dir, sandboxMode: 'workspace-write', approvalPolicy: 'on-request' },
     resumeThreadId: null,
     codexHome,
@@ -91,11 +93,19 @@ describe('I-1: every nassaj guard denies on the App Server transport', { skip: S
       const denied = fake.trace().slice(before).filter(row => row.event === 'hook-denied');
       assert.equal(denied.length, 1, 'the call was denied');
       assert.ok(denied[0].engines.includes(guard), `${guard} denied it (deniers: ${denied[0].engines})`);
+      const start = fake.trace().slice(before).find(row => row.method === 'thread/start');
+      assert.deepEqual(Object.keys(start?.params.config.mcp_servers), ['nassaj_relay'], 'with the relay attached, and only it');
       const done = events.find(event => event.type === 'item.completed' && event.item?.type === 'command_execution');
       assert.equal(done?.item.status, 'failed');
       assert.equal(events.at(-1)?.type, 'turn.completed');
     });
   }
+
+  it('the relay\'s own tools pass every guard', async () => {
+    const before = fake.trace().length;
+    await run(thread({}, { name: 'mcp__nassaj_relay__send_message', input: { to: 'nassaj:x', message: 'hi' } }));
+    assert.equal(fake.trace().slice(before).filter(row => row.event === 'hook-denied').length, 0);
+  });
 
   it('a listed but untrusted nassaj hook refuses the run (Codex would skip it silently)', async () => {
     const before = fake.trace().length;

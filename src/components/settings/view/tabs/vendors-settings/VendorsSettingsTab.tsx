@@ -8,6 +8,7 @@ import { vendorsByCompany } from '../../../../../../shared/vendors';
 import AnthropicApiSpendSection from './AnthropicApiSpendSection';
 import BackupRestoreSection from './BackupRestoreSection';
 import CompanyCredentialCard from './CompanyCredentialCard';
+import VendorNamedCredentials from './VendorNamedCredentials';
 import VoiceTranscriptionSection from './VoiceTranscriptionSection';
 
 /**
@@ -88,6 +89,9 @@ export default function VendorsSettingsTab({
         ))}
       </div>
     </SettingsSection>
+
+      {/* مفاتيح إضافية مسمّاة لمورّدين بلا صفحة وكيل (‏ADR-273): لا تظهر والميزة مطفأة. */}
+      <VendorNamedCredentials />
 
       {/*
         ‏**قسمٌ تحت قائمة الشركات لا صفٌّ فيها** (‏ADR-103 / T-1247).

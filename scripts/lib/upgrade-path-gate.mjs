@@ -55,14 +55,18 @@
 //                                     detection, deferral, worker, activation,
 //                                     pm2 restart, N+1 boot, `activated`
 //                                     (upgrade-path-candidate-leaves.mjs)
+//   return-after-load-failure,        (ADR-283 S0, B-2134) the previous release,
+//   stop-after-migration-failure,     installed and running, updates to a release
+//   return-with-edited-source         that cannot start; see upgrade-path-return-legs.mjs.
+//                                     A leg joins the gate only once it is `enforced`.
 //
 // The sandbox: a bare "release remote" whose objects are borrowed read-only
 // from the source repository (alternates), node clones on branch main whose
 // `origin` is a credential-free GitHub SSH URL and whose core.sshCommand is a
 // local transport shim (the updater composes a node's own sshCommand, so the
 // previous release's code runs unmodified), private HOME/TMPDIR/database per
-// leg, and no network or live path. Only the candidate-leaves leg runs a process
-// manager and binds a port: a private pm2 daemon (own PM2_HOME, unique app name)
+// leg, and no network or live path. Only the candidate-leaves and return legs run a process
+// manager and bind a port: a private pm2 daemon (own PM2_HOME, unique app name)
 // on a free loopback port that is never 3001 or 3004, with every health, origin
 // and port variable the server and safe-restart.sh read set to that port (their
 // defaults point at the live 3004). Nothing outside the sandbox is written; the
@@ -77,6 +81,8 @@ import { fileURLToPath } from 'node:url';
 
 import { LEAVES_LEG, runCandidateLeavesLeg } from './upgrade-path-candidate-leaves.mjs';
 import { NEUTRAL_GIT_ENV, git } from './upgrade-path-gate-git.mjs';
+import { RETURN_LEGS, runReturnLeg } from './upgrade-path-return-legs.mjs';
+import { commitSyntheticRelease, publishRelease } from './upgrade-path-synthetic-release.mjs';
 import { ensurePrivateDirectory, verifyTreeRoot } from './upgrade-path-trees.mjs';
 
 export { git };
@@ -117,10 +123,18 @@ export const LEGS = Object.freeze([
     { id: 'candidate-carried-activator', blocking: true },
     { id: 'candidate-boot-of-carried-receipt', blocking: true },
     { id: LEAVES_LEG, blocking: true },
+    ...RETURN_LEGS.filter((leg) => leg.enforced).map(({ id }) => ({ id, blocking: true })),
 ]);
 
-/** `--only` value: every leg but candidate-leaves (no pm2, no port, no build). */
+/** `--only` value: every in-process leg (no pm2, no port, no build). */
 export const RECEIPT_ONLY = 'activation-receipt';
+/** `--only` value: every return leg, enforced or not; one leg's id runs that leg alone (ADR-283). */
+export const RETURN_ONLY = 'automatic-return';
+const RETURN_LEG_IDS = Object.freeze(RETURN_LEGS.map((leg) => leg.id));
+/** Every `--only` value that runs return legs. */
+export const RETURN_SELECTIONS = Object.freeze([RETURN_ONLY, ...RETURN_LEG_IDS]);
+/** Legs that drive a running sandbox node: never skippable, never excusable, reported with a timeline. */
+const NODE_LEGS = new Set([LEAVES_LEG, ...RETURN_LEG_IDS]);
 /** The generation names each activator leg exchanges. */
 const ALL_GENERATIONS = Object.freeze(['nodeModules', 'server', 'client']);
 const SERVER_EXCHANGED = Object.freeze(['nodeModules', 'server']);
@@ -128,10 +142,10 @@ const CARRIED = Object.freeze(['server', 'client']);
 
 /**
  * Legs a known-incompatible entry may name: a blocking reader, never a writer,
- * and never candidate-leaves (the candidate must leave itself; ADR-204 S0).
+ * and never a leg that drives a running node (ADR-204 S0, ADR-283).
  */
 const EXCUSABLE_LEGS = new Set(LEGS.filter((leg) => leg.blocking && !leg.id.endsWith('-writer')
-    && !leg.id.endsWith('-activator') && leg.id !== LEAVES_LEG).map((leg) => leg.id));
+    && !leg.id.endsWith('-activator') && !NODE_LEGS.has(leg.id)).map((leg) => leg.id));
 
 /** Bump the last numeric segment of a four-part version (2.3.1.3 -> 2.3.1.4). */
 export function nextVersion(version) {
@@ -187,29 +201,6 @@ function versionAt(sourceRepo, commit) {
 }
 
 /**
- * Commit the synthetic NEXT release in the bare remote: the candidate tree with
- * only package.json's version bumped. Built with plumbing, no checkout.
- */
-function commitNextRelease({ bare, candidateCommit, version }) {
-    const manifest = JSON.parse(git(bare, ['show', `${candidateCommit}:package.json`]));
-    manifest.version = version;
-    const blob = git(bare, ['hash-object', '-w', '--stdin'], { input: `${JSON.stringify(manifest, null, 2)}\n` });
-    const index = path.join(bare, 'gate-index');
-    const env = { GIT_INDEX_FILE: index };
-    git(bare, ['read-tree', candidateCommit], { env });
-    git(bare, ['update-index', '--cacheinfo', `100644,${blob},package.json`], { env });
-    const tree = git(bare, ['write-tree'], { env });
-    rmSync(index, { force: true });
-    return git(bare, ['commit-tree', tree, '-p', candidateCommit, '-m', `chore(release): synthetic ${version}`]);
-}
-
-/** Point a ref of the bare remote at a commit, as an annotated release tag when asked. */
-function publish(bare, { branchCommit, tag, tagCommit }) {
-    git(bare, ['update-ref', 'refs/heads/main', branchCommit]);
-    git(bare, ['tag', '-a', '-f', tag, tagCommit, '-m', `upgrade-path gate ${tag}`]);
-}
-
-/**
  * Build the bare release remote, borrowing the source repository's objects
  * read-only, and publish the candidate tag on main.
  */
@@ -218,7 +209,7 @@ export function prepareReleaseRemote({ sandbox, sourceRepo, candidateCommit, can
     git(sandbox, ['init', '-q', '--bare', bare]);
     const objects = path.resolve(sourceRepo, git(sourceRepo, ['rev-parse', '--git-common-dir']), 'objects');
     writeFileSync(path.join(bare, 'objects', 'info', 'alternates'), `${objects}\n`);
-    publish(bare, { branchCommit: candidateCommit, tag: `v${candidateVersion}`, tagCommit: candidateCommit });
+    publishRelease(bare, { commit: candidateCommit, tag: `v${candidateVersion}` });
     return bare;
 }
 
@@ -352,8 +343,8 @@ function forwardLegs(ctx) {
 /** Commit and publish the synthetic next release (candidate + version bump) on the gate remote. */
 function publishNextRelease(ctx) {
     const version = nextVersion(ctx.candidateVersion);
-    const commit = commitNextRelease({ bare: ctx.bare, candidateCommit: ctx.candidateCommit, version });
-    publish(ctx.bare, { branchCommit: commit, tag: `v${version}`, tagCommit: commit });
+    const commit = commitSyntheticRelease({ bare: ctx.bare, candidateCommit: ctx.candidateCommit, version });
+    publishRelease(ctx.bare, { commit, tag: `v${version}` });
     return { version, commit };
 }
 
@@ -391,7 +382,21 @@ async function nextUpdateLegs(ctx) {
             names: CARRIED, boot: 'candidate-boot-of-carried-receipt', proveFullHash: false, carry: true }),
     });
     if (ctx.only === RECEIPT_ONLY) return { ...legs, ...carried };
-    return { ...legs, ...carried, [LEAVES_LEG]: await candidateLeavesLeg(ctx, next) };
+    return { ...legs, ...carried, [LEAVES_LEG]: await candidateLeavesLeg(ctx, next),
+        ...await returnLegs(ctx, RETURN_LEGS.filter((leg) => leg.enforced)) };
+}
+
+/** Run the given return legs one after the other, each in its own sub-sandbox (ADR-283). */
+async function returnLegs(ctx, selected) {
+    const run = ctx.returnLeg || runReturnLeg;
+    const previousVersion = versionAt(ctx.sourceRepo, ctx.previousCommit);
+    const brokenVersion = nextVersion(ctx.candidateVersion);
+    const legs = {};
+    for (const leg of selected) {
+        legs[leg.id] = await run(leg, { ...ctx, prepareReleaseRemote, cloneNode, previousVersion, brokenVersion,
+            repairedVersion: nextVersion(brokenVersion), releaseSource: GATE_RELEASE_SOURCE });
+    }
+    return legs;
 }
 
 /**
@@ -477,7 +482,7 @@ async function inSandbox(options, inputs, legIds, body) {
  */
 export async function runUpgradePathLegs(options) {
     const inputs = resolveInputs(options);
-    const ids = LEGS.map((leg) => leg.id).filter((id) => options.only !== RECEIPT_ONLY || id !== LEAVES_LEG);
+    const ids = LEGS.map((leg) => leg.id).filter((id) => options.only !== RECEIPT_ONLY || !NODE_LEGS.has(id));
     const run = await inSandbox(options, inputs, ids,
         async (ctx) => checkReceiptAdditive({ ...forwardLegs(ctx), ...await nextUpdateLegs(ctx) }));
     return { ...run, ...(options.only === RECEIPT_ONLY ? { only: ids } : {}), previousTag: options.previousTag, ...inputs };
@@ -495,6 +500,18 @@ export async function runCandidateLeavesOnly(options) {
         [LEAVES_LEG]: await candidateLeavesLeg(ctx, publishNextRelease(ctx)),
     }));
     return { ...run, only: [LEAVES_LEG], previousTag: null, previousCommit: null, ...inputs };
+}
+
+/**
+ * Run ONLY the return legs (`only` = RETURN_ONLY, or one leg's id), enforced or
+ * not: each is blocking in its own report, so an unmet leg exits 1 (ADR-283).
+ */
+export async function runReturnLegsOnly(options) {
+    const inputs = resolveInputs(options);
+    const selected = RETURN_LEGS.filter((leg) => options.only === RETURN_ONLY || options.only === leg.id);
+    const ids = selected.map((leg) => leg.id);
+    const run = await inSandbox(options, inputs, ids, (ctx) => returnLegs(ctx, selected));
+    return { ...run, only: ids, previousTag: options.previousTag, ...inputs };
 }
 
 /** Load and validate the recorded known-incompatible baselines. */
@@ -533,9 +550,9 @@ export function decideUpgradePath(report, { knownIncompatible = [], acknowledged
         if (result?.ok) continue;
         const finding = { leg: id, code: result?.code ?? 'missing', detail: result?.detail ?? null };
         if (!blocking) { advisories.push(finding); continue; }
-        // A skipped reader is covered by its failed writer; candidate-leaves is never
+        // A skipped reader is covered by its failed writer; a node leg is never
         // skippable, so a "skipped" result for it is a failure (ADR-204 S0).
-        if (result?.skipped && id !== LEAVES_LEG) continue;
+        if (result?.skipped && !NODE_LEGS.has(id)) continue;
         const entry = matches(id, result || {});
         if (!entry) failures.push(finding);
         else if (acknowledged.includes(report.previousTag)) excused.push({ ...finding, bug: entry.bug });
@@ -548,9 +565,11 @@ export function decideUpgradePath(report, { knownIncompatible = [], acknowledged
     return { verdict, failures, excused, unacknowledged, advisories, staleEntries };
 }
 
-/** The legs a report covers: all of them, or only those of a single-leg run. */
+/** The legs a report covers: the gate's, or those of an `--only` run (a return leg even before it is enforced). */
 function reportLegs(report) {
-    return report.only ? LEGS.filter((leg) => report.only.includes(leg.id)) : LEGS;
+    if (!report.only) return LEGS;
+    const waiting = RETURN_LEGS.filter((leg) => !leg.enforced).map(({ id }) => ({ id, blocking: true }));
+    return [...LEGS, ...waiting].filter((leg) => report.only.includes(leg.id));
 }
 
 /** The receipt facts of an activator or boot leg (ADR-252 M3). */
@@ -568,6 +587,7 @@ function legFacts(result) {
         Number.isSafeInteger(result.registeredEffects) ? `effects=${result.registeredEffects}` : null,
         result.candidateBuilds ? `builder=${result.builder}` : null,
         result.timings ? `${result.from}->${result.to} update=${seconds(result.timings.updateMs)} `
+            + `${result.timings.returnMs ? `settled=${seconds(result.timings.returnMs)} ` : ''}`
             + `total=${seconds(result.timings.totalMs)}` : null].filter(Boolean).join(' ');
 }
 
@@ -581,8 +601,8 @@ export function formatUpgradePathReport(report, decision) {
         const state = result.ok ? 'ok' : result.skipped ? 'skipped' : `FAIL ${result.code}`;
         const facts = legFacts(result);
         lines.push(`  ${blocking ? '' : '(advisory) '}${id}: ${state}${facts ? ` ${facts}` : ''}`);
-        if (id === LEAVES_LEG && !result.ok && result.detail) lines.push(`    detail: ${result.detail}`);
-        if (id === LEAVES_LEG && result.timeline?.length) {
+        if (NODE_LEGS.has(id) && !result.ok && result.detail) lines.push(`    detail: ${result.detail}`);
+        if (NODE_LEGS.has(id) && result.timeline?.length) {
             lines.push(`    timeline: ${result.timeline.map((step) => `${step.at}s ${step.state}`).join(' > ')}`);
         }
     }
@@ -593,6 +613,8 @@ export function formatUpgradePathReport(report, decision) {
         lines.push(`  KNOWN-INCOMPATIBLE baseline ${report.previousTag}: ${item.leg} ${item.code} — ${item.bug}; `
             + `requires --acknowledge-upgrade-incompatible ${report.previousTag}`);
     }
+    const waiting = report.only ? [] : RETURN_LEGS.filter((leg) => !leg.enforced).map((leg) => leg.id);
+    if (waiting.length) lines.push(`  note: not enforced yet (B-2134), not run: ${waiting.join(', ')}`);
     for (const entry of decision.staleEntries) lines.push(`  note: known-incompatible entry ${entry.leg} now passes`);
     lines.push(`  verdict: ${decision.verdict}${report.kept ? `; sandbox kept: ${report.sandbox}` : ''}`);
     return lines;

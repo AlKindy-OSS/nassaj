@@ -21,6 +21,8 @@ import { WS_OPEN_STATE, connectedClients } from '@/modules/websocket/index.js';
 import type { LLMProvider } from '@/shared/types.js';
 import { getProjectsWithSessions } from '@/modules/projects/index.js';
 
+// eslint-disable-next-line boundaries/no-unknown -- T-2260: leaf event shared with the spawn path.
+import { configureTranscriptHomeListener } from '../../../services/transcript-home-events.js';
 import { runLocalUpdateBackground } from '../../../services/update-writer-lease.js';
 
 type WatcherEventType = 'add' | 'change' | 'unlink';
@@ -31,10 +33,6 @@ const PROVIDER_WATCH_PATHS: Array<{ provider: LLMProvider; rootPath: string }> =
     // CLAUDE_CONFIG_DIR/projects so isolated users' live transcripts are seen.
     provider: 'claude',
     rootPath: path.join(os.homedir(), '.claude', 'projects'),
-  },
-  {
-    provider: 'cursor',
-    rootPath: path.join(os.homedir(), '.cursor', 'projects'),
   },
   {
     // Operator baseline only. B-152: at watcher init this single codex entry is
@@ -562,6 +560,24 @@ function startTargetWatcher(
   return readyPromise;
 }
 
+/** The effective watch of one requested root: the directory exists and links are resolved. */
+async function prepareWatchTarget(target: WatchTarget, ensureRoot: (rootPath: string) => Promise<unknown>): Promise<WatchTarget> {
+  await ensureRoot(target.rootPath);
+  return { ...target, rootPath: await fsPromises.realpath(target.rootPath).catch(() => target.rootPath) };
+}
+
+/**
+ * T-2260: watches a transcript home that did not exist when the watchers started (a member or an
+ * extra Codex key added since). A root already watched is left alone.
+ */
+async function watchNewHome(
+  target: WatchTarget, generation: number, watch: WatchFactory, ensureRoot: (rootPath: string) => Promise<unknown>, readyTimeoutMs: number,
+): Promise<void> {
+  const effective = await prepareWatchTarget(target, ensureRoot);
+  if (watcherClosing || generation !== watcherGeneration || watchers.has(watchTargetKey(effective))) return;
+  await startTargetWatcher(effective, false, generation, watch, readyTimeoutMs);
+}
+
 /**
  * Starts provider filesystem watchers and requests initial DB synchronization.
  */
@@ -590,9 +606,7 @@ export async function initializeSessionsWatcher(deps: SessionsWatcherInitDeps = 
   // same physical tree (and overwriting the watchers Map entry).
   const resolvedTargets = await Promise.all(targets.map(async ({ provider, rootPath }) => {
     try {
-      await ensureRoot(rootPath);
-      const effectiveRootPath = await fsPromises.realpath(rootPath).catch(() => rootPath);
-      return { provider, rootPath: effectiveRootPath };
+      return await prepareWatchTarget({ provider, rootPath }, ensureRoot);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error(`Failed to prepare session watcher for provider "${provider}"`, { rootPath, error: message });
@@ -621,6 +635,10 @@ export async function initializeSessionsWatcher(deps: SessionsWatcherInitDeps = 
     })();
     return { registered, ready };
   });
+
+  configureTranscriptHomeListener((provider, rootPath) => watchNewHome(
+    { provider: provider as LLMProvider, rootPath }, generation, watch, ensureRoot, readyTimeoutMs,
+  ));
 
   unsubscribeSynchronizationComplete?.();
   let initialBackfillPending = true;
@@ -697,6 +715,7 @@ export function notifyProjectMetadataChanged(): void {
 export async function closeSessionsWatcher(): Promise<void> {
   watcherClosing = true;
   watcherGeneration += 1;
+  configureTranscriptHomeListener(null);
   clearPendingWatcherFlushTimer();
   unsubscribeSynchronizationComplete?.();
   unsubscribeSynchronizationComplete = null;

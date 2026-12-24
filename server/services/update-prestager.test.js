@@ -73,10 +73,12 @@ function fakeBuilder(env) {
     return builder;
 }
 
-/** The owner setting most cycle tests run under: on, with a 12 h delay (T-2030). */
-const DELAYED_12H = Object.freeze({ prestageEnabled: true, prestageQuarantineHours: 12 });
+/** The operator environment most cycle tests run under: a 5 min settle window and a 12 h delay. */
+const SETTLED = Object.freeze({ NASSAJ_UPDATE_PRESTAGE_SETTLE_MS: String(5 * MIN) });
+const DELAYED_12H = Object.freeze({ ...SETTLED, NASSAJ_UPDATE_PRESTAGE_QUARANTINE_HOURS: '12' });
 
-function fixture(t, { env: processEnv = {}, settings = DELAYED_12H, ...overrides } = {}) {
+function fixture(t, { env: extraEnv = {}, base = DELAYED_12H, ...overrides } = {}) {
+    const processEnv = { ...base, ...extraEnv };
     const appRoot = fs.mkdtempSync(path.join('/var/tmp', 'nassaj-prestager-'));
     t.after(() => fs.rmSync(appRoot, { recursive: true, force: true }));
     git(appRoot, 'init', '-q');
@@ -88,7 +90,6 @@ function fixture(t, { env: processEnv = {}, settings = DELAYED_12H, ...overrides
         journal: OPEN_JOURNAL, memAvailable: 8 * GIB, freeDisk: 50 * GIB, cpu: 10, mem: 10, preflight: { ok: true },
         release: { version: '1.42.0.1', tagName: 'v1.42.0.1', commit: COMMIT_1 }, intervals: [], timeouts: [], processEnv,
         discoveries: 0,
-        settings: { ...settings },
     };
     env.now = () => env.clock;
     env.tick = (ms) => { env.clock += ms; };
@@ -107,7 +108,7 @@ function fixture(t, { env: processEnv = {}, settings = DELAYED_12H, ...overrides
         readJournal: () => env.journal, runPreflight: async () => env.preflight,
         sampleResources: async () => ({ cpuPercent: env.cpu, memoryPercent: env.mem }),
         readMemAvailable: () => env.memAvailable, readFreeDisk: () => env.freeDisk,
-        sleep: async () => {}, logger: { info() {} }, readSettings: () => env.settings,
+        sleep: async () => {}, logger: { info() {} },
         timers: {
             setTimeout: (fn, ms) => { const handle = { fn, ms, cleared: false, unref() {} }; env.timeouts.push(handle); return handle; },
             clearTimeout: (handle) => { if (handle) handle.cleared = true; },
@@ -152,7 +153,7 @@ test('config: decision 4 default is prestage immediately; kill switch, opt-in, o
     assert.deepEqual(PRESTAGE_POLICY_DEFAULT, { policy: 'quarantine', quarantineHours: 0 });
     const base = resolvePrestageConfig({});
     assert.deepEqual([base.policy, base.quarantineMs, base.killed, base.optedIn], ['quarantine', 0, false, false]);
-    assert.deepEqual(base.envOverrides, { policy: false, quarantineHours: false });
+    assert.equal(base.settleMs, 0, 'no settle window by default');
     assert.equal(base.minMemBytes, 3072 * 1024 * 1024);
     assert.ok(Math.abs(base.minFreeBytes - 6.4 * GIB) < 0.01 * GIB);
     assert.equal(resolvePrestageConfig({ NASSAJ_UPDATE_PRESTAGE: '0' }).killed, true);
@@ -160,7 +161,7 @@ test('config: decision 4 default is prestage immediately; kill switch, opt-in, o
     assert.equal(resolvePrestageConfig({ NASSAJ_UPDATE_PRESTAGE: '1' }).optedIn, true);
     assert.equal(resolvePrestageConfig({ NASSAJ_UPDATE_PRESTAGE_QUARANTINE_HOURS: '2' }).quarantineMs, 2 * HOUR);
     const bad = resolvePrestageConfig({ NASSAJ_UPDATE_PRESTAGE_POLICY: 'always' });
-    assert.deepEqual([bad.policy, bad.policyInvalid], ['quarantine', true]);
+    assert.equal(bad.policy, 'quarantine');
     assert.equal(resolvePrestageConfig({ NASSAJ_UPDATE_PRESTAGE_POLL_MS: '1000' }).pollMs, 5 * MIN, 'poll floor 5 min');
 });
 
@@ -171,13 +172,11 @@ test('config: quarantine 0 h is an explicit "no quarantine"; negative or NaN war
     assert.equal(zero.quarantineMs, 0);
     assert.deepEqual(await evaluatePrestagePolicy(zero, { firstSeen: null, nowMs: 5 }), { ok: true });
     assert.equal(warnings.length, 0);
-    const stored = { prestageEnabled: true, prestageQuarantineHours: 12 };
-    assert.equal(resolvePrestageConfig({ NASSAJ_UPDATE_PRESTAGE_QUARANTINE_HOURS: ' ' }, { logger, stored }).quarantineMs, 12 * HOUR);
+    assert.equal(resolvePrestageConfig({ NASSAJ_UPDATE_PRESTAGE_QUARANTINE_HOURS: ' ' }, { logger }).quarantineMs, 0);
     assert.equal(warnings.length, 0, 'empty is unset, not invalid');
     for (const value of ['-3', 'abc', 'NaN']) {
-        const config = resolvePrestageConfig({ NASSAJ_UPDATE_PRESTAGE_QUARANTINE_HOURS: value }, { logger, stored });
-        assert.equal(config.quarantineMs, 12 * HOUR, `${value} falls back to the owner setting`);
-        assert.equal(config.envOverrides.quarantineHours, false);
+        const config = resolvePrestageConfig({ NASSAJ_UPDATE_PRESTAGE_QUARANTINE_HOURS: value }, { logger });
+        assert.equal(config.quarantineMs, 0, `${value} falls back to the default`);
         resolvePrestageConfig({ NASSAJ_UPDATE_PRESTAGE_QUARANTINE_HOURS: value }, { logger });
     }
     assert.equal(warnings.length, 3, 'one warning per distinct invalid value, not per cycle');
@@ -188,7 +187,7 @@ test('config: quarantine 0 h is an explicit "no quarantine"; negative or NaN war
 });
 
 test('policy (a) quarantine counts from the node-local first sighting, never the tag date', async () => {
-    const config = resolvePrestageConfig({}, { stored: { prestageEnabled: true, prestageQuarantineHours: 12 } });
+    const config = resolvePrestageConfig({ NASSAJ_UPDATE_PRESTAGE_QUARANTINE_HOURS: '12' });
     const firstSeen = { targetCommit: COMMIT_1, firstSeenAt: 1_000 };
     assert.deepEqual(await evaluatePrestagePolicy(config, { firstSeen, nowMs: 1_000 + HOUR }),
         { reason: 'quarantine', until: 1_000 + 12 * HOUR });
@@ -277,12 +276,11 @@ test('preflight: active sessions never block a prestage (owner decision 1); the 
 });
 
 test('kill switch and policy off: an existing ready slot is discarded on the next cycle', async (t) => {
-    const processEnv = {};
-    const env = fixture(t, { env: processEnv });
+    const env = fixture(t);
     await reachBuild(env);
     await settle(env);
     assert.equal(env.slot.read().state, 'ready');
-    processEnv.NASSAJ_UPDATE_PRESTAGE = '0';
+    env.processEnv.NASSAJ_UPDATE_PRESTAGE = '0';
     await env.prestager.runCycle();
     assert.deepEqual([env.prestager.status().state, env.prestager.status().reasonCode], ['off', 'killed']);
     assert.equal(env.slot.read(), null);
@@ -290,12 +288,11 @@ test('kill switch and policy off: an existing ready slot is discarded on the nex
 });
 
 test('kill switch while building: the status reports off at once', async (t) => {
-    const processEnv = {};
-    const env = fixture(t, { env: processEnv });
+    const env = fixture(t);
     env.builder.hold = deferred();
     await reachBuild(env);
     await building(env);
-    processEnv.NASSAJ_UPDATE_PRESTAGE = '0';
+    env.processEnv.NASSAJ_UPDATE_PRESTAGE = '0';
     await env.prestager.runCycle();
     assert.deepEqual([env.prestager.status().state, env.prestager.status().reasonCode, env.prestager.status().version],
         ['off', 'killed', null]);
@@ -304,142 +301,77 @@ test('kill switch while building: the status reports off at once', async (t) => 
 });
 
 // ---------------------------------------------------------------------------
-// T-2030: the owner's stored setting and its precedence
+// T-2270: always on, immediate, and waiting out a busy server
 // ---------------------------------------------------------------------------
 
-test('precedence: env kill switch > env overrides > stored setting > default', () => {
-    const off = { prestageEnabled: false, prestageQuarantineHours: 6 };
-    const on = { prestageEnabled: true, prestageQuarantineHours: 6 };
-    assert.equal(resolvePrestageConfig({}, { stored: null }).quarantineMs, 0, 'default: immediately');
-    assert.deepEqual([resolvePrestageConfig({}, { stored: on }).policy, resolvePrestageConfig({}, { stored: on }).quarantineMs],
-        ['quarantine', 6 * HOUR], 'stored beats default');
-    assert.equal(resolvePrestageConfig({}, { stored: off }).policy, 'off', 'stored off = policy off');
-    const envPolicy = resolvePrestageConfig({ NASSAJ_UPDATE_PRESTAGE_POLICY: 'quarantine' }, { stored: off });
-    assert.deepEqual([envPolicy.policy, envPolicy.envOverrides.policy], ['quarantine', true], 'env policy beats stored off');
-    const envHours = resolvePrestageConfig({ NASSAJ_UPDATE_PRESTAGE_QUARANTINE_HOURS: '3' }, { stored: on });
-    assert.deepEqual([envHours.quarantineMs, envHours.envOverrides.quarantineHours], [3 * HOUR, true], 'env hours beat stored');
-    const killed = resolvePrestageConfig({ NASSAJ_UPDATE_PRESTAGE: '0', NASSAJ_UPDATE_PRESTAGE_POLICY: 'quarantine' }, { stored: on });
-    assert.equal(killed.killed, true, 'the kill switch wins over every other source');
-    const corrupt = resolvePrestageConfig({}, { stored: { prestageEnabled: 'yes', prestageQuarantineHours: -1 } });
-    assert.deepEqual([corrupt.policy, corrupt.quarantineMs], ['quarantine', 0], 'malformed stored fields fall back to defaults');
-});
+const liveTimers = (env, ms) => env.timeouts.filter((handle) => handle.ms === ms && !handle.cleared);
+/** Fire the one live timer armed for `ms`, as the clock would. */
+async function fire(env, ms) {
+    const [timer] = liveTimers(env, ms);
+    assert.ok(timer, `a ${ms} ms timer is armed`);
+    timer.cleared = true;
+    env.tick(ms);
+    timer.fn();
+    await env.prestager.wake();
+    await settle(env);
+}
 
-test('setting: the default (on, 0 h) builds right after the settle window', async (t) => {
-    const env = fixture(t, { settings: { prestageEnabled: true, prestageQuarantineHours: 0 } });
-    await env.prestager.runCycle();
-    assert.equal(env.prestager.status().reasonCode, 'settling');
-    env.tick(5 * MIN);
+test('immediate: with nothing configured, the first cycle that sees a release builds it', async (t) => {
+    const env = fixture(t, { base: {} });
     await env.prestager.runCycle();
     await settle(env);
     assert.deepEqual([env.prestager.status().state, env.builder.calls], ['ready', 1]);
 });
 
-test('setting: turning prestage off discards a ready slot on the next cycle (policy_off)', async (t) => {
-    const env = fixture(t);
-    await reachBuild(env);
-    await settle(env);
-    assert.equal(env.slot.read().state, 'ready');
-    env.settings = { prestageEnabled: false, prestageQuarantineHours: 12 };
-    await env.prestager.runCycle();
-    const status = env.prestager.status();
-    assert.deepEqual([status.enabled, status.state, status.reasonCode, status.policy], [false, 'off', 'policy_off', 'off']);
-    assert.equal(env.slot.read(), null);
-    assert.deepEqual(candidates(env), []);
-});
+for (const [name, busy, calm, reason] of [
+    ['CPU', { cpu: 95 }, { cpu: 10 }, 'resource_ceiling_cpu'],
+    ['memory', { mem: 95 }, { mem: 10 }, 'resource_ceiling_memory'],
+    ['free memory', { memAvailable: GIB }, { memAvailable: 8 * GIB }, 'low_memory'],
+    ['an update job', { activeJob: true }, { activeJob: false }, 'job_active'],
+]) {
+    test(`busy (${name}): re-checks every minute and builds once the server is calm`, async (t) => {
+        const env = fixture(t, { base: {} });
+        env.prestager.start();
+        Object.assign(env, busy);
+        await env.prestager.wake();
+        for (let minute = 0; minute < 5; minute += 1) {
+            assert.equal(env.prestager.status().reasonCode, reason);
+            await fire(env, MIN);
+        }
+        assert.equal(env.builder.calls, 0, 'never builds while busy');
+        Object.assign(env, calm);
+        await fire(env, MIN);
+        assert.deepEqual([env.prestager.status().state, env.builder.calls], ['ready', 1]);
+        await env.prestager.stop();
+    });
+}
 
-test('setting: turning prestage off while building aborts and discards the build', async (t) => {
-    const env = fixture(t);
-    env.builder.hold = deferred();
-    await reachBuild(env);
-    await building(env);
-    env.settings = { prestageEnabled: false, prestageQuarantineHours: 12 };
-    await env.prestager.runCycle();
-    assert.deepEqual([env.prestager.status().state, env.prestager.status().reasonCode], ['off', 'policy_off']);
-    assert.equal(env.prestager.buildInFlight(), null);
-    await env.prestager.runCycle();
-    assert.equal(env.slot.read(), null);
-    env.builder.hold = null;
-});
-
-test('setting: an hours change applies on the next cycle, counted from the first sighting', async (t) => {
-    const env = fixture(t, { settings: { prestageEnabled: true, prestageQuarantineHours: 48 } });
-    const firstSeenAt = env.clock;
-    await env.prestager.runCycle();
-    env.tick(5 * MIN);
-    await env.prestager.runCycle();
-    assert.equal(env.prestager.status().quarantineUntil, new Date(firstSeenAt + 48 * HOUR).toISOString());
-    env.settings = { prestageEnabled: true, prestageQuarantineHours: 2 };
-    await env.prestager.runCycle();
-    assert.deepEqual([env.prestager.status().reasonCode, env.prestager.status().quarantineUntil],
-        ['quarantine', new Date(firstSeenAt + 2 * HOUR).toISOString()], 'shorter delay, same first sighting');
-    assert.equal(env.builder.calls, 0);
-    env.tick(2 * HOUR);
-    await env.prestager.runCycle();
-    await settle(env);
-    assert.deepEqual([env.prestager.status().state, env.builder.calls], ['ready', 1]);
-});
-
-test('qa 1: an unreadable store with no earlier read → settings_unavailable, no build, no adoption', async (t) => {
-    const env = fixture(t, { settings: { prestageEnabled: true, prestageQuarantineHours: 0 },
-        readSettings: () => { throw new Error('db down'); } });
-    for (let i = 0; i < 3; i += 1) { await env.prestager.runCycle(); env.tick(10 * MIN); }
-    assert.deepEqual([env.prestager.status().state, env.prestager.status().reasonCode, env.prestager.status().enabled],
-        ['blocked', 'settings_unavailable', false]);
-    assert.equal(env.builder.calls, 0);
-    assert.equal(env.prestager.adoptionPort().adoptable(), false);
-});
-
-test('qa 1: owner disabled, then the store fails → the last read (off) holds, never the enabled default', async (t) => {
-    let failing = false;
-    const env = fixture(t, { readSettings: () => {
-        if (failing) throw new Error('db down');
-        return env.settings;
-    } });
-    env.settings = { prestageEnabled: false, prestageQuarantineHours: 0 };
-    await env.prestager.runCycle();
-    failing = true;
-    for (let i = 0; i < 3; i += 1) { await env.prestager.runCycle(); env.tick(13 * HOUR); }
-    assert.deepEqual([env.prestager.status().state, env.prestager.status().reasonCode], ['off', 'policy_off']);
-    assert.equal(env.builder.calls, 0);
-    assert.equal(env.prestager.adoptionPort().adoptable(), false);
-});
-
-test('qa 2: a click right after disabling does not adopt the ready slot (no cycle in between)', async (t) => {
-    const env = fixture(t);
-    await reachBuild(env);
-    await settle(env);
-    assert.equal(env.slot.read().state, 'ready');
-    assert.equal(env.prestager.adoptionPort().adoptable(), true);
-    env.settings = { prestageEnabled: false, prestageQuarantineHours: 12 };
-    assert.equal(env.prestager.adoptionPort().adoptable(), false);
-});
-
-test('qa 3: wake() after disabling aborts an in-flight build at once; no-op while stopped', async (t) => {
-    const env = fixture(t);
-    env.builder.hold = deferred();
-    await reachBuild(env);
-    await building(env);
-    env.settings = { prestageEnabled: false, prestageQuarantineHours: 12 };
-    assert.equal(await env.prestager.wake(), null, 'not started: wake does nothing');
-    assert.ok(env.prestager.buildInFlight(), 'the build is still running');
+test('busy: pressure aborts are never counted as failures; the build resumes after each 10 min pause', async (t) => {
+    const env = fixture(t, { base: {} });
     env.prestager.start();
+    env.builder.hold = deferred();
     await env.prestager.wake();
-    assert.deepEqual([env.prestager.status().state, env.prestager.status().reasonCode], ['off', 'policy_off']);
-    assert.equal(env.prestager.buildInFlight(), null);
+    for (let abort = 0; abort < 4; abort += 1) {
+        await building(env);
+        env.memAvailable = GIB / 2;
+        env.intervals[0]();
+        await settle(env);
+        assert.equal(env.prestager.status().reasonCode, 'aborted_resources');
+        env.memAvailable = 8 * GIB;
+        if (abort === 3) env.builder.hold = null;
+        for (let minute = 1; minute < 10; minute += 1) {
+            await fire(env, MIN);
+            assert.equal(env.prestager.status().reasonCode, 'aborted_resources', 'still paused');
+        }
+        assert.equal(env.builder.calls, abort + 1);
+        const [timer] = liveTimers(env, MIN);
+        timer.cleared = true;
+        env.tick(MIN);
+        timer.fn();
+    }
     await env.prestager.wake();
-    assert.equal(env.slot.read(), null, 'the aborted slot is discarded');
-    await env.prestager.stop();
-    env.builder.hold = null;
-});
-
-test('qa 3: wake() after enabling starts settling at once', async (t) => {
-    const env = fixture(t, { settings: { prestageEnabled: false, prestageQuarantineHours: 0 } });
-    env.prestager.start();
-    await env.prestager.wake();
-    assert.equal(env.prestager.status().reasonCode, 'policy_off');
-    env.settings = { prestageEnabled: true, prestageQuarantineHours: 0 };
-    await env.prestager.wake();
-    assert.equal(env.prestager.status().reasonCode, 'settling');
+    await settle(env);
+    assert.deepEqual([env.prestager.status().state, env.builder.calls], ['ready', 5]);
     await env.prestager.stop();
 });
 
@@ -478,7 +410,7 @@ test('supersede: a newer release while building aborts the build and discards it
     assert.equal(env.prestager.status().reasonCode, 'settling', 'the newer release settles; no failure backoff');
 });
 
-test('watchdog: resource pressure aborts the build (aborted_resources) and backs off', async (t) => {
+test('watchdog: resource pressure aborts the build (aborted_resources) and pauses', async (t) => {
     const env = fixture(t);
     env.builder.hold = deferred();
     await reachBuild(env);
@@ -493,7 +425,7 @@ test('watchdog: resource pressure aborts the build (aborted_resources) and backs
     env.freeDisk = 50 * GIB;
     env.builder.hold = null;
     await env.prestager.runCycle();
-    assert.equal(env.prestager.status().reasonCode, 'failed_backoff');
+    assert.equal(env.prestager.status().reasonCode, 'aborted_resources', 'paused, not failed');
 });
 
 test('backoff: 30 min doubling; after 3 failures for a target it gives up', async (t) => {
@@ -616,8 +548,6 @@ test('abortForJob with nothing running resolves at once', async (t) => {
 // T-2025: wake on discovery, reason-code transition logging
 // ---------------------------------------------------------------------------
 
-const IMMEDIATE = Object.freeze({ prestageEnabled: true, prestageQuarantineHours: 0 });
-
 /** A logger that keeps every parsed `[update-prestager]` event. */
 function recordingLogger() {
     const events = [];
@@ -627,7 +557,7 @@ const named = (logger, event) => logger.events.filter((entry) => entry.event ===
 
 test('T-2025: a discovered newer release wakes one cycle, once per release, across repeated polls', async (t) => {
     const logger = recordingLogger();
-    const env = fixture(t, { settings: IMMEDIATE, logger });
+    const env = fixture(t, { base: SETTLED, logger });
     env.prestager.start();
     const woken = env.prestager.noteRelease({ ...env.release });
     assert.ok(woken, 'the first sighting wakes');
@@ -651,7 +581,7 @@ test('T-2025: a discovered newer release wakes one cycle, once per release, acro
 
 test('T-2025: a release the prestager already settles is not woken again', async (t) => {
     const logger = recordingLogger();
-    const env = fixture(t, { settings: IMMEDIATE, logger });
+    const env = fixture(t, { base: SETTLED, logger });
     env.prestager.start();
     await env.prestager.runCycle();
     assert.equal(env.prestager.noteRelease({ ...env.release }), null);
@@ -661,7 +591,7 @@ test('T-2025: a release the prestager already settles is not woken again', async
 
 test('T-2025: no wake for a release not newer than the runtime, or the runtime commit itself', async (t) => {
     const logger = recordingLogger();
-    const env = fixture(t, { settings: IMMEDIATE, logger });
+    const env = fixture(t, { base: SETTLED, logger });
     env.prestager.start();
     assert.equal(env.prestager.noteRelease({ version: '1.42.0.0', tagName: 'v1.42.0.0', commit: COMMIT_1 }), null);
     assert.equal(env.prestager.noteRelease({ version: '1.41.9.9', tagName: 'v1.41.9.9', commit: COMMIT_2 }), null);
@@ -675,12 +605,12 @@ test('T-2025: no wake for a release not newer than the runtime, or the runtime c
 
 test('T-2025: no wake while stopped, disabled or killed; enabling later still wakes once', async (t) => {
     const logger = recordingLogger();
-    const env = fixture(t, { settings: { prestageEnabled: false, prestageQuarantineHours: 0 }, logger });
+    const env = fixture(t, { base: { ...SETTLED, NASSAJ_UPDATE_PRESTAGE_POLICY: 'off' }, logger });
     assert.equal(env.prestager.noteRelease({ ...env.release }), null, 'not started');
     env.prestager.start();
-    assert.equal(env.prestager.noteRelease({ ...env.release }), null, 'owner disabled');
-    env.settings = { ...IMMEDIATE };
-    const killed = fixture(t, { settings: IMMEDIATE, env: { NASSAJ_UPDATE_PRESTAGE: '0' }, logger });
+    assert.equal(env.prestager.noteRelease({ ...env.release }), null, 'policy off');
+    delete env.processEnv.NASSAJ_UPDATE_PRESTAGE_POLICY;
+    const killed = fixture(t, { base: SETTLED, env: { NASSAJ_UPDATE_PRESTAGE: '0' }, logger });
     killed.prestager.start();
     assert.equal(killed.prestager.noteRelease({ ...killed.release }), null, 'kill switch');
     assert.equal(named(logger, 'wake_on_discovery').length, 0);
@@ -691,14 +621,10 @@ test('T-2025: no wake while stopped, disabled or killed; enabling later still wa
     await killed.prestager.stop();
 });
 
-test('T-2025: no wake while a job is active or the settings are unreadable; later polls may wake', async (t) => {
+test('T-2025: no wake while a job is active; later polls may wake', async (t) => {
     const logger = recordingLogger();
-    let unreadable = true;
-    const env = fixture(t, { settings: IMMEDIATE, logger,
-        readSettings: () => { if (unreadable) throw new Error('store down'); return IMMEDIATE; } });
+    const env = fixture(t, { base: SETTLED, logger });
     env.prestager.start();
-    assert.equal(env.prestager.noteRelease({ ...env.release }), null, 'settings unavailable');
-    unreadable = false;
     env.activeJob = true;
     assert.equal(env.prestager.noteRelease({ ...env.release }), null, 'job active');
     assert.equal(named(logger, 'wake_on_discovery').length, 0);
@@ -749,7 +675,7 @@ async function fireProbe(env) {
 
 test('T-2025 probe: a tick that discovers a newer release wakes one cycle, then re-arms', async (t) => {
     const logger = recordingLogger();
-    const env = fixture(t, { settings: IMMEDIATE, logger, ...PROBE });
+    const env = fixture(t, { base: SETTLED, logger, ...PROBE });
     env.prestager.start();
     assert.equal(probeTimers(env).length, 1, 'start() arms one probe');
     await fireProbe(env);
@@ -766,7 +692,7 @@ test('T-2025 probe: a tick that discovers a newer release wakes one cycle, then 
 
 test('T-2025 probe: a tick with nothing newer wakes nothing; a direct probe while stopped does nothing', async (t) => {
     const logger = recordingLogger();
-    const env = fixture(t, { settings: IMMEDIATE, logger, ...PROBE });
+    const env = fixture(t, { base: SETTLED, logger, ...PROBE });
     env.release = { version: '1.42.0.0', tagName: 'v1.42.0.0', commit: COMMIT_1 };
     env.prestager.start();
     await fireProbe(env);
@@ -779,7 +705,7 @@ test('T-2025 probe: a tick with nothing newer wakes nothing; a direct probe whil
 });
 
 test('T-2025 probe: a timer that fires after stop() neither discovers nor re-arms', async (t) => {
-    const env = fixture(t, { settings: IMMEDIATE, ...PROBE });
+    const env = fixture(t, { base: SETTLED, ...PROBE });
     env.prestager.start();
     const [timer] = probeTimers(env);
     await env.prestager.stop();
@@ -790,14 +716,14 @@ test('T-2025 probe: a timer that fires after stop() neither discovers nor re-arm
     assert.equal(probeTimers(env).length, 0);
 });
 
-test('T-2025 probe: owner off skips the discovery but keeps probing; the kill switch ends the probe', async (t) => {
-    const env = fixture(t, { settings: { prestageEnabled: false, prestageQuarantineHours: 0 }, ...PROBE });
+test('T-2025 probe: policy off skips the discovery but keeps probing; the kill switch ends the probe', async (t) => {
+    const env = fixture(t, { base: { ...SETTLED, NASSAJ_UPDATE_PRESTAGE_POLICY: 'off' }, ...PROBE });
     env.prestager.start();
     await fireProbe(env);
     assert.equal(env.discoveries, 0, 'off: no ls-remote');
     assert.equal(probeTimers(env).length, 1, 'off keeps the probe for a later enable');
     await env.prestager.stop();
-    const killed = fixture(t, { settings: IMMEDIATE, env: { NASSAJ_UPDATE_PRESTAGE: '0' }, ...PROBE });
+    const killed = fixture(t, { base: SETTLED, env: { NASSAJ_UPDATE_PRESTAGE: '0' }, ...PROBE });
     killed.prestager.start();
     await fireProbe(killed);
     assert.equal(probeTimers(killed).length, 0, 'kill switch: the probe ends');
@@ -808,7 +734,7 @@ const flush = async (turns = 20) => { for (let turn = 0; turn < turns; turn += 1
 
 test('T-2025 qa 1a: a woken cycle that finds the mutex taken keeps the wake for the next probe', async (t) => {
     const logger = recordingLogger();
-    const env = fixture(t, { settings: IMMEDIATE, logger });
+    const env = fixture(t, { base: SETTLED, logger });
     env.prestager.start();
     const held = tryAcquireBuildMutex(env.appRoot, { kind: 'source-update-job' });
     t.after(() => held?.release());
@@ -825,7 +751,7 @@ test('T-2025 qa 1a: a woken cycle that finds the mutex taken keeps the wake for 
 });
 
 test('T-2025 qa 1b: a newer release while an older one builds supersedes it and settles at once, with a timer', async (t) => {
-    const env = fixture(t, { settings: IMMEDIATE });
+    const env = fixture(t, { base: SETTLED });
     env.builder.hold = deferred();
     env.prestager.start();
     await env.prestager.runCycle();
@@ -853,7 +779,7 @@ test('T-2025 qa 1b: a newer release while an older one builds supersedes it and 
 });
 
 test('T-2025 qa 4: a new tag on the commit being built supersedes the build', async (t) => {
-    const env = fixture(t, { settings: IMMEDIATE });
+    const env = fixture(t, { base: SETTLED });
     env.builder.hold = deferred();
     await env.prestager.runCycle();
     env.tick(5 * MIN);
@@ -868,7 +794,7 @@ test('T-2025 qa 4: a new tag on the commit being built supersedes the build', as
 
 test('T-2025 qa 2: a re-tag of the same tag on a new commit wakes again', async (t) => {
     const logger = recordingLogger();
-    const env = fixture(t, { settings: IMMEDIATE, logger });
+    const env = fixture(t, { base: SETTLED, logger });
     env.prestager.start();
     await env.prestager.noteRelease({ ...env.release });
     env.release = { ...env.release, commit: COMMIT_2 };
@@ -881,7 +807,7 @@ test('T-2025 qa 2: a re-tag of the same tag on a new commit wakes again', async 
 
 test('T-2025 qa 2: past maxWokenReleases the oldest key is evicted and may wake again', async (t) => {
     const logger = recordingLogger();
-    const env = fixture(t, { settings: IMMEDIATE, logger, options: { maxWokenReleases: 2 } });
+    const env = fixture(t, { base: SETTLED, logger, options: { maxWokenReleases: 2 } });
     env.prestager.start();
     const release = (n) => ({ version: `1.42.0.${n}`, tagName: `v1.42.0.${n}`, commit: String(n).repeat(40) });
     for (const n of [1, 2, 3]) {
@@ -900,7 +826,7 @@ test('T-2025 qa 2: past maxWokenReleases the oldest key is evicted and may wake 
 
 test('T-2025 qa 2: a probe whose discovery rejects wakes nothing and re-arms', async (t) => {
     const logger = recordingLogger();
-    const env = fixture(t, { settings: IMMEDIATE, logger, ...PROBE,
+    const env = fixture(t, { base: SETTLED, logger, ...PROBE,
         discoverRelease: async () => { env.discoveries += 1; throw Object.assign(new Error('down'), { code: 'release_source_unavailable' }); } });
     env.prestager.start();
     await fireProbe(env);
@@ -912,7 +838,7 @@ test('T-2025 qa 2: a probe whose discovery rejects wakes nothing and re-arms', a
 
 test('T-2025 qa 2: stop() then start() while a probe is in flight leaves exactly one probe timer', async (t) => {
     const gate = deferred();
-    const env = fixture(t, { settings: IMMEDIATE, ...PROBE,
+    const env = fixture(t, { base: SETTLED, ...PROBE,
         discoverRelease: async () => { env.discoveries += 1; await gate.promise; return { release: { ...env.release } }; } });
     env.prestager.start();
     const [timer] = probeTimers(env);

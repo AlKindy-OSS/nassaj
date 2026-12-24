@@ -192,6 +192,63 @@ describe('<ModelRedactionSection />', () => {
     expect(screen.getByText('entry_missing')).toBeTruthy();
   });
 
+  describe('T-2273: does Claude start without the check, what is broken and how to fix it', () => {
+    const broken = (...problems: string[]) => ({ claudeHook: { state: 'drift', problems, checkedAt: '' } });
+    const armed = { claudeStart: { armedAt: '2026-12-23T10:00:00.000Z' } };
+
+    it('says since when it is enforced, or that it is not yet', async () => {
+      await renderLoaded(view(armed));
+      expect(screen.getByText(/^modelRedaction\.claudeStart\.armed \{"when"/)).toBeTruthy();
+      cleanup();
+      await renderLoaded(view({ claudeStart: { armedAt: null } }));
+      expect(screen.getByText('modelRedaction.claudeStart.notYet')).toBeTruthy();
+    });
+
+    it.each([['the switch is off', { ...armed, enabled: false }], ['an older or Windows server', {}], ['no value', { claudeStart: null }]])(
+      'says nothing about it with %s', async (_name, overrides) => {
+        await renderLoaded(view(overrides));
+        expect(screen.queryByText(/modelRedaction\.claudeStart\./)).toBeNull();
+      });
+
+    it.each([
+      ['redact_entry_missing', 'entries'], ['guard_entry_changed', 'entries'],
+      ['bundle_missing', 'bundle'], ['bundle_tampered', 'bundle'], ['bundle_source_mismatch', 'bundle'],
+      ['binary_missing:node', 'node'], ['binary_missing:env', 'tools'], ['binary_missing:timeout', 'tools'],
+      ['hooks_disabled', 'hooks_disabled'], ['settings_env', 'settings_env'], ['foreign_output_hook', 'foreign_hook'], ['check_failed:policy_unreadable', 'check'],
+      ['host_set_missing', 'secret_list'], ['host_set_off', 'secret_list'], ['host_set_stale', 'stale_list'],
+      ['self_test:deadline', 'busy'], ['self_test:raw', 'self_test'], ['self_test:no_output', 'self_test'],
+      ['something_new', 'other'],
+    ])('%s is explained with its cause and its fix, beside the code', async (code, group) => {
+      await renderLoaded(view({ ...armed, ...broken(code) }));
+      expect(screen.getByText(`modelRedaction.claudeHook.causes.${group}.cause`)).toBeTruthy();
+      expect(screen.getByText(`modelRedaction.claudeHook.causes.${group}.fix`)).toBeTruthy();
+      expect(screen.getByText(code).closest('bdi')?.getAttribute('dir')).toBe('ltr');
+      for (const locale of [arSettings, enSettings]) {
+        const text = (locale as Record<string, any>).modelRedaction.claudeHook.causes[group];
+        expect(text.cause.length > 10 && text.fix.length > 10).toBe(true);
+      }
+    });
+
+    it('explains one cause once when several codes share it', async () => {
+      await renderLoaded(view({ ...armed, ...broken('redact_entry_missing', 'guard_entry_missing') }));
+      expect(screen.getAllByText('modelRedaction.claudeHook.causes.entries.cause')).toHaveLength(1);
+      expect(screen.getByText('redact_entry_missing')).toBeTruthy();
+      expect(screen.getByText('guard_entry_missing')).toBeTruthy();
+    });
+
+    it('once enforced, the warning no longer says that Claude sessions reach the model unhidden', async () => {
+      await renderLoaded(view({ ...armed, ...broken('bundle_missing') }));
+      expect(screen.getByText('modelRedaction.warnings.claudeHook.armed')).toBeTruthy();
+      expect(screen.queryByText('modelRedaction.warnings.claudeHook.drift')).toBeNull();
+      cleanup();
+      await renderLoaded(view({ ...armed, claudeHook: { state: 'unknown', problems: [], checkedAt: '' } }));
+      expect(screen.getByText('modelRedaction.warnings.claudeHook.unknown'), 'nothing was checked yet').toBeTruthy();
+      cleanup();
+      await renderLoaded(view({ ...armed, enabled: false, ...broken('bundle_missing') }));
+      expect(screen.getByText('modelRedaction.warnings.claudeHook.drift'), 'the switch is off: nothing is refused').toBeTruthy();
+    });
+  });
+
   it('owner 2026-12-12: an unverified-version count from an older server shows no warning', async () => {
     await renderLoaded(view({ events: { windowHours: 24, withheld: 0, deadline: 0, unverified: 3, redacted: 0, writeDenied: 0,
       lastAt: null, readable: true } }));

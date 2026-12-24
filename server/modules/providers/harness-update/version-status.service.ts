@@ -21,7 +21,9 @@ import {
   PINNED_VENDOR_DIGESTS,
 } from '@/services/isolation/vendor-binary-integrity.js';
 import { appConfigDb } from '@/modules/database/index.js';
+import { changesOpenCodeGeneration, isOpenCodeCrossed } from '@/modules/providers/list/opencode/adapter/install-layout.js';
 import { HARNESS_BINARY_SPECS, HarnessBinaryUnresolvedError, toHarnessBinaryId } from '@/shared/harness-binaries.js';
+import { ALL_HARNESS_UPDATERS_OFF_ENV } from '@/shared/harness-updater-switches.js';
 
 import type {
   HarnessUpdateJob,
@@ -31,6 +33,7 @@ import type {
 } from '../../../../shared/harness-update.contract.js';
 
 
+import { readCapped } from './bounded-fetch.js';
 import { harnessProofDiagnostics } from './diagnostics/harness-proofs.js';
 import { dshIntegrationStatus } from './npm-lock/dsh-pipeline-update.js';
 import {
@@ -38,11 +41,13 @@ import {
   getHarnessDescriptor,
   HARNESS_IDS,
   HARNESS_UPDATE_DESCRIPTORS,
-  parseVersionOutput, reviewedPinTarget,
+  isVersionAdvance, parseVersionOutput, reviewedPinTarget,
   type HarnessDescriptor,
+  type HarnessLatestProbe,
 } from './descriptors.js';
 import { activeHarnessJobId, isHarnessLeased } from './lease.js';
 import { openCodeCrossingOffer } from './opencode-crossing/crossing-deps.js';
+import { OPENCODE_GEN2_PACKAGE } from './opencode-crossing/gen2-release.js';
 import { isHarnessRecoveryBlocked } from './spawn-admission.js';
 import { observeInstalledVersion, type DriftAudit, type VersionLedger } from './version-drift.js';
 
@@ -68,6 +73,8 @@ export interface VersionStatusDeps {
   runVersion?: (cmd: string, args: string[]) => Promise<string | null>;
   /** Fetches the npm `latest` dist-tag version for `pkg` (or null on failure). */
   fetchNpmLatest?: (pkg: string) => Promise<string | null>;
+  /** Reads the `version` of a vendor release manifest (or null on failure). */
+  fetchManifestVersion?: (url: string) => Promise<string | null>;
   /** Drift ledger (app_config by default). */
   versionLedger?: VersionLedger;
   /** Drift audit sink (`harness_version_drift` row by default). */
@@ -217,7 +224,9 @@ function defaultRunVersion(cmd: string, args: string[], strict = false): Promise
       done(null);
     }, VERSION_READ_TIMEOUT_MS);
     try {
-      child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(cmd, args, {
+        stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...ALL_HARNESS_UPDATERS_OFF_ENV },
+      });
     } catch {
       done(null);
       return;
@@ -234,51 +243,58 @@ function defaultRunVersion(cmd: string, args: string[], strict = false): Promise
   });
 }
 
-/** Default latest probe: npm registry `latest` dist-tag with a bounded timeout. */
-async function defaultFetchNpmLatest(pkg: string): Promise<string | null> {
+/** Cap of a published version document (measured: npm 3.5 KB, agy 0.3 KB). */
+const PUBLISHED_VERSION_MAX_BYTES = 64 * 1024;
+
+/** The `version` of a published JSON document: bounded in time and size, never from another address. */
+export async function fetchPublishedVersion(url: string): Promise<string | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), LATEST_PROBE_TIMEOUT_MS);
   try {
-    const res = await fetch(
-      `https://registry.npmjs.org/${encodeURIComponent(pkg).replace('%40', '@')}/latest`,
-      { signal: controller.signal, headers: { accept: 'application/json' } },
-    );
+    const res = await fetch(url, { signal: controller.signal, redirect: 'error', headers: { accept: 'application/json' } });
     if (!res.ok) return null;
-    const body = (await res.json()) as { version?: unknown };
+    const bytes = await readCapped(res, PUBLISHED_VERSION_MAX_BYTES, controller.signal);
+    const body = JSON.parse(Buffer.from(bytes).toString('utf8')) as { version?: unknown };
     return typeof body.version === 'string' ? body.version : null;
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
+    controller.abort(); // drops the unread rest of a refused answer
   }
 }
 
+/** Default latest probe: npm registry `latest` dist-tag. */
+const defaultFetchNpmLatest = (pkg: string) => fetchPublishedVersion(
+  `https://registry.npmjs.org/${encodeURIComponent(pkg).replace('%40', '@')}/latest`,
+);
+
 /**
- * Returns the latest version for `pkg` honouring cache TTL, rate limit and
+ * Returns the latest version for `source` (a package or a manifest address) honouring cache TTL, rate limit and
  * stale-on-failure. `{ version, stale }` — `version` is null only when there is
  * neither a fresh nor a stale value (→ caller marks state `unknown`).
  */
 async function resolveLatest(
-  pkg: string,
-  fetchLatest: (pkg: string) => Promise<string | null>,
+  source: string,
+  fetchLatest: (source: string) => Promise<string | null>,
   now: () => number,
 ): Promise<{ version: string | null; stale: boolean }> {
   const t = now();
-  const cached = latestCache.get(pkg);
+  const cached = latestCache.get(source);
   if (cached && cached.version !== null && t - cached.fetchedAt < LATEST_TTL_MS) {
     return { version: cached.version, stale: false };
   }
-  // Rate limit: do not hammer npm. Within the window, reuse whatever we have.
+  // Rate limit: do not hammer the vendor. Within the window, reuse whatever we have.
   if (cached && t - cached.lastAttemptAt < LATEST_RATE_LIMIT_MS) {
     return { version: cached.version, stale: cached.version !== null };
   }
-  const fresh = await fetchLatest(pkg);
-  if (fresh !== null) {
-    latestCache.set(pkg, { version: fresh, fetchedAt: t, lastAttemptAt: t });
+  const fresh = await fetchLatest(source);
+  if (fresh !== null && /^\d+\.\d+\.\d+$/u.test(fresh)) {
+    latestCache.set(source, { version: fresh, fetchedAt: t, lastAttemptAt: t });
     return { version: fresh, stale: false };
   }
-  // Network failure: keep any prior value as stale; record the attempt.
-  latestCache.set(pkg, {
+  // No answer, or not a plain x.y.z: keep any prior value as stale; record the attempt.
+  latestCache.set(source, {
     version: cached?.version ?? null,
     fetchedAt: cached?.fetchedAt ?? 0,
     lastAttemptAt: t,
@@ -286,16 +302,31 @@ async function resolveLatest(
   return { version: cached?.version ?? null, stale: cached?.version != null };
 }
 
-/** Runs the descriptor's latest probe through the shared cache; null = no probe. */
+/** The probe of the line `installed` is on: OpenCode 2 is published apart from OpenCode 1 (ADR-275 S4). */
+function latestProbeOf(descriptor: HarnessDescriptor, installed: string | null): HarnessLatestProbe {
+  const crossed = descriptor.majorCrossing === 'opencode-2' && isOpenCodeCrossed(installed);
+  return crossed ? { kind: 'npm', pkg: OPENCODE_GEN2_PACKAGE } : descriptor.latestProbe;
+}
+
+/**
+ * Runs the latest probe of the installed line through the shared cache; null = no probe. A latest
+ * of another OpenCode generation is no update of this one: no version, `newGeneration` set.
+ */
 async function probeLatest(
   descriptor: HarnessDescriptor,
   deps: VersionStatusDeps,
   now: () => number,
-): Promise<{ version: string | null; stale: boolean } | null> {
-  const probe = descriptor.latestProbe;
+  installed: string | null = null,
+): Promise<{ version: string | null; stale: boolean; newGeneration?: boolean } | null> {
+  const probe = latestProbeOf(descriptor, installed);
   if (!probe) return null;
   if (probe.kind === 'reviewed-pin') return { version: reviewedPinTarget(), stale: false };
-  return resolveLatest(probe.pkg, deps.fetchNpmLatest ?? defaultFetchNpmLatest, now);
+  if (probe.kind === 'release-manifest') {
+    return resolveLatest(probe.url, deps.fetchManifestVersion ?? fetchPublishedVersion, now);
+  }
+  const latest = await resolveLatest(probe.pkg, deps.fetchNpmLatest ?? defaultFetchNpmLatest, now);
+  const otherLine = descriptor.majorCrossing !== null && changesOpenCodeGeneration(installed, latest.version);
+  return otherLine ? { version: null, stale: false, newGeneration: true } : latest;
 }
 
 /**
@@ -304,7 +335,8 @@ async function probeLatest(
  * update service to name the target of a pinBreak ack (armed pin only).
  */
 export async function probeLatestVersion(descriptor: HarnessDescriptor): Promise<string | null> {
-  const latest = await probeLatest(descriptor, testDeps ?? {}, Date.now);
+  const installed = descriptor.majorCrossing === null ? null : await readInstalledHarnessVersion(descriptor.id);
+  const latest = await probeLatest(descriptor, testDeps ?? {}, Date.now, installed);
   return latest?.version ?? null;
 }
 
@@ -506,9 +538,14 @@ export async function getHarnessVersionStatus(
 
   const pinArmed = pinEnabled();
   const proofs = harnessProofDiagnostics(descriptor.id, installedVersion);
-  const crossing = descriptor.majorCrossing === 'opencode-2' ? openCodeCrossingOffer(installedVersion) : null;
+  const crossingLatest = descriptor.majorCrossing === 'opencode-2' && !isOpenCodeCrossed(installedVersion)
+    ? await resolveLatest(OPENCODE_GEN2_PACKAGE, deps.fetchNpmLatest ?? defaultFetchNpmLatest, now).catch(() => null)
+    : null;
+  const crossing = descriptor.majorCrossing === 'opencode-2'
+    ? openCodeCrossingOffer(installedVersion, crossingLatest?.stale ? null : crossingLatest?.version ?? null)
+    : null;
   const annotated = {
-    ...(crossing?.reason === 'crossed' ? withoutRestoreCompatible(base) : base),
+    ...(descriptor.majorCrossing === 'opencode-2' ? withoutRestoreCompatible(base) : base),
     ...withDrift(driftOf(descriptor, installedVersion, deps, now)),
     ...(proofs.length > 0 ? { proofs } : {}),
     ...(crossing ? { crossing } : {}),
@@ -543,16 +580,30 @@ export async function getHarnessVersionStatus(
     };
   }
 
-  // ADR-268 §6: on OpenCode 2 only a reviewed release moves the pin; the v1 channel is not its latest.
-  if (crossing?.reason === 'crossed') {
+  // Only the individual migration takes a snapshot of each member's store.
+  // A legacy patch would leave the installed binary unable to start a chat.
+  if (descriptor.majorCrossing === 'opencode-2' && !isOpenCodeCrossed(installedVersion)) {
     return {
-      ...annotated, state: 'updatable', installedVersion, latestVersion: null, upToDate: null, updatable: false, reason: 'pinned',
+      ...annotated, state: crossing ? 'updatable' : 'unknown', installedVersion,
+      latestVersion: crossing?.toVersion ?? null, upToDate: crossing ? false : null,
+      updatable: false, reason: crossing ? 'new-generation' : 'probe-failed',
     };
   }
 
-  const latest = await probeLatest(descriptor, deps, now);
+  const latest = await probeLatest(descriptor, deps, now, installedVersion);
   if (latest) {
     const { version: latestVersion, stale } = latest;
+    if (latest.newGeneration) {
+      return {
+        ...annotated,
+        state: 'updatable',
+        installedVersion,
+        latestVersion: null,
+        upToDate: null,
+        updatable: false,
+        reason: 'new-generation',
+      };
+    }
     if (latestVersion === null) {
       // Probe failed with no cache: the newest release is unknown, but the
       // updater is idempotent, so the button stays offered (never guess a version).
@@ -566,7 +617,9 @@ export async function getHarnessVersionStatus(
         reason: 'probe-failed',
       };
     }
-    const upToDate = installedVersion === latestVersion;
+    // A cached latest may be older than what is installed. dsh's is a reviewed reference, not the newest.
+    const upToDate = descriptor.batchTargetsLatest
+      ? !isVersionAdvance(installedVersion, latestVersion) : installedVersion === latestVersion;
     return {
       ...annotated,
       state: 'updatable',

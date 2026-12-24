@@ -7,7 +7,6 @@ import test from 'node:test';
 import { closeConnection, getConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import { ClaudeSessionSynchronizer } from '@/modules/providers/list/claude/claude-session-synchronizer.provider.js';
 import { CodexSessionSynchronizer } from '@/modules/providers/list/codex/codex-session-synchronizer.provider.js';
-import { CursorSessionSynchronizer } from '@/modules/providers/list/cursor/cursor-session-synchronizer.provider.js';
 import { VendorSessionSynchronizer } from '@/modules/providers/shared/vendor/vendor-session-synchronizer.provider.js';
 
 /**
@@ -173,23 +172,5 @@ test('Vendor (kimi/deepseek/glm): a /10 transcript named after a /1 session re-p
     const forged = writeJsonl(member('10', '.nassaj-vendor-sessions', 'glm', 'h', `${SID}.jsonl`), [meta(PROJECT_B)]);
     await quietly(() => sync.synchronizeFile(forged));
     assertUnchanged('glm', own);
-  });
-});
-
-test('Cursor: a /10 chat named after a /1 session re-points nothing', async () => {
-  await withBox(async ({ member }) => {
-    const sync = new CursorSessionSynchronizer();
-    const chat = (id: string, project: string): string => {
-      const base = member(id, '.cursor', 'projects', 'p');
-      mkdirSync(base, { recursive: true });
-      writeFileSync(path.join(base, 'worker.log'), `workspacePath=${project}\n`);
-      return writeJsonl(path.join(base, 'agent-transcripts', SID, `${SID}.jsonl`),
-        [{ role: 'user', message: { content: [{ text: 'hello' }] } }]);
-    };
-    const own = chat('1', PROJECT_A);
-    await sync.synchronizeFile(own);
-    assertUnchanged('cursor', own);
-    await quietly(() => sync.synchronizeFile(chat('10', PROJECT_B)));
-    assertUnchanged('cursor', own);
   });
 });

@@ -1,10 +1,15 @@
 import { spawn } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
 
 import { ensureCodexGovernance } from '@/modules/providers/index.js';
 // eslint-disable-next-line boundaries/dependencies
 import { CODEX_SINGLE_AGENT_CONFIG, codexConfigArgv } from '@/modules/providers/list/codex/codex-multi-agent.js';
 // eslint-disable-next-line boundaries/dependencies
+import { isCodexPolicyRefusal, openCodexRunPolicy, type CodexRunPolicy } from '@/modules/providers/list/codex/codex-run-policy.js';
+// eslint-disable-next-line boundaries/dependencies
 import { isSpawnBlockedForRunProvider } from '@/modules/providers/harness-update/spawn-admission.js';
+import { codexRedactionArgs } from '@/services/permission-parity/codex-redaction-flags.js';
 import { assertLinkModeRunAllowed } from '@/services/isolation/link-mode-run-gate.js';
 import { localEngineSpawnRefusal } from '@/services/isolation/local-engine-pin.js';
 import { resolveModelRunEnv } from '@/services/isolation/credential-gate.js';
@@ -52,8 +57,8 @@ type CodexLaunchIdentity = ReturnType<typeof acquireCodexLaunchIdentity>;
 
 export type CodexCliAdapterOptions = Readonly<{
   cwd?: string;
-  resolveEnv?: (userId: string | number) => NodeJS.ProcessEnv;
-  governanceProbe?: (userId: string | number) => boolean;
+  resolveEnv?: (userId: string | number, credential?: TurnAdapterProbeRequest['credential']) => NodeJS.ProcessEnv;
+  governanceProbe?: (userId: string | number, credential?: TurnAdapterProbeRequest['credential']) => boolean;
   executableProbe?: () => Promise<boolean>;
   /** T-1872 seams: the machine Codex identity for one invocation and its pre-spawn re-check. */
   acquireIdentity?: () => CodexLaunchIdentity;
@@ -164,6 +169,26 @@ function parseCodexJsonl(stdout: string): { text: string; usage?: TurnCaptureEve
   return { text, ...(usage ? { usage } : {}) };
 }
 
+/**
+ * ADR-275 F2: the role is told to use no tools, but the process can. Its hook travels in the
+ * command line, because `--ignore-user-config` drops the trust saved for home hooks, and nobody
+ * can answer a card: what Claude would ask about is denied.
+ */
+async function openRolePolicy(identity: CodexLaunchIdentity, userId: string | number, cwd: string, env: NodeJS.ProcessEnv) {
+  try {
+    const policy = await openCodexRunPolicy({
+      identity, userId, cwd, env, codexHome: env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex'),
+      request: { permissionMode: 'default' }, unattended: true, proveTrust: true,
+    });
+    // `codex exec` cannot list its hooks; proveTrust asked this same binary just now.
+    policy?.confirm();
+    return policy;
+  } catch (error) {
+    if (isCodexPolicyRefusal(error)) throw new TurnAdapterError('provider_unavailable', error.message, { cause: error });
+    throw error;
+  }
+}
+
 /** Actual Codex CLI adapter: ephemeral JSONL, read-only sandbox, no native agents. */
 export function createCodexCliAdapter(options: CodexCliAdapterOptions = {}): TurnAdapterRegistration {
   const acquireIdentity = options.acquireIdentity ?? acquireCodexLaunchIdentity;
@@ -171,22 +196,23 @@ export function createCodexCliAdapter(options: CodexCliAdapterOptions = {}): Tur
   const assertCompatible = options.assertCompatible ?? assertCodexRuntimeCompatible;
   const cwd = options.cwd ?? process.cwd();
   // ADR-152 A1 §3.5: the credential gate admits the turn before the env exists.
-  const resolveEnv = options.resolveEnv ?? ((userId) => resolveModelRunEnv(userId, 'codex', process.env, 'agent'));
-  const governanceProbe = options.governanceProbe ?? ((userId) => ensureCodexGovernance(userId).ok);
+  const resolveEnv = options.resolveEnv ?? ((userId, credential) =>
+    resolveModelRunEnv(userId, 'codex', process.env, 'agent', { credential }));
+  const governanceProbe = options.governanceProbe ?? ((userId, credential) => ensureCodexGovernance(userId, credential).ok);
   const executableProbe = options.executableProbe ?? machineCodexAvailable;
   const run = options.spawnCapture ?? spawnCapture;
   const assertRunAllowed = options.assertRunAllowed
-    ?? ((userId: string | number) => assertLinkModeRunAllowed(userId, 'codex'));
+    ?? ((userId, credential) => assertLinkModeRunAllowed(userId, 'codex', { credential }));
   const registration: TurnAdapterRegistration = {
     id: 'codex-cli-ephemeral',
     capabilities: CODEX_CLI_CAPABILITIES,
     supports(provider: string): provider is 'codex' {
       return provider === 'codex';
     },
-    async probe({ userId }: TurnAdapterProbeRequest): Promise<boolean> {
+    async probe({ userId, credential }: TurnAdapterProbeRequest): Promise<boolean> {
       // T-1749/ADR-159: a harness mid-update is unavailable, not merely busy.
       if (isSpawnBlockedForRunProvider('codex')) return false;
-      return governanceProbe(userId) && executableProbe();
+      return governanceProbe(userId, credential) && executableProbe();
     },
     async invoke(request): Promise<TurnAdapterResult> {
       if (request.provider !== 'codex') {
@@ -206,7 +232,7 @@ export function createCodexCliAdapter(options: CodexCliAdapterOptions = {}): Tur
       if (isSpawnBlockedForRunProvider('codex')) {
         throw new TurnAdapterError('provider_unavailable', 'The codex runtime is being updated right now');
       }
-      await admitLinkModeRun(assertRunAllowed, request.userId);
+      await admitLinkModeRun(assertRunAllowed, request.userId, request.credential);
       const hidden = [INTERNAL_ROLE_CONTRACT, ...(request.hiddenContext ?? []), request.system ?? '']
         .filter(Boolean).join('\n\n');
       const args = [
@@ -234,15 +260,23 @@ export function createCodexCliAdapter(options: CodexCliAdapterOptions = {}): Tur
         throw new TurnAdapterError('provider_unavailable', message, { cause: error });
       }
       let result: SpawnResult;
+      let policy: CodexRunPolicy | null = null;
       try {
+        const env = resolveEnv(request.userId, request.credential);
+        policy = await openRolePolicy(identity, request.userId, cwd, env);
+        const flags = await codexRedactionArgs({ identity, userId: request.userId, cwd, env, lines: policy?.configLines });
         assertUnchanged(identity);
-        const launch = codexLaunchOptions(resolveEnv(request.userId), identity);
+        const launch = codexLaunchOptions({ ...env, ...policy?.env }, identity);
+        const [subcommand, ...rest] = args;
         result = await run({
-          binary: launch.codexPathOverride, args, cwd, env: launch.env, signal: request.signal,
+          binary: launch.codexPathOverride, cwd, env: launch.env, signal: request.signal,
+          args: [subcommand, ...flags, ...rest],
         });
       } catch (error) {
         if (error instanceof TurnAdapterError) throw error;
         throw new TurnAdapterError('remote_error', 'Codex CLI could not be launched', { cause: error });
+      } finally {
+        policy?.end();
       }
       if (result.code !== 0) {
         throw new TurnAdapterError('remote_error', `Codex CLI exited ${result.code}: ${result.stderr.slice(0, 500)}`);

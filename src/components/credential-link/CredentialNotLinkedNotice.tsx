@@ -23,6 +23,9 @@ type CredentialNotLinkedNoticeProps = {
    * switcher ("choose another"). Omitted where no switcher is on screen.
    */
   onChooseGrant?: () => void;
+  ownConfirmation?: { submit: () => void; pending: boolean; failed: boolean };
+  /** ADR-273: another account works; opens the picker on them, whatever the reason. */
+  onChooseAccount?: () => void;
   className?: string;
 };
 
@@ -63,6 +66,7 @@ function lostCopy(info: CredentialNotLinkedInfo, t: Translate) {
 type NoticeActionsProps = {
   info: CredentialNotLinkedInfo;
   onChooseGrant?: () => void;
+  onChooseAccount?: () => void;
   go: (destination: SettingsDeepLink) => void;
 };
 
@@ -71,19 +75,20 @@ type NoticeActionsProps = {
  * only "choose another" is offered; linking or asking for a share would answer
  * a problem they do not have.
  */
-function NoticeActions({ info, onChooseGrant, go }: NoticeActionsProps) {
+function NoticeActions({ info, onChooseGrant, onChooseAccount, go }: NoticeActionsProps) {
   const { t } = useTranslation('common');
   const { t: ts } = useTranslation('settings');
+  const { t: tc } = useTranslation('chat');
   const { linkOwn, requestShare } = resolveCredentialDestinations(info);
   const blocked = !(info.selectionLost && info.ownFallback);
-  const choose = info.selectionLost && onChooseGrant;
+  const choose = onChooseAccount ?? (info.selectionLost && onChooseGrant);
   if (!blocked && !choose) return null;
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2 ps-6">
       {choose && (
-        <button type="button" className={ACTION_CLASS} onClick={onChooseGrant}>
+        <button type="button" className={ACTION_CLASS} onClick={choose}>
           <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />
-          {ts('credentialGrants.lost.chooseGrant')}
+          {onChooseAccount ? tc('credentialChoice.chooseOther') : ts('credentialGrants.lost.chooseGrant')}
         </button>
       )}
       {blocked && (
@@ -112,7 +117,7 @@ function NoticeActions({ info, onChooseGrant, go }: NoticeActionsProps) {
  * follows the UI language. Names are bidi-isolated inside the Arabic sentence.
  */
 export default function CredentialNotLinkedNotice({
-  info, onNavigate, onDismiss, onChooseGrant, className = '',
+  info, onNavigate, onDismiss, onChooseGrant, onChooseAccount, ownConfirmation, className = '',
 }: CredentialNotLinkedNoticeProps) {
   const { t } = useTranslation('common');
   const { t: ts } = useTranslation('settings');
@@ -150,8 +155,25 @@ export default function CredentialNotLinkedNotice({
           </button>
         )}
       </p>
-      <p className="mt-1 break-words ps-6 text-[13px] leading-relaxed text-muted-foreground">{body}</p>
-      <NoticeActions info={info} onChooseGrant={onChooseGrant} go={go} />
+      <p className={`mt-1 break-words ps-6 text-[13px] leading-relaxed ${ownConfirmation ? 'text-foreground' : 'text-muted-foreground'}`}>
+        {body}
+      </p>
+      {ownConfirmation && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 ps-6">
+          <button
+            type="button"
+            className={ACTION_CLASS}
+            disabled={ownConfirmation.pending}
+            onClick={ownConfirmation.submit}
+          >
+            {ts(ownConfirmation.pending ? 'credentialGrants.lost.confirmingOwn' : 'credentialGrants.lost.confirmOwn')}
+          </button>
+          {ownConfirmation.failed && (
+            <span className="text-xs text-foreground">{ts('credentialGrants.lost.confirmOwnFailed')}</span>
+          )}
+        </div>
+      )}
+      <NoticeActions info={info} onChooseGrant={onChooseGrant} onChooseAccount={onChooseAccount} go={go} />
     </div>
   );
 }

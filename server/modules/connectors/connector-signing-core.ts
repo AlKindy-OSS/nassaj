@@ -16,6 +16,7 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { isPathInside, realPathSync } from '../../platform/windows-paths.js';
 import { PROVIDER_AUTH_SPECS } from '../../../shared/connector-auth-registry.js';
 
 import {
@@ -68,7 +69,7 @@ export const validateConnectorSigningId = (value: string, label: string): string
 
 /** Real path of `target` if it exists, else the lexical path unchanged. */
 const realpathIfExists = (target: string): string => {
-  try { return fs.realpathSync(target); } catch { return target; }
+  try { return realPathSync(target); } catch { return target; }
 };
 
 /** Real path of `target` with symlinks resolved on its nearest existing ancestor. */
@@ -76,7 +77,7 @@ const realpathNearestExistingAncestor = (target: string): string => {
   let probe = target;
   for (;;) {
     try {
-      const real = fs.realpathSync(probe);
+      const real = realPathSync(probe);
       return probe === target ? real : path.join(real, path.relative(probe, target));
     } catch {
       const parent = path.dirname(probe);
@@ -99,7 +100,7 @@ export const assertSafeConnectorKeyDir = (dir: string, forbiddenGitDir: string):
   const realResolved = realpathNearestExistingAncestor(resolved);
   const gitDir = realpathIfExists(path.resolve(forbiddenGitDir));
   for (const candidate of new Set([resolved, realResolved])) {
-    if (candidate === gitDir || candidate.startsWith(gitDir + path.sep)) {
+    if (isPathInside(gitDir, candidate)) {
       fail('CONNECTOR_SIGN_KEYDIR_FORBIDDEN', `Refusing to place private keys under .git (${candidate}).`);
     }
   }

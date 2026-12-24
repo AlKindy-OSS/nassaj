@@ -13,11 +13,12 @@ export const ENGLISH_HEADING = 'English';
 const section = (heading, items) => `## ${heading}\n\n${items.map(item => `- ${item}`).join('\n')}\n`;
 
 /**
- * Render the public release body: title line, then Arabic bullets, then English bullets.
+ * Render the public release body: title line, source link, then Arabic bullets, then English bullets.
  * @param {string} version released version, e.g. 2.3.3.18
  * @param {{ar: readonly string[], en: readonly string[]}} entry WHATS_NEW[version]
+ * @param {string} sourceUrl the source of exactly this release
  * @returns {string}
  */
-export function formatPublicReleaseBody(version, entry) {
-    return `Nassaj ${version}\n\n${section(ARABIC_HEADING, entry.ar)}\n${section(ENGLISH_HEADING, entry.en)}`;
+export function formatPublicReleaseBody(version, entry, sourceUrl) {
+    return `Nassaj ${version}\n\nSource code / الكود المصدري: ${sourceUrl}\n\n${section(ARABIC_HEADING, entry.ar)}\n${section(ENGLISH_HEADING, entry.en)}`;
 }

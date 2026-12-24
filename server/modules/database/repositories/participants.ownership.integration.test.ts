@@ -35,6 +35,7 @@ import {
   getConnection,
   initializeDatabase,
   participantsDb,
+  projectMembersDb,
   projectsDb,
   sessionsDb,
   userDb,
@@ -250,8 +251,7 @@ test('4 — an inferred row grants nothing: participation, restamp, project writ
   await withIsolatedDatabase(() => {
     const platformOwner = makeUser('owner');
     const member = makeUser();
-    // created_by is a THIRD user, so the write gate can only be reached through
-    // session participation — the arm this test is about.
+    // created_by is a THIRD user, so nobody below reaches the write gate as the creator.
     projectsDb.createProjectPath(PROJECT_PATH, 'ownership', makeUser());
     makeSession('grant-1', 'claude');
 
@@ -299,9 +299,13 @@ test('4 — an inferred row grants nothing: participation, restamp, project writ
       'the session is outside their agent/workflow/cost scope'
     );
 
-    // ...while the real participant keeps every one of those.
+    // ...while the real participant keeps the ones that do not need write.
     assert.equal(participantsDb.isParticipant('grant-1', member), true);
+    // ADR-282: re-stamping is writing, so the starter also needs to be added to the project.
+    assert.equal(isSessionAccessibleByUser('grant-1', PROJECT_PATH, member, 'restamp'), false);
+    projectMembersDb.add(project.project_id, member, 'member', null);
     assert.equal(isSessionAccessibleByUser('grant-1', PROJECT_PATH, member, 'restamp'), true);
+    assert.equal(isSessionAccessibleByUser('grant-1', PROJECT_PATH, bystander, 'restamp'), false);
     assert.equal(participantsDb.getSessionIdsForUser(member).includes('grant-1'), true);
   });
 });

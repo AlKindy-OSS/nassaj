@@ -1,11 +1,12 @@
 /**
  * ADR-268 S6 acceptance on REAL binaries, in the owner's terms: the crossing takes a snapshot,
- * installs the pinned 2.6.4 into an isolated HOME (the real npm tarball, every digest checked,
+ * installs the fixture or the latest OpenCode 2 into an isolated HOME (the real npm tarball, every digest checked,
  * the real parity self-test), and the rollback restores 1.x and the member's store.
  *
  * Opt-in; nothing touches a live install, a live store or port 49374. Every path is a
  * /var/tmp world; the gen-1 binary is COPIED in; the tarball is a local copy of the pinned
  * asset served to the verified downloader under its pinned URL; the network is a dead proxy.
+ *   Set NASSAJ_TEST_OPENCODE2_LATEST=1 instead of a tarball to use the live npm registry.
  *   NASSAJ_TEST_REAL_OPENCODE1_BINARY=<a 1.x opencode> \
  *   NASSAJ_TEST_OPENCODE2_TARBALL=/var/tmp/<scratch>/cli-linux-x64-2.6.4.tgz TMPDIR=/var/tmp \
  *     systemd-run --user --scope -p MemoryMax=2G \
@@ -26,11 +27,13 @@ import { promisify } from 'node:util';
 import Database from 'better-sqlite3';
 
 import { initializeDatabase } from '@/modules/database/index.js';
+import { STORE_FIXTURE, writeLegacyStore } from '@/modules/providers/list/opencode/adapter/gen2/__tests__/store-fixture.js';
+import { openOpenCodeStoreForMajor } from '@/modules/providers/list/opencode/adapter/store-generation.js';
 import { runOpenCode2ParitySelfTest } from '@/modules/providers/list/opencode/adapter/gen2/self-test.js';
 import { OPENCODE_GEN2_RELEASE } from '@/modules/providers/list/opencode/adapter/install-layout.js';
 import { AppError } from '@/shared/utils.js';
 
-import { installCompatAsset } from '../opencode-asset.js';
+import { installCompatAsset, type ReleaseAssetSpec } from '../opencode-asset.js';
 import { startManualRollback } from '../rollback.service.js';
 import { hashFile } from '../snapshot/durable-fs.js';
 import { removeFixture, writeFixtureFile } from '../snapshot/__tests__/fixtures.js';
@@ -39,12 +42,15 @@ import { _setSharedSpawnLedger } from '../spawn-ledger.js';
 import { _awaitHarnessJob, getHarnessUpdateJob } from '../update.service.js';
 import { makeWorld, type World } from '../__tests__/harness-world.js';
 
+import { newestGen2Release } from './gen2-release.js';
 import { hostPlatformRefusal } from './crossing-deps.js';
 import { _setCrossingDepsOverrides, startOpenCodeCrossing } from './crossing.service.js';
 
 const GEN1 = process.env.NASSAJ_TEST_REAL_OPENCODE1_BINARY?.trim() || '';
 const TARBALL = process.env.NASSAJ_TEST_OPENCODE2_TARBALL?.trim() || '';
-const skip = !GEN1 || !fs.existsSync(GEN1) || !TARBALL || !fs.existsSync(TARBALL)
+const latest = process.env.NASSAJ_TEST_OPENCODE2_LATEST === '1';
+let release: ReleaseAssetSpec = OPENCODE_GEN2_RELEASE;
+const skip = !GEN1 || !fs.existsSync(GEN1) || (!latest && !fs.existsSync(TARBALL))
   ? 'set NASSAJ_TEST_REAL_OPENCODE1_BINARY and NASSAJ_TEST_OPENCODE2_TARBALL to run' : false;
 const DEAD_PROXY = 'http://127.0.0.1:9';
 const run = promisify(execFile);
@@ -84,6 +90,35 @@ function tables(file: string): Set<string> {
   }
 }
 
+// Keep the installed binary's schema and migration ledger, adding only captured chat data.
+function seedMemberHistory() {
+  const legacy = writeLegacyStore(path.join(w.root, 'legacy-fixture.db'));
+  const db = new Database(memberStore(), { fileMustExist: true });
+  try {
+    db.prepare('ATTACH DATABASE ? AS fixture').run(legacy);
+    db.prepare(`INSERT OR IGNORE INTO project (id, worktree, time_created, time_updated, sandboxes)
+      SELECT id, worktree, time_created, time_updated, sandboxes FROM fixture.project`).run();
+    db.prepare('INSERT INTO session SELECT * FROM fixture.session').run();
+    db.prepare('INSERT INTO message SELECT * FROM fixture.message').run();
+    db.prepare('INSERT INTO part SELECT * FROM fixture.part').run();
+  } finally {
+    db.close();
+  }
+}
+
+// Use the actual reader on each side of the transition, including before the first gen-2 turn.
+function memberHistory(major: number) {
+  const opened = openOpenCodeStoreForMajor(memberStore(), major);
+  assert.ok(opened.ok);
+  const { db, relations } = opened.store;
+  try {
+    const messages = db.prepare(`SELECT id FROM ${relations.messages} AS m WHERE m.session_id = ? ORDER BY id`);
+    return [STORE_FIXTURE.migrated, STORE_FIXTURE.migratedChild].map(id => messages.all(id));
+  } finally {
+    db.close();
+  }
+}
+
 type Required = { kind: string; token: string }[];
 async function requiredOf(p: Promise<unknown>): Promise<Required> {
   try {
@@ -97,6 +132,12 @@ async function requiredOf(p: Promise<unknown>): Promise<Required> {
 
 before(async () => {
   if (skip) return;
+  if (latest) {
+    const published = await newestGen2Release();
+    assert.ok(published);
+    release = published;
+    console.log('OpenCode release under test:', release.version);
+  }
   await initializeDatabase();
   w = makeWorld();
   fs.mkdirSync(path.join(w.root, 'tmp'));
@@ -107,8 +148,8 @@ before(async () => {
     releaseSupportsGen2: () => true,
     bridgeReady: () => true,
     platformRefusal: () => hostPlatformRefusal(),
-    asset: OPENCODE_GEN2_RELEASE,
-    installAsset: (opts) => installCompatAsset({ ...opts, stagingParent: w.root, fetchImpl: localFetch }),
+    newestAsset: async () => release,
+    installAsset: (opts) => installCompatAsset({ ...opts, stagingParent: w.root, fetchImpl: latest ? fetch : localFetch }),
     selfTest: (bin) => runOpenCode2ParitySelfTest(bin, { scratchParent: w.root }),
   });
   fs.mkdirSync(path.dirname(binary()), { recursive: true });
@@ -116,6 +157,7 @@ before(async () => {
   fs.chmodSync(binary(), 0o755);
   writeFixtureFile(path.join(w.home, '.opencode', 'bin', 'opencode2'), '#!/bin/sh\nexec "$(dirname "$0")/opencode" "$@"\n', 0o755);
   await cli(binary(), ['session', 'list'], memberHome());
+  seedMemberHistory();
   writeFixtureFile(path.join(path.dirname(memberStore()), 'auth.json'), '{"zai":{"type":"api","key":"before"}}', 0o600);
 });
 
@@ -131,18 +173,22 @@ test('crossing then rollback with the real binaries', { skip, timeout: 600_000 }
   assert.match(gen1Version, /^1\.\d+\.\d+$/u);
   assert.equal(tables(memberStore()).has('session_v2'), false, 'a real gen-1 store to start from');
 
+  const history = memberHistory(1);
+  assert.ok(history.every(rows => rows.length > 0), 'both the parent and its subagent have messages');
   const required = await requiredOf(startOpenCodeCrossing({ userId: 1, acks: undefined }));
   const crossed = await startOpenCodeCrossing({ userId: 1, acks: required.map((r) => ({ kind: r.kind, token: r.token })) });
   await _awaitHarnessJob(crossed.jobId);
   const job = getHarnessUpdateJob(crossed.jobId)!;
   assert.equal(job.status, 'succeeded', JSON.stringify({ error: job.error, log: job.log }));
-  assert.equal(await cli(binary(), ['--version']), 'opencode v2.6.4');
-  assert.equal(hashFile(binary()).sha256, OPENCODE_GEN2_RELEASE.binarySha256);
+  assert.equal(await cli(binary(), ['--version']), `opencode v${release.version}`);
+  if (release.binarySha256) assert.equal(hashFile(binary()).sha256, release.binarySha256);
   assert.equal(tables(memberStore()).has('session_v2'), false, 'the crossing itself migrated no store');
 
+  assert.deepEqual(memberHistory(2), history, 'the old conversation remains readable immediately after crossing');
   // The member's first gen-2 use migrates their store.
   await cli(binary(), ['session', 'list', '--standalone'], memberHome());
   assert.equal(tables(memberStore()).has('session_v2'), true);
+  assert.deepEqual(memberHistory(2), history, 'the first gen-2 turn retained both conversations');
   fs.writeFileSync(path.join(path.dirname(memberStore()), 'auth.json'), '{"zai":{"type":"api","key":"after"}}');
 
   await assert.rejects(startManualRollback({ harness: 'opencode', jobId: crossed.jobId, scope: 'binary', acks: undefined, userId: 1 }),
@@ -155,6 +201,7 @@ test('crossing then rollback with the real binaries', { skip, timeout: 600_000 }
   assert.equal(getHarnessUpdateJob(back.jobId)!.status, 'rolled_back');
   assert.equal(await cli(binary(), ['--version']), gen1Version);
   assert.equal(tables(memberStore()).has('session_v2'), false, 'the pre-crossing store is back');
+  assert.deepEqual(memberHistory(1), history, 'restoring the snapshot retained both conversations');
   assert.equal(fs.readFileSync(path.join(path.dirname(memberStore()), 'auth.json'), 'utf8'), '{"zai":{"type":"api","key":"after"}}',
     'B-2083: the live auth.json (kept current on gen 2) is kept, not the snapshot copy');
   assert.notEqual(await cli(binary(), ['session', 'list'], memberHome()).catch(() => 'refused'), 'refused', 'gen 1 opens the restored store');

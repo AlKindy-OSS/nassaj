@@ -12,6 +12,8 @@ export interface ScheduledMessage {
   sessionId: string;
   content: string;
   options: Record<string, unknown>;
+  /** ADR-273: the credential a new-chat schedule was given; absent otherwise. */
+  credentialId?: string;
   provider?: string;
   invalidOptions?: boolean;
   scheduledFor: string;
@@ -168,13 +170,13 @@ export function useScheduledMessages(sessionId: string | null | undefined) {
     }
   }, [refresh]);
 
-  const create = useCallback((content: string, scheduledFor: string, options: Record<string, unknown>) => {
+  const create = useCallback((content: string, scheduledFor: string, options: Record<string, unknown>, credentialId: string | null = null) => {
     if (!sessionId) return Promise.reject(new Error('session_required'));
-    return mutate('/api/scheduled-messages', 'POST', { sessionId, content, scheduledFor, options });
+    return mutate('/api/scheduled-messages', 'POST', { sessionId, content, scheduledFor, options, ...(credentialId ? { credentialId } : {}) });
   }, [mutate, sessionId]);
 
-  const update = useCallback((id: string, content: string, scheduledFor: string | undefined, options?: ScheduledMessage['options']) =>
-    mutate(`/api/scheduled-messages/${encodeURIComponent(id)}`, 'PATCH', { content, scheduledFor, options }, id), [mutate]);
+  const update = useCallback((id: string, content: string, scheduledFor: string | undefined, options?: ScheduledMessage['options'], credentialId: string | null = null) =>
+    mutate(`/api/scheduled-messages/${encodeURIComponent(id)}`, 'PATCH', { content, scheduledFor, options, ...(credentialId ? { credentialId } : {}) }, id), [mutate]);
   const retry = useCallback((id: string) =>
     mutate(`/api/scheduled-messages/${encodeURIComponent(id)}`, 'PATCH', {}, id), [mutate]);
   const cancel = useCallback((id: string) =>

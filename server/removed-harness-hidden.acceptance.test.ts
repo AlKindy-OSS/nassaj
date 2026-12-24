@@ -2,12 +2,12 @@
  * removed-harness-hidden.acceptance.test.ts — ADR-229, stage S0 (acceptance first).
  *
  * The owner's decision: the Kimi, Qwen Code and Hermes HARNESSES (bodies) are
- * removed. Their old conversations disappear from every list a member sees, at
+ * removed (and Cursor, once its dormant code was deleted, 2026-12-22). Their old conversations disappear from every list a member sees, at
  * READ time only — no row is deleted or rewritten. Opening one of them answers
  * a typed `provider_removed`, never a crash or a 400. What stays alive:
  *   - kimi as an ENGINE of the Claude body (catalog + key status);
  *   - kimi and qwen as isolated key slots (KNOWN_PROVIDERS, cost rows);
- *   - cursor and agy/gemini conversations stay visible;
+ *   - codex and agy/gemini conversations stay visible;
  *   - project delete and membership revocation still see EVERY row, hidden
  *     ones included (they clean up and tear down; hiding must not orphan data).
  *
@@ -66,10 +66,10 @@ import { PROVIDER_REMOVED_CODE } from '../shared/retiredProviders.js';
 import { sessionBucketKey } from '../shared/sessionBuckets.js';
 
 /** The removed harnesses whose conversations are hidden. */
-const HIDDEN = ['kimi', 'qwen', 'hermes'] as const;
+const HIDDEN = ['kimi', 'qwen', 'hermes', 'cursor'] as const;
 /** Controls that must stay visible. `gemini` has no payload bucket, so it is checked on row reads only. */
-const VISIBLE = ['cursor', 'antigravity', 'gemini'] as const;
-const VISIBLE_WITH_BUCKET = ['cursor', 'antigravity'] as const;
+const VISIBLE = ['codex', 'antigravity', 'gemini'] as const;
+const VISIBLE_WITH_BUCKET = ['codex', 'antigravity'] as const;
 const ALL = [...HIDDEN, ...VISIBLE] as const;
 type Provider = (typeof ALL)[number];
 
@@ -234,7 +234,7 @@ describe('(c) hidden conversations are absent from every list; the rows stay', (
   let rowsBefore = 0;
   before(() => { rowsBefore = sessionRowCount(); });
 
-  it('the project session list (sidebar payload) hides kimi, qwen, hermes; keeps cursor and agy', async () => {
+  it('the project session list (sidebar payload) hides kimi, qwen, hermes, cursor; keeps codex and agy', async () => {
     const page = await getProjectSessionsPage(active.projectId, { currentUserId: requesterId });
     assertHiddenAbsentVisiblePresent(bucketedIds(page), active, 'project page', VISIBLE_WITH_BUCKET);
     for (const provider of HIDDEN) {
@@ -348,12 +348,6 @@ describe('(d) opening a hidden conversation answers provider_removed', () => {
       assert.equal(response.raw.includes(SECRET), false, 'no transcript text is served');
     });
   }
-
-  it('[guard] a cursor conversation still opens (empty store) over the history route', async () => {
-    const response = await call('GET', `/sessions/${active.ids.cursor}/messages`);
-    assert.equal(response.status, 200, response.raw);
-    assert.equal(response.raw.includes(PROVIDER_REMOVED_CODE), false);
-  });
 });
 
 describe('(c) [guard] project force-delete still sees the hidden rows', () => {

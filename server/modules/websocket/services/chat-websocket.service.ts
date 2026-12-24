@@ -41,8 +41,8 @@ import {
   canAccessProjectPath,
   isProjectMembershipEnforced,
   releaseFencedRun,
-  resolveWorkspaceProjectAdmission,
 } from '@/modules/database/repositories/project-access.js';
+import { canControlChat, projectPathWriteState, registerLaunchFolder } from '@/modules/projects/services/project-path-write.service.js';
 import { createRunFence, type FencedWriter, type RunFence } from '@/modules/websocket/services/run-fence.js';
 import {
   personNoteGuardRefusal, type PersonNoteGuardPort,
@@ -113,6 +113,10 @@ import {
 
 // eslint-disable-next-line boundaries/no-unknown -- steer files obey the upload endpoint's size limit.
 import { readAttachmentLimit } from '../../../services/attachment-limits.js';
+import { CREDENTIAL_HANDLE, STORED_CREDENTIAL_REQUEST, credentialTurnRefusalOf } from '../../../services/isolation/credential-handle-key.js';
+import type { CredentialHandle } from '../../../services/isolation/credential-choice.js';
+import { storedCredentialRequest } from '../../../services/isolation/multi-credentials-flag.js';
+import { pinTurnCredential } from '../../../services/isolation/session-credential-pin.js';
 // eslint-disable-next-line boundaries/no-unknown -- steer images reuse the normal prompt's chat-image store.
 import { buildChatImageNote, chatImageRefsFromPaths, saveChatImages } from '../../../services/chat-image-store.js';
 // eslint-disable-next-line boundaries/no-unknown -- ADR-210: display masking is a leaf service shared by every viewer egress.
@@ -334,6 +338,11 @@ export type ChatWebSocketDependencies = {
    * Returns the undo the caller runs when the stop stopped nothing (qa L2).
    */
   parkPeerDeliveries?: (sessionId: string) => (() => void) | void;
+  /**
+   * ADR-280 §6: the provider accepted a turn a signed-in member sent into an existing session;
+   * what a Stop before `turnStartedAtMs` held for it is released. Called once per turn.
+   */
+  releasePeerDeliveries?: (sessionId: string, principal: unknown, turnStartedAtMs: number) => void;
   /** ADR-249: the excerpt resolver; absent = the production resolver, loaded on first use. */
   sessionExcerpts?: SessionExcerptCore;
   /**
@@ -372,7 +381,6 @@ export type ChatWebSocketDependencies = {
     legacySessionId: string;
   }) => TrustedLegacySessionAttestation | null;
   queryClaudeSDK: (command: string, options: unknown, writer: WebSocketWriter) => Promise<unknown>;
-  spawnCursor: (command: string, options: unknown, writer: WebSocketWriter) => Promise<unknown>;
   queryCodex: (command: string, options: unknown, writer: WebSocketWriter) => Promise<unknown>;
   spawnAntigravity: (command: string, options: unknown, writer: WebSocketWriter) => Promise<unknown>;
   spawnOpenCode: (command: string, options: unknown, writer: WebSocketWriter) => Promise<unknown>;
@@ -400,6 +408,7 @@ export type ChatWebSocketDependencies = {
       model?: string;
       prompt: string;
       userId: number;
+      credential?: CredentialHandle | null;
       clientMsgId: string;
       vendorReceiptInvocation?: object;
       sessionId: string | null;
@@ -423,7 +432,8 @@ export type ChatWebSocketDependencies = {
     }): boolean;
     execute(input: {
       provider: 'codex' | 'opencode'; mode: 'chat'; coordinationLevel: CoordinationLevel; model?: string;
-      prompt: string; userId: number; clientMsgId: string; sessionId: string | null;
+      prompt: string; userId: number; credential?: CredentialHandle | null;
+      clientMsgId: string; sessionId: string | null;
       projectPath?: string; onSession: (sessionId: string, isNew: boolean) => void;
     }): Promise<{ text: string; model: string; sessionId: string; isNewSession: boolean }>;
     cancel(input: {
@@ -447,6 +457,8 @@ export type ChatWebSocketDependencies = {
    * not one. An answer carrying updatedInput is a reject for OpenCode (a rewritten call, M11).
    */
   resolveParityPermission?: (requestId: string, decision: { allow: boolean; updatedInput?: unknown; requesterUserId: unknown }) => boolean;
+  /** ADR-275 S12: the open prompts of the harnesses that mirror Claude (one session's, or all). */
+  pendingParityPermissions?: (sessionId?: string) => Array<{ requestId: string; sessionId: string | null }>;
   /**
    * ADR-152 A1 §3.5: the pre-spawn credential gate (credential-gate.js
    * `admitCredentialTurn`), wired by the composition root. Throws
@@ -454,10 +466,16 @@ export type ChatWebSocketDependencies = {
    * the turn is then refused with a typed frame before anything starts.
    * Required: a composition root that does not wire it gets every turn refused
    * (`credential_gate_unavailable`), never an ungated run (qa M1).
+   * ADR-273 P1-L2: returns the admission the launcher consumes; called again at
+   * dequeue with `admitted` (the entry admission) to re-admit a waiting turn.
    */
   admitCredentialTurn: (input: {
     actor: unknown; provider: string; mode: 'chat' | 'agent'; model: string | null;
-    clientEngine: string | null; sessionId: string | null;
+    clientEngine: string | null; sessionId: string | null; admitted?: unknown;
+    /** ADR-273 M5: the credential a scheduled message stored (server-only key). */
+    requestedCredentialId?: string | null;
+    /** True for that stored one: a lost one follows the loss rule instead of being refused. */
+    storedRequest?: boolean;
   }) => unknown;
   /**
    * T-1801 M5 (ADR-236): audits the redaction warnings of an admitted turn
@@ -499,7 +517,8 @@ export type ChatWebSocketDependencies = {
       // the socket-close handler can tear the fork down mid-flight.
       onStarted?: (handle: { interrupt: () => void }) => void;
       onChunk: (text: string) => void;
-      onError: (code: string, message: string) => void;
+      /** `extra` goes into the frame: T-2273 `reason`, which setting stopped the start. */
+      onError: (code: string, message: string, extra?: Readonly<{ reason?: string }>) => void;
       // B-270: carries the FULL accumulated answer so the terminal `btw-complete`
       // frame holds the whole text (survives dropped intermediate `btw-chunk`s).
       onComplete: (fullAnswer: string) => void;
@@ -567,8 +586,10 @@ export type ChatWebSocketDependencies = {
   turnCheckpoint?: typeof withTurnCheckpoint;
   /** T-2095: turns in their pre-start window (defaults to the process registry). */
   pendingTurnStarts?: PendingTurnStarts;
-  abortCursorSession: (sessionId: string) => boolean;
-  abortCodexSession: (sessionId: string) => boolean;
+  /** With an empty id, `rawWs` and `expectedTurnKey` name a new chat that has no session id yet (B-2114). */
+  abortCodexSession: (
+    sessionId: string, rawWs?: unknown, expectedTurnKey?: string | null,
+  ) => boolean | { aborted: boolean; staleTarget?: boolean };
   abortAntigravitySession: (sessionId: string) => boolean;
   abortOpenCodeSession: (sessionId: string) => boolean;
   abortGlmSession: (sessionId: string) => boolean;
@@ -613,7 +634,6 @@ export type ChatWebSocketDependencies = {
     }
   ) => void | { resolved: boolean; sessionId: string | null };
   isClaudeSDKSessionActive: (sessionId: string) => boolean;
-  isCursorSessionActive: (sessionId: string) => boolean;
   isCodexSessionActive: (sessionId: string) => boolean;
   isAntigravitySessionActive: (sessionId: string) => boolean;
   isOpenCodeSessionActive: (sessionId: string) => boolean;
@@ -662,7 +682,6 @@ export type ChatWebSocketDependencies = {
   /** Pending permission prompts of a session (ADR-250: no starter-only prompts exist). */
   getPendingApprovalsForSession: (sessionId: string) => unknown[];
   getActiveClaudeSDKSessions: () => unknown;
-  getActiveCursorSessions: () => unknown;
   getActiveCodexSessions: () => unknown;
   getActiveAntigravitySessions: () => unknown;
   getActiveOpenCodeSessions: () => unknown;
@@ -799,44 +818,54 @@ function isSpawnProjectWritable(
   data: ChatIncomingMessage,
   userId: string | number | null
 ): boolean {
-  const options = (data.options ?? {}) as { cwd?: unknown };
-  const cwd = typeof options.cwd === 'string' && options.cwd.trim()
-    ? options.cwd.trim()
-    : process.cwd();
-  return isProjectPathWritableByUser(cwd, userId);
+  return isProjectPathWritableByUser(readSpawnFolder(data), userId);
+}
+
+/** The folder a spawn names; the server folder when it names none. */
+function readSpawnFolder(data: ChatIncomingMessage): string {
+  const cwd = (data.options as { cwd?: unknown } | undefined)?.cwd;
+  return typeof cwd === 'string' && cwd.trim() ? cwd.trim() : process.cwd();
 }
 
 /**
- * B-1411 launch gate shared by chat spawn, the `/shell` PTY and REST agent runs
- * (option (a), until the owner decides the reader-role ADR):
- *   - PROJECT_MEMBERSHIP_ENFORCE off: EXACTLY the previous visibility rule
- *     (ADR-089: every signed-in member may act in every project). Most live
- *     projects have no creator or member rows, so a write requirement here
- *     would lock owners and the team out.
- *   - enforce on: the cwd is resolved (realpath, sub-directory, symlink, `..`)
- *     to the nearest registered containing project, then that project's WRITE
- *     predicate decides. An unregistered location keeps the creation-flow rule.
- * This is a UI/API gate, NOT an OS boundary: every provider runs as one uid.
+ * Launch gate of a folder, shared by chat spawn, the `/shell` PTY, REST agent runs, scheduled
+ * turns and the live sweeps: whoever was not added to the project holding the folder may start
+ * nothing in it, in both modes (ADR-282). An unregistered location stays open (creation flow).
  */
 export function isProjectPathWritableByUser(
   projectPath: string,
   userId: string | number | null
 ): boolean {
-  if (!isProjectMembershipEnforced()) {
-    return isProjectPathVisibleToUser(projectPath, userId);
-  }
-  const numericUserId = toNumericUserId(userId);
+  return projectPathWriteState(projectPath, toNumericUserId(userId), 'launch') !== 'refused';
+}
+
+/**
+ * ADR-282: may `userId` continue this chat? Judged by the folder RECORDED for the chat, never by
+ * the one the client names. An id with no row yet is left to the later workspace checks.
+ */
+export function isChatContinuableByUser(sessionId: string, userId: string | number | null): boolean {
   try {
-    const admission = resolveWorkspaceProjectAdmission(
-      typeof projectPath === 'string' ? projectPath.trim() : '',
-      numericUserId
-    );
-    if (!admission.allowed) return false;
-    if (!admission.projectId) return true;
-    return databaseModule.projectsDb.isProjectWritableByUser(admission.projectId, numericUserId) === true;
+    const session = databaseModule.sessionsDb.getSessionById(sessionId);
+    return !session || canControlChat(sessionId, session.project_path, toNumericUserId(userId), 'launch');
   } catch {
     return false;
   }
+}
+
+/** Code the client turns into "ask to be added to this project" in the reader's language. */
+export const PROJECT_WRITE_REQUIRED_CODE = 'project_write_required';
+
+/**
+ * Refusal fields for a folder: names the reason only to someone who may see the project. In mode
+ * 'members' the refused folder belongs to, or holds, a project hidden from the caller, so never.
+ */
+export function projectWriteRefusal(
+  projectPath: string,
+  userId: string | number | null,
+): { code?: string; error: string } {
+  return !isProjectMembershipEnforced() && isProjectPathVisibleToUser(projectPath, userId)
+    ? { code: PROJECT_WRITE_REQUIRED_CODE, error: 'Only people added to this project can write in it.' }
+    : { error: 'Project not found' };
 }
 
 /**
@@ -920,14 +949,8 @@ async function attestSharedSessionWorkspace(input: SharedWorkspaceAttestationInp
     error.code = 'SESSION_WORKSPACE_FORBIDDEN';
     throw error;
   }
-  // ADR-172 (qa #5): under enforcement the participant arm no longer grants
-  // write on its own — project access decides.
-  const participantArm = Boolean(input.sessionId) && !isProjectMembershipEnforced()
-    && databaseModule.participantsDb.isParticipant(input.sessionId as string, userId) === true;
-  const authorized = input.sessionId
-    ? (participantArm
-      || databaseModule.projectsDb.isProjectWritableByUser(project.project_id, userId) === true)
-    : databaseModule.projectsDb.isProjectWritableByUser(project.project_id, userId) === true;
+  // ADR-282: taking part in a chat never grants write; the project decides.
+  const authorized = databaseModule.projectsDb.isProjectWritableByUser(project.project_id, userId) === true;
   if (!authorized) {
     const error = new Error('shared workspace is not writable by this user') as NodeJS.ErrnoException;
     error.code = 'SESSION_WORKSPACE_FORBIDDEN';
@@ -937,7 +960,7 @@ async function attestSharedSessionWorkspace(input: SharedWorkspaceAttestationInp
 
 /**
  * WRITE authorization gate for the session-scoped CONTROL messages that MUTATE
- * somebody's live run — `abort-session` and `cursor-abort` today.
+ * somebody's live run — `abort-session` today.
  *
  * `isSessionVisibleToUser` (B-137) is a READ predicate: it returns true for every
  * PUBLIC project to any authenticated team member, which is correct for
@@ -949,9 +972,10 @@ async function attestSharedSessionWorkspace(input: SharedWorkspaceAttestationInp
  * Layered exactly like the REST write gate (B-138 `isProjectWritableByUser`):
  *   1. the READ gate must pass first (a session in a project the user cannot see
  *      is refused with the same 404-equivalent, never disclosed);
- *   2. then MEMBERSHIP decides. A registered project uses current project
- *      access. A projectless legacy session requires an attribution='spawn'
- *      participant row; authorship/provenance grants read but never control.
+ *   2. then MEMBERSHIP decides (ADR-282). A registered project uses its write
+ *      rule; having started or joined the chat grants nothing. A chat outside
+ *      every registered project requires an attribution='spawn' participant
+ *      row; authorship/provenance grants read but never control.
  *
  * The only connection-scoped exception is an EMPTY sessionId: the claude abort
  * path resolves it against the newest
@@ -1001,35 +1025,28 @@ export function isSessionWritableByUser(
     }
   }
 
-  let projectRow: { project_id: string } | null = null;
-  try {
-    projectRow = databaseModule.projectsDb.getProjectPath(projectPath.trim()) ?? null;
-  } catch {
-    projectRow = null;
-  }
-  if (!projectRow) {
-    return true;
-  }
+  return canControlChat(sessionId, projectPath, toNumericUserId(userId), 'write');
+}
 
-  // (2) Known project ⇒ membership-based write gate, fail-closed from here on.
-  const numericUserId = toNumericUserId(userId);
-  if (numericUserId === null) {
-    return false;
-  }
-
+/** `userId` alone is recorded as having started this chat, and still sees it, added to its project or not. */
+export function isOwnVisibleSession(sessionId: string, userId: unknown): boolean {
+  const numericUserId = toNumericUserId(userId as string | number | null);
+  if (!sessionId || numericUserId === null) return false;
   try {
-    if (databaseModule.participantsDb.isParticipant(sessionId, numericUserId)) {
-      return true;
-    }
-  } catch {
-    // Fall through to the project-level predicate rather than fail-open.
-  }
-
-  try {
-    return databaseModule.projectsDb.isProjectWritableByUser(projectRow.project_id, numericUserId);
+    return databaseModule.participantsDb.resolveStrictSpawnOwnerUserId(sessionId) === numericUserId
+      && isSessionVisibleToUser(sessionId, numericUserId);
   } catch {
     return false;
   }
+}
+
+/**
+ * The gate of a Stop (ADR-282 section 8): whoever may write in the chat, and whoever started it
+ * even after leaving its project, because a run there, such as a relayed one, is in their own
+ * chat. ADR-173 P5 still decides on a Claude turn another member started.
+ */
+function mayRequestStop(sessionId: string, userId: string | number | null): boolean {
+  return isSessionWritableByUser(sessionId, userId) || isOwnVisibleSession(sessionId, userId);
 }
 
 /**
@@ -1042,6 +1059,8 @@ function hasExplicitProjectMembership(
 ): boolean {
   if (project.created_by === userId) return true;
   if (databaseModule.projectMembersDb.getRole(project.project_id, userId) !== null) return true;
+  // A sub-folder nobody claimed follows the project around it (ADR-282).
+  if (databaseModule.isAddedToProject?.(project.project_id, userId)) return true;
   if (isProjectMembershipEnforced()) return databaseModule.canAccessProject(project.project_id, userId);
   return databaseModule.userIsActivePlatformOwner(userId);
 }
@@ -1143,17 +1162,20 @@ function requiresCodexGrant(provider: unknown): boolean {
   return declaredCapabilitiesOf(provider)?.sharedResumeGrant === 'codex_transcript';
 }
 
-/** ADR-272: only a registered project writer may use another member's original Codex transcript. */
-function codexSharedGrant(sessionId: string | null, userId: number | null) {
+/**
+ * ADR-272: another member's Codex chat this registered project writer may continue. `jsonlPath` is
+ * null while no record of it is known (B-2147): the member has the right, the chat cannot be resumed yet.
+ */
+function codexSharedChat(sessionId: string | null, userId: number | null) {
   if (!sessionId || userId === null || !isSharedSessionWritingEnabled()) return null;
   try {
     const ownerId = databaseModule.participantsDb.resolveStrictSpawnOwnerUserId(sessionId);
     if (!ownerId || ownerId === userId || !isSharedSessionWriter(sessionId, userId)) return null;
     const row = databaseModule.sessionsDb.getSessionById(sessionId);
-    if (!row || !requiresCodexGrant(row.provider) || row.session_id !== sessionId || !row.jsonl_path || !row.project_path) return null;
+    if (!row || !requiresCodexGrant(row.provider) || row.session_id !== sessionId || !row.project_path) return null;
     const project = databaseModule.projectsDb.getProjectPath(row.project_path);
     if (!project || !databaseModule.projectsDb.isProjectWritableByUser(project.project_id, userId)) return null;
-    return Object.freeze({ sessionId, userId, ownerId, projectPath: row.project_path, jsonlPath: row.jsonl_path });
+    return Object.freeze({ sessionId, userId, ownerId, projectPath: row.project_path, jsonlPath: row.jsonl_path || null });
   } catch {
     return null;
   }
@@ -1161,12 +1183,12 @@ function codexSharedGrant(sessionId: string | null, userId: number | null) {
 
 /** Capture only trusted facts. Re-resolve the creator's binding and the writer's authority at hand-off. */
 function codexSharedAuthority(
-  grant: NonNullable<ReturnType<typeof codexSharedGrant>>,
+  grant: NonNullable<ReturnType<typeof codexSharedChat>>,
   workspace: ReturnType<typeof resolveSessionWorkspaceForLaunch> | null,
 ) {
   return () => {
     const { sessionId, userId, ownerId, projectPath, jsonlPath } = grant;
-    const fresh = codexSharedGrant(sessionId, userId);
+    const fresh = codexSharedChat(sessionId, userId);
     if (!workspace || fresh?.ownerId !== ownerId || fresh.projectPath !== projectPath || fresh.jsonlPath !== jsonlPath) {
       throw new Error('Shared conversation authorization changed.');
     }
@@ -1197,6 +1219,8 @@ export function sharedWritingUnsupportedRefusal(input: {
   userId: number | null;
   supervisedClaude: boolean;
   codexAuthorized?: boolean;
+  /** B-2147: the member may continue it, but its record is not known. */
+  codexRecordMissing?: boolean;
 }): Parameters<typeof createNormalizedMessage>[0] | null {
   const { provider, resumeSessionId, userId } = input;
   // ADR-173 v1: the matrix (shared/harness-capabilities.contract.ts) names the harnesses whose
@@ -1214,9 +1238,10 @@ export function sharedWritingUnsupportedRefusal(input: {
   if (!creator || creator.userId === userId) return null;
   return {
     kind: 'complete', provider, exitCode: 1, success: false, notStarted: true,
-    code: 'shared_writing_unsupported',
+    code: input.codexRecordMissing ? 'shared_write_transcript_unavailable' : 'shared_writing_unsupported',
     ...(provider === 'dsh' ? { legacyCode: 'dsh_shared_session_unsupported' } : {}),
-    error: 'Only the member who started this conversation can continue it here.',
+    error: input.codexRecordMissing ? 'The record of this conversation is not available.'
+      : 'Only the member who started this conversation can continue it here.',
     creatorName: creator.username ?? null,
     canFork: FORKABLE_PROVIDERS.has(provider),
   };
@@ -1419,7 +1444,6 @@ export function requestProviderAbort(
           });
           return false;
         });
-    case 'cursor': return dependencies.abortCursorSession(run.sessionId) === true;
     case 'codex': return dependencies.abortCodexSession(run.sessionId) === true;
     case 'agy':
     case 'antigravity': return dependencies.abortAntigravitySession(run.sessionId) === true;
@@ -1703,6 +1727,37 @@ function withCoordinationMetadata(
 }
 
 /**
+ * ADR-280 §6: the one step that tells the relay a member's turn was accepted, for every
+ * provider; null when there is nothing to release (a new session, or no person behind the
+ * turn: a scheduled message, the agent API, a relayed delivery). Runs once; never throws.
+ */
+function peerReleaseStep(
+  dependencies: ChatWebSocketDependencies, sessionId: string | null, principal: unknown,
+): (() => void) | null {
+  const release = dependencies.releasePeerDeliveries;
+  if (!release || !sessionId || mentionOriginForPrincipal(principal) === null) return null;
+  const turnStartedAtMs = Date.now();
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    try {
+      release(sessionId, principal, turnStartedAtMs);
+    } catch (error) {
+      console.error('peer_release_failed', { sessionId, error: error instanceof Error ? error.name : 'unknown' });
+    }
+  };
+}
+
+/** Runs `onAccepted` at the turn's first model activity frame. */
+function withAcceptedTurn(writer: WebSocketWriter, onAccepted: () => void): WebSocketWriter {
+  return transparentWriterWithSend(writer, (payload: unknown): void => {
+    if (payload && typeof payload === 'object' && isModelActivityFrame(payload)) onAccepted();
+    writer.send(payload);
+  });
+}
+
+/**
  * T-1295 — صدى هوية الجولة التي ولّدها العميل (`options.clientMsgId`).
  *
  * يُنشَر بـ`...` على حمولات **الرفض قبل الإقلاع** الصادرة من هذه الطبقة: مزوّد
@@ -1739,8 +1794,7 @@ function readProviderErrorCode(error: unknown): string | null {
 
 function readFailedCommandIdentity(data: ChatIncomingMessage): Record<string, string> | null {
   const type = data.type;
-  if (typeof type !== 'string' || !(Object.hasOwn(COMMAND_TYPE_TO_PROVIDER, type)
-    || type === 'cursor-resume')) return null;
+  if (typeof type !== 'string' || !Object.hasOwn(COMMAND_TYPE_TO_PROVIDER, type)) return null;
   if (!data.options || typeof data.options !== 'object' || Array.isArray(data.options)
     || (data.command !== undefined && typeof data.command !== 'string')) return null;
   const id = data.options.clientMsgId;
@@ -1749,7 +1803,7 @@ function readFailedCommandIdentity(data: ChatIncomingMessage): Record<string, st
   if (sessionId && !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(sessionId)) return null;
   return {
     clientMsgId: id,
-    provider: COMMAND_TYPE_TO_PROVIDER[type] ?? 'cursor',
+    provider: COMMAND_TYPE_TO_PROVIDER[type],
     ...(sessionId ? { sessionId } : {}),
   };
 }
@@ -2028,11 +2082,9 @@ export function withUniversalConversationShadow(
     });
     return writer;
   }
-  if (messageType === 'cursor-resume') return writer;
 
-  const requestedProvider =
-    COMMAND_TYPE_TO_PROVIDER[messageType]
-    ?? (messageType === 'opencode-command' ? 'opencode' : 'cursor');
+  const requestedProvider = COMMAND_TYPE_TO_PROVIDER[messageType];
+  if (!requestedProvider) return writer;
   const legacySessionId = readResumeSessionId(data);
   const selectedProvider = legacySessionId
     ? dependencies.getSessionProvider(legacySessionId) ?? requestedProvider
@@ -2186,43 +2238,123 @@ export function withUniversalConversationShadow(
 /** A refusal the credential gate (or its absence) produced for one turn. */
 type CredentialRefusal = { code: string; payload: Record<string, unknown> | null; message: string };
 
+/** The inputs of one turn's credential admission (entry and dequeue use the same). */
+type CredentialTurn = {
+  provider: string; mode: 'chat' | 'agent'; model: string | null; sessionId: string | null;
+  requestedCredentialId?: string | null;
+  storedRequest?: boolean;
+};
+
 /**
- * Runs the credential gate for one turn: the refusal to send, or null when the
- * turn is admitted. An unwired gate refuses (fail closed, qa M1); any error
- * other than CREDENTIAL_NOT_LINKED propagates.
+ * The credential this turn asks for, or null, and whether it was stored earlier: the one a scheduled message stored (ADR-273 M5, a
+ * server-only Symbol key a client's JSON cannot set), else the client's `credentialId` (§3.3,
+ * ignored while NASSAJ_MULTI_CREDENTIALS is off).
  */
+function credentialRequestOf(data: ChatIncomingMessage): Pick<CredentialTurn, 'requestedCredentialId' | 'storedRequest'> {
+  const options = data.options as Record<PropertyKey, unknown> | undefined;
+  const stored = options?.[STORED_CREDENTIAL_REQUEST];
+  return typeof stored === 'string' && stored
+    ? { requestedCredentialId: stored, storedRequest: true }
+    : { requestedCredentialId: storedCredentialRequest(options?.credentialId), storedRequest: false };
+}
+
+/** The typed refusal a credential decision threw; any other error propagates. */
+function credentialRefusalOf(error: unknown): CredentialRefusal {
+  const refusal = credentialTurnRefusalOf(error);
+  if (!refusal) throw error;
+  return { code: refusal.code, payload: refusal.credential, message: refusal.message };
+}
+
+/** The client's engine for the gate (a Claude turn), or null. */
+function clientEngineOf(data: ChatIncomingMessage): string | null {
+  const engine = (data.options as { engineProvider?: unknown } | undefined)?.engineProvider;
+  return typeof engine === 'string' ? engine : null;
+}
+
+/**
+ * Runs the credential gate for one turn: the refusal to send, or the admission
+ * the launcher consumes (ADR-273 P1-L2). An unwired gate refuses (fail closed,
+ * qa M1); any error other than a typed credential refusal propagates.
+ */
+function admitChatCredentialTurn(
+  dependencies: ChatWebSocketDependencies,
+  data: ChatIncomingMessage,
+  principalId: string | number | null,
+  turn: CredentialTurn,
+): { refusal: CredentialRefusal | null; admission: unknown } {
+  if (typeof dependencies.admitCredentialTurn !== 'function') {
+    console.error('[chat-websocket] credential gate is not wired; refusing the turn');
+    return {
+      admission: null,
+      refusal: {
+        code: 'credential_gate_unavailable',
+        payload: null,
+        message: 'This server cannot check your provider account right now, so nothing was started.',
+      },
+    };
+  }
+  try {
+    const admission = dependencies.admitCredentialTurn({ actor: principalId, ...turn, clientEngine: clientEngineOf(data) });
+    dependencies.auditRunRedactionWarning?.({ userId: principalId, provider: turn.provider, sessionId: turn.sessionId });
+    return { refusal: null, admission };
+  } catch (error) {
+    return { refusal: credentialRefusalOf(error), admission: null };
+  }
+}
+
+/** The refusal of one turn's credential gate, or null when it is admitted. */
 function credentialTurnRefusal(
   dependencies: ChatWebSocketDependencies,
   data: ChatIncomingMessage,
   principalId: string | number | null,
-  turn: { provider: string; mode: 'chat' | 'agent'; model: string | null; sessionId: string | null },
+  turn: CredentialTurn,
 ): CredentialRefusal | null {
-  if (typeof dependencies.admitCredentialTurn !== 'function') {
-    console.error('[chat-websocket] credential gate is not wired; refusing the turn');
-    return {
-      code: 'credential_gate_unavailable',
-      payload: null,
-      message: 'This server cannot check your provider account right now, so nothing was started.',
-    };
-  }
-  const engine = (data.options as { engineProvider?: unknown } | undefined)?.engineProvider;
+  return admitChatCredentialTurn(dependencies, data, principalId, turn).refusal;
+}
+
+/**
+ * Re-admits a waiting turn at dequeue against its entry admission (ADR-273
+ * P1-L2): the handle the launcher consumes, or the refusal. Nothing admitted at
+ * entry (a stub gate) has nothing to re-admit.
+ */
+function readmitChatCredentialTurn(
+  dependencies: ChatWebSocketDependencies,
+  data: ChatIncomingMessage,
+  principalId: string | number | null,
+  turn: CredentialTurn,
+  admitted: unknown,
+): { refusal: CredentialRefusal | null; admission: unknown } {
+  if (!admitted) return { refusal: null, admission: admitted };
   try {
-    dependencies.admitCredentialTurn({
-      actor: principalId, ...turn, clientEngine: typeof engine === 'string' ? engine : null,
-    });
-    dependencies.auditRunRedactionWarning?.({ userId: principalId, provider: turn.provider, sessionId: turn.sessionId });
-    return null;
-  } catch (error) {
-    const details = (error as { code?: unknown; details?: unknown })?.code === 'CREDENTIAL_NOT_LINKED'
-      ? (error as { details?: unknown }).details
-      : null;
-    if (!details || typeof details !== 'object') throw error;
     return {
-      code: 'CREDENTIAL_NOT_LINKED',
-      payload: { ...(details as Record<string, unknown>) },
-      message: (error as Error).message,
+      refusal: null,
+      admission: dependencies.admitCredentialTurn({ actor: principalId, ...turn, clientEngine: clientEngineOf(data), admitted }),
     };
+  } catch (error) {
+    return { refusal: credentialRefusalOf(error), admission: null };
   }
+}
+
+/** The admitted handle a launcher's options carry, or null (a stub gate admits nothing). */
+const credentialHandleOf = (options: Record<PropertyKey, unknown>): CredentialHandle | null =>
+  (options[CREDENTIAL_HANDLE] as CredentialHandle | undefined) ?? null;
+
+/**
+ * ADR-273 §3.3: pins a supervised chat, at the first report of its id, to the credential its roles
+ * run on. A handle of another unit (a Claude turn on a vendor engine) or an own-only one (a free
+ * model) is not what this chat runs on.
+ */
+function pinSupervisedTurn(
+  writer: WebSocketWriter, sessionId: string, provider: string, credential: CredentialHandle | null,
+): void {
+  const handle = credential as (CredentialHandle & { ownOnly?: boolean }) | null;
+  if (handle?.unit === provider && !handle.ownOnly) pinTurnCredential({ sessionId, credential: handle, writer });
+}
+
+/** The launcher's options carrying the turn's admitted credential handle (ADR-273 P1-L2). */
+function withCredentialHandle<T extends object>(options: T, credential: unknown): T {
+  if (!credential || (options as Record<PropertyKey, unknown>)[CREDENTIAL_HANDLE] === credential) return options;
+  return Object.freeze({ ...options, [CREDENTIAL_HANDLE]: credential });
 }
 
 /**
@@ -2338,8 +2470,7 @@ async function dispatchFencedProviderCommand(
   const typedCommand = typeof data.command === 'string' ? data.command : '';
   let command = typedCommand;
   const invalidCommand = data.command !== undefined && typeof data.command !== 'string';
-  const requestedProvider = COMMAND_TYPE_TO_PROVIDER[messageType]
-    ?? (messageType === 'opencode-command' ? 'opencode' : messageType === 'cursor-resume' ? 'cursor' : null);
+  const requestedProvider = COMMAND_TYPE_TO_PROVIDER[messageType] ?? null;
 
   // ADR-243 §4 (M2): the FIRST check — a text addressed to a person is a note,
   // never a provider turn. Sender socket only (notStarted), nothing claimed.
@@ -2398,6 +2529,17 @@ async function dispatchFencedProviderCommand(
       ...clientMsgIdEcho(data),
       notStarted: true,
     });
+    return;
+  }
+
+  // ADR-282: every resume (chat, scheduled turn, relayed delivery) is judged by the chat's OWN
+  // recorded project, so naming another folder does not get a removed person back in.
+  if (resumeSessionId && !isChatContinuableByUser(resumeSessionId, principalId)) {
+    writer.send(createNormalizedMessage({
+      kind: 'complete', provider: targetProvider, exitCode: 1, success: false, notStarted: true,
+      ...projectWriteRefusal(databaseModule.sessionsDb.getSessionById(resumeSessionId)?.project_path ?? '', principalId),
+      ...clientMsgIdEcho(data),
+    }));
     return;
   }
 
@@ -2508,10 +2650,12 @@ async function dispatchFencedProviderCommand(
   const isRevivedAgentRun = glmCarrierRun || hostedSupervisionSupported;
 
   const needsCodexGrant = requiresCodexGrant(targetProvider);
-  const codexGrant = needsCodexGrant && !cliSupervisionSupported && !hostedSupervisionSupported && !agentRequested
-    ? codexSharedGrant(resumeSessionId, toNumericUserId(principalId)) : null;
+  const codexChat = needsCodexGrant && !cliSupervisionSupported && !hostedSupervisionSupported && !agentRequested
+    ? codexSharedChat(resumeSessionId, toNumericUserId(principalId)) : null;
+  const codexGrant = codexChat?.jsonlPath ? codexChat : null;
   const sharedRefusal = sharedWritingUnsupportedRefusal({
     codexAuthorized: Boolean(codexGrant),
+    codexRecordMissing: codexChat !== null && codexGrant === null,
     provider: targetProvider, resumeSessionId, userId: toNumericUserId(principalId),
     supervisedClaude: hostedSupervisionSupported,
   });
@@ -2543,12 +2687,16 @@ async function dispatchFencedProviderCommand(
 
   // ADR-152 A1 §3.5 (AT1): a member with no credential and no usable grant is
   // refused here, once, with a typed frame — nothing is claimed or started.
-  const credentialRefusal = credentialTurnRefusal(dependencies, data, principalId, {
+  const credentialTurn: CredentialTurn = {
     provider: glmCarrierRun ? 'opencode' : targetProvider,
     mode: hostedMode,
     model: requestedModel ?? null,
     sessionId: resumeSessionId,
-  });
+    ...credentialRequestOf(data),
+  };
+  const { refusal: credentialRefusal, admission: admittedCredential } = admitChatCredentialTurn(
+    dependencies, data, principalId, credentialTurn,
+  );
   if (credentialRefusal) {
     writer.send(createNormalizedMessage({
       kind: 'complete', provider: targetProvider, exitCode: 1, success: false,
@@ -2594,7 +2742,7 @@ async function dispatchFencedProviderCommand(
     }));
     return;
   }
-  if (!command.trim() && attachmentIdentity.kind === 'none' && messageType !== 'cursor-resume') {
+  if (!command.trim() && attachmentIdentity.kind === 'none') {
     writer.send(createNormalizedMessage({
       kind: 'complete', provider: targetProvider, exitCode: 1, success: false,
       code: 'empty_turn', notStarted: true,
@@ -2715,6 +2863,10 @@ async function dispatchFencedProviderCommand(
     targetProvider,
     immutableCoordinationLevel,
   );
+  // Claude's acceptance comes from its raw stream (`onTurnAccepted` below): an error text it
+  // prints is an ordinary assistant frame here.
+  const onTurnAccepted = peerReleaseStep(dependencies, resumeSessionId, authenticatedPrincipal);
+  if (onTurnAccepted && declaredCapabilitiesOf(targetProvider)?.relay.receive !== 'native') writer = withAcceptedTurn(writer, onTurnAccepted);
 
   // Every local provider launch crosses this boundary. The database migration
   // ledger is the only authority that can admit an unbound pre-cutover session
@@ -2745,6 +2897,7 @@ async function dispatchFencedProviderCommand(
     }));
     return;
   }
+  if (!resumeSessionId && logicalProjectPath) registerLaunchFolder(logicalProjectPath, ingressUserId);
   if (logicalProjectPath) {
     try {
       sessionWorkspace = resolveSessionWorkspaceForLaunch({
@@ -2884,6 +3037,8 @@ async function dispatchFencedProviderCommand(
     } : {}),
     coordinationLevel: immutableCoordinationLevel,
     authenticatedPrincipal,
+    // Always server-written, after the client's options.
+    onTurnAccepted: onTurnAccepted ?? undefined,
     vendorReceiptInvocation,
     // ADR-173 (qa condition 1, R3): always server-written, after the client's options.
     ...(needsCodexGrant
@@ -2984,7 +3139,12 @@ async function dispatchFencedProviderCommand(
   // provider is never called; a revocation in it ends the turn silently (the
   // fence already sent its terminal frame).
   const startRegistry = dependencies.pendingTurnStarts ?? pendingTurnStarts;
-  const runCheckpointedTurn = <T>(provider: LLMProvider, run: () => Promise<T>): Promise<T | undefined> => {
+  // ADR-273 P1-L2: the turn is re-admitted at dequeue (the start point below),
+  // and `run` gets the handle it was re-admitted on; a refusal starts nothing.
+  const runCheckpointedTurn = <T>(
+    provider: LLMProvider,
+    run: (credential: unknown) => Promise<T>,
+  ): Promise<T | undefined> => {
     const pending = startRegistry.begin({
       sessionId: resumeSessionId || null,
       turnKey: ingressClientMsgId,
@@ -3002,7 +3162,16 @@ async function dispatchFencedProviderCommand(
         writer.send(stoppedBeforeStartFrame(provider, resumeSessionId, data));
         return undefined;
       }
-      return run();
+      const dequeued = readmitChatCredentialTurn(dependencies, data, principalId, credentialTurn, admittedCredential);
+      if (dequeued.refusal) {
+        writer.send(createNormalizedMessage({
+          kind: 'complete', provider, exitCode: 1, success: false, code: dequeued.refusal.code,
+          ...(dequeued.refusal.payload ? { credential: dequeued.refusal.payload } : {}),
+          error: dequeued.refusal.message, ...clientMsgIdEcho(data), notStarted: true,
+        }));
+        return undefined;
+      }
+      return run(dequeued.admission);
     }).finally(() => startRegistry.end(pending));
   };
 
@@ -3021,7 +3190,8 @@ async function dispatchFencedProviderCommand(
       try { execution?.notStarted?.(); } catch { /* the gateway reconciles an unused lease */ }
       return { admitted: false };
     }
-    const checkpointed = () => runCheckpointedTurn(provider, () => adapter(options));
+    const checkpointed = () => runCheckpointedTurn(provider, (credential) =>
+      adapter(withCredentialHandle(options, credential)));
     if (!execution) return { admitted: true, value: await checkpointed() };
     const value = await runPermissionExecutionAdapter(execution, checkpointed);
     return { admitted: true, value };
@@ -3057,13 +3227,14 @@ async function dispatchFencedProviderCommand(
         targetProvider,
         'hosted_supervisor',
         'external_agent_dispatch',
-        () => dependencies.hostedTurnSupervisor!.execute({
+        (options) => dependencies.hostedTurnSupervisor!.execute({
         provider: targetProvider,
         mode: hostedMode,
         coordinationLevel: immutableCoordinationLevel,
         model: requestedModel,
         prompt: command,
         userId: ingressUserId,
+        credential: credentialHandleOf(options),
         clientMsgId: ingressClientMsgId,
         vendorReceiptInvocation: dispatchOptions.vendorReceiptInvocation,
         sessionId: resumeSessionId,
@@ -3082,6 +3253,7 @@ async function dispatchFencedProviderCommand(
               supervisedOwnership.current = { sessionId, token };
             }
           }
+          pinSupervisedTurn(writer, sessionId, targetProvider, credentialHandleOf(options));
           if (isNew && typeof writer.setSessionId === 'function') writer.setSessionId(sessionId);
           if (isNew) {
             writer.send(createNormalizedMessage({
@@ -3144,10 +3316,10 @@ async function dispatchFencedProviderCommand(
         targetProvider,
         'cli_supervisor',
         'external_agent_dispatch',
-        () => dependencies.cliTurnSupervisor!.execute({
+        (options) => dependencies.cliTurnSupervisor!.execute({
         provider: targetProvider, mode: 'chat', coordinationLevel: immutableCoordinationLevel,
         model: requestedModel, prompt: command, userId: ingressUserId,
-        clientMsgId: ingressClientMsgId, sessionId: resumeSessionId,
+        credential: credentialHandleOf(options), clientMsgId: ingressClientMsgId, sessionId: resumeSessionId,
         projectPath: sessionWorkspace?.cwd
           ?? (typeof data.options?.cwd === 'string' ? data.options.cwd : undefined),
         onSession(sessionId, isNew): void {
@@ -3163,6 +3335,7 @@ async function dispatchFencedProviderCommand(
               supervisedOwnership.current = { sessionId, token };
             }
           }
+          pinSupervisedTurn(writer, sessionId, targetProvider, credentialHandleOf(options));
           if (isNew && typeof writer.setSessionId === 'function') writer.setSessionId(sessionId);
           if (isNew) writer.send(createNormalizedMessage({
             kind: 'session_created', provider: targetProvider, sessionId, newSessionId: sessionId,
@@ -3200,18 +3373,15 @@ async function dispatchFencedProviderCommand(
     return;
   }
 
-  if (targetProvider === 'cursor') {
-    await runAdmittedLegacyProvider('cursor', 'cursor', 'cli', options =>
-      dependencies.spawnCursor(command, options, writer));
-    return;
-  }
   if (targetProvider === 'codex') {
     const codexOptions = permissionOptionsFor('codex', 'codex', 'sdk', 'sdk_turn');
     if (!codexOptions) return;
     // Same order as the admitted adapters: a revoked run never pays for a capture.
     if ((writer as FencedWriter).runFenceRevoked === true) return;
-    await runCheckpointedTurn('codex', () => runLegacyProviderCallWithShadow(writer, () =>
-      dependencies.queryCodex(command, codexOptions, writer)));
+    const chatTurnOptions = mentionOriginForPrincipal(authenticatedPrincipal) !== null
+      ? Object.freeze({ ...codexOptions, [SESSION_CONTROL_TURN]: true }) : codexOptions;
+    await runCheckpointedTurn('codex', (credential) => runLegacyProviderCallWithShadow(writer, () =>
+      dependencies.queryCodex(command, withCredentialHandle(chatTurnOptions, credential), writer)));
     return;
   }
   if (targetProvider === 'antigravity') {
@@ -3268,10 +3438,10 @@ async function dispatchFencedProviderCommand(
     if ((writer as FencedWriter).runFenceRevoked === true) return;
     // ADR-254 (qa I1): only a member's chat turn may carry the session-control tool.
     const chatTurnOptions = Object.freeze({ ...claudeOptions, [SESSION_CONTROL_TURN]: true });
-    await runCheckpointedTurn('claude', () => runLegacyProviderCallWithShadow(writer, () =>
+    await runCheckpointedTurn('claude', (credential) => runLegacyProviderCallWithShadow(writer, () =>
       dependencies.queryClaudeSDK(
         command,
-        chatTurnOptions,
+        withCredentialHandle(chatTurnOptions, credential),
         writer,
       )));
     return;
@@ -3414,17 +3584,15 @@ async function abortClaudeBridge(
 }
 
 /**
- * dsh bridge (synchronous). An empty id picks a run on this socket: the one the
+ * dsh and Codex bridge (synchronous). An empty id picks a run on this socket: the one the
  * turn key started, or without a key the newest (Claude's abort-race rule); a
  * run of another turn is `staleTarget` and is not killed.
  */
-function abortDshBridge(
-  dependencies: ChatWebSocketDependencies,
+function abortTurnScoped(
+  abort: ChatWebSocketDependencies['abortCodexSession'] | undefined,
   context: AbortBridgeContext,
 ): boolean | AbortBridgeResult {
-  const result = dependencies.abortDshSession?.(
-    context.sessionId, context.rawWs ?? undefined, context.expectedTurnKey,
-  ) ?? false;
+  const result = abort?.(context.sessionId, context.rawWs ?? undefined, context.expectedTurnKey) ?? false;
   if (typeof result === 'boolean') return result;
   const staleTarget = result.staleTarget === true;
   return {
@@ -3438,12 +3606,11 @@ function abortDshBridge(
  * synchronous, so the registry comparison and the kill happen in one tick.
  */
 const PROVIDER_ABORT_BRIDGES: Readonly<Record<string, AbortBridge>> = Object.freeze({
-  cursor: (dependencies, { sessionId }) => dependencies.abortCursorSession(sessionId),
-  codex: (dependencies, { sessionId }) => dependencies.abortCodexSession(sessionId),
+  codex: (dependencies, context) => abortTurnScoped(dependencies.abortCodexSession, context),
   antigravity: (dependencies, { sessionId }) => dependencies.abortAntigravitySession(sessionId),
   opencode: (dependencies, { sessionId }) => dependencies.abortOpenCodeSession(sessionId),
   glm: (dependencies, { sessionId }) => dependencies.abortGlmSession(sessionId),
-  dsh: abortDshBridge,
+  dsh: (dependencies, context) => abortTurnScoped(dependencies.abortDshSession, context),
   claude: abortClaudeBridge,
 });
 
@@ -3571,7 +3738,7 @@ const ORPHAN_STOP_OUTCOMES: Readonly<Record<string, OrphanStopOutcome>> = Object
 /**
  * B-213 (owner decision D1): STOP on a reply that outlived a restart. Reached only when no
  * run of this process was stopped, for a NON-EMPTY id the caller named, and only after
- * `isSessionWritableByUser` passes here again: the empty-id connection fallback can never
+ * `mayRequestStop` passes here again: the empty-id connection fallback can never
  * reach the ledger or a signal. The ledger checks the stop right from the stored starter
  * (ADR-173 P5), audits a non-starter, and sends one SIGINT to the CLI pid only.
  */
@@ -3580,7 +3747,7 @@ function stopOrphanRun(
   sessionId: string,
   userId: number | null,
 ): OrphanStopOutcome {
-  if (!sessionId || !dependencies.orphanRuns || !isSessionWritableByUser(sessionId, userId)) return {};
+  if (!sessionId || !dependencies.orphanRuns || !mayRequestStop(sessionId, userId)) return {};
   let verdict: ReturnType<OrphanRunPort['stop']>;
   try {
     verdict = dependencies.orphanRuns.stop(sessionId, userId);
@@ -3768,8 +3935,6 @@ export function handleChatConnection(
       }
 
       const isProviderEffectMessage = messageType in COMMAND_TYPE_TO_PROVIDER
-        || messageType === 'opencode-command'
-        || messageType === 'cursor-resume'
         || messageType === 'btw-query';
       if (isProviderEffectMessage
         && request.user?.authenticationKind === 'platform_unverified') {
@@ -3783,8 +3948,7 @@ export function handleChatConnection(
         } else {
           writer.send(createNormalizedMessage({
             kind: 'complete',
-            provider: COMMAND_TYPE_TO_PROVIDER[messageType]
-              ?? (messageType === 'opencode-command' ? 'opencode' : 'cursor'),
+            provider: COMMAND_TYPE_TO_PROVIDER[messageType],
             exitCode: 1,
             success: false,
             code: 'platform_actor_unverified',
@@ -3799,18 +3963,15 @@ export function handleChatConnection(
       // B-PRIV: refuse to start/resume a run inside a private project the
       // authenticated user is not a member of (404-equivalent over WS).
       const isSpawnMessage =
-        messageType in COMMAND_TYPE_TO_PROVIDER ||
-        messageType === 'opencode-command' ||
-        messageType === 'cursor-resume';
+        messageType in COMMAND_TYPE_TO_PROVIDER;
       if (isSpawnMessage && !isSpawnProjectWritable(data, presenceUserId)) {
         writer.send(
           createNormalizedMessage({
             kind: 'complete',
-            provider: COMMAND_TYPE_TO_PROVIDER[messageType]
-              ?? (messageType === 'opencode-command' ? 'opencode' : 'cursor'),
+            provider: COMMAND_TYPE_TO_PROVIDER[messageType],
             exitCode: 1,
             success: false,
-            error: 'Project not found',
+            ...projectWriteRefusal(readSpawnFolder(data), presenceUserId),
             ...clientMsgIdEcho(data),
             // B-577 (بند أمني): رفضٌ قبل الإقلاع لا يُنتج حالةً على محادثة
             // لم تعمل — انظر الموضع الأول أعلاه.
@@ -3827,7 +3988,7 @@ export function handleChatConnection(
           if (!isSpawnProjectWritable(data, presenceUserId)) {
             writer.send(createNormalizedMessage({
               kind: 'complete', provider: COMMAND_TYPE_TO_PROVIDER[messageType],
-              exitCode: 1, success: false, error: 'Project not found',
+              exitCode: 1, success: false, ...projectWriteRefusal(readSpawnFolder(data), presenceUserId),
               notStarted: true, ...clientMsgIdEcho(data),
             }));
             return;
@@ -3848,50 +4009,6 @@ export function handleChatConnection(
               exitCode: 1, success: false, code: 'update_maintenance_active',
               error: 'Source update maintenance is active.', notStarted: true,
               ...clientMsgIdEcho(data),
-            }));
-            return;
-          }
-          throw error;
-        } finally {
-          lease?.release();
-        }
-        return;
-      }
-
-      if (messageType === 'cursor-resume') {
-        let lease: { release(): void } | null = null;
-        try {
-          lease = await dependencies.acquireWriterLease?.('provider-turn') ?? null;
-          if (!isSpawnProjectWritable(data, presenceUserId)) {
-            writer.send(createNormalizedMessage({
-              kind: 'complete', provider: 'cursor', exitCode: 1, success: false,
-              error: 'Project not found', notStarted: true, ...clientMsgIdEcho(data),
-            }));
-            return;
-          }
-          providerDispatchEntered = true;
-          await dispatchProviderCommand(
-            'cursor-resume',
-            {
-              ...data,
-              command: '',
-              options: {
-                ...(data.options ?? {}),
-                sessionId: data.sessionId,
-                resume: true,
-              },
-            },
-            writer,
-            dependencies,
-            presenceUserId,
-            request.user,
-          );
-        } catch (error) {
-          if (error instanceof Error && error.message.startsWith('update_')) {
-            writer.send(createNormalizedMessage({
-              kind: 'complete', provider: 'cursor', exitCode: 1, success: false,
-              code: 'update_maintenance_active', error: 'Source update maintenance is active.',
-              notStarted: true, ...clientMsgIdEcho(data),
             }));
             return;
           }
@@ -3933,7 +4050,7 @@ export function handleChatConnection(
             lru: dependencies.controlCommandLru ?? controlCommandLru,
             registry: dependencies.activeTurnRegistry ?? activeTurnRegistry,
             connectionWriter: writer,
-            isWritable: (candidate) => isSessionWritableByUser(candidate, presenceUserId),
+            isWritable: (candidate) => mayRequestStop(candidate, presenceUserId),
             // ADR-173 P5: the same stop right as the legacy path, checked before the LRU.
             authorizeStop: (target) => {
               turnStopDecision = decideTurnStopRequest(dependencies, target, requestedControlProvider, presenceUserId);
@@ -3953,7 +4070,7 @@ export function handleChatConnection(
           });
           return;
         }
-        if (sessionId && !isSessionWritableByUser(sessionId, presenceUserId)) {
+        if (sessionId && !mayRequestStop(sessionId, presenceUserId)) {
           refuseAbort(sessionId);
           return;
         }
@@ -4331,10 +4448,10 @@ export function handleChatConnection(
               onChunk: (text: string) => {
                 if (!btwRevoked) sendBtwRaw({ type: 'btw-chunk', btwId, text });
               },
-              onError: (code: string, message: string) => {
+              onError: (code, message, extra) => {
                 settleBtwPermission(btwPermissionStarted ? 'failed' : 'reconciled_unknown');
                 releaseBtw();
-                if (!btwRevoked) emitBtwError(code, message);
+                if (!btwRevoked) emitBtwError(code, message, extra);
               },
               onComplete: (fullAnswer: string) => {
                 settleBtwPermission('succeeded');
@@ -4679,10 +4796,11 @@ export function handleChatConnection(
           const resolveApproval = () => {
             const claude = resolveClaudeApproval();
             if (claude?.resolved) return claude;
+            const card = dependencies.pendingParityPermissions?.().find((entry) => entry.requestId === requestId);
             const parity = dependencies.resolveParityPermission?.(requestId, {
               allow: data.allow === true, updatedInput: data.updatedInput, requesterUserId: presenceUserId,
             }) === true;
-            return parity ? { resolved: true, sessionId: null } : claude;
+            return parity ? { resolved: true, sessionId: card?.sessionId ?? null } : claude;
           };
           const approvalCommandId = readControlCommandId(data.commandId);
           const approverId = toNumericUserId(presenceUserId);
@@ -4706,46 +4824,6 @@ export function handleChatConnection(
             resolveQuestionRequest(result.sessionId, requestId);
           }
         }
-        return;
-      }
-
-      if (messageType === 'cursor-abort') {
-        const sessionId = typeof data.sessionId === 'string' ? data.sessionId : '';
-        // B-SEC-ABORT-GUARD: same write gate as `abort-session` — this legacy
-        // cursor-only alias reached abortCursorSession with an unchecked id.
-        if (sessionId && !isSessionWritableByUser(sessionId, presenceUserId)) {
-          console.log(
-            `[WS-SEC] cursor-abort refused socket=${wsDiagSocketId} `
-            + `session=${sessionId} user=${JSON.stringify(presenceUserId)} reason=not-writable`
-          );
-          writer.send(
-            createNormalizedMessage({
-              kind: 'complete',
-              exitCode: 1,
-              aborted: true,
-              success: false,
-              sessionId,
-              provider: 'cursor',
-              abortFailed: true,
-              error: 'Session not found',
-              // B-577: ردٌّ على أمرِ إيقافٍ لجلسةٍ لا يملكها الطالب أو لا وجود
-              // لها — ليس حكماً على جولة، فلا يكتب حالةً على محادثة أحد.
-              notStarted: true,
-            })
-          );
-          return;
-        }
-        const success = dependencies.abortCursorSession(sessionId);
-        writer.send(
-          createNormalizedMessage({
-            kind: 'complete',
-            exitCode: success ? 0 : 1,
-            aborted: true,
-            success,
-            sessionId,
-            provider: 'cursor',
-          })
-        );
         return;
       }
 
@@ -4782,9 +4860,7 @@ export function handleChatConnection(
         // The whole handler body is synchronous, so no live payload can slip
         // through the (zero-await) window between the attach and the registration.
 
-        if (provider === 'cursor') {
-          isActive = dependencies.isCursorSessionActive(sessionId);
-        } else if (provider === 'codex') {
+        if (provider === 'codex') {
           isActive = dependencies.isCodexSessionActive(sessionId);
         } else if (provider === 'antigravity') {
           isActive = dependencies.isAntigravitySessionActive(sessionId);
@@ -4797,7 +4873,7 @@ export function handleChatConnection(
           const rawLastSeq = typeof data.lastSeq === 'number' ? data.lastSeq : Number(data.lastSeq);
           const lastSeq = Number.isFinite(rawLastSeq) ? rawLastSeq : 0;
           // B-SEC-REPLAY-UNICAST: unicast to the requesting socket (see note
-          // above `if (provider === 'cursor')`) — `writer.send` would fan the
+          // above the provider branches) — `writer.send` would fan the
           // replay out to every mirror of this session.
           // ADR-210: replayed frames are masked like live ones; the attach is
           // synchronous, so `finish()` releases what this pass held back.
@@ -4952,8 +5028,13 @@ export function handleChatConnection(
           );
           return;
         }
-        if (sessionId && dependencies.isClaudeSDKSessionActive(sessionId)) {
-          const pending = dependencies.getPendingApprovalsForSession(sessionId);
+        const claudeActive = Boolean(sessionId) && dependencies.isClaudeSDKSessionActive(sessionId);
+        // ADR-275 S12: an OpenCode or dsh prompt survives a reconnect like Claude's.
+        const parityActive = sessionId && !claudeActive
+          && (dependencies.isOpenCodeSessionActive(sessionId) || dependencies.isDshSessionActive?.(sessionId) === true);
+        if (claudeActive || parityActive) {
+          const pending = claudeActive ? dependencies.getPendingApprovalsForSession(sessionId)
+            : dependencies.pendingParityPermissions?.(sessionId) ?? [];
           // ADR-210: the run owner's own entries stay raw for this socket (their
           // edited input executes verbatim); every other viewer gets them masked.
           const listing = (rows: readonly unknown[], viewer: string | number | null) => ({
@@ -4983,7 +5064,6 @@ export function handleChatConnection(
           type: 'active-sessions',
           sessions: {
             claude: visibleIds(dependencies.getActiveClaudeSDKSessions()),
-            cursor: visibleIds(dependencies.getActiveCursorSessions()),
             codex: visibleIds(dependencies.getActiveCodexSessions()),
             antigravity: visibleIds(dependencies.getActiveAntigravitySessions()),
             opencode: visibleIds(dependencies.getActiveOpenCodeSessions()),
@@ -5002,6 +5082,8 @@ export function handleChatConnection(
       // client can display, leaving `code` and the delivery disposition intact.
       const providerErrorCode = readProviderErrorCode(error);
       console.error('[ERROR] Chat WebSocket request failed', { code, providerErrorCode });
+      // T-2260: the turn sent its own error and end; a second, vaguer error would hide the cause.
+      if ((error as { turnEndReported?: unknown } | null)?.turnEndReported === true) return;
       sendRawToThisSocket({
         type: 'error', kind: 'error', code,
         ...(providerErrorCode ? { providerErrorCode } : {}),

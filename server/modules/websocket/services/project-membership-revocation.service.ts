@@ -14,17 +14,18 @@
  *    runs. The socket is no longer closed (no 4404): it carries other projects.
  *  - runs launched outside a chat socket (POST /api/agent SSE, qa H2): still
  *    stopped by stopLaunchedTurns below, as secondary coverage.
- *  - /shell PTYs (shell-websocket.service) inside the project: socket closed,
- *    PTY killed, lease released.
- *  - standalone terminals: an owner/admin-only surface (ADR-063 amend), and those
- *    roles keep access under canSeeAllProjects — nothing can be revoked there.
+ *  - /shell PTYs (shell-websocket.service) whose folder the launch gate now
+ *    refuses: socket closed, PTY killed, lease released.
+ *  - standalone terminals: ended when the launch gate now refuses their folder.
+ *
+ * ADR-282: work stops when the member may no longer WRITE; mirrors and presence
+ * follow READING, which mode 'all' keeps.
  *
  * The removed user always receives a `project_membership_revoked` event (the
  * member-removal notice; there is no generic in-app notification store).
  */
 
 import {
-  isProjectMembershipEnforced,
   projectsDb,
   sessionsDb,
   userCanSeeAllProjects,
@@ -42,10 +43,7 @@ import {
   presenceRefresh,
 } from '@/modules/websocket/services/presence.service.js';
 import { connectedClients, WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
-import {
-  terminateShellSessionsForUserInProject,
-  terminateShellSessionsWhere,
-} from '@/modules/websocket/services/shell-websocket.service.js';
+import { terminateShellSessionsWhere } from '@/modules/websocket/services/shell-websocket.service.js';
 import {
   listSessionMirrorSubscriptions,
   removeSessionMirrorsForUser,
@@ -62,14 +60,18 @@ export type ProjectMembershipRevocation = {
   projectId: string;
   projectPath: string;
   userId: number;
+  /** May still read the project (admin, mode 'all'). */
   stillHasAccess: boolean;
+  /** May still write in it or start anything there (ADR-282). */
+  stillHasWrite: boolean;
 };
 
 type RevocationDependencies = {
   listSessionIds?: (projectPath: string) => string[];
   clients?: Iterable<RealtimeClientConnection>;
   refreshPresence?: () => void;
-  terminateShells?: (userId: number, projectPath: string, projectId: string) => number;
+  /** Ends /shell PTYs the predicate refuses (default: the shell registry). */
+  terminateShells?: typeof terminateShellSessionsWhere;
   /** Sessions with an in-flight turn launched by the user (default: presence). */
   listRunningSessionIds?: (userId: number) => string[];
   /** Stops one in-flight turn; wired in server/index.js to abortSessionTurn. */
@@ -82,79 +84,113 @@ function defaultListSessionIds(projectPath: string): string[] {
   return sessionsDb.getSessionsByProjectPathIncludingArchived(projectPath).map((row) => row.session_id);
 }
 
-/**
- * Tears down the removed user's live subscriptions on the project (unless they
- * still have access, e.g. admin or enforcement off) and notifies their sockets.
- * Returns counts of mirrors removed, shells ended, turns stopped and sockets notified.
- */
-export function revokeProjectLiveAccess(
-  revocation: ProjectMembershipRevocation,
-  dependencies: RevocationDependencies = {},
-): {
+type RevocationCounts = {
   mirrorsRemoved: number;
   shellsEnded: number;
   turnsStopped: number;
   terminalsEnded: number;
   socketsNotified: number;
-} {
-  const listSessionIds = dependencies.listSessionIds ?? defaultListSessionIds;
-  const clients = [...(dependencies.clients ?? connectedClients)];
-  const refreshPresence = dependencies.refreshPresence ?? presenceRefresh;
-  const terminateShells = dependencies.terminateShells ?? terminateShellSessionsForUserInProject;
+};
 
-  let mirrorsRemoved = 0;
-  let shellsEnded = 0;
-  let turnsStopped = 0;
-  let terminalsEnded = 0;
-  if (!revocation.stillHasAccess) {
-    const projectSessionIds = listSessionIds(revocation.projectPath);
-    mirrorsRemoved = removeSessionMirrorsForUser(revocation.userId, projectSessionIds);
-    shellsEnded = terminateShells(revocation.userId, revocation.projectPath, revocation.projectId);
-    turnsStopped = stopLaunchedTurns(revocation.userId, projectSessionIds, dependencies);
-    // ADR-233 (T-2123): the removed user's standalone terminals that the launch
-    // gate now refuses end too (owner/admin always pass it).
-    terminalsEnded = (dependencies.terminateStandaloneTerminals ?? terminateStandaloneTerminalsWhere)(
-      (terminal) => terminal.userId === revocation.userId
-        && !isWorkspacePathStillAllowed(terminal.userId, terminal.cwd),
-    ).length;
-    refreshPresence();
+/** The folder a run is judged by, when the launch gate now refuses it to the removed user. */
+const lostFolder = (userId: number, folder: string | null): boolean => (
+  folder !== null && !isProjectPathWritableByUser(folder, userId)
+);
+
+/**
+ * Ends what a removed member still has running once they may no longer write there: shells,
+ * terminals, turns, and turns admitted but not started. The launch gate alone decides, whatever
+ * name (symlink, sub-folder) the folder was recorded under, so work in a project inside this one
+ * where the person is still added goes on. Reading is not touched here.
+ */
+function stopLiveWork(
+  revocation: ProjectMembershipRevocation,
+  projectSessionIds: string[],
+  dependencies: VisibilitySweepDependencies,
+): Pick<RevocationCounts, 'shellsEnded' | 'turnsStopped' | 'terminalsEnded'> {
+  const { userId } = revocation;
+  const terminateShells = dependencies.terminateShells ?? terminateShellSessionsWhere;
+  const terminateTerminals = dependencies.terminateStandaloneTerminals ?? terminateStandaloneTerminalsWhere;
+  const shellsEnded = terminateShells((shell) => shell.userId === userId
+    && lostFolder(userId, shell.projectPath)).length;
+  (dependencies.pendingStarts ?? pendingTurnStarts).stopWhere((entry) => entry.starterUserId === userId
+    && lostFolder(userId, judgedRunPath(entry.sessionId ?? '', entry.projectPath)));
+  const nested = listAllRunningSessions()
+    .filter((run) => Number(run.userId) === userId && lostFolder(userId, judgedRunPath(run.sessionId, run.projectPath)))
+    .map((run) => run.sessionId);
+  const turnsStopped = stopLaunchedTurns(userId, projectSessionIds, nested, dependencies);
+  // ADR-233 (T-2123): standalone terminals the launch gate now refuses end too.
+  const terminalsEnded = terminateTerminals((terminal) => terminal.userId === userId
+    && lostFolder(userId, terminal.cwd)).length;
+  return { shellsEnded, turnsStopped, terminalsEnded };
+}
+
+/**
+ * Applies a member removal to live objects and notifies the member's sockets. Work stops when they
+ * may no longer WRITE (ADR-282, both modes); mirrors go only when they may no longer READ, so in
+ * mode 'all' they keep following the project's chats.
+ */
+export function revokeProjectLiveAccess(
+  revocation: ProjectMembershipRevocation,
+  dependencies: VisibilitySweepDependencies = {},
+): RevocationCounts {
+  const listSessionIds = dependencies.listSessionIds ?? defaultListSessionIds;
+  const counts: RevocationCounts = {
+    mirrorsRemoved: 0, shellsEnded: 0, turnsStopped: 0, terminalsEnded: 0, socketsNotified: 0,
+  };
+  const { stillHasAccess, stillHasWrite, userId } = revocation;
+  const projectSessionIds = stillHasAccess && stillHasWrite ? [] : listSessionIds(revocation.projectPath);
+  if (!stillHasAccess) {
+    counts.mirrorsRemoved = removeSessionMirrorsForUser(userId, projectSessionIds)
+      // Sub-folders registered on their own followed this project (isAddedToProject).
+      + removeMirrorsFailingAdmission(dependencies, userId);
   }
+  if (!stillHasWrite) Object.assign(counts, stopLiveWork(revocation, projectSessionIds, dependencies));
+  if (!stillHasAccess || !stillHasWrite) (dependencies.refreshPresence ?? presenceRefresh)();
 
   const payload = JSON.stringify({
     type: PROJECT_MEMBERSHIP_REVOKED_MESSAGE_TYPE,
     projectId: revocation.projectId,
-    accessRevoked: !revocation.stillHasAccess,
+    accessRevoked: !stillHasAccess,
+    writeRevoked: !stillHasWrite,
   });
-  let socketsNotified = 0;
-  for (const client of clients) {
-    if (client.readyState !== WS_OPEN_STATE || String(client.userId ?? '') !== String(revocation.userId)) {
-      continue;
-    }
+  for (const client of [...(dependencies.clients ?? connectedClients)]) {
+    if (client.readyState !== WS_OPEN_STATE || String(client.userId ?? '') !== String(userId)) continue;
     try {
       client.send(payload);
-      socketsNotified += 1;
+      counts.socketsNotified += 1;
     } catch {
       /* a dead socket is cleaned up by its own close handler */
     }
   }
-  return { mirrorsRemoved, shellsEnded, turnsStopped, terminalsEnded, socketsNotified };
+  return counts;
 }
 
 /**
  * Owner decision 2026-09-23 (م1): stop the in-flight turns the removed user
  * LAUNCHED in this project's sessions. Kept after T-1854 (qa H2) as secondary
  * coverage for runs that never crossed a chat socket's run fence (POST
- * /api/agent SSE); for chat runs the fence has already aborted them. Other
+ * /api/agent SSE); for chat runs the fence has already aborted them. In mode
+ * 'all' runs carry no fence, so this is what stops them (ADR-282). Runs in a
+ * sub-folder of the project come in `nestedSessionIds`. Other
  * members' turns are untouched — presence records each run under its launcher. Abort failures are logged and
  * never undo the removal. Returns the number of abort requests issued.
  */
-function stopLaunchedTurns(userId: number, projectSessionIds: string[], dependencies: RevocationDependencies): number {
+function stopLaunchedTurns(
+  userId: number,
+  projectSessionIds: string[],
+  nestedSessionIds: string[],
+  dependencies: RevocationDependencies,
+): number {
   if (!dependencies.abortTurn) {
     return 0;
   }
   const inProject = new Set(projectSessionIds);
-  const running = (dependencies.listRunningSessionIds ?? listRunningSessionIdsForUser)(userId)
-    .filter((sessionId) => inProject.has(sessionId));
+  const running = [...new Set([
+    ...(dependencies.listRunningSessionIds ?? listRunningSessionIdsForUser)(userId)
+      .filter((sessionId) => inProject.has(sessionId)),
+    ...nestedSessionIds,
+  ])];
   for (const sessionId of running) {
     Promise.resolve()
       .then(() => dependencies.abortTurn?.(sessionId, userId))
@@ -245,8 +281,9 @@ function runStillAllowed(run: { userId: number; sessionId: string; projectPath: 
 
 /**
  * ADR-233 (qa HIGH-2): the late-registration check bound in the websocket
- * server. True when membership is enforced and a run that registers now (it
- * may have been admitted under 'all') fails its launcher's launch gate. The
+ * server. True when a run that registers now fails its launcher's launch gate:
+ * it was admitted under 'all' before a switch, or before its launcher was
+ * removed from the project (ADR-282, both modes). The
  * run is judged by its session row, then its registered cwd, then the logical
  * project path recorded at admission (B-1826b). A run with no user or none of
  * those paths is left to its admission (false).
@@ -257,7 +294,6 @@ export function isLateRunProjectAccessLost(run: {
   projectPath: string | null;
   admittedProjectPath?: string | null;
 }): boolean {
-  if (!isProjectMembershipEnforced()) return false;
   const userId = Number(run.userId);
   if (run.userId === null || run.userId === undefined || run.userId === '' || !Number.isInteger(userId)) return false;
   const admitted = typeof run.admittedProjectPath === 'string' && run.admittedProjectPath.trim() !== ''
@@ -321,10 +357,11 @@ export function sweepLiveAccessForVisibilityMode(
   return counts;
 }
 
-/** Removes every mirror whose viewer the session read predicate now refuses. */
-function removeMirrorsFailingAdmission(dependencies: VisibilitySweepDependencies): number {
+/** Removes every mirror whose viewer (or only `viewerId`) the session read predicate now refuses. */
+function removeMirrorsFailingAdmission(dependencies: VisibilitySweepDependencies, viewerId?: number): number {
   let removed = 0;
   for (const { sessionId, userId } of (dependencies.listMirrorSubscriptions ?? listSessionMirrorSubscriptions)()) {
+    if (viewerId !== undefined && userId !== viewerId) continue;
     if (seesAll(userId) || isSessionVisibleToUser(sessionId, userId)) continue;
     removed += removeSessionMirrorsForUser(userId, [sessionId]);
   }

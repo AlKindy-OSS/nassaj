@@ -209,7 +209,6 @@ for (const branch of BRANCHES) {
 }
 
 for (const [provider, key, mode] of [
-  ['cursor', 'spawnCursor', 'chat'],
   ['kimi', 'spawnKimi', 'chat'], ['kimi', 'spawnKimiAgent', 'agent'],
 ] as const) {
   test(`test 5 [${provider} ${mode}]: a disabled or retired provider is refused before admission — no arm, no launch`, async () => {

@@ -5,8 +5,8 @@
  * The whole point of B-138 is the DIVERGENCE from visibility: a `public` project
  * is READABLE by any authenticated user but must NOT be WRITABLE by a non-member,
  * otherwise a stranger could replace/plant/delete files in another user's public
- * project. These tests pin that divergence plus the three membership routes
- * (creator / explicit member / active session participant) and the fail-closed
+ * project. These tests pin that divergence plus the two routes of ADR-282
+ * (creator / explicit member; having started a chat is not one) and the fail-closed
  * edges, against a real migrated database using the shared isolated-db harness.
  */
 
@@ -105,13 +105,12 @@ test('B-138: the creator is writable, and an explicit project_members row grants
   });
 });
 
-test('B-138: an active session participant is writable; a non-participant is not', async () => {
+test('ADR-282: having started a chat in a project does not make it writable', async () => {
   await withIsolatedDatabase(() => {
     const participant = userDb.createUser('participant', 'hash', 'user');
     const stranger = userDb.createUser('stranger', 'hash', 'user');
 
-    // A project created purely via a session upsert has NO creator and NO
-    // membership, so participation is the ONLY route to write here.
+    // A project created purely via a session upsert has NO creator and NO membership.
     const created = projectsDb.createProjectPath('/workspace/participant-proj');
     const project = requireRow(created.project, 'created project row');
     const projectId = project.project_id;
@@ -119,7 +118,7 @@ test('B-138: an active session participant is writable; a non-participant is not
 
     addParticipant('sess-1', project.project_path, participant.id, 'participant');
 
-    assert.equal(projectsDb.isProjectWritableByUser(projectId, participant.id), true, 'participant writable');
+    assert.equal(projectsDb.isProjectWritableByUser(projectId, participant.id), false, 'participant not writable');
     assert.equal(projectsDb.isProjectWritableByUser(projectId, stranger.id), false, 'non-participant not writable');
   });
 });

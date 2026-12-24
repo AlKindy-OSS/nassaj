@@ -186,7 +186,8 @@ describe('T-2089 S2 parity engine', () => {
       assert.equal(await decide(eng, 'read', { file_path: path.join(extraDir, 'a') }), 'allow');
       assert.equal(await decide(eng, 'read', { file_path: path.join(root, 'secret', 'key.txt') }), 'ask');
       assert.equal(await decide(eng, 'write', { file_path: 'src/a.ts', content: '' }), 'ask');
-      assert.equal(await decide(eng, 'bash', bash('ls')), 'ask');
+      assert.equal(await decide(eng, 'bash', bash('ls')), 'allow', 'Claude runs read-only commands without a prompt');
+      assert.equal(await decide(eng, 'bash', bash('node a.js')), 'ask');
     });
     it('acceptEdits: edits inside the working dirs pass, outside asks', async () => {
       const eng = engine('acceptEdits', withExtra());
@@ -194,12 +195,22 @@ describe('T-2089 S2 parity engine', () => {
       assert.equal(await decide(eng, 'write', { file_path: path.join(extraDir, 'a'), content: '' }), 'allow');
       assert.equal(await decide(eng, 'write', { file_path: path.join(root, 'secret', 'x'), content: '' }), 'ask');
     });
-    it('plan: reads follow default, every non-read tool is denied', async () => {
+    it('plan: no file tool writes, commands and lookups an allow rule covers run, the rest asks (measured on 2.1.355)', async () => {
       const eng = engine('plan', {});
       assert.equal(await decide(eng, 'read', { file_path: 'src/a.ts' }), 'allow');
-      for (const [tool, args] of [['write', { file_path: 'a', content: '' }], ['bash', bash('ls')], ['subagent', { description: 'd', prompt: 'p' }]] as const) {
-        assert.equal(await decide(eng, tool, args), 'deny', tool);
+      assert.equal(await decide(eng, 'bash', bash('ls')), 'allow');
+      const write = { file_path: 'a', content: '' };
+      assert.equal(await decide(eng, 'write', write), 'deny');
+      for (const [tool, args] of [['bash', bash('touch a')], ['bash', bash('echo x > a')], ['subagent', { description: 'd', prompt: 'p' }]] as const) {
+        assert.equal(await decide(eng, tool, args), 'ask', tool);
       }
+      const ruled = engine('plan', { permissions: { allow: ['Edit', 'Write', 'Bash(touch:*)', 'Bash(echo:*)', 'Agent'], ask: ['Bash(touch asked)'], deny: ['Bash(touch no)'] } });
+      assert.equal(await decide(ruled, 'write', write), 'deny', 'not even with an allow rule');
+      assert.equal(await decide(ruled, 'bash', bash('touch a')), 'allow');
+      for (const command of ['touch a && rm b', 'touch asked', 'echo x > a', 'touch .git/x']) assert.equal(await decide(ruled, 'bash', bash(command)), 'ask', command);
+      assert.equal(await decide(ruled, 'bash', bash('touch no')), 'deny');
+      assert.equal(await decide(ruled, 'subagent', { description: 'd', prompt: 'p' }), 'ask', 'an allow rule for it was not measured');
+      assert.equal(await decide(engine('plan', { permissions: { allow: ['Bash'] } }), 'bash', bash('touch a')), 'ask', 'a rule for every command does not count');
     });
     it('bypassPermissions: allows unless a deny or ask rule matches', async () => {
       const eng = engine('bypassPermissions', { permissions: { deny: ['Bash(rm *)'] } });

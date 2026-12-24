@@ -32,6 +32,8 @@
     "tryDifferentSearch": "جرّب تعديل كلمة البحث",
     "runClaudeCli": "شغّل Claude CLI داخل مجلد مشروع للبدء",
     "noMatchingConversations": "لا توجد محادثات مطابقة",
+    "conversationSearchUnavailable": "البحث داخل المحادثات غير متاح على ويندوز بعد",
+    "conversationSearchNamesOnly": "البحث في أسماء المشاريع والمحادثات ما زال يعمل.",
     "searchingConversations": "جارٍ البحث في المحادثات…",
     "matchedSessions": "محادثات مطابقة"
   },
@@ -442,7 +444,11 @@
       "makeMember": "تحويل إلى عضو",
       "role": "دور المشروع",
       "saving": "جارٍ حفظ تغيير العضوية",
-      "noAddPermission": "لا تملك صلاحية إضافة أعضاء"
+      "noAddPermission": "لا تملك صلاحية إضافة أعضاء",
+      "unadded": "بدؤوا محادثات هنا ولم يُضافوا",
+      "unaddedHint": "لم يعد بإمكانهم الكتابة هنا. أضف من ترى أن يبقى.",
+      "removedEarlier": "أُزيل من هذا المشروع سابقاً",
+      "addPerson": "إضافة {{name}}"
     },
     "agentKinds": {
       "model": "النموذج الأساسي",

@@ -299,7 +299,7 @@ describe('ADR-248 AT15 — one answer for an unobtainable bearer', () => {
     assert.deepEqual(claudeSelectionState(grantee).selectionLost, { ownerUserId: owner, reason: 'grantor_not_linked' });
     assert.equal(refusalOf(() => assertCredentialLinked({ actor: grantee, provider: 'claude' })).reason, 'grantor_not_linked');
     let ended = 0;
-    registerWarmCredentialProcess({ userId: grantee, unit: 'claude', principalId: owner, terminate: () => { ended += 1; } });
+    registerWarmCredentialProcess({ userId: grantee, unit: 'claude', credentialId: `p${owner}-claude`, terminate: () => { ended += 1; } });
     terminateStaleWarmProcesses({ userId: grantee, unit: 'claude' });
     assert.equal(ended, 1);
   });

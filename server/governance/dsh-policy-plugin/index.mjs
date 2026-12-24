@@ -6,7 +6,7 @@
  * on an incompatible dsh this row is disabled, the handshake never comes and Nassaj refuses
  * the launch (P4). Uses node: imports and ctx only.
  *
- * Every decision is the Nassaj server's, over fd 3 (newline-delimited JSON):
+ * Every decision is the Nassaj server's, over fd 3 or a pipe on Windows (newline-delimited JSON):
  *  - boot probes, then hello: P1 the public functions exist (dsh_cap_tools_api); P2 a probe
  *    call through ctx.tools.execute reaches this listener, the guard denies it without a
  *    permit and lets it reach UNKNOWN_TOOL with one (dsh_cap_gate); P3 restrict exists
@@ -25,6 +25,8 @@
  *    a replacement: the fixed WITHHELD text, and other listeners' contexts are dropped;
  *    tools/result clears the permit; a permitted call whose result skipped post-execute is
  *    reported as dsh_post_hook_skipped;
+ *  - agent/turn-stopping (dsh's own last word before a turn closes), for a sub-agent: the server runs
+ *    Claude's SubagentStop hooks and may send it back to work (ADR-275 S13);
  *  - agent/pre-step hides the tools the server did not allow (best effort, from that agent's
  *    next step; the deny above is the guarantee).
  * A lost channel denies every call.
@@ -100,9 +102,25 @@ export function schemaError(schema, value, at = '$') {
   return null;
 }
 
-/** A request/response client over fd 3. */
+/**
+ * Windows (T-2255): the pipe named in the environment, see server/platform/policy-channel.js. The server closes it
+ * unless the nonce comes first. Both values leave the environment here, before any tool.
+ */
+function openPipe() {
+  const { NASSAJ_POLICY_PIPE: name, NASSAJ_POLICY_NONCE: nonce } = process.env;
+  delete process.env.NASSAJ_POLICY_PIPE;
+  delete process.env.NASSAJ_POLICY_NONCE;
+  if (!name || !nonce) return null;
+  const socket = net.connect(name);
+  socket.setEncoding('utf8');
+  socket.write(`${JSON.stringify({ type: 'hello', nonce })}\n`);
+  return socket;
+}
+
+/** A request/response client over fd 3, or over the pipe on Windows; without one every request gets null. */
 function channel(fd) {
-  const socket = new net.Socket({ fd, readable: true, writable: true });
+  const socket = process.platform === 'win32' ? openPipe() : new net.Socket({ fd, readable: true, writable: true });
+  if (!socket) return { request: async () => null, notify: () => {} };
   const pending = new Map();
   let nextId = 0;
   let buffer = '';
@@ -259,6 +277,22 @@ function postExecute(server, state) {
   };
 }
 
+/** The text of the agent's last reply. */
+function lastReply(agent) {
+  const reply = agent.session.deriveMessages().findLast((message) => message.role === 'assistant');
+  return (reply?.content ?? []).filter(isText).map((block) => block.text).join('');
+}
+
+/** agent/turn-stopping: a sub-agent's end is the server's to hold; steering makes dsh run another step. */
+export function agentStopping(server) {
+  return async ({ agent, turn, signal }) => {
+    if (!(agent?.session?.header?.delegationDepth > 0)) return;
+    const reply = await server.request({ type: 'agent-stop', agent: agentOf(agent), task: String(turn), text: lastReply(agent) });
+    if (typeof reply?.next !== 'string' || !reply.next || signal?.aborted) return;
+    agent.steer({ id: crypto.randomUUID(), role: 'user', content: [{ type: 'text', text: reply.next }], source: { kind: 'user' } });
+  };
+}
+
 /** Registers the listeners and the guard. */
 function register(ctx, server, state) {
   ctx.on('tools/pre-execute', preExecute(ctx, server, state), { prepend: true, global: true });
@@ -276,6 +310,7 @@ function register(ctx, server, state) {
       server.notify({ type: 'result', callId: exec.callId, tool: exec.name, isError: !!result?.isError, agent: agentOf(exec.agent) });
     }
   }, { global: true });
+  ctx.on('agent/turn-stopping', agentStopping(server), { global: true });
   const restricted = new WeakSet();
   ctx.on('agent/pre-step', (payload, next) => {
     const agent = payload?.agent;

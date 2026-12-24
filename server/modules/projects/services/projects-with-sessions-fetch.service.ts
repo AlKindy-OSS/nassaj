@@ -142,6 +142,11 @@ export type ProjectListItem = {
    */
   canAccess: boolean;
   /**
+   * ADR-282: whether the requester may start or continue chats here (the launch gate). The
+   * composer is disabled when false. Omitted when no user is known. Never a grant by itself.
+   */
+  canWrite?: boolean;
+  /**
    * Whether the project directory currently exists on disk.
    *
    * `true`  — the directory is present and accessible on the server filesystem.
@@ -667,6 +672,11 @@ function sendProgressToUser(userId: number | null, progress: ProgressUpdate) {
   });
 }
 
+/** The per-requester `canWrite` flag, absent for a payload built for no particular user. */
+function writeFlag(projectId: string, userId: number | null): { canWrite?: boolean } {
+  return userId === null ? {} : { canWrite: projectsDb.isProjectWritableByUser(projectId, userId, 'launch') };
+}
+
 /**
  * Reads all projects from DB and returns provider-bucketed session summaries.
  */
@@ -775,6 +785,7 @@ export async function getProjectsWithSessions(
       ownerId,
       isOwner,
       canAccess: accessiblePaths.has(projectPath),
+      ...writeFlag(projectId, currentUserId),
       dirExists,
       metadataCheckedAt: row.dir_checked_at ?? null,
       ...sessionsPage.sessionBuckets,
@@ -862,6 +873,7 @@ export async function getArchivedProjectsWithSessions(
       ownerId,
       isOwner,
       canAccess: canAccessProject(row.project_id, currentUserId),
+      ...writeFlag(row.project_id, currentUserId),
       dirExists: archivedDirExists,
       metadataCheckedAt: row.dir_checked_at ?? null,
       isArchived: true,

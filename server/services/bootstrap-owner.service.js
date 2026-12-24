@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 
 import { requireStartupAdmission } from '../bootstrap-startup-context.js';
+import { desktopProfileActive } from '../platform/desktop-profile.js';
 /**
  * Bootstrap owner service.
  *
@@ -48,6 +49,8 @@ export async function ensureOwnerBootstrapped() {
   }
 
   if (requireStartupAdmission()) throw new Error('existing_security_owner_missing');
+  // ADR-276 D1: the launcher asks for the first owner; a generated password would only reach a log file.
+  if (desktopProfileActive() && !process.env.BOOTSTRAP_OWNER_PASSWORD) throw new Error('desktop_owner_required');
 
   const username = (process.env.BOOTSTRAP_OWNER_USERNAME || 'owner').trim();
   if (username.length < 3) {

@@ -260,6 +260,36 @@ describe('ManageProjectMembersButton', () => {
     expect(getProjectMembers).toHaveBeenCalledTimes(2);
   });
 
+  it('T-2278: a platform owner sees who had started chats without being added, and adds them', async () => {
+    const people = [
+      { userId: 7, displayName: 'Huda', avatar: null, removedEarlier: false },
+      { userId: 8, displayName: 'Sami', avatar: null, removedEarlier: true },
+    ];
+    getProjectMembers
+      .mockReturnValueOnce(response({ ...payload('proj-1', [member(1, 'owner', true)]), unaddedLaunchers: people }))
+      .mockReturnValueOnce(response({ ...payload('proj-1', [member(1, 'owner', true), member(7, 'member', false, 'Huda')]), unaddedLaunchers: [people[1]] }));
+    addProjectMember.mockReturnValue(response({}));
+    await open();
+    const section = (await screen.findByText('Started chats here, not added')).closest('section')!;
+    expect(within(section).getAllByRole('listitem')).toHaveLength(2);
+    expect(within(within(section).getByText('Sami').closest('li')!).getByText('Removed from this project earlier')).toBeTruthy();
+    expect(within(within(section).getByText('Huda').closest('li')!).queryByText('Removed from this project earlier')).toBeNull();
+    fireEvent.click(within(within(section).getByText('Huda').closest('li')!).getByRole('button'));
+    await waitFor(() => expect(addProjectMember).toHaveBeenCalledWith('proj-1', 7, 'member', expect.anything()));
+    await waitFor(() => expect(within(screen.getByText('Started chats here, not added').closest('section')!).getAllByRole('listitem')).toHaveLength(1));
+  });
+
+  it('T-2278: without that list (everyone else, older servers) nothing is shown; a malformed one is an error', async () => {
+    getProjectMembers.mockReturnValueOnce(response(payload('proj-1', [member(1, 'owner', true)])));
+    const first = await open();
+    await screen.findByText('Creator');
+    expect(screen.queryByText('Started chats here, not added')).toBeNull();
+    first.unmount();
+    getProjectMembers.mockReturnValueOnce(response({ ...payload('proj-1', [member(1, 'owner', true)]), unaddedLaunchers: [{ userId: 'x' }] }));
+    await open();
+    await screen.findByText('Could not load members');
+  });
+
   it('B-1430: a parent re-render (equal props) does not reload or blink the already-loaded list', async () => {
     getProjectMembers.mockReturnValue(response(payload('proj-1', [member(1, 'owner', true), member(2, 'member', false, 'Nadia')], viewer())));
     const rendered = await open();

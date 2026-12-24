@@ -11,7 +11,7 @@ vi.mock('../auth', () => ({ useAuth: () => ({ user: { role: 'owner' } }) }));
 vi.mock('./sources/useSessionsSource', () => ({ useSessionsSource: () => [] }));
 vi.mock('./sources/useFilesSource', () => ({ useFilesSource: () => [] }));
 vi.mock('./sources/useCommitsSource', () => ({ useCommitsSource: () => [] }));
-vi.mock('./sources/useSessionMessageSearch', () => ({ useSessionMessageSearch: () => [] }));
+vi.mock('./sources/useSessionMessageSearch', () => ({ useSessionMessageSearch: () => ({ items: [], unavailable: true }) }));
 vi.mock('./sources/useBranchesSource', () => ({ useBranchesSource: () => [] }));
 vi.mock('./sources/useGitActions', () => ({ useGitActions: () => ({ fetch: vi.fn(), pull: vi.fn(), push: vi.fn(), checkout: vi.fn() }) }));
 
@@ -31,5 +31,12 @@ describe('CommandPalette scheduled-message navigation', () => {
     fireEvent.keyDown(document, { key: 'k', ctrlKey: true });
     fireEvent.click(screen.getByText('chat:scheduled.center.title'));
     expect(screen.getByText('/scheduled')).toBeTruthy();
+  });
+
+  it('says the search inside conversations is unavailable when nothing matches (T-2255)', () => {
+    render(<MemoryRouter><CommandPalette selectedProject={null} onStartNewChat={() => undefined} onOpenSettings={() => undefined} /></MemoryRouter>);
+    fireEvent.keyDown(document, { key: 'k', ctrlKey: true });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'zzzz-no-such-thing' } });
+    expect(screen.getByText('commandPalette.emptyNamesOnly')).toBeTruthy();
   });
 });

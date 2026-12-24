@@ -21,9 +21,12 @@ import { hashMessageAuthorContent } from '@/modules/database/index.js';
 import { applyMessageCoordination } from '@/modules/providers/services/sessions.service.js';
 import type { NormalizedMessage } from '@/shared/types.js';
 
+import { hookContinuation, withHookContext } from '../../../../../shared/hookContext.js';
+
 import { OPENCODE_GEN1_STORE_RELATIONS } from './adapter/gen1/store-relations.js';
 import { OpenCodeSessionSynchronizer } from './opencode-session-synchronizer.provider.js';
-import { OpenCodeSessionsProvider, unwrapOpenCodeRunArgument } from './opencode-sessions.provider.js';
+import { unwrapOpenCodeRunArgument } from './opencode-run-argument.js';
+import { OpenCodeSessionsProvider } from './opencode-sessions.provider.js';
 
 type AnyRecord = Record<string, any>;
 type FixtureSession = {
@@ -62,6 +65,18 @@ const coordinatedHistory = (fx: FixtureSession): NormalizedMessage[] => {
 
 const userTexts = (messages: NormalizedMessage[]) => messages
   .filter((m) => m.kind === 'text' && m.role === 'user').map((m) => m.content);
+
+describe('ADR-275 S13: hook text in the stored prompts', () => {
+  it('the member sees his own words, and no message for a Stop hook\'s continuation', () => {
+    const [row] = fixture.promptPrefix.rows;
+    const stored = (id: string, text: string) => ({ ...row, message_id: id, part_id: `${id}-p`, part_data: { type: 'text', text } });
+    const history = historyOf({ ...fixture.promptPrefix, rows: [
+      stored('m1', withHookContext('hello', ['SessionStart:startup hook success: rules'])),
+      stored('m2', hookContinuation(['Stop hook feedback:\nrun-the-tests'])),
+    ] });
+    assert.deepEqual(userTexts(history), ['hello']);
+  });
+});
 
 describe('B-1750: inverse of the opencode run argument quoting', () => {
   it('restores the real multi-line prompt that holds \\"help\\"', () => {

@@ -49,7 +49,7 @@ describe('quota.surface', () => {
       // العرض إلى الدورة — والسقوط في المكوّن لا في الواصف.
       codex: 'provider-windows',
       opencode: 'cycle',
-      antigravity: 'cycle',
+      antigravity: 'provider-windows',
       deepseek: 'cycle',
       glm: 'provider-windows',
       sakana: 'none',

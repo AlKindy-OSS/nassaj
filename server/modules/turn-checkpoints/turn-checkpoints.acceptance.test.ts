@@ -51,7 +51,6 @@ mock.module('@/modules/database/index.js', {
   },
 });
 mock.module('@/claude-sdk.js', { namedExports: { queryClaudeSDK: async () => undefined } });
-mock.module('@/cursor-cli.js', { namedExports: { spawnCursor: async () => undefined } });
 
 const { withTurnCheckpoint, checkpointStorePath } = await import('./index.js');
 // eslint-disable-next-line boundaries/no-unknown -- the acceptance test drives the real /api/git router.

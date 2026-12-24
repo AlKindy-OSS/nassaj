@@ -22,7 +22,7 @@ import assert from 'node:assert/strict';
 import { FAKE_OPENCODE_PARITY_PRELUDE, installManagedClaudePlugins } from '@/shared/__tests__/fake-opencode-parity.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { after, before, beforeEach, describe, it } from 'node:test';
+import { after, before, beforeEach, describe, it, mock } from 'node:test';
 
 // ADR-152 A1 §3.4: an opencode run needs a signed-in member (id 7), recorded
 // against a real schema.
@@ -92,6 +92,10 @@ async function run(options: Record<string, unknown>, stderr: string[] = [], exit
   return { frames, spawned, rejected: rejected as (Error & { providerErrorCode?: string }) | null };
 }
 
+// The fake executable speaks the single-child protocol. Keep the real version gate.
+mock.module(new URL('./modules/providers/list/opencode/adapter/gen2/index.js', import.meta.url).href, {
+  namedExports: { OPENCODE_GEN2_ADAPTER: (await import('./modules/providers/list/opencode/adapter/__tests__/single-child.js')).fixtureAdapter },
+});
 before(async () => {
   fs.writeFileSync(fakeBin, `#!${process.execPath}
 ${FAKE_OPENCODE_PARITY_PRELUDE}
@@ -329,6 +333,27 @@ describe('ADR-226 Claude rules bind the turn', () => {
       assert.equal(spawned.env.OPENCODE_PURE, null);
     } finally {
       setEnv('OPENCODE_PURE', undefined);
+    }
+  });
+});
+
+describe('ADR-273 P3: an OpenCode chat is pinned to the data home it lives in', () => {
+  it('at its first session id; not for an own-key model, and not with the flag off', async () => {
+    const { credentialRegistryDb, getConnection } = await import('@/modules/database/index.js');
+    const { CREDENTIAL_HANDLE, ownCredentialHandle } = await import('@/services/isolation/credential-choice.js');
+    const pin = () => credentialRegistryDb.getPin('oc-perm-1', 7, 'opencode');
+    const credential = ownCredentialHandle(7, 'opencode');
+    await run({ [CREDENTIAL_HANDLE]: credential });
+    assert.equal(pin(), null, 'flag off');
+    setEnv('NASSAJ_MULTI_CREDENTIALS', '1');
+    try {
+      await run({ [CREDENTIAL_HANDLE]: { ...credential, ownOnly: true } });
+      assert.equal(pin(), null, 'a free model proves nothing about the data home');
+      await run({ [CREDENTIAL_HANDLE]: credential });
+      assert.equal(pin(), 'p7-opencode');
+    } finally {
+      setEnv('NASSAJ_MULTI_CREDENTIALS', undefined);
+      getConnection().prepare('DELETE FROM session_credential_pins').run();
     }
   });
 });

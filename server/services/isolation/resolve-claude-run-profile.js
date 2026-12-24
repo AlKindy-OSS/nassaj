@@ -33,7 +33,7 @@ import {
 } from './engine-pin.js';
 import { assertModelRunActor } from './credential-actor.js';
 import { assertCredentialLinked } from './credential-gate.js';
-import { claudeGrantBearerEnv } from './claude-grant-spawn.js';
+import { claudeCredentialEnv } from './claude-grant-spawn.js';
 import { resolveProviderEnv } from './resolve-provider-env.js';
 
 /** ADR-248: the run profile's `grantBearer` option → the bearer obtainer's refresh mode. */
@@ -188,12 +188,14 @@ async function useEnginePinConfigDir(env, engineHosts) {
  * cannot override the routing or model knobs set here.
  */
 async function resolveLocalClaudeRunProfile({
-  actor, userId, pin, requestedModel, baseEnv, envAlreadyIsolated, honorGrants, cwd, localEngineDeps,
+  actor, userId, pin, requestedModel, baseEnv, envAlreadyIsolated, honorGrants, cwd, localEngineDeps, callerCredential,
 }) {
   const credential = honorGrants
     ? assertCredentialLinked({ actor, provider: 'claude', mode: 'agent', engine: LOCAL_ENGINE, model: requestedModel })
-    : { principalId: actor, grantedBy: null };
-  const env = envAlreadyIsolated ? { ...baseEnv } : { ...resolveProviderEnv(actor, 'claude', baseEnv) };
+    : null;
+  const env = envAlreadyIsolated
+    ? { ...baseEnv }
+    : { ...resolveProviderEnv(actor, 'claude', baseEnv, 'chat', { credential: callerCredential ?? credential }) };
   const storedPin = parseLocalEnginePin(pin.storedEngine) ? pin.storedEngine : null;
   const applied = await applyClaudeLocalEngineEnvOrThrow(env, { userId, requestedModel, storedPin }, localEngineDeps);
   env.CLAUDE_CONFIG_DIR = await prepareEnginePinConfigDir(env, {
@@ -245,6 +247,9 @@ async function resolveLocalClaudeRunProfile({
  *   run; `credential.grantBearer` carries its expiry.
  *   A local-engine profile also returns `engineOrigins` and `local`; its
  *   `engineHosts` is an EMPTY set (engaged, but no host-only authorization).
+ *   `credential` (ADR-273 §3.1) is the caller's admitted handle: the profile re-checks
+ *   presence for the authoritative engine on THAT credential (sent as the request)
+ *   and never picks another one.
  */
 export async function resolveClaudeRunProfileOrThrow({
   userId,
@@ -262,6 +267,7 @@ export async function resolveClaudeRunProfileOrThrow({
   requestedModel = null,
   localEngineDeps = undefined,
   grantBearer = 'refresh',
+  credential: callerCredential = null,
 }) {
   // A model run names a member; null and the system actor never get this far.
   const actor = assertModelRunActor(userId);
@@ -284,7 +290,7 @@ export async function resolveClaudeRunProfileOrThrow({
   }
   if (takesLocalEnginePath({ sessionId, storedEngine: pin.storedEngine, requestedModel, clientEngine })) {
     return resolveLocalClaudeRunProfile({
-      actor, userId, pin, requestedModel, baseEnv, envAlreadyIsolated, honorGrants, cwd, localEngineDeps,
+      actor, userId, pin, requestedModel, baseEnv, envAlreadyIsolated, honorGrants, cwd, localEngineDeps, callerCredential,
     });
   }
   const effectiveEngine = authoritativeStoredPin
@@ -292,25 +298,31 @@ export async function resolveClaudeRunProfileOrThrow({
     : pin.effectiveEngine;
 
   // ADR-152 A1 §3.5: admitted on a present credential, or refused before any env.
+  // ADR-273 P1-L2: the presence re-check runs on the caller's admitted handle, never
+  // re-decided; a lost grant's own handle keeps its `selectionLost` (qa L1).
   const admit = () => (honorGrants
-    ? assertCredentialLinked({ actor, provider: 'claude', mode: 'agent', engine: effectiveEngine, sessionId })
+    ? assertCredentialLinked({
+      actor, provider: 'claude', mode: 'agent', engine: effectiveEngine, sessionId, credential: callerCredential,
+    })
     : { principalId: actor, grantedBy: null });
   let credential = admit();
+  // A PTY terminal (grants off) is not admitted: no handle, so its own primary tree.
+  const envCredential = honorGrants ? credential : null;
   const env = envAlreadyIsolated
     ? { ...baseEnv }
-    : { ...resolveProviderEnv(actor, 'claude', baseEnv) };
+    : { ...resolveProviderEnv(actor, 'claude', baseEnv, 'chat', { credential: envCredential }) };
 
-  const engineHosts = applyClaudeEngineProviderEnvOrThrow(env, userId, effectiveEngine);
+  const engineHosts = applyClaudeEngineProviderEnvOrThrow(env, userId, effectiveEngine, envCredential);
   const officialRun = !(engineHosts instanceof Set && engineHosts.size > 0);
   // B-1546: an official-vendor run in api_key link mode with no key is refused
   // here, before any spawn, so it never falls back to the subscription. An
   // engine-pinned run uses the engine's credential on a credential-free config
   // dir (C1), so the Anthropic link mode does not apply to it.
   if (officialRun) {
-    await assertLinkModeRunAllowed(userId, 'claude', { honorGrants });
-    // ADR-248: the grant bearer only once the engine is known to be official.
-    credential = await claudeGrantBearerEnv(env, credential, {
-      readmit: admit, refresh: GRANT_REFRESH_MODE[grantBearer] ?? true, actor,
+    await assertLinkModeRunAllowed(userId, 'claude', { honorGrants, credential: envCredential });
+    // ADR-248, ADR-273 §3.4: a credential is injected only once the engine is known to be official.
+    credential = await claudeCredentialEnv(env, credential, {
+      readmit: admit, refresh: GRANT_REFRESH_MODE[grantBearer] ?? true, actor, cwd,
     });
   }
   await useEnginePinConfigDir(env, engineHosts);

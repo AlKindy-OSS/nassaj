@@ -238,7 +238,7 @@ jobs:
           installer_sha="$(awk '$2 == "nassaj-install.mjs" { print $1 }' generation/digests.txt)"
           test -n "$installer_sha"
           {
-            printf 'Corresponding source (AGPL-3.0-only): https://github.com/%s/tree/%s\n\n' \
+            printf 'Corresponding source (AGPL-3.0-or-later): https://github.com/%s/tree/%s\n\n' \
               "$GITHUB_REPOSITORY" "$GITHUB_SHA"
             printf 'Installer nassaj-install.mjs sha256: %s\n' "$installer_sha"
           } > "$RUNNER_TEMP/notes.md"

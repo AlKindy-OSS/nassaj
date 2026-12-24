@@ -4,6 +4,8 @@ import { open, rename, unlink, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import readline from 'node:readline';
 
+import { platformSupports } from '../../../../platform/capabilities.js';
+import { openPathChecked, stillPathChecked } from '../../../../platform/path-checked-open.js';
 import { descriptorNamed, descriptorPath } from '../../shared/pinned-fd.js';
 
 /**
@@ -411,6 +413,71 @@ function buildExtraEntry(
   return base;
 }
 
+type ForkLocation = {
+  sourceHandle: FileHandle;
+  /** Null where the platform cannot open a directory. */
+  directoryHandle: FileHandle | null;
+  sourcePath: string;
+  directoryPath: string;
+  /** Re-checked before the branch is renamed into place. */
+  stillTrusted: () => boolean;
+};
+
+/** The source and its directory, pinned: both are then used only through their descriptors. */
+async function openPinnedForkLocation(sourceFilePath: string, supplied?: FileHandle): Promise<ForkLocation> {
+  let sourceHandle;
+  let directoryHandle;
+  try {
+    sourceHandle = supplied ?? await open(sourceFilePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    directoryHandle = await open(
+      path.dirname(sourceFilePath),
+      fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+    );
+    const [directoryTarget, sourceStats, directoryStats] = await Promise.all([
+      descriptorPath(directoryHandle.fd),
+      sourceHandle.stat(),
+      directoryHandle.stat(),
+    ]);
+    // B-1611: kernel names compared verbatim, the single-link source after its directory settles (B-1609).
+    if (!sourceStats.isFile() || sourceStats.nlink !== 1 || !directoryStats.isDirectory()
+      || !(await descriptorNamed(
+        sourceHandle.fd, path.join(directoryTarget, path.basename(sourceFilePath)), { singleLink: true },
+      ))) {
+      throw new TranscriptForkError('source_unreadable', 'Transcript file identity is not trusted.');
+    }
+  } catch (error) {
+    if (!supplied) await sourceHandle?.close().catch(() => {});
+    await directoryHandle?.close().catch(() => {});
+    if (error instanceof TranscriptForkError) throw error;
+    throw new TranscriptForkError('source_unreadable', 'Transcript file could not be opened safely.');
+  }
+  return {
+    sourceHandle, directoryHandle,
+    sourcePath: `/proc/self/fd/${sourceHandle.fd}`, directoryPath: `/proc/self/fd/${directoryHandle.fd}`,
+    stillTrusted: () => true,
+  };
+}
+
+/** ADR-276 D3: the source by its checked path, re-checked against the open handle before the rename. */
+async function openCheckedForkLocation(sourceFilePath: string, supplied?: FileHandle): Promise<ForkLocation> {
+  let sourceHandle = supplied;
+  try {
+    sourceHandle ??= (await openPathChecked(sourceFilePath, { singleLink: true })).handle;
+    const stat = await sourceHandle.stat({ bigint: true });
+    const stillTrusted = () => stat.nlink === 1n && stillPathChecked(sourceFilePath, stat);
+    if (!stillTrusted()) throw new Error('changed');
+    return { sourceHandle, directoryHandle: null, sourcePath: sourceFilePath, directoryPath: path.dirname(sourceFilePath), stillTrusted };
+  } catch {
+    if (!supplied) await sourceHandle?.close().catch(() => {});
+    throw new TranscriptForkError('source_unreadable', 'Transcript file could not be opened safely.');
+  }
+}
+
+function openForkLocation(sourceFilePath: string, supplied?: FileHandle): Promise<ForkLocation> {
+  return platformSupports('pinned-file-read')
+    ? openPinnedForkLocation(sourceFilePath, supplied) : openCheckedForkLocation(sourceFilePath, supplied);
+}
+
 /**
  * Branches `sourceFilePath` into a new `<newSessionId>.jsonl` in the SAME
  * directory (the provider's project folder, where the synchronizer and the
@@ -439,34 +506,8 @@ export async function forkClaudeTranscript(
   // is shared, so a fresh thread is as valid a transcript as a full branch.
   const carryHistory = includeHistory !== false;
 
-  let sourceHandle;
-  let directoryHandle;
-  try {
-    sourceHandle = options.sourceHandle ?? await open(sourceFilePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
-    directoryHandle = await open(
-      path.dirname(sourceFilePath),
-      fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
-    );
-    const [directoryTarget, sourceStats, directoryStats] = await Promise.all([
-      descriptorPath(directoryHandle.fd),
-      sourceHandle.stat(),
-      directoryHandle.stat(),
-    ]);
-    // B-1611: kernel names compared verbatim, the single-link source after its directory settles (B-1609).
-    if (!sourceStats.isFile() || sourceStats.nlink !== 1 || !directoryStats.isDirectory()
-      || !(await descriptorNamed(
-        sourceHandle.fd, path.join(directoryTarget, path.basename(sourceFilePath)), { singleLink: true },
-      ))) {
-      throw new TranscriptForkError('source_unreadable', 'Transcript file identity is not trusted.');
-    }
-  } catch (error) {
-    if (!options.sourceHandle) await sourceHandle?.close().catch(() => {});
-    await directoryHandle?.close().catch(() => {});
-    if (error instanceof TranscriptForkError) throw error;
-    throw new TranscriptForkError('source_unreadable', 'Transcript file could not be opened safely.');
-  }
-  const pinnedSourcePath = `/proc/self/fd/${sourceHandle.fd}`;
-  const pinnedDirectoryPath = `/proc/self/fd/${directoryHandle.fd}`;
+  const location = await openForkLocation(sourceFilePath, options.sourceHandle);
+  const { sourceHandle, directoryHandle, sourcePath, directoryPath } = location;
 
   try {
 
@@ -496,7 +537,7 @@ export async function forkClaudeTranscript(
   let seededTemplate: EntryTemplate | null = null;
 
   if (carryHistory) {
-    const scanned = await scanSource(pinnedSourcePath, upToMessageId, generateId, {
+    const scanned = await scanSource(sourcePath, upToMessageId, generateId, {
       requireAssistantCutoff,
       sourceSessionId,
     });
@@ -523,7 +564,7 @@ export async function forkClaudeTranscript(
       throw new TranscriptForkError('source_empty', 'This conversation has no messages to fork.');
     }
   } else {
-    seededTemplate = await readTranscriptTemplate(pinnedSourcePath);
+    seededTemplate = await readTranscriptTemplate(sourcePath);
     // Without a cwd the synchronizer cannot place the session in a project, so
     // the branch would exist on disk and belong nowhere.
     if (!seededTemplate.cwd) {
@@ -539,10 +580,10 @@ export async function forkClaudeTranscript(
 
   const forkedSessionId = generateId();
   const forkTimestamp = now();
-  const targetDir = await descriptorPath(directoryHandle.fd);
+  const targetDir = directoryHandle ? await descriptorPath(directoryHandle.fd) : directoryPath;
   const filePath = path.join(targetDir, `${forkedSessionId}.jsonl`);
-  const pinnedFilePath = path.join(pinnedDirectoryPath, `${forkedSessionId}.jsonl`);
-  const pinnedTempPath = path.join(pinnedDirectoryPath, `${forkedSessionId}.jsonl.tmp`);
+  const pinnedFilePath = path.join(directoryPath, `${forkedSessionId}.jsonl`);
+  const pinnedTempPath = path.join(directoryPath, `${forkedSessionId}.jsonl.tmp`);
 
   const lastCarriedUuid = carriedUuids[carriedUuids.length - 1];
   const windowEndUuid = order[order.length - 1];
@@ -589,7 +630,7 @@ export async function forkClaudeTranscript(
 
   /** Pass 2 (full-branch mode only): stream the source into the branch. */
   const copySourceEntries = async (): Promise<void> => {
-    const stream = createReadStream(pinnedSourcePath, { encoding: 'utf8' });
+    const stream = createReadStream(sourcePath, { encoding: 'utf8' });
     const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
     const seen = new Set<string>();
 
@@ -682,6 +723,9 @@ export async function forkClaudeTranscript(
       }),
       writeFailure,
     ]);
+    if (!location.stillTrusted()) {
+      throw new TranscriptForkError('source_unreadable', 'Transcript file identity is not trusted.');
+    }
     await rename(pinnedTempPath, pinnedFilePath);
   } catch (error) {
     output.destroy();
@@ -698,6 +742,6 @@ export async function forkClaudeTranscript(
   return { forkedSessionId, filePath, entryCount, cwd: template.cwd };
   } finally {
     if (!options.sourceHandle) await sourceHandle.close().catch(() => {});
-    await directoryHandle.close().catch(() => {});
+    await directoryHandle?.close().catch(() => {});
   }
 }

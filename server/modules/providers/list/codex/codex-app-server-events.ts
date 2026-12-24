@@ -135,6 +135,7 @@ export function createCodexAppServerEventMapper(threadId: string, options: Codex
   let heldCompletion: CodexSdkEvent | null = null;
   let awaitingTurn = false;
   let interruptRequested = false;
+  let hookStopped = false;
   let lastTotal: AnyRecord | null = null;
   let planOpen = false;
   let planSeq = 0;
@@ -199,7 +200,8 @@ export function createCodexAppServerEventMapper(threadId: string, options: Codex
     if (!ours(params) || typeof turn?.id !== 'string') return NONE;
     if (turn.id !== boundTurnId) return { events: [], foreignTurnId: turn.id };
     const events = closePlan();
-    if (turn.status === 'completed' && options.holdCompletion?.()) heldCompletion = { type: 'turn.completed', usage: usageOf(lastTotal) };
+    if (hookStopped && turn.status !== 'failed') events.push({ type: 'turn.completed', usage: usageOf(lastTotal) });
+    else if (turn.status === 'completed' && options.holdCompletion?.()) heldCompletion = { type: 'turn.completed', usage: usageOf(lastTotal) };
     else if (turn.status === 'completed') events.push({ type: 'turn.completed', usage: usageOf(lastTotal) });
     else if (turn.status === 'interrupted' && interruptRequested) { /* our own stop: the abort path reports it */ }
     else events.push({ type: 'turn.failed', error: { message: turnErrorMessage(turn, turn.status === 'interrupted' ? 'Turn interrupted' : 'Turn failed') } });
@@ -245,6 +247,8 @@ export function createCodexAppServerEventMapper(threadId: string, options: Codex
     expectTurn(): void { awaitingTurn = true; },
     /** We asked for the interrupt: an `interrupted` end is not a failure. */
     markInterruptRequested(): void { interruptRequested = true; },
+    /** One of the member's Claude hooks ended the turn: its interrupted end is a finished turn. */
+    markHookStopped(): void { hookStopped = true; },
     get turnId(): string | null { return boundTurnId; },
     /** True while the bound turn's completion waits for a possible follow-up turn. */
     get completionHeld(): boolean { return heldCompletion !== null; },

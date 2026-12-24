@@ -18,17 +18,16 @@ test('mode categories: bypass, auto, plan and acceptEdits are their own; default
   for (const mode of ['default', 'dontAsk', undefined, 'weird']) assert.equal(modeCategory(mode), 'prompting');
 });
 
-test('test 10 (T-2212): a writer in the same category is queued, the same member or another; the rest refused', () => {
-  const base = { senderUserId: 1, senderMode: 'bypass', targetUserId: 1, targetMode: 'bypass', senderCanWriteTarget: true,
+test('test 10 (T-2212, ADR-280 D1): a writer is queued, the same member or another, whatever the modes; the rest refused', () => {
+  const base = { senderUserId: 1, targetUserId: 1, senderCanSeeTarget: true, sendersInProject: true,
     platform: false } as const;
   assert.deepEqual(decideIntake(base), { kind: 'queue' });
   assert.deepEqual(decideIntake({ ...base, targetUserId: 2 }), { kind: 'queue' }, 'no hold, no approval');
-  assert.deepEqual(decideIntake({ ...base, targetUserId: 2, targetMode: 'prompting' }), { kind: 'refuse', cause: 'mode_mismatch' });
   assert.deepEqual(decideIntake({ ...base, targetUserId: 2, platform: true }), { kind: 'refuse', cause: 'cross_user' });
   assert.deepEqual(decideIntake({ ...base, targetUserId: null }), { kind: 'refuse', cause: 'owner_unknown' });
-  assert.deepEqual(decideIntake({ ...base, targetMode: 'prompting' }), { kind: 'refuse', cause: 'mode_mismatch' });
-  assert.deepEqual(decideIntake({ ...base, targetMode: null }), { kind: 'refuse', cause: 'mode_unknown' }, 'no record: fail closed');
-  assert.deepEqual(decideIntake({ ...base, senderCanWriteTarget: false, targetUserId: 2 }), { kind: 'refuse', cause: 'unwritable' });
+  assert.deepEqual(decideIntake({ ...base, senderCanSeeTarget: false, targetUserId: 2 }), { kind: 'refuse', cause: 'not_visible' });
+  for (const targetUserId of [1, 2, null]) assert.deepEqual(decideIntake({ ...base, targetUserId, sendersInProject: false }),
+    { kind: 'refuse', cause: 'sender_not_in_project' }, 'T-2276: not added to the project, whoever\'s session it is');
 });
 
 test('test 13: hop is max(run, agent origin) + 1, capped at 4; scheduling is denied whenever it is > 0', () => {

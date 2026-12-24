@@ -22,11 +22,11 @@
  * `cursor` and `kimi` are
  * DIFFERENT: they are also in `shared/retiredProviders.ts` now, so the server
  * refuses them with `provider_removed` before this list is ever consulted,
- * and (for hermes) the body's server code was deleted outright. They remain
+ * and their body code was deleted outright (ADR-229 and its amendment). They remain
  * in this list only so the client filters that still lean on it keep hiding
  * them; re-enabling one is no longer the one-line change it is for the other
- * two — it needs the id removed from `RETIRED_PROVIDER_IDS` first (and, for
- * hermes, the deleted body code rebuilt).
+ * two — it needs the id removed from `RETIRED_PROVIDER_IDS` first and the
+ * deleted body code rebuilt.
  *
  * Rationale per id: `deepseek` stays disabled — still a plain API vendor, not
  * an agent environment. `kimi` was RE-ENABLED per ADR-062: it is a governed
@@ -63,11 +63,10 @@
  *
  * `cursor` and `kimi` are disabled, and `deepseek` loses its "coming soon"
  * settings tile (owner decision 2026-09-29): all three are hidden from every
- * surface and new runs are refused at the dispatch seam. Launchers, provider
- * modules and auth wiring stay as dormant code (deepseek's launcher excepted,
- * see above); historical sessions stay listable and readable. `cursor` and
- * `kimi` are also retired bodies (see above) —
- * re-enabling either needs the id removed from `RETIRED_PROVIDER_IDS` first.
+ * surface and new runs are refused at the dispatch seam. `deepseek` keeps its
+ * provider module (its launcher is gone, see above) and its historical sessions
+ * stay readable. `cursor` and `kimi` are removed bodies (see above): no code is
+ * left to re-enable, and their old conversations are hidden, not deleted.
  *
  * NOTE: the provider registry itself is NOT filtered — `resolveProvider` must
  * keep returning disabled providers so historical sessions stay listable and

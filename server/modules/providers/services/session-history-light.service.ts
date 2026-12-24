@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 
 import { sessionsDb } from '@/modules/database/index.js';
@@ -11,7 +10,7 @@ import {
 import { resolveVendorTranscriptForRead } from '@/modules/providers/shared/vendor/vendor-transcript.js';
 import { boundProgressPlan, boundProgressSubagent } from '@/shared/progress-normalize.js';
 import type { FetchHistoryResult, LLMProvider, NormalizedMessage } from '@/shared/types.js';
-import { AppError, sanitizeLeafDirectoryName } from '@/shared/utils.js';
+import { AppError } from '@/shared/utils.js';
 
 import { copyVendorHistoryReceipts } from '../shared/vendor/vendor-receipt-identity.js';
 import {
@@ -217,12 +216,6 @@ export function projectLightHistory(result: FetchHistoryResult): FetchHistoryRes
   return projectedResult;
 }
 
-function cursorDatabasePath(sessionId: string, projectPath: string | null): string {
-  const cwdId = crypto.createHash('md5').update(projectPath || process.cwd()).digest('hex');
-  const safeSessionId = sanitizeLeafDirectoryName(sessionId, 'cursor session id');
-  return path.join(os.homedir(), '.cursor', 'chats', cwdId, safeSessionId, 'store.db');
-}
-
 async function statFingerprint(filePath: string): Promise<string | null> {
   try {
     const stat = await fsp.stat(filePath, { bigint: true });
@@ -240,9 +233,23 @@ async function statFingerprint(filePath: string): Promise<string | null> {
 /** Pinned transcript (ADR-201): fingerprint from fstat of the descriptor actually read. */
 type PinnedTranscript = { fd: import('node:fs/promises').FileHandle; realpath: string };
 
-async function pinnedFingerprint(transcript: PinnedTranscript): Promise<string> {
+/** B-2131: some histories also read a file beside the transcript, which can arrive later (agy's full copy). */
+async function companionFingerprint(provider: string, transcriptFile: string): Promise<string> {
+  const name = transcriptSpecOf(provider)?.companionFile;
+  if (!name) return '';
+  const companion = path.join(path.dirname(transcriptFile), name);
+  // The reader ignores a companion it cannot open, so here it must not fail the history either.
+  const state = await fsp.lstat(companion, { bigint: true }).then(
+    (stat) => `file:${stat.ino}:${stat.size}:${stat.mtimeNs}`,
+    (error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? 'missing' : 'unreadable'),
+  );
+  return `|${name}=${state}`;
+}
+
+async function pinnedFingerprint(provider: string, transcript: PinnedTranscript): Promise<string> {
   const stat = await transcript.fd.stat({ bigint: true });
-  return `${path.basename(transcript.realpath)}=file:${stat.ino}:${stat.size}:${stat.mtimeNs}`;
+  return `${path.basename(transcript.realpath)}=file:${stat.ino}:${stat.size}:${stat.mtimeNs}`
+    + await companionFingerprint(provider, transcript.realpath);
 }
 
 async function sourceFingerprint(
@@ -251,16 +258,13 @@ async function sourceFingerprint(
   source: SessionSource,
   transcript?: PinnedTranscript,
 ): Promise<string> {
-  if (transcript) return pinnedFingerprint(transcript);
-  let filePath = source.provider === 'cursor' || source.provider === 'opencode'
-    ? null
-    : source.jsonlPath;
-  const sqliteBacked = source.provider === 'opencode' || source.provider === 'cursor';
+  if (transcript) return pinnedFingerprint(source.provider, transcript);
+  const sqliteBacked = source.provider === 'opencode';
+  let filePath = sqliteBacked ? null : source.jsonlPath;
   if (!filePath && source.provider === 'opencode') {
     // B-1669: follow the DB that holds the session, so the revision tracks it.
     filePath = findOpenCodeDatabaseForSession(sessionId) ?? resolveOpenCodeDatabasePathForUser(requesterUserId);
   }
-  if (!filePath && source.provider === 'cursor') filePath = cursorDatabasePath(sessionId, source.projectPath);
   if (!filePath && ['kimi', 'deepseek', 'glm', 'hermes', 'qwen'].includes(source.provider)) {
     filePath = await resolveVendorTranscriptForRead(
       source.provider,
@@ -273,7 +277,9 @@ async function sourceFingerprint(
     const files = sqliteBacked ? [filePath, `${filePath}-wal`, `${filePath}-shm`] : [filePath];
     const fingerprints = await Promise.all(files.map(async (candidate) =>
       `${path.basename(candidate)}=${await statFingerprint(candidate) ?? 'missing'}`));
-    if (!fingerprints[0].endsWith('=missing')) return fingerprints.join('|');
+    if (!fingerprints[0].endsWith('=missing')) {
+      return fingerprints.join('|') + await companionFingerprint(source.provider, filePath);
+    }
   }
   return `metadata:${source.provider}:${source.updatedAt}`;
 }
@@ -401,7 +407,9 @@ export async function peekHistoryRevision(sessionId: string, requesterUserId: nu
   if (transcript === null) return { readFailed: true };
   try {
     const fingerprint = await sourceFingerprint(sessionId, requesterUserId, {
-      provider, projectPath: session.project_path, jsonlPath: session.jsonl_path, updatedAt: session.updated_at,
+      provider, projectPath: session.project_path, updatedAt: session.updated_at,
+      // Opening may have found the file of a row that had no path yet (T-2260).
+      jsonlPath: session.jsonl_path ?? sessionsDb.getHistorySource(sessionId)?.jsonl_path ?? null,
     }, transcript);
     const kind = fingerprint.startsWith('metadata:') ? 'metadata' : 'file';
     return { revision: historyRevision(fingerprint), kind, bytes: fingerprintBytes(fingerprint) };

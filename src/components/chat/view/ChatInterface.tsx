@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
 import { confirmDialog } from '../../../shared/dialogs/dialogService';
+import { accountTraitsOf } from '../../../../shared/harness-capabilities.contract';
 import { LOCAL_ENGINE, isLocalModelId } from '../../../../shared/localEngine';
 import { useConversationCost } from '../hooks/useConversationCost';
 import { ConversationCostContext } from '../context/ConversationCostContext';
@@ -45,6 +46,7 @@ import { isDuplicateSteerInjectionMatch } from '../../session-steer/steerDuplica
 import { useSteerQueuedInsertion } from '../../session-steer/useSteerQueuedInsertion';
 import SteerStarterNotice from '../../session-steer/SteerStarterNotice';
 import SteerComposerNote from '../../session-steer/SteerComposerNote';
+import { useOwnsRelayedTurn } from '../../peer-relay/useOwnsRelayedTurn';
 import SharedWritingNotice from './subcomponents/SharedWritingNotice';
 import { useSharedWritingNotice } from '../hooks/useSharedWritingNotice';
 import { lastForkableMessageId, permissionAnswerRole } from '../utils/sharedWriting';
@@ -53,6 +55,9 @@ import { useSessionParticipants } from '../../participants/hooks';
 import { Button } from '../../../shared/view/ui';
 import { useMessageFork } from '../hooks/useMessageFork';
 import { useSessionActiveModel } from '../hooks/useSessionActiveModel';
+import { readStoredModel, usePendingModelChange, withinModelChangeWait } from '../hooks/usePendingModelChange';
+import { offersOfAccount } from '../hooks/providerModelOffers';
+import { isLevelChange } from '../utils/modelLevels';
 import {
   readSessionEngineProvider,
   stampSessionEngineProvider,
@@ -89,6 +94,10 @@ import { collectUserPrompts } from '../utils/promptHistory';
 import { resolveFallbackProvider, shouldResetProvider } from '../../provider-auth/providerAuthFilter';
 import { useServerErrorBanner } from '../hooks/useServerErrorBanner';
 // T-1822: إخطار مخزن الاستخدام المشترك عند انتهاء كل دور.
+import { publishChatCredential } from '../../credential-switch/chatCredentialUsage';
+import { useOpenChoiceOnRefusal } from '../../credential-switch/useOpenChoiceOnRefusal';
+import { ingestCredentialFrame } from '../../credential-switch/credentialTurns';
+import { useCredentialChoice } from '../../credential-switch/useCredentialChoice';
 import { notifyClaudeUsageTurnEnd } from '../../quick-settings-panel/hooks/useClaudeUsageShared';
 import { useInternalSessionChatCapability } from '../../../stores/serverCapabilitiesStore';
 import { harnessComposerMode } from '../utils/harnessComposerMode';
@@ -146,6 +155,7 @@ function ChatInterface({
   autoScrollToBottom,
   externalMessageUpdate,
   newSessionTrigger,
+  newChatNotice,
   onNewSession,
   onSelectedSessionClosedChange,
 }: ChatInterfaceProps) {
@@ -280,15 +290,18 @@ function ChatInterface({
     setPendingPermissionRequests,
     cyclePermissionMode,
     providerModelCatalog,
+    offeredModelCatalog,
     providerModelCacheCatalog,
+    providerModelStatus,
     providerModelsLoading,
     providerModelsRefreshing,
-    providerModelsFallbackProviders,
     refreshProviderModels,
     hardRefreshProviderModels,
+    retryProviderModels,
     selectProviderModel,
     restampSessionEngine,
     clearSessionModel,
+    keepProviderForNextChat,
   } = useChatProviderState({
     selectedSession,
     selectedProject,
@@ -300,7 +313,7 @@ function ChatInterface({
   // loading), reset to the first qualified (installed===true) provider.
   // fail-open: only act on a confirmed installed===false, never during loading.
   useEffect(() => {
-    // A retired/historical provider (cursor/gemini, or a removed harness) is never
+    // A retired/historical provider (gemini, or a removed harness) is never
     // an ActiveBodyProvider key of providerAuthStatus (T-1953): such a stale
     // `provider` value has no status row and must not be treated as installed.
     const currentStatus = providerAuthStatus[provider as ActiveBodyProvider];
@@ -345,7 +358,7 @@ function ChatInterface({
     if (dp === 'deepseek') return deepseekModel;
     if (dp === 'glm') return glmModel;
     if (dp === 'dsh') return dshModel;
-    // A retired body (cursor, T-1953) can still be `displayProvider`
+    // A removed harness (ADR-229) can still be `displayProvider`
     // for a historical session (__provider), but never take a new turn — this
     // value only seeds "the model that would apply to a first turn", which is
     // moot for them. Falls through to the Claude default like any unknown id.
@@ -514,7 +527,7 @@ function ChatInterface({
   const {
     dshSession,
     displayModel: sessionCurrentModel,
-    setDisplayModel: setSessionCurrentModel,
+    setDisplayModel: setDisplayedModel,
     changed: sessionModelChanged,
     resetOverride: resetSessionModelOverride,
   } = useSessionActiveModel(displayProvider, sessionActiveModelId, fallbackGlobalModel, dshOwnerId);
@@ -537,9 +550,48 @@ function ChatInterface({
     );
   }, [engineProvider, displayProvider, sessionCurrentModel, providerModelCatalog]);
 
+  // ADR-273: which named credential this chat runs on. A local model spends none.
+  const credentialEngine = isLocalModelId(sessionCurrentModel ?? '')
+    ? LOCAL_ENGINE
+    : resolveEffectiveEngine(sessionActiveModelId ? sessionEngineStamp : engineProvider, displayProvider, sessionCurrentModel ?? '', providerModelCatalog);
+  const startChatOnCredential = useCallback(() => {
+    // The unsent draft travels with the new-chat button (T-2206).
+    keepProviderForNextChat(displayProvider as LLMProvider);
+    onNewSession?.();
+  }, [keepProviderForNextChat, displayProvider, onNewSession]);
+  const credentialChoice = useCredentialChoice({
+    provider: displayProvider,
+    engine: credentialEngine,
+    sessionId: sessionActiveModelId || null,
+    enabled: currentAuthUser !== null && (!accountTraitsOf(displayProvider)?.startedChatsOnly || Boolean(dshSession)),
+    modelsReadAt: providerModelCacheCatalog,
+    onStartNewChat: startChatOnCredential,
+  });
+  // Read straight off the socket: `latestMessage` holds one frame, which a following one can replace.
+  useEffect(() => {
+    if (!ws) return undefined;
+    const onFrame = (event: MessageEvent) => { ingestCredentialFrame(event.data); };
+    ws.addEventListener('message', onFrame);
+    return () => ws.removeEventListener('message', onFrame);
+  }, [ws]);
+  const usageCredential = credentialChoice.pinnedForUsage;
+  const usageProvider = credentialChoice.modelsProvider;
+  useEffect(() => {
+    publishChatCredential(usageCredential && usageProvider ? { provider: usageProvider, credentialId: usageCredential } : null);
+    return () => publishChatCredential(null);
+  }, [usageCredential, usageProvider]);
+
   const {
     notice: contextFitNotice, show: showContextFitNotice, dismiss: dismissContextFitNotice,
   } = useContextFitNotice(currentSessionId ?? selectedSession?.id ?? null);
+
+  // T-2274: the thinking level is part of the model id of this harness.
+  const levelIsInModel = getProviderCapabilities(displayProvider).effort.fromModel === true;
+  const {
+    isSaving: isModelChangeSaving, hasFailed: hasModelChangeFailed, run: runModelChange, waitForSave: waitForModelChange,
+  } = usePendingModelChange(sessionActiveModelId);
+  const viewedModelChatRef = useRef(sessionActiveModelId);
+  viewedModelChatRef.current = sessionActiveModelId;
 
   // T-1028 / B-247 / B-249: تبديل نموذج الجلسة — تفاؤلي ثم مصالحة مع الخادم.
   // يستعمل displayProvider لا provider العام (B-247) وsetSessionCurrentModel
@@ -567,6 +619,11 @@ function ChatInterface({
   ): Promise<{ scope: 'session' | 'default'; model: string }> => {
     const sid = currentSessionId || selectedSession?.id || null;
     const previousModel = sessionCurrentModel;
+    // T-2274: a late answer changes the display of its own chat only: the level button derives the
+    // next id from what is displayed.
+    const setSessionCurrentModel = (shown: string) => {
+      if (viewedModelChatRef.current === sid) setDisplayedModel(shown);
+    };
     const engineAxisMoves =
       engine !== undefined && sid && engine !== readSessionEngineProvider(sid)
       // ADR-227: a model change inside a local chat stays on its server — not an
@@ -582,6 +639,9 @@ function ChatInterface({
       const proceed = await guardModelSwitch({
         fetcher: authenticatedFetch, provider: displayProvider, sessionId: sid, model, t,
         confirm: confirmDialog, onUnknown: (line) => showContextFitNotice(`${sid}:${model}`, line),
+        isLevelChange: levelIsInModel && isLevelChange(
+          offersOfAccount(offeredModelCatalog, credentialChoice)[displayProvider as LLMProvider]?.OPTIONS ?? [], previousModel, model,
+        ),
       });
       if (!proceed) return { scope: 'session', model: previousModel };
     }
@@ -617,7 +677,7 @@ function ChatInterface({
         );
         setSessionCurrentModel(moved.model);
         stampSessionEngineProvider(sid, engine ?? null);
-        setSessionEngineStamp(engine ?? null);
+        if (viewedModelChatRef.current === sid) setSessionEngineStamp(engine ?? null);
         return { scope: 'session', model: moved.model };
       } catch (e) {
         setSessionCurrentModel(previousModel);
@@ -626,7 +686,10 @@ function ChatInterface({
     }
 
     try {
-      const result = await selectProviderModel(displayProvider as LLMProvider, model, sid);
+      // T-2274: this change locks the buttons, so it may not stay unanswered for ever.
+      const result = levelIsInModel
+        ? await withinModelChangeWait((signal) => selectProviderModel(displayProvider as LLMProvider, model, sid, signal))
+        : await selectProviderModel(displayProvider as LLMProvider, model, sid);
       // مصالحة: قيمة مؤكَّدة من الخادم
       setSessionCurrentModel(result.model);
 
@@ -635,7 +698,7 @@ function ChatInterface({
       if (engine !== undefined) {
         if (sid) {
           stampSessionEngineProvider(sid, engine);
-          setSessionEngineStamp(engine);
+          if (viewedModelChatRef.current === sid) setSessionEngineStamp(engine);
         } else if (engine) {
           // لا جلسة بعد: الاختيار افتراضٌ للمحادثة القادمة، وهو نفس عقد
           // ProviderSelectionEmptyState (الجسد claude + المحرّك + النموذج).
@@ -648,13 +711,22 @@ function ChatInterface({
       // B-251: أعِد النطاق الفعلي للمبدّل كي يعرضه في شارة التأكيد
       return { scope: result.scope, model: result.model };
     } catch (e) {
+      // T-2274: a save whose answer was lost may still be stored, so the server says what is in use.
+      const stored = levelIsInModel && sid ? await readStoredModel(displayProvider, sid) : null;
       // POST فشل → تراجع للقيمة السابقة
-      setSessionCurrentModel(previousModel);
+      setSessionCurrentModel(stored ?? previousModel);
+      if (stored === model) return { scope: 'session', model };
       throw e; // يُعيد الإغلاق الفوري في InlineModelSwitcher
     }
   }, [selectProviderModel, restampSessionEngine, t, displayProvider, currentSessionId, selectedSession?.id,
-      sessionCurrentModel, setSessionCurrentModel, selectClaudeEngineProvider, dshSession,
-      setEngineProvider, showContextFitNotice]);
+      sessionCurrentModel, setDisplayedModel, selectClaudeEngineProvider, dshSession,
+      setEngineProvider, showContextFitNotice, levelIsInModel, offeredModelCatalog, credentialChoice]);
+  // T-2274: such a turn runs on the model the server stored, so a send waits for the change.
+  const changeSessionModel = useCallback((model: string, engine?: EngineProvider) => (
+    levelIsInModel
+      ? runModelChange(() => handleChangeSessionModel(model, engine))
+      : handleChangeSessionModel(model, engine)
+  ), [levelIsInModel, runModelChange, handleChangeSessionModel]);
 
   /**
    * B-252: يمسح تثبيت النموذج الصريح للجلسة (DELETE endpoint).
@@ -765,6 +837,9 @@ function ChatInterface({
    */
   const isKnownStarter =
     runStarterUserId != null && currentUserIdNum != null && Number(currentUserIdNum) === Number(runStarterUserId);
+  // T-2276: a relayed turn runs on its sender's account, but in this member's session: the server lets him stop it.
+  const ownsRelayedTurn = useOwnsRelayedTurn(currentSessionId ?? selectedSession?.id ?? null, selectedSession?.owner?.userId, currentUserIdNum);
+  const mayStopTurn = isKnownStarter || ownsRelayedTurn;
   const isKnownNonStarter =
     runStarterUserId != null && currentUserIdNum != null && Number(currentUserIdNum) !== Number(runStarterUserId);
   const isViewerOfOthersRun = isRunActiveForViewer && isKnownNonStarter;
@@ -977,7 +1052,11 @@ function ChatInterface({
     outboxHistory: sessionStore.getSessionSlot(currentSessionId || selectedSession?.id || '')?.serverMessages,
     userPrompts,
     getExcerptInclude,
+    credentialGate: credentialChoice,
+    waitForModelChange: levelIsInModel ? waitForModelChange : undefined,
   });
+
+  useOpenChoiceOnRefusal(outboxEntries, credentialChoice);
 
   // صندوق كتابة ذكي: أثناء دورٍ قابلٍ للتوجيه يُسبَق «/steer » لأوّل نصّ يُكتب،
   // ويُزال حين ينتهي الدور قبل الإرسال (تفاصيل القواعد في الخطّاف).
@@ -1039,14 +1118,16 @@ function ChatInterface({
   const handleQuickReply = useQuickReplyInsert(setInput, textareaRef, currentSessionId ?? selectedSession?.id ?? null);
   // T-2201: «اقتباس» نصٍّ محدَّد من رسالة إلى صندوق الكتابة أو إلى محادثة جديدة — لا إرسال.
   const quoteActions = useQuoteInsert({ setInput, textareaRef, onNewSession });
+  // ADR-282: whoever was not added to the project reads it only.
+  const readOnlyProject = selectedProject?.canWrite === false;
   const quickReplyGate = useMemo(() => buildQuickReplyGate({
     isRunActiveForViewer,
     isLoading,
     pendingPermissionCount: pendingPermissionRequests.length,
-    isConnected,
+    isConnected: isConnected && !readOnlyProject,
     executingCommand,
     isImageCropping,
-  }), [isRunActiveForViewer, isLoading, pendingPermissionRequests.length, isConnected, executingCommand, isImageCropping]);
+  }), [isRunActiveForViewer, isLoading, pendingPermissionRequests.length, isConnected, readOnlyProject, executingCommand, isImageCropping]);
 
   // T-1903 (ADR-190): «إرسال كرسالة عادية» — زرّ إجراء واحد على رفض 409
   // turn_not_active. يعيد نصّ التوجيه المرفوض إلى صندوق الإدخال العادي بدل
@@ -1222,10 +1303,10 @@ function ChatInterface({
   // T-2087 / ADR-223: the two ways out of a context guard refusal. The refused
   // message stays in its outbox card; neither action sends anything by itself.
   const handleContextGuardSwitchBack = useCallback((model: string) => {
-    void handleChangeSessionModel(model).catch(() => {
+    void changeSessionModel(model).catch(() => {
       handleServerError(t('serverError.unknown'));
     });
-  }, [handleChangeSessionModel, handleServerError, t]);
+  }, [changeSessionModel, handleServerError, t]);
   const handleContextGuardCompact = useCallback(() => {
     // Never overwrite what the user is typing; an empty box gets the command.
     setInput((current) => (current.trim() ? current : COMPACT_COMMAND));
@@ -1273,9 +1354,9 @@ function ChatInterface({
   }, [forgetPendingWorkflowsImpl]);
 
   // T-1904 e2e (BLOCKER) — Esc يوقف الدور فقط حين يُعرَف صراحةً أن المستخدم
-  // الحالي هو البادئ (`isKnownStarter`، فشلٌ مغلَق — انظر تعليقه أعلاه). لا
+  // الحالي هو البادئ (أو صاحب جلسة يعمل فيها دورٌ مُرحَّل، `mayStopTurn`، فشلٌ مغلَق — انظر تعليقه أعلاه). لا
   // فرضية افتراضية عند غياب الدليل بعد الآن.
-  const canEscapeAbortTurn = isKnownStarter;
+  const canEscapeAbortTurn = mayStopTurn;
 
   useEffect(() => {
     if (!isLoading || !canAbortSession || !canEscapeAbortTurn) {
@@ -1588,6 +1669,7 @@ function ChatInterface({
           onTouchStart={stick.onTouchStart}
           onTouchMove={handlePaneTouchMove}
           onScroll={handlePaneScroll}
+          newChatNotice={newChatNotice}
           historyError={historyError}
           isLoadingSessionMessages={isLoadingSessionMessages}
           chatMessages={chatMessages}
@@ -1617,6 +1699,9 @@ function ChatInterface({
           dshModel={dshModel}
           setDshModel={setDshModel}
           providerModelCatalog={providerModelCatalog}
+          offeredModelCatalog={offeredModelCatalog}
+          providerModelStatus={providerModelStatus}
+          onRetryProviderModels={retryProviderModels}
           providerModelsLoading={providerModelsLoading}
           providerModelsRefreshing={providerModelsRefreshing}
           providerAuthStatus={providerAuthStatus}
@@ -1718,7 +1803,10 @@ function ChatInterface({
         )}
 
         {harnessComposer !== 'composer' && (
-          <HarnessDisabledNotice providerName={getProviderDisplayName(displayProvider)} />
+          <HarnessDisabledNotice
+            providerName={getProviderDisplayName(displayProvider)}
+            notReadyOnWindows={harnessAvailability.notReadyOnWindows?.some((id) => id === displayProvider)}
+          />
         )}
 
         {harnessComposer !== 'notice' && <ChatComposer
@@ -1741,9 +1829,10 @@ function ChatInterface({
           viewerStarterName={viewerStarterName}
           steerable={canSteer}
           runActiveOverride={isRunActiveForViewer && !isLoading}
-          isConfirmedStarter={isKnownStarter}
+          isConfirmedStarter={mayStopTurn}
           showSteerHint={canSteer && Boolean(steerStarterName) && isKnownStarter}
           onSteerClick={handleSteerButtonClick}
+          readOnlyProject={readOnlyProject}
           onAbortSession={handleAbortSession}
           provider={provider}
           displayProvider={displayProvider}
@@ -1827,10 +1916,11 @@ function ChatInterface({
           enterSends={enterSends}
           isWsConnected={isConnected}
           executingCommand={executingCommand}
-          sendError={sendError ?? serverError}
+          sendError={sendError ?? serverError ?? (hasModelChangeFailed ? t('modelChange.failed') : null)}
           attachmentSendStatus={attachmentSendStatus}
           onDismissAttachmentAlerts={dismissAttachmentAlerts}
           credentialNotice={credentialNotice}
+          credentialChoice={credentialChoice}
           onDismissCredentialNotice={dismissCredentialNotice}
           outboxEntries={outboxEntries}
           onOutboxRetry={retryOutboxEntry}
@@ -1843,7 +1933,12 @@ function ChatInterface({
           onDismissContextFitNotice={dismissContextFitNotice}
           sessionCurrentModel={sessionCurrentModel}
           providerModelCatalog={providerModelCatalog}
-          onChangeSessionModel={displayProvider === 'dsh' && !dshSession ? undefined : handleChangeSessionModel}
+          offeredModelCatalog={offeredModelCatalog}
+          providerModelStatus={providerModelStatus}
+          onRetryProviderModels={retryProviderModels}
+          onRefreshProviderModels={refreshProviderModels}
+          onChangeSessionModel={displayProvider === 'dsh' && !dshSession ? undefined : changeSessionModel}
+          isModelChangeSaving={isModelChangeSaving}
           sessionId={sessionActiveModelId}
           sessionStartedAt={selectedSession?.created_at ?? null}
           sessionActiveModelChanged={sessionModelChanged}
@@ -1859,12 +1954,14 @@ function ChatInterface({
         providerModelCatalog={providerModelCatalog}
         providerModelCacheCatalog={providerModelCacheCatalog}
         providerModelsRefreshing={providerModelsRefreshing}
-        providerModelsFallbackProviders={providerModelsFallbackProviders}
+        offeredModelCatalog={offeredModelCatalog}
+        providerModelStatus={providerModelStatus}
+        onRetryProviderModels={retryProviderModels}
         onHardRefreshProviderModels={hardRefreshProviderModels}
         currentSessionId={currentSessionId || selectedSession?.id || null}
         // /models والمنتقي المدمج يكتبان عبر المعالج نفسه: هو مصدر الحقيقة
         // للجلسة ويحدّث `sessionCurrentModel` فوراً ثم يصالح ردّ الخادم.
-        onSelectProviderModel={async (_provider, model) => handleChangeSessionModel(model)}
+        onSelectProviderModel={async (_provider, model) => changeSessionModel(model)}
         activeSessionModel={sessionCurrentModel}
         sessionEngineProvider={sessionEngineStamp}
       />

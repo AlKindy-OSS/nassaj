@@ -8,7 +8,7 @@ import { extractReleaseHighlights, selectReleaseNotesLanguage } from './releaseN
 import { WHATS_NEW } from './whatsNew/highlights';
 
 const ENTRY = WHATS_NEW['2.3.3.18'];
-const BODY = formatPublicReleaseBody('2.3.3.18', ENTRY);
+const BODY = formatPublicReleaseBody('2.3.3.18', ENTRY, 'https://github.com/AlKindy-OSS/nassaj/tree/v2.3.3.18');
 const texts = (body: string) => extractReleaseHighlights(body, 6).map((item) => item.text);
 
 describe('public release body → update dialog highlights', () => {

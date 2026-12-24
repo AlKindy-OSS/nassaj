@@ -16,6 +16,27 @@ describe('noticeText: redaction hook drift (T-1801 M6, qa T5)', () => {
     expect(en.chatNotice.redactionHookDrift).toMatch(/owner/);
     expect(ar.chatNotice.redactionHookDrift).toMatch(/المالك/);
   });
+
+  it('T-2273: each reason a chat started with a warning has its own text; an unknown one keeps the general text', () => {
+    const say = (noticeReason?: string) => noticeText({ noticeCode: 'redaction_hook_drift', noticeReason, content: 'server text' }, t);
+    for (const reason of ['unprotected', 'busy', 'stale', 'foreign_hook', 'codex_transport']) {
+      expect(say(reason)).toBe(`t:chatNotice.redactionStart.${reason}`);
+    }
+    expect(say('something_new')).toBe('t:chatNotice.redactionHookDrift');
+  });
+
+  it('T-2273: the texts say that the chat started, and unprotected transports that secrets may reach the model', () => {
+    const [enTexts, arTexts] = [en.chatNotice.redactionStart, ar.chatNotice.redactionStart];
+    expect(Object.keys(enTexts).sort()).toEqual(['busy', 'codex_transport', 'foreign_hook', 'stale', 'unprotected']);
+    expect(Object.keys(arTexts)).toEqual(Object.keys(enTexts));
+    for (const text of Object.values(enTexts)) expect(text).toMatch(/^The chat started, but/);
+    for (const text of Object.values(arTexts)) expect(text).toMatch(/^بدأت المحادثة، لكن/);
+    expect(enTexts.unprotected).toMatch(/secrets may reach the model/);
+    expect(enTexts.codex_transport).toMatch(/Codex SDK/);
+    expect(arTexts.codex_transport).toMatch(/قد تصل الأسرار إلى النموذج/);
+    expect(arTexts.unprotected).toMatch(/قد تصل الأسرار إلى النموذج/);
+    expect(enTexts.busy).not.toMatch(/may reach the model/);
+  });
 });
 
 describe('noticeText: a wake-up dropped by a grant expiry (ADR-248, owner decision 2026-12-09)', () => {

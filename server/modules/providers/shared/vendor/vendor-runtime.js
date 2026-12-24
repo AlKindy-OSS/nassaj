@@ -10,7 +10,7 @@
  *   - It authenticates with the provider-specific key resolved through
  *     resolveProviderEnv (per-user, from the encrypted secrets store) — never
  *     ANTHROPIC_AUTH_TOKEN and never the raw shared process.env (unlike
- *     cursor-cli.js:166, which leaks {...process.env}).
+ *     the deleted Cursor launcher, which leaked {...process.env}).
  *
  * The wire format is Anthropic Messages streaming (these gateways expose an
  * `/anthropic` base). We POST `{model, messages, stream:true}` and parse the SSE
@@ -32,7 +32,10 @@ import { beginProviderRun } from '@/services/provider-run-presence.js';
 // eslint-disable-next-line boundaries/no-unknown
 import { getRuntimeInstructions } from '../../../../services/runtime-instructions.js';
 import { resolveProviderEnv } from '../../../../services/isolation/resolve-provider-env.js';
+import { turnCredentialHandle } from '../../../../services/isolation/credential-choice.js';
+import { pinTurnCredential } from '../../../../services/isolation/session-credential-pin.js';
 import { assertModelRunActor } from '../../../../services/isolation/credential-actor.js';
+import { providerRefusal } from '../../../../services/isolation/credential-rejection.js';
 import { sessionsService } from '../../services/sessions.service.js';
 import { providerModelsService } from '../../services/provider-models.service.js';
 import { createVendorResponseModelReader } from '../response-model.js';
@@ -106,7 +109,9 @@ function createVendorSpawn(provider) {
 
     // Per-user isolated env: this is the ONLY place the API key comes from. No raw
     // process.env spread, no ANTHROPIC_* var.
-    const env = resolveProviderEnv(assertModelRunActor(ws?.userId), provider, process.env);
+    // ADR-273 PIN: the key of the handle the entry point admitted for this turn.
+    const credential = turnCredentialHandle(options, ws?.userId, provider, sessionId);
+    const env = resolveProviderEnv(assertModelRunActor(ws?.userId), provider, process.env, 'chat', { credential });
     const apiKey = env[config.keyEnv];
 
     const send = (fields) => {
@@ -131,6 +136,8 @@ function createVendorSpawn(provider) {
 
     // T-1854 (qa #5): no session announcement or transcript meta for a revoked run.
     if (ws?.runFenceRevoked) return;
+    // ADR-273 §3.3: the server mints a hosted chat's id, so this is where it is first known.
+    pinTurnCredential({ sessionId: effectiveSessionId, credential, writer: ws });
     if (!isResume) {
       if (ws && typeof ws.setSessionId === 'function') {
         ws.setSessionId(effectiveSessionId);
@@ -218,11 +225,10 @@ function createVendorSpawn(provider) {
 
       if (!response.ok || !response.body) {
         const detail = await response.text().catch(() => '');
-        await response.body?.cancel?.();
-        send({
-          kind: 'error',
-          content: `${provider} request failed (HTTP ${response.status}).${detail ? ` ${detail.slice(0, 200)}` : ''}`,
-        });
+        const content = `${provider} request failed (HTTP ${response.status}).${detail ? ` ${detail.slice(0, 200)}` : ''}`;
+        const refusal = response.status === 401 ? providerRefusal(content) : null;
+        if (!refusal) await response.body?.cancel?.();
+        send({ kind: 'error', content, ...refusal });
         send({ kind: 'complete', exitCode: 1 });
         return;
       }

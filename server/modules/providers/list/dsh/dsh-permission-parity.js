@@ -28,6 +28,7 @@
 import os from 'node:os';
 
 import { claudeSpawnEnvFor } from '../../../../services/isolation/claude-spawn-env.js';
+import { resolveCredentialChoice } from '../../../../services/isolation/credential-choice.js';
 import { resolveClaudeEffectivePermissionMode, resolveClaudeRequestedPermissionMode }
   from '../../../../services/isolation/claude-permission-mode.js';
 import { readClaudeSpawnSettings } from '../../../../services/isolation/claude-spawn-settings.js';
@@ -58,8 +59,9 @@ export class DshParityRefusal extends Error {
   }
 }
 
-/** Claude's spawn env for the member (claudeSpawnEnvFor: grants honoured, ADR-226 C3). */
-export const defaultClaudeEnv = (userId) => claudeSpawnEnvFor(userId, process.env);
+/** Claude's spawn env for the member on their current Claude choice (ADR-226 C3, ADR-273 READ), never a bearer. */
+export const defaultClaudeEnv = (userId) => claudeSpawnEnvFor(userId, process.env,
+  { credential: resolveCredentialChoice({ user: userId, unit: 'claude' }) });
 
 /** Claude's env for this turn, built once; a refusal when it cannot be built (ADR-226 C1). */
 function turnClaudeEnv(claudeEnv, userId) {

@@ -32,6 +32,7 @@ const preferences: QuickSettingsPreferences = {
   hideSchedulingTools: false,
   autoScrollToBottom: true,
   showHardwareUsage: false,
+  showSidebarSearch: false,
 };
 
 afterEach(() => cleanup());

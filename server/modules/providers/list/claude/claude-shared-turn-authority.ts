@@ -10,6 +10,9 @@
  *   the starter's decision (qa r2 #3), so only the starter may answer them.
  * - Stop (owner decision 2): the starter, the project owner and a platform admin
  *   always; any other shared writer only while the turn is stuck.
+ * - A relayed turn (T-2276) runs on its sender's account, so its starter is not there and the
+ *   session's owner is not the starter: while he sees the session the owner stops it, and
+ *   while he may also write there he answers its prompts as a non-starter does (T-2278).
  *
  * The authority lives at the chat boundary; the composition root injects it, so this
  * module never imports the websocket graph. Unconfigured = nobody is admitted.
@@ -33,9 +36,11 @@ export interface SharedTurnAuthority {
   isSharedWriter: SessionUserCheck;
   /** Project owner or platform owner/admin, with write. */
   isStopPrivileged: SessionUserCheck;
+  /** The one member recorded as having started the conversation, while he still sees it. */
+  isSessionOwner: SessionUserCheck;
 }
 
-const DENY_ALL: SharedTurnAuthority = { isSharedWriter: () => false, isStopPrivileged: () => false };
+const DENY_ALL: SharedTurnAuthority = { isSharedWriter: () => false, isStopPrivileged: () => false, isSessionOwner: () => false };
 let authority: SharedTurnAuthority = DENY_ALL;
 
 /** Composition root wiring; a partial update keeps the other predicate. */
@@ -55,6 +60,19 @@ function holds(check: SessionUserCheck, sessionId: string, userId: unknown): boo
 /** Fail-closed shared-writer check, evaluated at the moment it is asked. */
 export function isSharedTurnWriter(sessionId: string, userId: unknown): boolean {
   return holds(authority.isSharedWriter, sessionId, userId);
+}
+
+/** Fail-closed session-owner check, for a relayed turn (T-2276): alone for its Stop, with isSharedTurnWriter for its prompts. */
+export function isSessionOwnerNow(sessionId: string, userId: unknown): boolean {
+  return holds(authority.isSessionOwner, sessionId, userId);
+}
+
+/**
+ * The running turn is a relayed one on its starter's account. Read from the message being delivered,
+ * not from memory: true while the turn launches, and after a restart it outlived.
+ */
+function isRelayedTurn(sessionId: string, starterUserId: unknown): boolean {
+  return holds((id, starter) => database.peerMessagesDb.isRelayedTurnOf(id, Number(starter)), sessionId, starterUserId);
 }
 
 /** Whether `toolName` acts on the starter's external identity (MCP servers, connectors). */
@@ -92,7 +110,7 @@ export function hashDecisionText(text: unknown): string | null {
     : null;
 }
 
-export type TurnStopRole = 'starter' | 'privileged' | 'stuck_writer';
+export type TurnStopRole = 'starter' | 'privileged' | 'relayed_turn_owner' | 'stuck_writer';
 
 /** Stop rights over a running turn (owner decision 2). */
 export function decideTurnStop(input: {
@@ -105,6 +123,9 @@ export function decideTurnStop(input: {
   if (!isForeignRunSender(input.starterUserId, requesterUserId)) return { allowed: true, role: 'starter' };
   if (requesterUserId === null || requesterUserId === undefined) return { allowed: false, role: null };
   if (holds(authority.isStopPrivileged, sessionId, requesterUserId)) return { allowed: true, role: 'privileged' };
+  if (isSessionOwnerNow(sessionId, requesterUserId) && isRelayedTurn(sessionId, input.starterUserId)) {
+    return { allowed: true, role: 'relayed_turn_owner' };
+  }
   if (input.stuck && isSharedTurnWriter(sessionId, requesterUserId)) return { allowed: true, role: 'stuck_writer' };
   return { allowed: false, role: null };
 }

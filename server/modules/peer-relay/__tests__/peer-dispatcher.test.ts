@@ -82,7 +82,7 @@ beforeEach(() => {
   getConnection().prepare('DELETE FROM peer_session_cost_totals').run();
   fs.writeFileSync(world.transcript(world.b), `${JSON.stringify({ type: 'user', permissionMode: 'default', message: { role: 'user', content: 'hi' } })}\n`);
   fs.rmSync(path.join(world.root, 'supervisor'), { recursive: true, force: true });
-  resetPeerRelayForTests({ canWriteSession: () => true });
+  resetPeerRelayForTests({ canReadSession: () => true });
   peerMessagesDb.setSessionMode(world.b, world.alice, 'bypassPermissions', Date.now());
   turns = 0;
   modes.length = 0;
@@ -255,13 +255,12 @@ async function wrapperOf(row: { from_session_id: string; from_mode: string; ref_
 test('qa ح-2: the mode is read once at the gate and is the mode the turn runs under', async () => {
   queue();
   await dispatcher().tick();
-  assert.deepEqual(modes, ['bypassPermissions'], 'bypass ↔ bypass for the same user is delivered in bypass');
+  assert.deepEqual(modes, ['bypassPermissions']);
   const id = queue();
   setTargetMode('default'); // the target's next spawn ran in default after the send was accepted
   await dispatcher().tick();
-  assert.equal(peerMessagesDb.get(id)!.state, 'refused');
-  assert.equal(peerMessagesDb.get(id)!.cause, 'mode_mismatch_at_delivery');
-  assert.equal(turns, 1, 'no turn for the mismatched row');
+  assert.equal(peerMessagesDb.get(id)!.state, 'delivered');
+  assert.deepEqual(modes, ['bypassPermissions', 'default'], 'ADR-280 D1: the target\'s mode now, never the sender\'s');
 });
 
 test('qa م-2: a human run starting during the async checks wins (no claim); session_busy spends no attempt', async () => {
@@ -287,19 +286,24 @@ test('qa م-9: NASSAJ_PEER_RELAY_DELIVERY=0 claims nothing', async () => {
   assert.equal(turns, 0);
 });
 
-test('qa م-7: the proof scan reads only what follows the claim offset', async () => {
+test('qa م-7: this message\'s own proof counts wherever it stands; the proof of another message proves nothing', async () => {
   const id = queue();
   const row = peerMessagesDb.get(id)!;
   const wrapped = await wrapperOf(row);
-  commitSyntheticLine({ wrapped, ref: row.ref_token } as PeerDeliveryTurn); // a proof BEFORE the claim (forged/stale)
+  const otherRef = 'z'.repeat(row.ref_token.length);
+  commitSyntheticLine({ wrapped: wrapped.replaceAll(row.ref_token, otherRef), ref: otherRef } as PeerDeliveryTurn);
   peerMessagesDb.claim(id, Date.now(), fs.statSync(world.transcript(world.b)).size);
   const restarted = dispatcher();
   restarted.repairOnBoot();
-  assert.equal(peerMessagesDb.get(id)!.state, 'queued', 'a line before the offset proves nothing');
+  assert.equal(peerMessagesDb.get(id)!.state, 'queued', 'the proof of another message');
+  commitSyntheticLine({ wrapped, ref: row.ref_token } as PeerDeliveryTurn);
+  peerMessagesDb.claim(id, Date.now(), fs.statSync(world.transcript(world.b)).size);
+  dispatcher().repairOnBoot();
+  assert.equal(peerMessagesDb.get(id)!.state, 'delivered', 'the ref leaves the server only inside its message');
 });
 
 test('qa م-6: one row per target, at most three deliveries at once', async () => {
-  for (let i = 0; i < 2; i++) queue();
+  const ids = [queue(), queue()];
   let inFlight = 0;
   let peak = 0;
   await dispatcher({ turn: async (turn) => {
@@ -308,15 +312,17 @@ test('qa م-6: one row per target, at most three deliveries at once', async () =
     inFlight--;
     return deliveringTurn(turn, 'bypassPermissions');
   } }).tick();
-  assert.equal(turns, 1, 'the second row of the same target waits for the next pass');
+  for (let i = 0; i < 100 && ids.some((id) => peerMessagesDb.get(id)!.state !== 'delivered'); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(turns, 2, 'the second row of the same target follows when the first ends');
   assert.equal(peak, 1);
 });
 
-test('a target whose mode record vanished is refused at delivery (mode_unknown), never guessed', async () => {
+test('a target whose mode record vanished runs in the asking mode, never bypass (ADR-280 D1)', async () => {
   const id = queue();
   getConnection().prepare('DELETE FROM session_permission_modes WHERE session_id = ?').run(world.b);
   await dispatcher().tick();
-  assert.equal(peerMessagesDb.get(id)!.state, 'refused');
-  assert.equal(peerMessagesDb.get(id)!.cause, 'mode_unknown');
-  assert.equal(turns, 0);
+  assert.equal(peerMessagesDb.get(id)!.state, 'delivered');
+  assert.deepEqual(modes, ['default']);
 });

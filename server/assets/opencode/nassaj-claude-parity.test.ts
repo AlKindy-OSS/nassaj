@@ -10,8 +10,9 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { OPENCODE_PARITY_PROTOCOL } from '../../modules/providers/list/opencode/opencode-parity-runtime.js';
+import { OPENCODE_PARITY_PROTOCOL } from '../../modules/providers/list/opencode/adapter/__tests__/single-child.js';
 import { argumentHash } from '../../services/permission-parity/parity-broker.js';
+
 import * as pluginModule from './nassaj-claude-parity.js';
 
 type Row = Record<string, any>;

@@ -21,8 +21,8 @@ export const REDACTION_BUNDLE_FILES = Object.freeze({
   "lib/services/model-secret-redactor.js": "c7c70e68fd6c9f40a5ba58a98b65a10183edefb35fc190f3bca8cf19a99442be",
   "lib/services/permission-parity/tool-output-source-hint.js": "3f9288a36fd6464dade7996393ccbfa8d18f4f9760cc1d3d71114181002dfce7",
   "lib/services/secret-patterns.js": "17f221eb5b2607af41f085aad7ef419b76611a8e4de7d99736a5c7d879f32058",
-  "native-engine.js": "018aa4d1f7771d1454796976e93c6e72cd5b15b5ed35e35d2cf4240ae5191113",
-  "native-entries.json": "bce21bde1f782ab0030bdc5b61e3650b27d21e8cdb6066208770d02b0f882556",
+  "native-engine.js": "3a6c0387b9891dc64394925240f2787d7445400392088a035ec05ba5381bf4b0",
+  "native-entries.json": "4388161100170b52787e91d06019fb44b2fe3f12b514fcfb205c16066408b475",
   "native-hook.js": "2cdff1ba4e416403a0a16b8aa4668ec976d2ad08b55eecd95acbe8e805b5705c",
   "package.json": "1dbb273fd52124480f8d88e0af7bfa393b017cd108ba70c396cb86f8d54bf301",
   "persisted-output.js": "99d6217903dea05708ddb47766e330f2eb46be0f03d311edd8723cb4d6291e34",
@@ -32,7 +32,7 @@ export const REDACTION_BUNDLE_FILES = Object.freeze({
   "verify-manifest.js": "c461bb371902000520d098f6ddfb449edb0254177d5d8b4113ef27e90f64e712",
   "write-guard-entry.json": "582bbbf23d6253ae0e33f5681455f2ccfa096ff982fc610488f35f5ac9a1323f"
 });
-export const REDACTION_BUNDLE_ID = 'a5588302e798b6fd1cb1a5b95ff04442b22bfba11ce2067c2c96a7e32b75c6c3';
+export const REDACTION_BUNDLE_ID = '3270a3f97a5dfd647b8880e3d5e4dc2bc0707291588f2d0eb33c29bda5180c9d';
 export const CLAUDE_HOOK_ENTRIES = Object.freeze([
   {
     "name": "redact",
@@ -59,13 +59,13 @@ export const NATIVE_HOOK_FILES = Object.freeze({
   "lib/services/model-secret-redactor.js": "c7c70e68fd6c9f40a5ba58a98b65a10183edefb35fc190f3bca8cf19a99442be",
   "lib/services/permission-parity/tool-output-source-hint.js": "3f9288a36fd6464dade7996393ccbfa8d18f4f9760cc1d3d71114181002dfce7",
   "lib/services/secret-patterns.js": "17f221eb5b2607af41f085aad7ef419b76611a8e4de7d99736a5c7d879f32058",
-  "native-engine.js": "018aa4d1f7771d1454796976e93c6e72cd5b15b5ed35e35d2cf4240ae5191113",
+  "native-engine.js": "3a6c0387b9891dc64394925240f2787d7445400392088a035ec05ba5381bf4b0",
   "native-hook.js": "2cdff1ba4e416403a0a16b8aa4668ec976d2ad08b55eecd95acbe8e805b5705c",
   "package.json": "1dbb273fd52124480f8d88e0af7bfa393b017cd108ba70c396cb86f8d54bf301",
   "persisted-output.js": "99d6217903dea05708ddb47766e330f2eb46be0f03d311edd8723cb4d6291e34",
   "redact-engine.js": "6277e0e901fc1e69aac570d1bee61f455446a10d8d6b4ee6ea4b81eaa326d28f"
 });
-export const NATIVE_HOOK_BUNDLE_SHA256 = '2149d53209e60f05950a9b981ced7608d69ce03d36b0fd6195c3243a6e1e62e3';
+export const NATIVE_HOOK_BUNDLE_SHA256 = 'dcbc7a290215d1d785c87a08bb527875849743192543181d8038fc4f0e63fbbb';
 export const NATIVE_REDACT_ENTRIES = Object.freeze({
   "codex": {
     "event": "PostToolUse",
@@ -75,7 +75,7 @@ export const NATIVE_REDACT_ENTRIES = Object.freeze({
   },
   "agy": {
     "event": "PostToolUse",
-    "matcher": "run_command|read_file|call_mcp_tool|read_resource|manage_task|run_workflow|invoke_subagent|search_web",
+    "matcher": ".*",
     "command": "PATH=/usr/bin:/bin; d=@NASSAJ_CORE@/hooks/model-secret-redact; h=$(getent passwd \"$(id -u)\" | cut -d: -f6); n=/usr/bin/node; e=/usr/bin/env; t=/usr/bin/timeout; k=nassaj-model-redact:ok:v1; p=$(cat); o=; r=127; if [ -r \"$d/native-hook.js\" ] && [ -x \"$n\" ] && [ -x \"$e\" ] && [ -x \"$t\" ] && [ -n \"$h\" ]; then o=$(printf \"%s\" \"$p\" | \"$t\" -s KILL 4 \"$e\" -i HOME=\"$HOME\" PATH=/usr/bin:/bin \"$n\" \"$d/native-hook.js\" --harness agy --home \"$h\"); r=$?; fi; if [ \"$r\" = 0 ]; then case \"$o\" in \"$k\"*) printf \"%s\" \"${o#\"$k\"}\"; exit 0;; esac; fi; c=engine_failed; [ \"$r\" = 137 ] && c=deadline; f=\"$h/.config/nassaj/redaction\"; if [ -z \"$h\" ] || [ -e \"$f/provisioned\" ] || [ -e \"$f/host.fp\" ] || [ -L \"$f/host.fp\" ]; then printf \"%s\" \"{\\\"overwrite_result\\\":\\\"[nassaj: output withheld — secret check unavailable ($c); the command ran]\\\"}\"; fi; echo \"model-secret-redact: engine failed (exit $r)\" >&2; exit 0 # nassaj-service-gate:secret-redact",
     "timeout": 10
   }

@@ -183,7 +183,19 @@ export interface AutoActivationStatus {
   openTerminals: OpenTerminals | null;
 }
 
+/**
+ * ADR-283 §3.6: a release could not start on this node and the server went back
+ * to the previous one by itself. The server's `reasonCode` is not kept: every
+ * code, including future ones, reads the same to the owner.
+ */
+export interface AutomaticReturn {
+  failedVersion: string | null;
+  returnedToVersion: string | null;
+}
+
 export interface UpdateJobSnapshot {
+  /** Set only when the server returned from this job's release by itself. */
+  automaticReturn?: AutomaticReturn;
   state: UpdateJobState;
   statusUrl?: string;
   targetVersion?: string;
@@ -519,6 +531,27 @@ export const isTerminalUpdateState = (state: UpdateJobState) =>
 
 const isServerNow = (value: unknown): boolean => normalizeTimestamp(value) !== null;
 
+/** The `automaticReturn` field of a job or discovery payload; undefined when there was none. */
+export function normalizeAutomaticReturn(value: unknown): AutomaticReturn | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const raw = value as Record<string, unknown>;
+  return {
+    failedVersion: releaseVersionOrNull(raw.failedVersion),
+    returnedToVersion: releaseVersionOrNull(raw.returnedToVersion),
+  };
+}
+
+/** The sentence for an automatic return; a version the server does not know is not named. */
+export function automaticReturnI18nArgs({ failedVersion, returnedToVersion }: AutomaticReturn) {
+  const variant = failedVersion
+    ? (returnedToVersion ? 'both' : 'unknownPrevious')
+    : (returnedToVersion ? 'unknownFailed' : 'unknown');
+  return {
+    key: `versionUpdate.automaticReturn.${variant}`,
+    params: { failed: failedVersion ?? '', returned: returnedToVersion ?? '' },
+  };
+}
+
 /**
  * Normalize a raw server payload into a typed UpdateJobSnapshot.
  *
@@ -572,6 +605,7 @@ export function normalizeUpdateJob(payload: unknown, fallbackStatusUrl?: string)
     message,
     errorCode,
     failedPhase,
+    automaticReturn: normalizeAutomaticReturn(source.automaticReturn),
     activationTargetDigest: typeof source.activationTargetDigest === 'string' && /^[a-f0-9]{64}$/.test(source.activationTargetDigest) ? source.activationTargetDigest : null,
     activationIdleAtMs: Number.isSafeInteger(source.activationIdleAtMs) && (source.activationIdleAtMs as number) >= 0
       ? source.activationIdleAtMs as number : null,

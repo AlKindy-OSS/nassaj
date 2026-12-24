@@ -140,14 +140,14 @@ async function openAppRoot() {
   return self.clients.openWindow('/');
 }
 
-async function navigateFromPush({ binding, generation, sessionId, provider } = {}) {
+async function navigateFromPush({ binding, generation, sessionId, provider, reminderId } = {}) {
   const client = await verifiedOwner(await verifiedIdentity(binding, generation));
   if (!client) return openAppRoot();
   await client.focus();
   if (!await verifiedIdentity(binding, generation)) return;
   const urlPath = sessionId ? `/session/${encodeURIComponent(sessionId)}` : '/';
   client.postMessage({ type: 'notification:navigate', binding, generation,
-    sessionId: sessionId || null, provider: provider || null, urlPath });
+    sessionId: sessionId || null, provider: provider || null, reminderId: reminderId || null, urlPath });
 }
 
 self.addEventListener('notificationclick', event => {

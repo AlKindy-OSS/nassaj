@@ -34,6 +34,11 @@ export function readLedgerEntries(userId: string | number, vendorId: string): Le
   return read.state === 'ok' ? read.ledger.entries as LedgerEntry[] : [];
 }
 
+/** The entries the fan-out owns: an extra Codex key's own home (ADR-273 §2.3) is not one. */
+export function readFanoutEntries(userId: string | number, vendorId: string): LedgerEntry[] {
+  return readLedgerEntries(userId, vendorId).filter((entry) => !store.isCredentialHomeLedgerEntry(entry));
+}
+
 /** The entry for one projection, or undefined. */
 export function findEntry(entries: readonly LedgerEntry[], pair: FileConsumer): LedgerEntry | undefined {
   return entries.find((entry) => samePair(entry, pair));

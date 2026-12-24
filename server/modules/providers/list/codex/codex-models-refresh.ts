@@ -2,10 +2,13 @@ import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
+/* eslint-disable boundaries/dependencies -- the catalog launch scope is not in the barrel */
 import {
   currentCatalogLaunchScope,
   type CatalogLaunchScope,
 } from '@/modules/execution-permissions/catalog-launch-scope.js';
+/* eslint-enable boundaries/dependencies */
+import { listCodexCredentialHomes } from '@/services/isolation/credential-extras.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
 import { resolveCodexMachineRuntime } from '@/shared/codex-executable.js';
 import { readObjectRecord, readOptionalString } from '@/shared/utils.js';
@@ -100,7 +103,8 @@ const hasUserId = (userId: string | number | null | undefined): userId is string
 
 /**
  * Returns a refresh target only when `env` (the picker's resolved env) points at
- * the user's OWN isolated CODEX_HOME. A granted home (another member's
+ * the user's OWN isolated CODEX_HOME, or the home of one of their own extra Codex
+ * keys (ADR-273). A granted home (another member's
  * credentials) yields null: read-only, never spawn on credentials that are not
  * the requester's.
  */
@@ -113,8 +117,10 @@ export const ownCodexRefreshTarget = (
   const codexHome = readOptionalString(env.CODEX_HOME);
   if (!codexHome) return null;
   const resolveOwnEnv = deps.resolveOwnEnv
-    ?? ((id) => resolveProviderEnv(id, 'codex', process.env, 'chat', { honorGrants: false }));
-  return readOptionalString(resolveOwnEnv(userId).CODEX_HOME) === codexHome ? { codexHome, env } : null;
+    ?? ((id) => resolveProviderEnv(id, 'codex', process.env));
+  const own = readOptionalString(resolveOwnEnv(userId).CODEX_HOME) === codexHome
+    || listCodexCredentialHomes(userId).some(({ home }) => home === codexHome);
+  return own ? { codexHome, env } : null;
 };
 
 type SpawnedChild = {

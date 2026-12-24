@@ -54,11 +54,11 @@ test('a live pid is recorded once with its starter; unregister deletes that exac
   t.mock.timers.enable({ apis: ['setInterval'] });
   t.after(() => t.mock.timers.reset());
 
-  monitor.registerSessionProcess('ledger-run', { provider: 'cursor', writer: writerFor(42), pid: child.pid });
+  monitor.registerSessionProcess('ledger-run', { provider: 'opencode', writer: writerFor(42), pid: child.pid });
   assert.equal(starts.length, 0, 'not before the poll proves the pid alive');
   t.mock.timers.tick(POLL_INTERVAL_MS);
   t.mock.timers.tick(POLL_INTERVAL_MS);
-  assert.deepEqual(starts, [{ sessionId: 'ledger-run', provider: 'cursor', cliPid: child.pid, runTag: null, starterUserId: 42 }],
+  assert.deepEqual(starts, [{ sessionId: 'ledger-run', provider: 'opencode', cliPid: child.pid, runTag: null, starterUserId: 42 }],
     'recorded once, not on every poll');
 
   monitor.unregisterSessionProcess('ledger-run');

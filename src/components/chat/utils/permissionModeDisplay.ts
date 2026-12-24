@@ -3,6 +3,7 @@
  * button and the scheduled-message dialog and rows (B-2043). One source, so a
  * schedule names its mode with the very label and dot the composer bar uses.
  */
+import { getProviderCapabilities } from '../constants/providerCapabilities';
 import type { PermissionMode } from '../types/types';
 
 const DOT_CLASS: Readonly<Record<PermissionMode, string>> = {
@@ -26,7 +27,12 @@ export function permissionModeDotClass(mode: unknown): string {
   return DOT_CLASS[isKnownMode(mode) ? mode : 'default'];
 }
 
-/** True for the modes that act without stopping to ask for approval. */
-export function isUnattendedRiskMode(mode: unknown): boolean {
-  return mode === 'auto' || mode === 'bypassPermissions';
+/** ADR-275 S12: true when `auto` asks like the default mode, on a harness without a classifier. */
+export function autoAsksLikeDefault(mode: unknown, provider: string | null | undefined): boolean {
+  return mode === 'auto' && getProviderCapabilities(provider).permissions.autoMode === 'asks_like_default';
+}
+
+/** True for the modes that act without stopping to ask for approval on this harness. */
+export function isUnattendedRiskMode(mode: unknown, provider: string | null | undefined): boolean {
+  return mode === 'bypassPermissions' || (mode === 'auto' && !autoAsksLikeDefault(mode, provider));
 }

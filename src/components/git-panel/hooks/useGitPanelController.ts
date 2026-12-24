@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { authenticatedFetch } from '../../../utils/api';
+import { SECRET_FILE_ADMIN_ONLY_CODE } from '../../../utils/secretFileConfirmation';
 import { readSessionWorkspaceGeneration } from '../../../utils/sessionWorkspaceBinding';
 import { DEFAULT_BRANCH, RECENT_COMMITS_LIMIT } from '../constants/constants';
 import type {
@@ -492,6 +493,10 @@ export function useGitPanelController({
       const outcome = await readJson<GitOperationResponse>(response);
       if (outcome.code === 'UNTRACKED_FOLDER_HAS_IGNORED_FILES') {
         if (currentWorkspace.current === workspaceKey) setOperationError(t('git.operations.folderHasIgnoredFiles'));
+        return;
+      }
+      if (outcome.code === SECRET_FILE_ADMIN_ONLY_CODE) {
+        if (currentWorkspace.current === workspaceKey) setOperationError(t('secretFile.deleteAdminOnly'));
         return;
       }
       if (!response.ok || !outcome.success) throw new Error('Git operation refused');

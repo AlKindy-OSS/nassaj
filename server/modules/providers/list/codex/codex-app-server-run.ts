@@ -10,8 +10,10 @@
  *
  * Fallback (reviewer condition I-9): a failure BEFORE turn/start is written
  * (spawn, initialize, remote control, thread start) runs the same turn on the
- * SDK transport instead. A hook-trust failure is a refusal, not a fallback (I-1),
- * and nothing is ever re-run once turn/start was written.
+ * SDK transport instead, but only for a run in which Claude would stop nothing:
+ * `codex exec` cannot prove its permission hook (ADR-275 S6a), so every other run is
+ * refused. A hook-trust failure is a refusal, not a fallback (I-1), and nothing is
+ * ever re-run once turn/start was written.
  *
  * Cancellation: turn/interrupt → grace → SIGTERM → SIGKILL of the whole process
  * group (tool grandchildren included). Tagged descendants outside the group are
@@ -33,6 +35,8 @@
  */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 
+import { killWindowsChild, killWindowsChildNow } from '@/platform/kill-tree.js';
+
 import { spawnReservedCodex } from './codex-reserved-spawn.js';
 import {
   CODEX_APP_SERVER_CLIENT_INFO,
@@ -42,6 +46,7 @@ import {
   codexAppServerEnv,
   codexAppServerInput,
   codexHookTrustProblem,
+  codexPolicyHookProblem,
   codexThreadParams,
   remoteControlVerdict,
   type CodexHookTrustEntry,
@@ -49,6 +54,8 @@ import {
 } from './codex-app-server-launch.js';
 import { createCodexAppServerEventMapper, type CodexSdkEvent } from './codex-app-server-events.js';
 import { CodexAppServerRpc, CodexAppServerRpcError } from './codex-app-server-rpc.js';
+import { codexRelayServerName, composeCodexRelayThreadConfig, type CodexRelayAccess } from './codex-launch-config.js';
+import { CODEX_POLICY_CODES, CodexPolicyRefusal, type CodexRunPolicy } from './codex-run-policy.js';
 
 type AnyRecord = Record<string, any>;
 
@@ -93,11 +100,22 @@ export type CodexAppServerThreadInput = {
   threadOptions: CodexRunThreadOptions;
   resumeThreadId: string | null;
   sharedBridge?: { path: string; resumed(id: unknown, file: unknown): void; verify(): void; started?(): void };
+  /** ADR-280: the session relay of this run, given to Codex in the thread params only. */
+  relay?: CodexRelayAccess;
+  onRelayUnavailable?: () => void;
   codexHome: string;
   /** Hooks ensureCodexHomeHookTrust trusted for this home (empty for a local run). */
   expectedHookTrust: readonly CodexHookTrustEntry[];
+  redaction?: {
+    lines: readonly string[]; trust: CodexHookTrustEntry; homeHook: CodexHookTrustEntry | null; untrusted: () => void;
+  };
   /** The SDK thread for this same turn: the only fallback, used before turn/start only. */
   sdkThread: CodexTurnThread;
+  /**
+   * Claude's rules for this run (codex-run-policy.ts). `null` only for an unrestricted run that
+   * could not be guarded; a caller that leaves it out is refused (ADR-275 F1).
+   */
+  policy: CodexRunPolicy | null;
 };
 
 /** A pre-turn failure that may run the turn on the SDK instead. */
@@ -119,8 +137,12 @@ async function exitsWithin(child: ChildProcessWithoutNullStreams, ms: number): P
   return Promise.race([exited(child).then(() => true), delay(ms).then(() => false)]);
 }
 
-/** Signal the child's whole process group (it is the group leader), else the child. */
+/** Signal the child's whole process group (it is the group leader), else the child. Windows: end its tree now. */
 function signalGroup(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
+  if (process.platform === 'win32') {
+    killWindowsChildNow(child);
+    return;
+  }
   try {
     if (child.pid) process.kill(-child.pid, signal);
   } catch {
@@ -130,6 +152,11 @@ function signalGroup(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signa
 
 /** Cancellation: SIGTERM, then SIGKILL of the whole group after the grace. */
 async function killGroup(child: ChildProcessWithoutNullStreams): Promise<void> {
+  if (process.platform === 'win32') {
+    await killWindowsChild(child);
+    await exitsWithin(child, codexAppServerRuntime.termGraceMs);
+    return;
+  }
   signalGroup(child, 'SIGTERM');
   await exitsWithin(child, codexAppServerRuntime.termGraceMs);
   signalGroup(child, 'SIGKILL'); // the leader if it ignored SIGTERM, and every straggler of its group
@@ -155,6 +182,10 @@ function abortPromise(signal: AbortSignal | undefined): Promise<void> {
   return new Promise(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
 }
 
+/** Why the turn that just ended failed, or null. */
+const failureOf = (events: CodexSdkEvent[]): string | null =>
+  (events.find(event => event.type === 'turn.failed')?.error as { message?: string } | undefined)?.message ?? null;
+
 type Queue = { events: CodexSdkEvent[]; bytes: number[]; wake: (() => void) | null };
 
 /** One live App Server process for one run. */
@@ -171,10 +202,12 @@ class AppServerSession {
   done = false;
   /** The server is stopping: the turn is being interrupted by stopCodexAppServerRuns. */
   shutdown = false;
+  restoringHome = false;
   /** The one cancellation of this session (interrupt → SIGTERM → SIGKILL), shared by every caller. */
   cancelling: Promise<void> | null = null;
 
-  constructor(readonly child: ChildProcessWithoutNullStreams, readonly observer: () => CodexSteerObserver | null = () => null) {
+  constructor(readonly child: ChildProcessWithoutNullStreams, readonly observer: () => CodexSteerObserver | null = () => null,
+    readonly policy: CodexRunPolicy | null = null) {
     this.rpc = new CodexAppServerRpc(child, {
       onNotification: (note, bytes) => this.onNotification(note, bytes),
       onServerRequest: request => {
@@ -182,9 +215,18 @@ class AppServerSession {
         console.info('[Codex] App Server request answered as exec does', { method: request.method });
         return { error: { code: -32601, message: 'nassaj does not answer this request (same as codex exec)' } };
       },
-      onClose: reason => { this.closedReason = reason; this.wakeUp(); },
+      onClose: reason => { if (!this.restoringHome) this.policy?.end(reason); this.closedReason = reason; this.wakeUp(); },
     });
+    this.policy?.onTurnStop?.(() => this.stopForHook());
     child.stderr.on('data', () => { /* drained: an unread pipe would stall the child */ });
+  }
+
+  /** A member hook ended the turn (ADR-275 S13); settles once Codex took the interrupt. */
+  private async stopForHook(): Promise<void> {
+    const turnId = this.mapper?.turnId;
+    if (!turnId || !this.threadId || this.ended) return;
+    this.mapper?.markHookStopped();
+    await this.rpc.call('turn/interrupt', { threadId: this.threadId, turnId }, codexAppServerRuntime.interruptGraceMs).catch(() => {});
   }
 
   wakeUp(): void { const wake = this.queue.wake; this.queue.wake = null; wake?.(); }
@@ -217,9 +259,34 @@ class AppServerSession {
     return new Promise(resolve => { this.queue.wake = resolve; });
   }
 
+  /** Optional MCP startup can finish before thread/start returns, or after turn/start. */
+  relayWatch: { name: string; unavailable: () => void; failedThread?: string } | null = null;
+
+  private relayStatus(params?: AnyRecord): void {
+    const watch = this.relayWatch;
+    if (!watch || !params || watch.name !== params.name || this.ended || this.done) return;
+    if (params.status !== 'failed' && params.status !== 'cancelled') return;
+    if (params.threadId && !this.threadId) { watch.failedThread = params.threadId; return; }
+    if (params.threadId && params.threadId !== this.threadId) return;
+    this.relayWatch = null;
+    watch.unavailable();
+  }
+
+  /** Bind a startup failure reported before we knew which thread opened. */
+  bindThread(id: string): void {
+    this.threadId = id;
+    if (this.relayWatch?.failedThread === id) this.relayStatus({ name: this.relayWatch.name, status: 'failed', threadId: id });
+  }
+
   private onNotification(note: { method: string; params?: AnyRecord }, bytes: number): void {
+    if (note.method === 'mcpServer/startupStatus/updated') this.relayStatus(note.params);
     if (!this.mapper) return;
     const mapped = this.mapper.map(note);
+    // First, and here rather than in the queued reader: Codex still runs a tool that is allowed after
+    // its turn completed. By turn id, so the follow-up turn of a steer goes on (ADR-275 F3).
+    if (mapped.ended) this.policy?.endTurn(this.mapper.turnId, failureOf(mapped.events), note.params?.turn?.status === 'completed');
+    const item = note.method === 'item/completed' ? note.params?.item : null;
+    if (item) this.policy?.toolDone?.(item.id, item.status === 'failed' ? { exitCode: item.exitCode } : undefined);
     if (mapped.remoteControlStatus !== undefined && mapped.remoteControlStatus !== 'disabled') {
       this.fatal = refusal(CODEX_APP_SERVER_REMOTE_CONTROL_CODE, 'Codex remote control turned on during the run; the run was stopped.');
     }
@@ -306,8 +373,45 @@ async function initializeSession(session: AppServerSession): Promise<void> {
 /** I-1: every nassaj hook must be trusted by THIS process, or the run is refused. */
 async function assertHooksTrusted(session: AppServerSession, input: CodexAppServerThreadInput): Promise<void> {
   const list = await session.rpc.call('hooks/list', { cwds: [input.threadOptions.workingDirectory] }, codexAppServerRuntime.startTimeoutMs);
-  const problem = codexHookTrustProblem(list, input.codexHome, input.expectedHookTrust);
+  const problem = (input.policy === null ? null : codexPolicyHookProblem(list, input.policy?.expectedHook))
+    ?? codexHookTrustProblem(list, input.codexHome, input.expectedHookTrust, input.redaction?.homeHook);
   if (problem) throw refusal(HOOK_TRUST_CODE, `The Codex service guard could not be enabled for this chat: ${problem}. Start the chat again; if this repeats, ask the server operator.`);
+  if (input.redaction && codexPolicyHookProblem(list, input.redaction.trust)) {
+    input.redaction.untrusted();
+    if (input.redaction.homeHook) {
+      session.restoringHome = true;
+      return;
+    }
+  }
+  input.policy?.confirm(list);
+}
+
+/**
+ * Opens the thread, with the relay's tools when the run has them. The tools are optional: if
+ * the configured server names cannot be read, or Codex refuses the relay's entry, the same
+ * thread is opened without them.
+ */
+async function openThread(session: AppServerSession, method: 'thread/start' | 'thread/resume', params: AnyRecord,
+  { relay, policy, onRelayUnavailable }: Pick<CodexAppServerThreadInput, 'relay' | 'policy' | 'onRelayUnavailable'>): Promise<AnyRecord> {
+  const timeout = codexAppServerRuntime.startTimeoutMs;
+  if (relay) {
+    session.rpc.redact(relay.token);
+    try {
+      const read = await session.rpc.call('config/read', { cwd: params.cwd, includeLayers: false }, timeout);
+      const name = codexRelayServerName(Object.keys(read?.config?.mcp_servers ?? {}));
+      if (onRelayUnavailable) session.relayWatch = { name, unavailable: onRelayUnavailable };
+      const opened = await session.rpc.call(method, { ...params, config: composeCodexRelayThreadConfig(relay, name) }, timeout);
+      policy?.allowRelay?.(name, relay.toolNames);
+      if (relay.memberToolNames) policy?.bindMemberTools?.(name, relay.memberToolNames);
+      return opened;
+    } catch (error) {
+      if (!(error instanceof CodexAppServerRpcError) || error.outcome !== 'rejected') throw error;
+      session.relayWatch = null;
+      onRelayUnavailable?.();
+      console.warn('[Codex] the session relay could not be attached; this turn runs without it', { reason: error.message });
+    }
+  }
+  return session.rpc.call(method, params, timeout);
 }
 
 /**
@@ -319,10 +423,10 @@ async function assertHooksTrusted(session: AppServerSession, input: CodexAppServ
  */
 async function openSession(input: CodexAppServerThreadInput, signal: AbortSignal | undefined,
   observer: () => CodexSteerObserver | null): Promise<AppServerSession> {
-  const child = spawnReservedCodex(codexAppServerRuntime.spawn, input.identity, codexAppServerEnv(input.env),
-    codexAppServerArgs(input.config, input.threadOptions),
+  const child = spawnReservedCodex(codexAppServerRuntime.spawn, input.identity, codexAppServerEnv({ ...input.env, ...input.policy?.env }),
+    codexAppServerArgs(input.config, input.threadOptions, input.redaction?.lines ?? input.policy?.configLines),
     { cwd: input.threadOptions.workingDirectory, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
-  const session = new AppServerSession(child, observer);
+  const session = new AppServerSession(child, observer, input.policy);
   track(session);
   const step = () => { if (signal?.aborted) throw abortError(); };
   try {
@@ -330,6 +434,14 @@ async function openSession(input: CodexAppServerThreadInput, signal: AbortSignal
     step();
     await assertHooksTrusted(session, input);
     step();
+    // No thread exists yet. Drop only the per-process redaction overrides and
+    // check all the original home hooks again, including the home redactor.
+    if (session.restoringHome) {
+      await killGroup(child);
+      step();
+      if (session.shutdown) throw abortError();
+      return openSession({ ...input, redaction: undefined }, signal, observer);
+    }
     const method = input.resumeThreadId ? 'thread/resume' : 'thread/start';
     const params = codexThreadParams(input.threadOptions, input.resumeThreadId);
     if (input.sharedBridge) {
@@ -337,16 +449,18 @@ async function openSession(input: CodexAppServerThreadInput, signal: AbortSignal
       input.sharedBridge.verify();
       params.path = input.sharedBridge.path;
     }
-    const result = await session.rpc.call(method, params, codexAppServerRuntime.startTimeoutMs);
+    const result = await openThread(session, method, params, input);
     input.sharedBridge?.resumed(result?.thread?.id, result?.thread?.path);
     const threadId = result?.thread?.id;
     if (typeof threadId !== 'string' || !threadId) throw new PreTurnFailure(`${method} returned no thread`);
-    session.threadId = threadId;
+    session.bindThread(threadId);
+    input.policy?.setSession(threadId);
     session.mapper = createCodexAppServerEventMapper(threadId, {
       holdCompletion: () => { try { return observer()?.pending() === true; } catch { return false; } },
     });
     return session;
   } catch (error) {
+    input.policy?.end();
     await killGroup(child);
     if (input.sharedBridge && child.pid) await exited(child);
     // A drain killed the child mid-startup: refuse, so no `codex exec` fallback outlives final cleanup.
@@ -364,6 +478,7 @@ function cancelSession(session: AppServerSession): Promise<void> {
 }
 
 async function interruptAndKill(session: AppServerSession): Promise<void> {
+  session.policy?.end();
   const turnId = session.mapper?.turnId;
   if (turnId && session.threadId && !session.ended && !session.closedReason) {
     session.mapper?.markInterruptRequested();
@@ -440,6 +555,7 @@ async function* runOnAppServer(session: AppServerSession, prompt: unknown, signa
     finished = true;
     session.done = true;
   } finally {
+    session.policy?.end();
     if (finished && bridge) await closeChild(session.rpc, session.child);
     else if (finished) void closeChild(session.rpc, session.child).catch(() => {});
     else await cancelSession(session);
@@ -468,7 +584,13 @@ export function createCodexAppServerThread(input: CodexAppServerThreadInput): Co
       if (signal?.aborted) throw abortError();
       if (input.sharedBridge) throw refusal('shared_write_transcript_unavailable', 'Shared Codex resume unavailable');
       if (!(error instanceof PreTurnFailure)) throw error;
+      if (input.policy && !input.policy.unrestricted) {
+        console.warn('[Codex] App Server transport unavailable; the run is refused', { reason: error.reason, cause: (error.cause as Error)?.message ?? null });
+        throw input.policy.lateRefusal(error);
+      }
       fellBack = true;
+      input.policy?.ranUnguarded();
+      if (input.relay) input.onRelayUnavailable?.();
       console.warn('[Codex] App Server transport unavailable before the turn; running this turn on the SDK', {
         reason: error.reason, cause: (error.cause as Error)?.message ?? null,
       });

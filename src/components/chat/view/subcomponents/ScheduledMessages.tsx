@@ -8,7 +8,7 @@ import { getProviderDisplayName } from '../../constants/providerCapabilities';
 import {
   correctedScheduleOptions, scheduledOptionRepairs, type OptionField, type ScheduledMessage,
 } from '../../hooks/useScheduledMessages';
-import { isUnattendedRiskMode, permissionModeDotClass, permissionModeLabelKey } from '../../utils/permissionModeDisplay';
+import { autoAsksLikeDefault, isUnattendedRiskMode, permissionModeDotClass, permissionModeLabelKey } from '../../utils/permissionModeDisplay';
 import { COMPOSER_ICON_BUTTON_CLASS } from './composerToolbarStyles';
 
 const MIN_DELAY_MS = 60_000;
@@ -46,16 +46,17 @@ function fromLocalFields(date: string, time: string): Date | null {
 
 /**
  * B-2043: the permission mode a scheduled message runs with, unattended, in the
- * composer bar's own label and dot. Auto and bypass take the warning tone.
+ * composer bar's own label and dot. A mode that will not stop to ask takes the warning tone.
  * `withPrefix` adds a screen-reader-only "Permission mode:" where no visible label sits beside it.
  */
-export function ScheduledPermissionMode({ mode, withPrefix = true, className = '' }: {
+export function ScheduledPermissionMode({ mode, provider, withPrefix = true, className = '' }: {
   mode: unknown;
+  provider: string | undefined;
   withPrefix?: boolean;
   className?: string;
 }) {
   const { t } = useTranslation('chat');
-  const risky = isUnattendedRiskMode(mode);
+  const risky = isUnattendedRiskMode(mode, provider);
   const tone = risky ? 'border-warning/30 bg-warning/10 text-warning' : 'border-border/60 bg-muted/60 text-muted-foreground';
   return (
     <span data-scheduled-permission-mode={typeof mode === 'string' && mode ? mode : 'default'} data-unattended-risk={risky ? 'true' : undefined}
@@ -127,7 +128,7 @@ export function ScheduledMessagesPanel({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${message.status === 'failed' ? 'bg-destructive/10 text-destructive' : 'bg-amber-500/10 text-amber-700 dark:text-amber-300'}`}>{t(`scheduled.status.${message.status}`)}</span>
                   <time dateTime={message.scheduledFor} className="text-[11px] text-muted-foreground">{new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(message.scheduledFor))}</time>
-                  {!message.invalidOptions && <ScheduledPermissionMode mode={message.options.permissionMode} className="px-1.5 py-0.5 text-[10px]" />}
+                  {!message.invalidOptions && <ScheduledPermissionMode mode={message.options.permissionMode} provider={message.provider} className="px-1.5 py-0.5 text-[10px]" />}
                 </div>
                 <p dir="auto" className={`mt-1 break-words text-start text-xs text-foreground/85 ${message.invalidOptions ? 'whitespace-pre-wrap' : 'line-clamp-2'}`}>{message.content}</p>
                 {message.invalidOptions && <p className="mt-1 text-sm text-destructive">{t('scheduled.unreadableOptions')}</p>}
@@ -160,7 +161,9 @@ export function ScheduleMessageDialog({
   open,
   message,
   initialContent,
+  provider: composerProvider,
   permissionMode,
+  credentialName,
   busy,
   onOpenChange,
   onSave,
@@ -168,8 +171,12 @@ export function ScheduleMessageDialog({
   open: boolean;
   message: ScheduledMessage | null;
   initialContent: string;
+  /** The composer's harness, which a new schedule runs on; an edited one keeps its own. */
+  provider?: string;
   /** The composer bar's mode, which a new schedule carries (B-2043). */
   permissionMode?: string;
+  /** ADR-273: the account the message will run on; absent where the server names none. */
+  credentialName?: string;
   busy: boolean;
   onOpenChange: (open: boolean) => void;
   onSave: (content: string, scheduledFor: string | undefined, options?: ScheduledMessage['options']) => Promise<void>;
@@ -191,6 +198,7 @@ export function ScheduleMessageDialog({
   const canRetry = repairing && message?.status === 'failed' && Date.parse(message.scheduledFor) <= Date.now();
   const runMode = scheduledRunMode(message, permissionMode, choices.permissionMode,
     repairs.some(({ field }) => field === 'permissionMode'));
+  const provider = message?.provider ?? composerProvider;
   const [content, setContent] = useState('');
   const [date, setDate] = useState('');
   const [time, setTime] = useState('');
@@ -306,9 +314,10 @@ export function ScheduleMessageDialog({
         {runMode !== null && <div className="space-y-2">
           <p className="flex flex-wrap items-center gap-2 text-sm">
             <span className="font-medium">{t('scheduled.permissionMode.label')}</span>
-            <ScheduledPermissionMode mode={runMode} withPrefix={false} className="px-2 py-0.5 text-xs" />
+            <ScheduledPermissionMode mode={runMode} provider={provider} withPrefix={false} className="px-2 py-0.5 text-xs" />
           </p>
-          {isUnattendedRiskMode(runMode) && <p className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
+          {autoAsksLikeDefault(runMode, provider) && <p className="text-xs text-muted-foreground">{t('codex.autoAsksLikeDefault')}</p>}
+          {isUnattendedRiskMode(runMode, provider) && <p className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
             <ShieldAlert aria-hidden="true" className="mt-px size-4 shrink-0" />
             <span>{t('scheduled.permissionMode.unattendedWarning')}</span>
           </p>}
@@ -326,6 +335,10 @@ export function ScheduleMessageDialog({
           />
           {t('scheduled.newSession')}
         </label>
+        {credentialName && <p className="flex flex-wrap items-center gap-2 text-sm [overflow-wrap:anywhere]">
+          <span className="font-medium">{t('credentialChoice.label')}</span>
+          <bdi className="text-muted-foreground">{credentialName}</bdi>
+        </p>}
         {selected && !validationKey && <p role="status" className="bg-primary/8 rounded-lg px-3 py-2 text-xs text-muted-foreground">{t('scheduled.summary', { value: new Intl.DateTimeFormat(language, { dateStyle: 'full', timeStyle: 'short' }).format(selected) })}</p>}
         {visibleError && <p id={errorId} role="alert" className="flex items-center gap-2 text-xs text-destructive"><AlertCircle aria-hidden="true" className="size-4"/>{t(visibleError)}</p>}
       </div>

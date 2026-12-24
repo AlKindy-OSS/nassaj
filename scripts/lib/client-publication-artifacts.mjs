@@ -123,7 +123,7 @@ function diffManifestEntries(manifestEntries, inventoryEntries) {
  *
  * The MESSAGE carries counts only — no path, no command. It is sanitized on its
  * way to the browser (`sanitizeUpdateJobMessage`), and that sanitizer folds every
- * `a/b/c` to `c`: `uqud-t7k9/lifetrip/logo.svg` used to arrive as `uqud-t7k9logo.svg`,
+ * `a/b/c` to `c`: `uqud-t7k9/sitedemo/logo.svg` used to arrive as `uqud-t7k9logo.svg`,
  * a filename that exists nowhere, and the 300-char cap then truncated the advice.
  * A message built to survive that filter states the counts and stops.
  *

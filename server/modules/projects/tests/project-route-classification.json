@@ -93,10 +93,6 @@
   "class": "global",
   "reason": "connector target catalog (global)"
  },
- "GET /api/cursor/config": {
-  "class": "global",
-  "reason": "global cursor config"
- },
  "GET /api/document-shares/:id": {
   "class": "project",
   "creatorDenied": "share id 'probe' matches no share row → uniform SHARE_UNAVAILABLE 404"
@@ -681,6 +677,9 @@
  "PUT /api/providers/local/settings/body": {
   "class": "global",
   "reason": "no project context: per-agent local switch, refused to every plain user by role (403)"
+ },
+ "PUT /api/providers/:provider/sessions/:sessionId/credential": {
+  "class": "project"
  },
  "PUT /api/providers/sessions/:sessionId": {
   "class": "project",

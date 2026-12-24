@@ -30,7 +30,6 @@ mock.module('@/modules/database/repositories/sessions.db.js', { namedExports: { 
 mock.module('@/modules/providers/shared/vendor/vendor-transcript.js', { namedExports: {
   resolveVendorTranscriptForRead: async () => transcript, vendorProviderRoot,
 } });
-const { CursorSessionsProvider } = await import('../list/cursor/cursor-sessions.provider.js');
 const { OpenCodeSessionsProvider } = await import('../list/opencode/opencode-sessions.provider.js');
 const { AntigravitySessionsProvider } = await import('../list/antigravity/antigravity-sessions.provider.js');
 const { AGY_BRAIN_UNDER_HOME } = await import('../list/antigravity/agy-brain-layout.js');
@@ -46,24 +45,6 @@ it('bounds model identifiers and rejects invalid values', () => {
     assert.equal(readResponseModel(value), undefined);
   }
   assert.equal(readResponseModel(' model-a '), 'model-a');
-});
-
-it('Cursor keeps models for nested, flat-array and flat-text blobs and leaves absent models unknown', () => {
-  const provider = new CursorSessionsProvider() as unknown as {
-    normalizeCursorBlobs(rows: AnyRecord[], sessionId: string): NormalizedMessage[];
-  };
-  const contents = [
-    { message: { role: 'assistant', model: 'model-a', content: 'a' } },
-    { role: 'assistant', model: 'model-b', content: [{ type: 'text', text: 'b' }] },
-    { role: 'assistant', content: 'unknown' },
-    { role: 'user', model: 'ignored', content: 'prompt' },
-  ];
-  const rows = contents.map((content, i) => ({ id: `blob-${i}`, rowid: i, sequence: i, content }));
-  const first = provider.normalizeCursorBlobs(rows, 'cursor-test');
-  const second = provider.normalizeCursorBlobs(rows, 'cursor-test');
-  assert.deepEqual(assistants(first).map((m) => m.model), models);
-  assert.deepEqual(first.map((m) => m.id), second.map((m) => m.id));
-  assert.equal(first.at(-1)?.model, undefined);
 });
 
 it('OpenCode uses each persisted assistant modelID, preserving message/part identity', () => {

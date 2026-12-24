@@ -9,7 +9,8 @@ export type PreferenceToggleKey =
   | 'hideErrors'
   | 'hideSchedulingTools'
   | 'autoScrollToBottom'
-  | 'showHardwareUsage';
+  | 'showHardwareUsage'
+  | 'showSidebarSearch';
 
 export type QuickSettingsPreferences = Record<PreferenceToggleKey, boolean>;
 

@@ -100,7 +100,6 @@
     "error": "Errore",
     "tool": "Strumento",
     "claude": "Claude",
-    "cursor": "Cursor",
     "codex": "Codex",
     "antigravity": "Antigravity",
     "opencode": "OpenCode",
@@ -643,11 +642,13 @@
     "abortFailed": "Impossibile interrompere — connessione persa. Riprovare potrebbe risolvere."
   },
   "serverError": {
+    "project_write_required": "Non inviato: solo chi è stato aggiunto a questo progetto può scriverci. Chiedi a un membro o al proprietario della piattaforma di aggiungerti",
     "project_dir_missing": "Cartella del progetto non trovata sul disco",
     "cli_not_installed": "CLI non installata — installa lo strumento CLI richiesto",
     "spawn_failed": "Impossibile avviare il processo — controlla i log del server per i dettagli",
     "session_create_failed": "Impossibile avviare una nuova sessione — riprova",
-    "unknown": "Si è verificato un errore imprevisto del server"
+    "unknown": "Si è verificato un errore imprevisto del server",
+    "credential_rejected": "Il fornitore ha rifiutato l'account di questa conversazione. Scegli un altro account o correggilo nelle impostazioni."
   },
   "refreshChat": {
     "refreshing": "Aggiornamento…"
@@ -767,6 +768,112 @@
   },
   "harnessDisabled": {
     "notice": "Il proprietario ha spento {{provider}} su questo server. Questa conversazione resta leggibile, ma non è possibile inviare nuovi messaggi.",
+    "windowsNotice": "{{provider}} non è ancora disponibile in Nassaj per Windows perché Nassaj non può ancora nascondere i tuoi dati segreti a questo fornitore. Questa conversazione resta leggibile, ma non è possibile inviare nuovi messaggi.",
     "next": "Per continuare, avvia una nuova conversazione con un altro agente."
+  },
+  "projectReadOnly": {
+    "notice": "Puoi leggere questo progetto, ma solo chi vi è stato aggiunto può scriverci.",
+    "next": "Chiedi a un membro del progetto o al proprietario della piattaforma di aggiungerti."
+  },
+  "credentialChoice": {
+    "title": "Account in uso",
+    "label": "Account",
+    "pickerTitle": "Account e modello",
+    "manage": "Gestisci account",
+    "choose": "Scegli un account",
+    "chooseOther": "Scegli un altro account",
+    "applied": "Il tuo prossimo messaggio usa {{name}}.",
+    "from": "Da {{owner}}",
+    "modelUses": "Usa {{name}}",
+    "modelNone": "Non usa nessuno dei tuoi account",
+    "sendBlocked": "Scegli prima un account, poi invia. Il tuo messaggio resta salvato.",
+    "activeAria": "Account: {{name}}",
+    "pay": {
+      "own": "Il tuo account",
+      "shared": "Account di {{owner}} · il consumo è a suo carico"
+    },
+    "group": {
+      "own": "I tuoi account",
+      "shared": "Condivisi con te"
+    },
+    "kind": {
+      "subscription": "Abbonamento",
+      "api_key": "Chiave API"
+    },
+    "source": {
+      "request": "Scelto per questa nuova conversazione",
+      "session": "Impostato per questa conversazione",
+      "default": "Predefinito per le nuove conversazioni",
+      "own_primary": "Usato finché non ne scegli un altro",
+      "lost": "Non più disponibile"
+    },
+    "reason": {
+      "delivery_unavailable": "Questo server non può usarlo ora.",
+      "grantor_not_linked": "Il proprietario deve collegarlo di nuovo.",
+      "own_not_linked": "Non collegato.",
+      "grant_unavailable": "Il proprietario ha smesso di condividerlo.",
+      "selected_credential_unavailable": "È stato eliminato o non ha una chiave.",
+      "own_settings_credential": "Le tue impostazioni di Claude hanno la precedenza.",
+      "other": "Non utilizzabile ora."
+    },
+    "error": {
+      "generic": "L'account non è stato cambiato.",
+      "notFound": "Quell'account non è più disponibile. L'elenco ora è aggiornato."
+    },
+    "newChat": {
+      "body": "Questa conversazione resta su {{current}}. Per usare {{name}}, avvia una nuova conversazione.",
+      "start": "Nuova conversazione con {{name}}",
+      "stay": "Resta qui"
+    },
+    "notice": {
+      "lost": "{{lost}} non è più disponibile, quindi il tuo prossimo messaggio usa {{name}}.",
+      "next": "Anche il tuo prossimo messaggio lo userà.",
+      "ranOn": {
+        "grant_unavailable": "L'ultima risposta ha usato {{name}} perché il proprietario di {{lost}} ha smesso di condividerlo.",
+        "grantor_not_linked": "L'ultima risposta ha usato {{name}} perché {{lost}} va collegato di nuovo.",
+        "own_settings_credential": "L'ultima risposta ha usato {{name}} perché le tue impostazioni di Claude hanno la precedenza su {{lost}}.",
+        "choice_changed": "L'ultima risposta ha usato {{name}} perché l'account scelto è cambiato mentre il messaggio era in attesa.",
+        "other": "L'ultima risposta ha usato {{name}} perché {{lost}} non era disponibile."
+      },
+      "choose": "{{lost}} non è più disponibile. Scegli un altro account per inviare il messaggio; il testo scritto resta salvato.",
+      "noneUsable": "Nessun account è disponibile per questa conversazione. Collega il tuo o aggiungi una chiave nelle impostazioni; il testo scritto resta salvato.",
+      "dismiss": "Nascondi",
+      "unusable": "{{name}} non può essere usato ora. Scegli un altro account per inviare il messaggio; il testo scritto resta salvato.",
+      "rejected": {
+        "api_key": "Il fornitore ha rifiutato {{name}}: la chiave è errata o non funziona più. Correggila nelle impostazioni o scegli un altro account.",
+        "subscription": "Il fornitore ha rifiutato {{name}}: l'accesso non è più valido. Collegalo di nuovo nelle impostazioni o scegli un altro account."
+      },
+      "providerWords": "Risposta del provider"
+    },
+    "refused": {
+      "pinMismatch": "Questa conversazione usa un account diverso da quello con cui è stato inviato il messaggio.",
+      "named": "Questa conversazione usa {{name}}, il tuo messaggio era su {{other}}.",
+      "needsNewChat": "Questa conversazione resta sull'account con cui è iniziata.",
+      "unavailable": "L'account scelto non può essere usato.",
+      "undeliverable": "Questo messaggio non può usare l'account scelto.",
+      "thenSend": "Scegli un altro account, poi invialo.",
+      "sendHere": "Invia con l'account di questa conversazione",
+      "sendOn": "Invia con {{name}}",
+      "sendNewChat": "Invia in una nuova conversazione",
+      "sendNewChatOn": "Invia in una nuova conversazione con {{name}}",
+      "changed": "L'account di questa conversazione è ora {{name}}, il tuo messaggio era su {{other}}.",
+      "mustChoose": "Il tuo account predefinito non può essere usato ora.",
+      "shareEnded": "Il proprietario di {{name}} ha smesso di condividerlo.",
+      "addOne": "Collega il tuo account o aggiungi una chiave nelle impostazioni, poi invialo."
+    },
+    "noKeyUsage": "Questa conversazione usa una chiave API, che non ha limiti di abbonamento.",
+    "formerShare": {
+      "api_key": "la chiave condivisa con te da {{owner}}",
+      "subscription": "l’abbonamento condiviso con te da {{owner}}",
+      "other": "l’account condiviso con te da {{owner}}"
+    }
+  },
+  "peerRelay": {
+    "cause": {
+      "sender_not_in_project": "Non consegnato: il mittente non è stato aggiunto al progetto della sessione di destinazione. Può chiedere di essere aggiunto e poi inviarlo di nuovo.",
+      "sender_inactive": "Non consegnato: l'account nassaj del mittente non è attivo.",
+      "CREDENTIAL_NOT_LINKED": "Non consegnato: un messaggio viene eseguito con l'account del mittente, che non ha un account collegato per questo agente.",
+      "shared_writing_unsupported": "Non consegnato: al momento questa conversazione non può continuare con l'account di un altro membro."
+    }
   }
 }

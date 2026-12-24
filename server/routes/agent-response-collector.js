@@ -1,4 +1,5 @@
 import { stampWriterEpoch } from '../shared/user-revocation-epoch.js';
+import { rejectedCredentialField } from '../services/isolation/credential-rejection.js';
 
 /**
  * Non-streaming response collector for POST /api/agent (stream=false): the
@@ -11,13 +12,22 @@ export class ResponseCollector {
     this.messages = [];
     this.sessionId = null;
     this.userId = userId;
+    this.turnCredential = null;
     // B-1327: a run registered after its user's revocation is aborted.
     stampWriterEpoch(this);
   }
 
+  /** ADR-273 §3.3: the credential this run used; the JSON answer carries it. */
+  noteTurnCredential(_sessionId, report) {
+    this.turnCredential = report;
+  }
+
   send(data) {
     // Store ALL messages for now - we'll filter when returning
-    this.messages.push(data);
+    const rejected = rejectedCredentialField(data, {
+      credentialId: this.turnCredential?.ranOnCredentialId, viewerId: Number(this.userId), sessionId: data?.sessionId ?? this.sessionId,
+    });
+    this.messages.push(rejected ? { ...data, ...rejected } : data);
 
     // Extract sessionId if present
     if (typeof data === 'string') {

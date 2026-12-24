@@ -20,14 +20,18 @@ import fs from 'node:fs';
 import type { ChildProcess } from 'node:child_process';
 
 import * as databaseModule from '@/modules/database/index.js';
+import { killWindowsChild, killWindowsTree } from '@/platform/kill-tree.js';
 import { createParityBroker } from '@/services/permission-parity/parity-broker.js';
-import { cancelParityPermissionsForRun, requestParityPermission } from '@/services/permission-parity/parity-permissions.js';
+import { cancelParityPermissionsForRun, requestParityPermission, requestParityQuestion } from '@/services/permission-parity/parity-permissions.js';
 import { ClaudeTranscriptMirror, claudeTranscriptMirrorPath } from '@/services/permission-parity/claude-transcript-mirror.js';
 import { opencodePermissionCard } from '@/services/permission-parity/opencode-claude-tools.js';
+import { questionReply } from '@/services/permission-parity/opencode-question.js';
 import { serverRedactOutput } from '@/services/permission-parity/server-tool-output-redactor.js';
 
-/** The protocol literal; the same string is in the channel-client plugin. */
-export const OPENCODE_PARITY_PROTOCOL = 'nassaj-opencode-parity/1';
+import { withHookContext } from '../../../../../shared/hookContext.js';
+
+import type { OpenCodeRelay } from './opencode-relay.js';
+import { type ClaudeHooks, type OpenCodeMemberHooks, type PromptGate, type SubagentCall, createOpenCodeMemberHooks } from './opencode-turn-hooks.js';
 
 export const OPENCODE_RUNTIME_CODES = Object.freeze({
   notLoaded: 'opencode_parity_not_loaded',
@@ -89,11 +93,12 @@ const alive = (pid: number) => {
  * Kills `pid` and every descendant. Each found process is stopped first (a stopped process
  * cannot fork), the tree is walked again until it stops growing, then everything is killed
  * leaves first and the root's process group last. Resolves once nothing is left alive
- * (zombies awaiting their parent count as dead), or after ~2 s.
+ * (zombies awaiting their parent count as dead), or after ~2 s. Windows: `taskkill`.
  */
 export async function killProcessTree(pid: number | undefined | null): Promise<void> {
   if (!Number.isInteger(pid) || (pid as number) <= 1) return;
   const root = pid as number;
+  if (process.platform === 'win32') { await killWindowsTree(root); return; }
   const order: number[] = [];
   const seen = new Set<number>();
   for (let round = 0; round < 20; round += 1) {
@@ -122,6 +127,10 @@ export async function killProcessTree(pid: number | undefined | null): Promise<v
   while (Date.now() < deadline && order.some(alive)) await new Promise((resolve) => setTimeout(resolve, 20));
 }
 
+/** {@link killProcessTree} of a child that still runs; on Windows also when `taskkill` fails. */
+export const killChildTree = (child: ChildProcess): Promise<void> =>
+  (process.platform === 'win32' ? killWindowsChild(child) : killProcessTree(child.pid));
+
 let cageAuditWritten = false;
 
 /**
@@ -141,7 +150,8 @@ export function auditProviderCageNotApplied(env: NodeJS.ProcessEnv = process.env
 
 type Engine = {
   decideTool: (call: Record<string, unknown>) => Promise<{ decision: string; reason?: string; claude?: unknown }>;
-  userPromptSubmit: (input: { prompt: string }) => Promise<{ blocked: boolean; reason?: string; additionalContext?: string[]; notices?: string[] }>;
+  userPromptSubmit: (input: { prompt: string }) => Promise<PromptGate>;
+  hooks?: ClaudeHooks;
   setSession?: (session: { sessionId: string; transcriptPath: string }) => void;
 };
 
@@ -152,6 +162,10 @@ type Broker = {
   attach: (stream: NodeJS.ReadWriteStream) => void;
   handshake: Promise<boolean>;
   toolResult: (result: { sessionID: string | null; callID: string; input: unknown; status: string }) => boolean;
+  /** Every decided call of the main session has its result. */
+  settled: () => boolean;
+  /** No PostToolUseFailure hook of a tool that threw still runs. */
+  failureHooksOver: () => Promise<void>;
   state: { refusal: string | null; killCode?: string };
 };
 
@@ -184,8 +198,7 @@ export function prepareOpenCodeParityTurn(input: {
   return { runId, engine, mirror, mirrorHome: input.mirrorHome, sessionId: input.sessionId };
 }
 
-export type OpenCodeParityTurnInput = {
-  child: ChildProcess;
+export type ParityTurnInput = {
   pluginDigest: string;
   /** The prompt as nassaj built it (runtime instructions included), before hook context. */
   prompt: string;
@@ -196,7 +209,21 @@ export type OpenCodeParityTurnInput = {
   timeoutMs?: number;
   /** B-2081: true once the run fence was revoked; checked right before the prompt is handed over. */
   isRevoked?: () => boolean;
+  /** ADR-280: the session relay for the turn. */
+  relay?: OpenCodeRelay | null;
+  /** Called with the main session's id before each of its tool calls is decided. */
+  onMainSession?: (sessionId: string) => void;
+  /** ADR-275 S13: this process only goes on after a Stop hook, with the turn's own hooks object. */
+  continues?: OpenCodeMemberHooks;
+  /** ADR-275 S12: a question waits for the member; the launcher notifies them, as Claude does. */
+  onQuestion?: (question: { sessionId: string | null; requestId: string }) => void;
 };
+
+/** How long a turn a hook ended waits for the result of its last call. */
+const HOOK_STOP_GRACE_MS = 1500;
+
+/** The next `run` of a turn a Stop hook keeps going. */
+export type OpenCodeNextRun = { prompt: string; sessionId: string; memberHooks: OpenCodeMemberHooks };
 
 export type OpenCodeParityOutcome = { ok: true } | { ok: false; code: string; message: string };
 
@@ -205,20 +232,16 @@ const refusal = (code: string): OpenCodeParityOutcome => ({ ok: false, code,
 
 type Channel = NodeJS.ReadWriteStream & { on: Function };
 
-/**
- * ADR-268: what one generation's process layout gives the shared turn logic. Gen 1: one `run`
- * child carrying fd 3 and stdin. Gen 2: a Nassaj-owned `serve` carrying fd 3, then a
- * `run --server` child spawned by `deliver`.
- */
+/** OpenCode serve carries the channel and deliver spawns run --server. */
 export type ParityTurnIo = {
-  /** The parity channel, or null when it does not exist. */
-  channel: Channel | null | undefined;
+  /** The parity channel, or null when it does not exist; on Windows it comes with the plugin's first hello. */
+  channel: Channel | Promise<Channel> | null | undefined;
   /** Settles when the process that owns the channel is gone. */
   exited: Promise<void>;
   /** Settles true once the plugin can answer (gen 2: serve listening, load triggered); default true. */
   ready?: Promise<boolean>;
-  /** The hello check (default: the nonce, plugin digest and protocol triple). */
-  helloPolicy?: (nonce: string) => object;
+  /** Required handshake for the active plugin. */
+  helloPolicy: (nonce: string) => object;
   protocol: string;
   /** Hands the released prompt to OpenCode. */
   deliver: (text: string) => void;
@@ -226,59 +249,51 @@ export type ParityTurnIo = {
   kill: () => void;
   /** After close: nothing of the turn survives. */
   cleanup: () => Promise<void>;
-  /** The call id of a settled stdout tool part (gen 1 `callID`, gen 2 `id`). */
+  /** The call id of a settled stdout tool part. */
   callIdOf: (part: Record<string, any>) => string;
 };
 
-/** Gen 1: the `run` child itself carries fd 3 and reads the prompt on stdin. */
-function gen1TurnIo(input: OpenCodeParityTurnInput): ParityTurnIo {
-  const { child } = input;
-  return {
-    channel: child.stdio[3] as Channel | null | undefined,
-    exited: new Promise<void>((resolve) => { child.once('exit', () => resolve()); child.once('error', () => resolve()); }),
-    protocol: OPENCODE_PARITY_PROTOCOL,
-    deliver: (text) => {
-      child.stdin?.on('error', () => {});
-      child.stdin?.end(text);
-    },
-    kill: () => { void killProcessTree(child.pid); },
-    cleanup: async () => {
-      // A leader that already exited may have a reused pid: only its group is signalled then.
-      if (child.exitCode === null && child.signalCode === null) await killProcessTree(child.pid);
-      else if (child.pid) signal(-child.pid, 'SIGKILL');
-    },
-    callIdOf: (part) => part.callID,
-  };
+/** The engine, reporting the main session's id with its first call (stdout may name it later). */
+function reportingEngine(engine: Engine, onMainSession: ParityTurnInput['onMainSession']): Engine {
+  if (!onMainSession) return engine;
+  return { ...engine, decideTool: (call) => {
+    if (!call.agent && typeof call.sessionID === 'string') onMainSession(call.sessionID);
+    return engine.decideTool(call);
+  } };
 }
 
-/**
- * After spawn: the parity side of one turn. `released` settles once the prompt was written
- * (ok) or the tree was killed before it (refusal code). Call `onStdoutEvent` for every parsed
- * stdout line and `finish` once the child closed.
- */
-export function startOpenCodeParityTurn(prepared: OpenCodeParityPrepared, input: OpenCodeParityTurnInput) {
-  return startParityTurnWith(prepared, input, gen1TurnIo(input));
-}
-
-type TurnState = { sessionId: string | null; violation: string | null };
-
-/** The turn input without the gen-1 child (the layout in ParityTurnIo replaces it). */
-export type ParityTurnInput = Omit<OpenCodeParityTurnInput, 'child'>;
+type TurnState = { sessionId: string | null; violation: string | null; openQuestions: number; endForHook: (reason: string) => void };
 
 /** The turn's broker over the channel: engine decisions, member cards, redaction, kill. */
 function createTurnBroker(prepared: OpenCodeParityPrepared, input: ParityTurnInput, io: ParityTurnIo,
-  state: TurnState & { nonce: string; killTree: (code: string) => void }): Broker {
+  state: TurnState & { nonce: string; killTree: (code: string) => void }, memberHooks: () => OpenCodeMemberHooks): Broker {
   const askMember = (card: Parameters<typeof opencodePermissionCard>[0]) =>
     requestParityPermission({
       provider: 'opencode', runId: prepared.runId, ownerUserId: input.userId, sessionId: state.sessionId, writer: input.writer,
       ...opencodePermissionCard(card),
     }).then((how: string) => (how === 'allow' ? 'approve' : 'reject'));
+  const askQuestion = async ({ input: card }: { input: { questions: Array<{ question: string }> } }) => {
+    state.openQuestions += 1;
+    try {
+      return questionReply(card, await requestParityQuestion({
+        provider: 'opencode', runId: prepared.runId, ownerUserId: input.userId, sessionId: state.sessionId, writer: input.writer,
+        toolName: 'AskUserQuestion', input: card, onAsked: (requestId: string) => input.onQuestion?.({ sessionId: state.sessionId, requestId }),
+      }));
+    } finally { state.openQuestions -= 1; }
+  };
   // requireHash: the plugin always sends one; strictFailures: the hook fires for every call,
   // so a failed result with no record at all is a bypass, not an excuse.
   const broker: Broker = createParityBroker({
-    engine: prepared.engine, askMember, requireHash: true, strictFailures: true, // qa round 2: one scan in flight per run, round-robin across runs.
-    redactOutput: (texts: string[], call: { tool?: string; args?: unknown }) => serverRedactOutput(texts, { ...call, run: prepared.runId }),
-    helloPolicy: io.helloPolicy?.(state.nonce) ?? { nonce: state.nonce, pluginDigest: input.pluginDigest, protocol: io.protocol },
+    engine: reportingEngine(prepared.engine, input.onMainSession), askMember, askQuestion, requireHash: true, strictFailures: true, // qa round 2: one scan in flight per run, round-robin across runs.
+    redactOutput: async (texts: string[], call: { tool?: string; args?: unknown }) => {
+      const redact = process.platform === 'win32'
+        ? (await import('@/services/permission-parity/windows-harness-protection.js')).harnessRedactOutput
+        : serverRedactOutput;
+      return redact(texts, { ...call, run: prepared.runId });
+    },
+    helloPolicy: io.helloPolicy(state.nonce),
+    onTurnStop: (reason: string) => state.endForHook(reason),
+    onTaskResult: (call: SubagentCall, stopped: (agentId: string) => boolean) => memberHooks().agentEnded(call, stopped),
     kill: () => state.killTree(broker.state.refusal ?? broker.state.killCode ?? OPENCODE_RUNTIME_CODES.violation),
     onIncident: (incident: object) => console.warn('[OpenCode] parity incident', { userId: input.userId, ...incident }),
   }) as unknown as Broker;
@@ -287,10 +302,13 @@ function createTurnBroker(prepared: OpenCodeParityPrepared, input: ParityTurnInp
 
 /** Waits for an accepted hello (false on refusal, exit or timeout). */
 async function awaitHello(broker: Broker, io: ParityTurnIo, nonce: string, timeoutMs: number): Promise<boolean> {
-  const stream = io.channel as Channel;
-  stream.on('error', () => {});
-  broker.attach(stream);
-  stream.write(`${JSON.stringify({ type: 'challenge', nonce, protocol: io.protocol })}\n`);
+  const attach = (stream: Channel) => {
+    stream.on('error', () => {});
+    broker.attach(stream);
+    stream.write(`${JSON.stringify({ type: 'challenge', nonce, protocol: io.protocol })}\n`);
+  };
+  if (io.channel instanceof Promise) void io.channel.then((stream) => { attach(stream); stream.resume(); });
+  else attach(io.channel as Channel);
   let timer: NodeJS.Timeout | undefined;
   const ok = await Promise.race([
     (io.ready ?? Promise.resolve(true)).then((ready) => (ready ? broker.handshake as Promise<boolean> : false)),
@@ -304,16 +322,22 @@ async function awaitHello(broker: Broker, io: ParityTurnIo, nonce: string, timeo
 /** Hello accepted and Claude's prompt hooks passed: the prompt (with hook context) goes to opencode. */
 async function releaseTurn({ prepared, input, io, state, broker, gate }: {
   prepared: OpenCodeParityPrepared; input: ParityTurnInput; io: ParityTurnIo; broker: Broker;
-  state: { nonce: string; stopped: boolean; killTree: (code: string) => void };
-  gate: ReturnType<OpenCodeParityPrepared['engine']['userPromptSubmit']>;
+  state: { nonce: string; stopped: boolean; stoppedFirst: boolean; whenStopped: Promise<void>; killTree: (code: string) => void };
+  gate: Promise<PromptGate>;
 }): Promise<OpenCodeParityOutcome> {
   if (!io.channel || !(await awaitHello(broker, io, state.nonce, input.timeoutMs ?? openCodeHandshakeTimeoutMs()))) {
+    // A stop kills the process: its exit, or no hello, is then the stop's doing, not a plugin that did not load.
+    if (state.stoppedFirst || input.isRevoked?.() === true) {
+      state.killTree(OPENCODE_RUNTIME_CODES.stopped);
+      return refusal(OPENCODE_RUNTIME_CODES.stopped);
+    }
     state.killTree(broker.state.refusal ?? OPENCODE_RUNTIME_CODES.notLoaded);
     return refusal(OPENCODE_RUNTIME_CODES.notLoaded);
   }
-  const verdict = await gate;
+  // A stop does not wait for a slow hook.
+  const verdict: PromptGate = await Promise.race([gate, state.whenStopped.then(() => ({ blocked: false }))]);
   for (const notice of verdict.notices ?? []) console.warn('[OpenCode] UserPromptSubmit hook notice', { notice: String(notice).slice(0, 200) });
-  if (verdict.blocked) {
+  if (verdict.blocked && !state.stopped) {
     state.killTree(OPENCODE_RUNTIME_CODES.promptBlocked);
     return { ok: false, code: OPENCODE_RUNTIME_CODES.promptBlocked,
       message: verdict.reason || OPENCODE_RUNTIME_TEXT[OPENCODE_RUNTIME_CODES.promptBlocked] };
@@ -323,28 +347,57 @@ async function releaseTurn({ prepared, input, io, state, broker, gate }: {
     state.killTree(OPENCODE_RUNTIME_CODES.stopped);
     return refusal(OPENCODE_RUNTIME_CODES.stopped);
   }
-  prepared.mirror.user(input.userText);
-  // L3: hook context is prepended to the prompt opencode reads; nassaj's record keeps the clean text.
-  const context = (verdict.additionalContext ?? []).filter((text) => typeof text === 'string' && text.trim());
-  io.deliver([...context, input.prompt].join('\n\n'));
+  if (!input.continues) prepared.mirror.user(input.userText);
+  // L3: opencode reads the hook context after the prompt, as Claude's model does, in a block that
+  // nassaj leaves out of the history (shared/hookContext.ts).
+  io.deliver(withHookContext(input.prompt, verdict.additionalContext));
   return { ok: true };
 }
 
 /** The shared turn logic over one generation's process layout. */
 export function startParityTurnWith(prepared: OpenCodeParityPrepared, input: ParityTurnInput, io: ParityTurnIo) {
   const { engine, mirror } = prepared;
+  let markStopped = () => {};
+  const whenStopped = new Promise<void>((resolve) => { markStopped = resolve; });
   const state = {
-    sessionId: prepared.sessionId, violation: null as string | null, nonce: randomUUID(), stopped: false,
-    killTree: (code: string) => { state.violation ??= code; state.stopped = true; io.kill(); },
+    sessionId: prepared.sessionId, violation: null as string | null, openQuestions: 0, nonce: randomUUID(), stopped: false,
+    /** The turn was stopped before anything went wrong in it. */
+    stoppedFirst: false,
+    /** Why Nassaj itself ended the turn; null when the member did. */
+    failure: null as string | null, whenStopped,
+    /** A tool hook said `continue: false`; set to true once the turn was ended for it. */
+    hookEnding: false, hookStopped: false,
+    /** The processes go; hooks still running are left to the caller. */
+    halt: (failure?: string) => { state.failure ??= failure ?? null; state.stoppedFirst ||= state.violation === null; state.stopped = true; markStopped(); io.kill(); },
+    stop: (failure?: string) => { state.halt(failure); memberHooks.abort(); },
+    killTree: (code: string) => { state.violation ??= code; state.stop(); },
+    endForHook: (reason: string) => {
+      state.hookEnding = true;
+      memberHooks.say(reason);
+      setTimeout(endWhenSettled, HOOK_STOP_GRACE_MS).unref();
+    },
   };
-  const broker = createTurnBroker(prepared, input, io, state);
+  /**
+   * Ends the turn a hook stopped, as finished, once OpenCode reported the results of its running
+   * calls: that is before it asks the model again. The timer covers a result it never reports.
+   */
+  function endWhenSettled(): void {
+    if (!state.hookEnding || state.stopped || !broker.settled()) return;
+    state.hookStopped = true;
+    state.halt();
+    void broker.failureHooksOver().then(() => memberHooks.abort());
+  }
+  const broker = createTurnBroker(prepared, input, io, state, () => memberHooks);
+  const memberHooks = input.continues ?? createOpenCodeMemberHooks(engine, {
+    resumed: prepared.sessionId !== null, writer: input.writer, sessionId: () => state.sessionId });
   // Started now so Claude's hooks run while opencode loads its plugins (~9 s).
-  const gate = engine.userPromptSubmit({ prompt: input.userText });
+  const gate = input.continues ? Promise.resolve({ blocked: false }) : memberHooks.open(input.userText);
 
   const released = releaseTurn({ prepared, input, io, state, broker, gate }).catch((error: unknown) => {
     console.error('[OpenCode] parity release failed', { error: error instanceof Error ? error.message : String(error) });
-    state.killTree(OPENCODE_RUNTIME_CODES.notLoaded);
-    return refusal(OPENCODE_RUNTIME_CODES.notLoaded);
+    const code = state.stoppedFirst ? OPENCODE_RUNTIME_CODES.stopped : OPENCODE_RUNTIME_CODES.notLoaded;
+    state.killTree(code);
+    return refusal(code);
   });
 
   /** A new session's id arrives with the first stdout event: hooks see it from then on. */
@@ -360,6 +413,7 @@ export function startParityTurnWith(prepared: OpenCodeParityPrepared, input: Par
   function onStdoutEvent(event: Record<string, any>): void {
     const sid = typeof event?.sessionID === 'string' ? event.sessionID : null;
     adoptSession(sid);
+    memberHooks.observe(event);
     if (event?.type === 'text' && typeof event.part?.text === 'string') mirror.addText(event.part.text);
     if (event?.type !== 'tool_use' || !event.part) return;
     const { part } = event;
@@ -370,21 +424,52 @@ export function startParityTurnWith(prepared: OpenCodeParityPrepared, input: Par
     mirror.toolUse(callID, part.tool, part.state.input);
     mirror.toolResult(callID, String(isError ? (part.state.error ?? '') : (part.state.output ?? '')), isError);
     // A result with no matching allow kills the tree through the broker's kill (undecided result).
-    broker.toolResult({ sessionID: sid ?? state.sessionId, callID, input: part.state.input ?? {}, status });
+    broker.toolResult({ sessionID: sid ?? state.sessionId, callID, input: part.state.input ?? {}, status,
+      ...(isError ? { error: String(part.state.error ?? '') } : {}) });
+    endWhenSettled();
   }
 
-  /** After close: no question stays open and nothing of the tree survives. */
-  async function finish(): Promise<string | null> {
+  /** No question of this process stays open and nothing of its tree survives. */
+  async function settle(): Promise<void> {
     cancelParityPermissionsForRun(prepared.runId);
     mirror.flushText();
     await io.cleanup();
+  }
+
+  const over = () => state.stopped || state.violation !== null || input.isRevoked?.() === true;
+
+  /**
+   * After a reply: the member's Stop hooks (ADR-275 S13). A `run` that left its question open did not finish one.
+   * @param code the exit code of the `run` that ended
+   * @returns what the next `run` of this same turn is sent, or null: the turn is over
+   */
+  async function nextRun(code: number | null): Promise<OpenCodeNextRun | null> {
+    await broker.failureHooksOver(); // a stop kills them, so it never waits here
+    if (code !== 0 || over() || state.openQuestions > 0 || state.sessionId === null || !(await released).ok) return null;
+    mirror.flushText();
+    const prompt = await Promise.race([memberHooks.stop(), whenStopped.then(() => null)]);
+    if (prompt === null || over()) return null;
+    mirror.user(prompt);
+    return { prompt, sessionId: state.sessionId, memberHooks };
+  }
+
+  /** After the turn's last close; `code` is its exit code. SessionEnd is not awaited: it must not hold back the next message. */
+  async function finish(code: number | null = null): Promise<string | null> {
+    await broker.failureHooksOver();
+    await settle();
+    const { ok } = await released;
+    const ownFailure = state.stopped ? null : memberHooks.failure() ?? (code === 0 ? null : `OpenCode exited with code ${code}`);
+    void memberHooks.end(ok ? state.violation ?? state.failure ?? ownFailure : null)
+      .finally(() => { if (state.sessionId === null) mirror.discard(); });
     return state.violation;
   }
 
   return {
-    runId: prepared.runId, released, onStdoutEvent, finish,
+    runId: prepared.runId, released, onStdoutEvent, nextRun, settle, finish,
     get violation() { return state.violation; },
-    /** Abort: the whole tree goes. */
-    stop: () => { state.stopped = true; io.kill(); },
+    /** The turn's exit code: a turn one of the member's hooks ended is a finished one. */
+    endCode: (code: number | null): number | null => (state.hookStopped && state.violation === null ? 0 : code),
+    /** Abort: the whole tree goes. `failure` is Nassaj's reason; none when the member stopped the turn. */
+    stop: state.stop,
   };
 }

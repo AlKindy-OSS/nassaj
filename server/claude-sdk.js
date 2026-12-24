@@ -29,9 +29,13 @@ import { sendExecutionLimits } from './services/execution-limits.js';
 import { claudeDelegationProfile, prepareClaudeReviewedDelegation } from './services/claude-delegation-admission.js';
 import { evaluatePublicPageWrite } from './services/public-page-agent-guidance.js';
 import { claudeSpawnEnvFor } from './services/isolation/claude-spawn-env.js';
+import { carriedCredentialHandle, resolveCredentialChoice, turnCredentialHandle } from './services/isolation/credential-choice.js';
+import { pinTurnCredential } from './services/isolation/session-credential-pin.js';
 import {
-  checkClaudeHookDriftForSpawn, REDACTION_HOOK_DRIFT_NOTICE_CODE, REDACTION_HOOK_DRIFT_NOTICE_TEXT, modelRedactionSwitchOn,
-} from './services/model-redaction/claude-hook-drift.js';
+  CREDENTIAL_REJECTED, claudeRefusalWords, credentialRejectedError, isRefusedKeyRetry, providerRefusal,
+} from './services/isolation/credential-rejection.js';
+import { REDACTION_HOOK_DRIFT_NOTICE_CODE, REDACTION_HOOK_DRIFT_NOTICE_TEXT } from './services/model-redaction/claude-hook-drift.js';
+import { isClaudeRedactionRefusal, prepareClaudeRedaction } from './services/model-redaction/claude-redaction-gate.js';
 import { isSameUser, restoreMaskedUpdatedInput } from './services/display-secret-mask.js';
 import { claudeTextPayloadHash, createClaudeReceiptPrompt, isTrustedClaudeActivity } from './modules/providers/list/claude/claude-receipt-identity.js';
 import {
@@ -56,7 +60,7 @@ import { createLaunchReservations, createRunActivity, describeRunOccupancy, isFo
   readLaunchReservationMaxMs, readRunStuckAfterMs } from './modules/providers/list/claude/claude-run-occupancy.js';
 import { claudeParticipantContext } from './modules/providers/list/claude/claude-participant-context.js';
 import { auditSharedTurn, boundNonStarterDecision, decideTurnStop, hashDecisionText, isExternalIdentityTool,
-  isSharedTurnWriter, isStarterOnlyTool, memberDisplayName, sharedUserTurnFrame,
+  isSessionOwnerNow, isSharedTurnWriter, isStarterOnlyTool, memberDisplayName, sharedUserTurnFrame,
   shouldAnnounceUserTurn } from './modules/providers/list/claude/claude-shared-turn-authority.js';
 import { isSharedSessionWritingEnabled } from './modules/providers/list/claude/shared-session-writing-flag.js';
 import { createClaudeLaunchTranscriptRecorder } from './modules/providers/list/claude/claude-launch-transcript.js';
@@ -112,6 +116,8 @@ import {
 } from './modules/providers/harness-update/spawn-admission.js';
 import { assertAnthropicBaseUrlAllowed } from './services/isolation/anthropic-base-url-guard.js';
 import { assertClaudeSpawnEnvAllowed } from './services/isolation/claude-spawn-env-guard.js';
+import { CAGE_DATABASE_REFUSED } from './services/isolation/provider-cage-refusal.js';
+import { windowsClaudeRun } from './platform/windows-claude-process.js';
 import { buildCagedSdkSpawn } from './services/isolation/provider-cage-wiring.js';
 import {
   OFFICIAL_ENGINE,
@@ -172,12 +178,13 @@ import { probeWorkflowLiveness, resolveWorkflowPid } from './services/workflow-l
 // ADR-042 (B-80c) ghost-detach: read-only listener-detection seam. Imported one
 // way only (writer service NEVER imports claude-sdk — verified, no circularity).
 import { addSessionMirror, countLiveMirrors } from './modules/websocket/services/websocket-writer.service.js';
+import { APPROVAL_LISTENER_LOSS_GRACE_MS, watchListenerLoss } from './services/permission-parity/approval-listener-watch.js';
 import { claudeRunExited, hasSessionAgent, observeClaudeRunEvent } from './modules/providers/services/session-agents/session-agents.service.js';
 // ADR-219 S1 (T-2072): the cross-session relay — spawn-time mode, in-process hook, delivery turns.
 import {
   buildPeerRelayHookMatcher, createPeerHookDependencies, createPeerRunState, escapePeerWrapperTags,
-  markPeerRunEnded, observePeerRunMessage, releaseParkedPeerRowsForTurn, readActiveMemberCount, readPeerDeliveryTurn, recordPeerPromptDecision, recordSessionMode,
-  relayModeNow, relaySdkSettings,
+  markPeerRunEnded, observePeerRunMessage, readActiveMemberCount, readPeerDeliveryTurn, recordPeerPromptDecision, recordSessionMode,
+  relayModeNow, relaySdkSettings, relayServerForNativeRun,
   settlePeerRunMode,
   relaySdkSpawnOptions,
 } from './modules/peer-relay/index.js';
@@ -1435,6 +1442,24 @@ function scanDelegationCancellation(message) {
   return null;
 }
 
+/** `hooks` with the callbacks of the redaction gate added (T-2255). */
+function withCallbacks(hooks, callbacks) {
+  const events = Object.entries(callbacks).map(([event, groups]) => [event, [...(hooks?.[event] ?? []), ...groups]]);
+  return { ...hooks, ...Object.fromEntries(events) };
+}
+
+/**
+ * T-2255: puts the callbacks of the redaction gate into the run's options. They answer over Claude's input, so
+ * on Windows the server starts Claude itself and decides when that input closes. Null outside Windows.
+ */
+function useRedactionCallbacks(sdkOptions, { hooks }) {
+  if (!hooks) return null;
+  sdkOptions.hooks = withCallbacks(sdkOptions.hooks, hooks);
+  const claude = windowsClaudeRun();
+  sdkOptions.spawnClaudeCodeProcess = claude.spawn;
+  return claude;
+}
+
 /**
  * Detects the Claude Code "stale resume" failure: a `--resume <id>` (SDK
  * `resume` option) request whose conversation no longer exists on disk. The
@@ -1532,103 +1557,21 @@ function settleToolApproval(requestId, decision) {
   return true;
 }
 
-// Reconnect grace for the listener-loss watcher below. Incident 2026-12-12
-// (session a8508e27): a mobile tab's socket closed with 1006 two seconds after an
-// AskUserQuestion was asked, and the instant cancel returned "cancelled by the
-// runtime" to the model; the tab came back and the re-asked prompt was answered.
-// A pending prompt survives a reconnect anyway (B-515 buffer + the
-// get-pending-permissions replay), so only a run that stays listener-less past
-// this window is cancelled. Drain still cancels every approval at once
-// (cancelAllPendingApprovals), so the window never delays a restart.
-const APPROVAL_LISTENER_LOSS_GRACE_MS =
-  parseInt(process.env.CLAUDE_APPROVAL_LISTENER_GRACE_MS, 10) || 10 * 60 * 1000;
-
-/** True when the run still has a listener: a live primary socket or a live mirror. */
-function approvalHasLiveListener(writer, sessionKey) {
-  if (writer.isPrimarySocketAlive?.() === true) {
-    return true;
-  }
-  try {
-    return sessionKey ? countLiveMirrors(sessionKey) > 0 : false;
-  } catch {
-    return false;
-  }
-}
-
-/** Removes a `close` listener from a socket, whichever EventEmitter API it has. */
-function offSocketClose(rawWs, listener) {
-  try {
-    if (typeof rawWs.off === 'function') {
-      rawWs.off('close', listener);
-    } else if (typeof rawWs.removeListener === 'function') {
-      rawWs.removeListener('close', listener);
-    }
-  } catch {
-    /* detaching must never break the permission path */
-  }
-}
-
 /**
- * B-SEC-APPROVAL-WEDGE: cancels a pending approval once the run has had NO
- * listener for a grace window, so a closed tab can no longer wedge the SDK
- * generator until the hard ceiling.
- *
- * Listens for `close` on the raw socket the writer is bound to. On close it
- * re-checks the run's CURRENT listeners with the seam ADR-042's ghost sweep uses
- * (the writer's live socket, which a reconnecting tab may have swapped in, plus
- * the read-only mirrors). With nobody left it waits `graceMs` and checks again:
- * a listener that came back keeps the prompt (and the watch moves to the
- * writer's new socket); otherwise the approval settles as cancelled. That keeps
- * the documented mirror behaviour: a second viewer can still answer.
- *
- * Returns a detach function (call it once the approval settles so neither the
- * listener nor the timer outlives it), or null when the writer exposes no
- * EventEmitter surface (SSE writers, test doubles) — the hard timeout ceiling
- * remains the backstop then.
+ * B-SEC-APPROVAL-WEDGE: cancels a pending approval once the run has had NO listener for a
+ * grace window (approval-listener-watch.js), so a closed tab can no longer wedge the SDK
+ * generator until the hard ceiling. Returns a detach function, or null (see watchListenerLoss).
  */
 function watchApprovalListenerLoss(requestId, writer, sessionKey, options = {}) {
   const { graceMs = APPROVAL_LISTENER_LOSS_GRACE_MS } = options;
-  let watchedWs = writer && typeof writer === 'object' ? writer.ws : null;
-  if (!watchedWs || typeof watchedWs.once !== 'function') {
-    return null;
-  }
-  let graceTimer = null;
-
-  const follow = (rawWs) => {
-    if (rawWs === watchedWs || !rawWs || typeof rawWs.once !== 'function') return;
-    offSocketClose(watchedWs, onClose);
-    watchedWs = rawWs;
-    watchedWs.once('close', onClose);
-  };
-
-  const cancelIfStillAbandoned = () => {
-    graceTimer = null;
-    if (approvalHasLiveListener(writer, sessionKey)) {
-      follow(writer.ws);
-      return;
-    }
+  return watchListenerLoss(writer, sessionKey, () => {
     if (settleToolApproval(requestId, { allow: false, cancelled: true })) {
       console.log(
         `[SEC-APPROVAL] cancelled pending approval requestId=${requestId} `
         + `session=${sessionKey || 'none'} reason=no-listener-left graceMs=${graceMs}`
       );
     }
-  };
-
-  function onClose() {
-    if (graceTimer || approvalHasLiveListener(writer, sessionKey)) {
-      return; // already counting down, or a reconnect / another viewer is present
-    }
-    graceTimer = setTimeout(cancelIfStillAbandoned, graceMs);
-    graceTimer.unref?.();
-  }
-
-  watchedWs.once('close', onClose);
-  return () => {
-    if (graceTimer) clearTimeout(graceTimer);
-    graceTimer = null;
-    offSocketClose(watchedWs, onClose);
-  };
+  }, graceMs);
 }
 
 /** Normalizes an identity to a comparable string, or null when absent. */
@@ -1741,13 +1684,13 @@ function resolveToolApproval(requestId, decision) {
   const requesterUserId = payload.requesterUserId ?? null;
   const sessionId = resolver._sessionId ?? null;
 
-  // ADR-219 qa M5: a prompt raised by a relay delivery turn is answered by the run's user
-  // only (the target owner); a co-writer — possibly the sender — cannot approve it.
+  // ADR-219 qa M5, T-2276: a prompt raised by a relay delivery turn is answered by the run's
+  // user (the sender), or allowed/denied by the session's owner while he belongs to its project; no other co-writer.
   const peerTurn = Boolean(sessionId) && peerDeliverySessions.has(sessionId);
   const verdict = authorizeApprovalDecision({
     ownerUserId: resolver._ownerUserId ?? null,
     requesterUserId,
-    isCollaborator: () => !peerTurn && isSharedTurnWriter(sessionId, requesterUserId),
+    isCollaborator: () => isSharedTurnWriter(sessionId, requesterUserId) && (!peerTurn || isSessionOwnerNow(sessionId, requesterUserId)),
     decision: payload,
   });
   applyStarterRules(resolver, verdict, requesterUserId);
@@ -2287,7 +2230,9 @@ async function probeClaudeBuiltInCommands(context = {}) {
   // the probe answers null (degraded catalog) and spawns nothing.
   let probeEnv;
   try {
-    probeEnv = resolveProviderEnv(userId, 'claude', { ...process.env });
+    // ADR-273 READ: the tree the member's Claude turn runs on (their current choice).
+    probeEnv = resolveProviderEnv(userId, 'claude', { ...process.env }, 'chat',
+      { credential: resolveCredentialChoice({ user: userId, unit: 'claude' }) });
   } catch (error) {
     console.warn('[claude-sdk] built-in commands probe refused: no credential environment', {
       code: error?.code ?? null,
@@ -2719,7 +2664,7 @@ function recordSessionEnginePin({ newSessionId, parentSessionId, engagedEngine, 
  *   session's own server-side pin (sessions.engine_provider, ADR-088/B-358)
  *   instead of silently defaulting to official Anthropic.
  * @param {number} [params.timeoutMs] - Hard cap on the fork's lifetime.
- * @param {{onStarted?:(handle:{interrupt:()=>void})=>void,onChunk?:(text:string)=>void,onError?:(code:string,message:string)=>void,onComplete?:(fullAnswer:string)=>void}} callbacks
+ * @param {{onStarted?:(handle:{interrupt:()=>void})=>void,onChunk?:(text:string)=>void,onError?:(code:string,message:string,extra?:object)=>void,onComplete?:(fullAnswer:string)=>void}} callbacks
  *   onStarted fires once with an interrupt handle when the fork is constructed
  *   (A-1). Exactly ONE terminal callback (onError | onComplete) is invoked; onChunk
  *   may fire zero+ times before it. This function never rejects.
@@ -2762,13 +2707,13 @@ async function spawnClaudeSideQuery(params = {}, callbacks = {}) {
   // suspect throwers below sit inside a try/catch that otherwise swallows them
   // silently). Code + session + userId type/value + message ONLY — never the
   // question text, conversation content, cwd, env, or any credential/token.
-  const onError = (code, message) => {
+  const onError = (code, message, extra) => {
     console.warn(
       `[BTW] side-query error session=${liveSid || '<none>'} code=${code} `
       + `userIdType=${typeof userId} userIdValue=${String(userId)} `
       + `msg=${typeof message === 'string' ? message : String(message)}`
     );
-    onErrorRaw(code, message);
+    onErrorRaw(code, message, extra);
   };
   // Exactly-one-terminal guard: onError/onComplete fire at most once total.
   let settled = false;
@@ -2800,8 +2745,11 @@ async function spawnClaudeSideQuery(params = {}, callbacks = {}) {
   // config dir, never the session owner's. ADR-152 A1 §3.4: a resolver error is
   // a refusal, never a fallback to the operator's environment.
   let env;
+  let sideCredential = null;
   try {
-    env = resolveProviderEnv(userId, 'claude', { ...process.env });
+    // ADR-273 PIN: the requester's credential for the live session.
+    sideCredential = turnCredentialHandle(null, userId, 'claude', liveSid);
+    env = resolveProviderEnv(userId, 'claude', { ...process.env }, 'chat', { credential: sideCredential });
   } catch (error) {
     finish(onError, 'sdk_error', error?.code === 'CREDENTIAL_ACTOR_REQUIRED'
       ? 'This question needs a signed-in member.'
@@ -2962,6 +2910,7 @@ async function spawnClaudeSideQuery(params = {}, callbacks = {}) {
       requireKnownResumePin: true,
       failOnAmbiguous: true,
       cwd: sdkOptions.cwd ?? projectRoot ?? null,
+      credential: sideCredential,
     });
     sdkOptions.env = sideProfile.env;
     const sideQueryEngine = sideProfile.effectiveEngine;
@@ -2981,7 +2930,7 @@ async function spawnClaudeSideQuery(params = {}, callbacks = {}) {
       let engineCatalog = null;
       try {
         engineCatalog = (await providerModelsService.getProviderModels(
-          sideQueryEngine, {}, userId, authenticatedPrincipal,
+          sideQueryEngine, { credential: sideProfile.credential ?? null }, userId, authenticatedPrincipal,
         )).models ?? null;
       } catch {
         engineCatalog = null;
@@ -3010,10 +2959,15 @@ async function spawnClaudeSideQuery(params = {}, callbacks = {}) {
       sdkOptions.spawnClaudeCodeProcess = cagedSpawn;
     }
 
+    // T-2273: throws when secrets would not be hidden from the model.
+    const redaction = await prepareClaudeRedaction({ env: sdkOptions.env, cwd: sdkOptions.cwd ?? null, userId, sessionId: liveSid, sideQuestion: true });
+    const windowsClaude = useRedactionCallbacks(sdkOptions, redaction);
+
     // B-270/T-1045: the framed prompt (steering line + the question) is what the
     // fork actually receives; the raw `prompt` guard above stays the empty-question
     // gate. Framing is guidance only — it changes no permission.
-    queryInstance = query({ prompt: frameBtwPrompt(prompt), options: sdkOptions });
+    const framedPrompt = frameBtwPrompt(prompt);
+    queryInstance = query({ prompt: windowsClaude ? windowsClaude.prompt(framedPrompt) : framedPrompt, options: sdkOptions });
 
     // A-1: hand the caller an interrupt handle now that the fork exists, so a
     // socket close can tear it down mid-flight. Best-effort — interrupt failures
@@ -3046,6 +3000,7 @@ async function spawnClaudeSideQuery(params = {}, callbacks = {}) {
     // an active session — the drain/ghost/mirror machinery must never see it.
     for await (const message of queryInstance) {
       if (settled) break;
+      if (redaction.assertCallbacksRan) await redaction.assertCallbacksRan(message, queryInstance);
 
       // Stream assistant text as cumulative deltas (one chunk per text block).
       if (message.type === 'assistant' && Array.isArray(message.message?.content)) {
@@ -3177,9 +3132,9 @@ async function spawnClaudeSideQuery(params = {}, callbacks = {}) {
     const msg = error?.message || String(error);
     if (isResumeSessionMissingError(msg)) {
       finish(onError, 'session_not_found', 'The session could not be resumed.');
-    } else if (error?.code === 'CREDENTIAL_NOT_LINKED') {
-      // ADR-152 A1 §3.5: the run profile's gate refused; nothing was spawned.
-      finish(onError, 'CREDENTIAL_NOT_LINKED', msg);
+    } else if (error?.code === 'CREDENTIAL_NOT_LINKED' || isClaudeRedactionRefusal(error)) {
+      // ADR-152 A1 §3.5: the run profile's gate refused, or T-2273: the redaction gate; nothing was spawned.
+      finish(onError, error.code, msg, error.reason ? { reason: error.reason } : undefined);
     } else {
       finish(onError, 'sdk_error', msg);
     }
@@ -3794,6 +3749,8 @@ function armSteerRun({ ws, sdkOptions, sessionIdRef, sendAndBuffer, injectionArm
 async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}) {
   const { suppressResumeMissError = false } = internalOptions;
   const { sessionId, sessionSummary } = options;
+  /** ADR-273 §3.1: the credential handle this turn runs on (set where its env is built). */
+  let turnCredential = null;
   releaseNativeHoldsOnRelayTransition();
   // ADR-219 S1: a peer relay delivery turn (server-only Symbol key; never JSON-reachable).
   const peerDelivery = readPeerDeliveryTurn(options);
@@ -3955,6 +3912,8 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     recordSessionMode(sid, ws.userId, spawnPermissionMode);
     // ADR-173 (H2): a shared writer is recorded participant/shared_write, never owner.
     participantsDb.recordSpawn(sid, ws.userId, claudeParticipantContext(options, process.cwd()));
+    // ADR-273 §3.3: this chat keeps the credential this spawn's env was built from.
+    pinTurnCredential({ sessionId: sid, credential: turnCredential, writer: ws });
     // ADR-201 A2 (case g): a just-launched session gets the transcript path its
     // spawn writes to, so pinned readers of the recorded path work before the
     // synchronizer indexes it. After recordSpawn: the fill is admitted only from
@@ -3965,11 +3924,6 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     // message (the transcript itself carries no identity). Never throws.
     // ADR-219: a relayed peer message is not authored by this member.
     if (!peerDelivery) messageAuthorsDb.recordUserMessage(sid, ws.userId, promptTextForAuthorship);
-    // ADR-219 P2 (T-2208, qa L1): an interactive member's turn releases the peer rows a Stop
-    // parked here; a scheduled message or the agent API (non-interactive principals) does not.
-    if (!peerDelivery && options[GRANT_RELAUNCH_OPTION] !== true) {
-      releaseParkedPeerRowsForTurn(sid, options.authenticatedPrincipal);
-    }
   };
 
   const emitNotification = (event) => {
@@ -4025,6 +3979,8 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
   // Anthropic refused a credential during it (the one relaunch reads this).
   let grantBearerRun = false;
   let grantAuthRejected = false;
+  // T-2260: set when Anthropic refused the account of this turn; `words` is its sentence, if any.
+  let accountRefused = null;
   // ADR-248 (qa r1 H1): the bearer is near expiry; close at the next quiet point, never mid-turn.
   let grantBearerExpiring = false;
   let grantTurnResultSeen = false;
@@ -4077,8 +4033,11 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
   // the message loop starts; see claude-drain-hold-registry.ts).
   let armedCloseReason = null;
   let drainHold = null;
+  // T-2255: this run's process when the server starts it itself (Windows), set before query().
+  let windowsClaude = null;
   const releaseInput = (reason) => {
     const firstRelease = inputReleasedAt === null;
+    if (reason === 'result-immediate') windowsClaude?.nothingLeft();
     nativeRelayHoldReleasers.delete(releaseNativeHold);
     turnResultWaitAnchorAt = null;
     const steerWasOpen = Boolean(steerRun && !steerRun.isClosed());
@@ -4264,7 +4223,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     try {
       const { models: catalog } = await providerModelsService.getProviderModels(
         'claude',
-        {},
+        { credential: carriedCredentialHandle(options, ws?.userId) },
         ws?.userId ?? null,
         options.authenticatedPrincipal,
       );
@@ -4326,13 +4285,6 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     });
     // ADR-219 qa H2/C1: once other members' steers join this run, its relay sends need all their rights.
     peerRun.foreignSenders = () => steerRun?.foreignSenderUserIds() ?? [];
-    // ADR-219 (qa م-3): a delivery turn never runs without the relay (refuse + hook).
-    if (peerDelivery && peerRun.relayMode !== 'relay') {
-      ws.send(createNormalizedMessage({ kind: 'complete', exitCode: 1, success: false, notStarted: true,
-        code: 'peer_delivery_unavailable', error: 'A relayed message needs relay mode on this node.',
-        sessionId: sessionId || null, provider: 'claude', ...clientMsgIdField }));
-      return { ok: false }; // the finally settles the unconsumed permission as not started
-    }
 
     // T-1665: a substitution must never be silent to the USER — a console.warn
     // is invisible from the chat. Surface it as a status line so the person who
@@ -4367,7 +4319,9 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     // central resolver so each authenticated user gets their own CLAUDE_CONFIG_DIR
     // while conversations/instructions stay shared via symlinks. ADR-152 A1 §3.4:
     // a run without a signed-in member is refused (CREDENTIAL_ACTOR_REQUIRED).
-    sdkOptions.env = claudeSpawnEnvFor(assertModelRunActor(ws?.userId), sdkOptions.env);
+    // ADR-273 PIN: the handle the entry point admitted for this turn (never re-decided).
+    turnCredential = turnCredentialHandle(options, assertModelRunActor(ws?.userId), 'claude', sessionId);
+    sdkOptions.env = claudeSpawnEnvFor(assertModelRunActor(ws?.userId), sdkOptions.env, { credential: turnCredential });
     // ADR-203: point <CLAUDE_CONFIG_DIR>/skills at the shared or private skills the
     // resolver chose (deferred while another session of that tree is live). Never throws.
     reconcileClaudeSkillsForEnv(sdkOptions.env);
@@ -4389,17 +4343,6 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     // spawn env. B-1764: validate them all at the run's cwd under the same
     // allowlist so a base URL planted in a shared project cannot bypass the guard.
     await assertClaudeSpawnEnvAllowed(sdkOptions.env, { cwd: sdkOptions.cwd ?? options.cwd ?? null });
-    // T-1801 M6 (ADR-236 §6): the redaction hook is silent when its deployed copies drifted; check
-    // them at every spawn and record the state per member for the status views. Never refuses.
-    // One translated chat notice when a member's state turns to drift, only with redaction on.
-    const { result: redactionHookDrift, changed: redactionHookDriftChanged } = checkClaudeHookDriftForSpawn(
-      sdkOptions.env, sdkOptions.cwd ?? options.cwd ?? null, { userId: ws?.userId ?? null });
-    if (redactionHookDrift.state === 'drift' && redactionHookDriftChanged && await modelRedactionSwitchOn()) {
-      bufferThenSend(ws, sessionId || null, createNormalizedMessage({
-        kind: 'notice', noticeCode: REDACTION_HOOK_DRIFT_NOTICE_CODE, noticeLevel: 'warning',
-        content: REDACTION_HOOK_DRIFT_NOTICE_TEXT, sessionId: sessionId || null, provider: 'claude',
-      }));
-    }
     // ADR-201: the spawn context the launch transcript path is derived from.
     launchTranscriptContext = {
       cwd: sdkOptions.cwd ?? options.cwd ?? null, configDir: sdkOptions.env?.CLAUDE_CONFIG_DIR ?? null,
@@ -4552,6 +4495,16 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       };
     }
 
+    // ADR-280 R5: on a one-member node Claude keeps its own session tools, which reach only running Claude
+    // processes, beside nassaj's for every other session. ADR-281: reminder tools on every node.
+    const nativeRelay = options[SESSION_CONTROL_TURN] === true && permissionExecution?.mode !== 'enforce'
+      ? relayServerForNativeRun(peerRun, { cwd: options.cwd ?? null, liveSessionId: () => capturedSessionId || sessionId || null,
+        servers: sdkOptions.mcpServers || {} }) : null;
+    if (nativeRelay) {
+      sdkOptions.mcpServers = { ...(sdkOptions.mcpServers || {}), ...nativeRelay.servers };
+      sdkOptions.allowedTools = [...(sdkOptions.allowedTools || []), ...nativeRelay.toolNames];
+    }
+
     // B-ENG-4: "Claude engine on a vendor endpoint" (ADR-037).
     // 1) Optionally point the SDK's ANTHROPIC_BASE_URL/AUTH_TOKEN at the selected
     //    per-user engine provider (returns the authorized host set, or null when
@@ -4592,8 +4545,11 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       requestedModel: options.model ?? null,
       // ADR-248: the one relaunch after a grant 401 renews the grantor token whatever its clock says.
       grantBearer: options[GRANT_RELAUNCH_OPTION] === true ? 'force' : 'refresh',
+      credential: turnCredential,
     });
     sdkOptions.env = runProfile.env;
+    // The profile's engine is authoritative: a vendor-engine turn spends that vendor's key.
+    turnCredential = runProfile.credential ?? turnCredential;
     grantBearerRun = runProfile.credential?.grantBearer?.source === 'oauth';
     // ADR-152 A1 §3.5 (AT3): this CLI may outlive its turn (wake-up, background
     // task hold). If the credential principal it runs on changes (grant revoked,
@@ -4605,7 +4561,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       userId: ws.userId,
       unit: runProfile.credential?.unit ?? 'claude',
       ownOnly: runProfile.credential?.ownOnly ?? false,
-      principalId: runProfile.credential?.principalId ?? ws.userId,
+      credentialId: turnCredential?.credentialId,
       // ADR-248 Decision 7 (qa r1 H1): 10 min before the grant bearer expires the run is
       // asked to expire: it closes now only when idle, else after its turn's result.
       expiresAt: runProfile.credential?.grantBearer?.expiresAt ?? null,
@@ -4617,15 +4573,14 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       terminate: (reason) => releaseInput(reason),
     });
     applySettingsPermissionMode(sdkOptions);
+    // ADR-280 D1: a delivery runs in the target's own recorded mode; neither the settings
+    // nor the parity path replaces it, and nothing lifts it to bypass.
+    if (peerDelivery && options.permissionMode !== 'bypassPermissions') {
+      sdkOptions.permissionMode = options.permissionMode || 'default';
+      delete sdkOptions.allowDangerouslySkipPermissions;
+    }
     // ADR-219 (qa م-A): the sender category and the hook follow the FINAL mode the SDK gets.
     settlePeerRunMode(peerRun, sdkOptions.permissionMode);
-    // ADR-219 (qa ح-A): a delivery whose final mode left the row's category never starts.
-    if (peerDelivery && peerRun.modeCategory !== peerDelivery.fromMode) {
-      ws.send(createNormalizedMessage({ kind: 'complete', exitCode: 1, success: false, notStarted: true,
-        code: 'mode_mismatch_at_delivery', error: 'The relayed message no longer matches this session\'s permission mode.',
-        sessionId: sessionId || null, provider: 'claude', ...clientMsgIdField }));
-      return { ok: false }; // the finally settles the unconsumed permission as not started
-    }
     effectiveEngineProvider = runProfile.effectiveEngine ?? null;
     injectedHosts = runProfile.engineHosts;
     localEngine = runProfile.local ?? null;
@@ -4722,7 +4677,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       try {
         engineCatalog = (await providerModelsService.getProviderModels(
           effectiveEngineProvider,
-          {},
+          { credential: turnCredential },
           ws?.userId ?? null,
           options.authenticatedPrincipal,
         )).models ?? null;
@@ -4957,12 +4912,10 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     });
     steerInjectionArmed = Boolean(steerRun);
 
-    // Caveat: in 'auto' and 'bypassPermissions' modes the SDK resolves approval
-    // at the permission-mode step and skips this callback, so interactive tools
-    // (AskUserQuestion, ExitPlanMode) won't reach the UI — the classifier/bypass
-    // auto-approves them and the model acts on a generated answer. Move these
-    // tools to a PreToolUse hook (runs before the mode check) if we need them
-    // to work in those modes.
+    // AskUserQuestion reaches this callback in every mode, 'auto' and
+    // 'bypassPermissions' included (measured on CLI 2.1.355 with SDK 0.3.325,
+    // although the SDK warns that bypass shadows canUseTool), so the member
+    // always gets the card.
     sdkOptions.canUseTool = async (toolName, input, context) => {
       // T-1910 S2 (qa I2), defence in depth: the bind commits before the CLI is spawned, so
       // this never fires on the production path; it refuses if that ordering ever regresses.
@@ -5054,7 +5007,8 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
           return denyWithLog('Tool disallowed by settings', 'disallowed-by-settings');
         }
 
-        const isAllowed = (sdkOptions.allowedTools || []).some(entry =>
+        // ADR-280 R5: the CLI runs the relay's allowed tools itself, so one that gets here met an ask rule.
+        const isAllowed = !nativeRelay?.toolNames.includes(toolName) && (sdkOptions.allowedTools || []).some(entry =>
           matchesToolPermission(entry, toolName, input)
         );
         if (isAllowed) {
@@ -5157,8 +5111,18 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       ? await acquireChatTurnLockForLiveTurn(sessionId, ws?.userId ?? null)
       : null;
 
-    // Set stream-close timeout for interactive tools (Query constructor reads it synchronously). Claude Agent SDK has a default of 5s and this overrides it
     const reviewedDelegationReady = options.permissionExecution?.mode !== 'enforce' && await prepareClaudeReviewedDelegation(sdkOptions, options.coordinationLevel);
+    // T-2273: throws, before the permission claim, when secrets would not be hidden from the model.
+    const redaction = await prepareClaudeRedaction({ env: sdkOptions.env, cwd: sdkOptions.cwd ?? options.cwd ?? null,
+      userId: ws?.userId ?? null, sessionId: sessionId || null });
+    windowsClaude = useRedactionCallbacks(sdkOptions, redaction);
+    if (redaction.warn) {
+      bufferThenSend(ws, sessionId || null, createNormalizedMessage({
+        kind: 'notice', noticeCode: REDACTION_HOOK_DRIFT_NOTICE_CODE, noticeLevel: 'warning',
+        noticeReason: redaction.reason, content: REDACTION_HOOK_DRIFT_NOTICE_TEXT, sessionId: sessionId || null, provider: 'claude',
+      }));
+    }
+    // Set stream-close timeout for interactive tools (Query constructor reads it synchronously). Claude Agent SDK has a default of 5s and this overrides it
     const prevStreamTimeout = process.env.CLAUDE_CODE_STREAM_CLOSE_TIMEOUT;
     process.env.CLAUDE_CODE_STREAM_CLOSE_TIMEOUT = '300000';
 
@@ -5297,7 +5261,8 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
         });
       } catch (hookError) {
         // ADR-219 (qa م-3): a delivery turn without its relay hook must not run at all.
-        if (receiptPrompt.wasConsumed() || reviewedDelegationReady || peerDelivery) throw hookError;
+        // T-2255: nor any turn on Windows, where these hooks are what hides secrets from the model.
+        if (process.platform === 'win32' || receiptPrompt.wasConsumed() || reviewedDelegationReady || peerDelivery) throw hookError;
         // Older/newer SDK versions may not accept hook shapes yet.
         // Keep notification behavior operational via runtime events even if hook registration fails.
         console.warn('Failed to initialize Claude query with hooks, retrying without hooks:', hookError?.message || hookError);
@@ -5446,10 +5411,13 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     // ADR-239 §4: one claimed → started transition per run (and mention resolution).
     const startedTurn = createStartedTurnAcceptor(messageCoordinationDb);
     for await (const message of queryInstance) {
+      if (redaction.assertCallbacksRan) await redaction.assertCallbacksRan(message, queryInstance);
       // B-117: the CLI is talking, so it is not done — cancel any pending close of
       // the input/control stream. Re-decided further below once this message has
       // been handled (B-1120: after every message, not only a `result`).
       disarmInputClose();
+      // T-2260: a refused key is reported now, not after every retry of the CLI.
+      if (isRefusedKeyRetry(message, turnCredential)) throw credentialRejectedError(claudeRefusalWords(message));
       // [WS-DIAG] One-time orphan detection: socket went away but the stream lives on.
       wsDiagMessageCount += 1;
       // OPEN readyState is the literal 1 (WebSocket.OPEN); avoid importing the
@@ -5646,7 +5614,10 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       // Transform and normalize message via adapter
       const transformedMessage = transformMessage(message);
       const sid = capturedSessionId || sessionId || null;
-      if (sid && options.clientMsgId && isTrustedClaudeActivity(message)) {
+      const accepted = Boolean(sid) && isTrustedClaudeActivity(message);
+      // ADR-280 §6: the dispatch releases what a Stop held (never for a relayed or scheduled turn).
+      if (accepted && typeof options.onTurnAccepted === 'function') options.onTurnAccepted();
+      if (accepted && options.clientMsgId) {
         try {
           startedTurn.accept({ clientMsgId: options.clientMsgId,
             userId: ws?.userId, provider: 'claude', sessionId: sid });
@@ -5760,6 +5731,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       if (message.type === 'result') {
         if (!message.is_error && message.subtype !== 'error_during_execution') {
           sawSuccessfulResult = true;
+          accountRefused = null;
         }
         if (taskState.pending > 0) {
           console.log(
@@ -5841,6 +5813,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       // ADR-248 (qa r1 M2): only a refusal before the turn's first result relaunches; a
       // 401 during a later background wake-up is not this turn's and is left to the run.
       if (grantBearerRun && !grantTurnResultSeen && isGrantAuthRejection(message)) grantAuthRejected = true;
+      if (!message.parent_tool_use_id && isGrantAuthRejection(message)) accountRefused = { words: accountRefused?.words ?? claudeRefusalWords(message) };
       if (message.type === 'result' && !message.parent_tool_use_id) grantTurnResultSeen = true;
 
       // Lazy model-discovery backstop (B-MODEL-DISCOVERY): if THIS run's model
@@ -6056,7 +6029,9 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     // B-1546: an api_key link mode with no key is refused the same way — before
     // any spawn, with a credential-free message the user must read intact
     // (B-1547: an unreadable link-mode record likewise).
-    const engineRefused = error?.code === 'ENGINE_PROVIDER_UNAVAILABLE' || isLinkModeRunRefusal(error?.code);
+    // B-2161: so is a launch whose sandbox cannot hide the server's database.
+    const engineRefused = error?.code === 'ENGINE_PROVIDER_UNAVAILABLE' || error?.code === CAGE_DATABASE_REFUSED
+      || isLinkModeRunRefusal(error?.code);
 
     // B-411: when an ENGINE was actually engaged, ask whether the vendor refused
     // us for quota before falling through to the generic mapper. Without this
@@ -6090,12 +6065,21 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
 
     // Check if Claude CLI is installed for a clearer error message
     // B-32: map spawn/runtime errors to structured codes.
-    const installed = engineRefused || await providerAuthService.isProviderInstalled('claude');
+    const redactionRefused = isClaudeRedactionRefusal(error);
+    const installed = engineRefused || redactionRefused || await providerAuthService.isProviderInstalled('claude');
+    if (error?.code === CREDENTIAL_REJECTED) accountRefused = { words: error.message };
+    const refusal = accountRefused && providerRefusal(accountRefused.words);
     let errorCode;
     let errorContent;
     if (!installed) {
       errorCode = 'cli_not_installed';
       errorContent = 'Claude Code is not installed. Please install it first: https://docs.anthropic.com/en/docs/claude-code';
+    } else if (redactionRefused) {
+      errorCode = error.code;
+      errorContent = error.message;
+    } else if (refusal) {
+      errorCode = refusal.code;
+      errorContent = refusal.content;
     } else if (engineRefused) {
       errorCode = 'spawn_failed';
       errorContent = error.message;
@@ -6124,6 +6108,8 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       // the detail beside the localized headline — without it the sentence naming
       // the engine would be dropped on the floor.
       ...(engineRefused || engineQuotaMessage ? { reason: errorContent } : {}),
+      ...(refusal?.reason && errorCode === refusal.code ? { reason: refusal.reason } : {}),
+      ...(redactionRefused && error.reason ? { reason: error.reason } : {}),
       sessionId: errorSessionId,
       provider: 'claude',
       ...(!errorSessionId ? { isNewSessionError: true } : {}),

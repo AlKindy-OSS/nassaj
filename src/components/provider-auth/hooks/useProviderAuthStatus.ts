@@ -8,6 +8,7 @@ import {
   createInitialProviderAuthStatusMap,
 } from '../types';
 import type {
+  OwnAccountStatus,
   ProviderAuthStatus,
   ProviderAuthStatusMap,
   ProviderGrantor,
@@ -21,7 +22,15 @@ type ProviderAuthStatusPayload = {
   error?: string | null;
   linkExpiry?: { expiresAt: string; daysLeft: number } | null;
   grantedBy?: { userId?: unknown; username?: unknown } | null;
+  ownAccount?: { linked?: unknown; kind?: unknown } | null;
 };
+
+/** The member's own first account, or undefined from a server that does not name it. */
+function readOwnAccount(value: ProviderAuthStatusPayload['ownAccount']): OwnAccountStatus | undefined {
+  if (!value || typeof value !== 'object' || typeof value.linked !== 'boolean') return undefined;
+  const isKnownKind = value.kind === 'subscription' || value.kind === 'api_key';
+  return { linked: value.linked, kind: isKnownKind ? value.kind as OwnAccountStatus['kind'] : null };
+}
 
 /** A well-formed grantor, or null (absent, malformed, or the member's own credential). */
 function readGrantor(value: ProviderAuthStatusPayload['grantedBy']): ProviderGrantor | null {
@@ -49,6 +58,7 @@ const toProviderAuthStatus = (
   fallbackError: string | null = null,
 ): ProviderAuthStatus => {
   const grantedBy = readGrantor(payload.grantedBy);
+  const ownAccount = readOwnAccount(payload.ownAccount);
   return {
     authenticated: Boolean(payload.authenticated),
     // fail-open: if the backend does not return installed, default to true so the
@@ -65,6 +75,7 @@ const toProviderAuthStatus = (
     // is a legitimate negative state, not a request failure.
     checkFailed: false,
     linkExpiry: payload.linkExpiry ?? null,
+    ...(ownAccount && { ownAccount }),
   };
 };
 

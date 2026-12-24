@@ -17,7 +17,7 @@ export const OPENCODE_MAJOR_UNSUPPORTED_CODE = 'opencode_major_unsupported';
 
 /** Server-side text (Arabic UI); the client shows its own localised text by code. */
 export const OPENCODE_MAJOR_UNSUPPORTED_TEXT =
-  'لم تُرسَل الرسالة لأن إصدار OpenCode غير معروف أو غير مدعوم. تأكد من تثبيت OpenCode 1 أو OpenCode 2';
+  'لم تُرسَل الرسالة لأن إصدار OpenCode غير معروف أو غير مدعوم. حدّث OpenCode من مركز التحديث';
 
 /** The refusal thrown into the spawn's pre-launch refusal path. */
 export interface OpenCodeMajorUnsupportedError extends Error {
@@ -52,6 +52,11 @@ function strictOpenCodeVersion(raw: string | null | undefined): string | null {
 export function openCodeMajorOf(raw: string | null | undefined): number | null {
   const version = strictOpenCodeVersion(raw);
   return version ? Number.parseInt(version.split('.')[0], 10) : null;
+}
+
+/** Whether the reported release has a supported launch adapter. */
+export function isSupportedOpenCodeVersion(raw: string): boolean {
+  return openCodeAdapterFor(openCodeMajorOf(raw)) !== null;
 }
 
 /** Device, inode, size and mtime of the resolved binary (stat follows a launcher link). */
@@ -106,4 +111,16 @@ export async function resolveOpenCodeAdapter(
     installedVersion: version,
   }) as OpenCodeMajorUnsupportedError;
   return { adapter: null, refusal };
+}
+
+/** Check the registry binary once and recheck its identity at final PTY admission. */
+export async function admitOpenCodeTerminal() {
+  const [{ resolveOpenCodeBinaryPath }, { defaultRunVersion }] = await Promise.all([
+    import('@/shared/utils.js'), import('../../harness-update/run-command.js'),
+  ]);
+  const binary = resolveOpenCodeBinaryPath();
+  const identity = defaultFileKey(binary);
+  const { refusal } = await resolveOpenCodeAdapter({ resolveBinary: () => binary, runVersion: defaultRunVersion });
+  const current = () => identity !== null && resolveOpenCodeBinaryPath() === binary && defaultFileKey(binary) === identity;
+  return { refusal, current };
 }

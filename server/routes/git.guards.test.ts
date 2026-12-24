@@ -12,9 +12,9 @@
  *       that is not visible to him: 404, body identical to a missing project,
  *       and NOT ONE git process is spawned (the guard runs before execution).
  *   (b) B-GIT-SEC-1 write gate — a user who may READ a public project (visible)
- *       but is not a member (not writable) is refused POST /discard with the
- *       same 404, again before any spawn; the writable user goes through, so
- *       the gate is not a blanket deny.
+ *       but is not a member (not writable) is refused POST /discard with 403
+ *       and the reason (ADR-282), again before any spawn; the writable user
+ *       goes through, so the gate is not a blanket deny.
  *   (c) B-GIT-SEC-2 traversal — the path guard that used to be dead code (the
  *       caller passed one argument, so the whole block was skipped) now rejects
  *       `../../../etc/passwd`, rejects a symlink escaping the project, rejects a
@@ -175,6 +175,10 @@ let storedGithubToken: string | null = null;
 /** B-1373: per-test override of the project root the DB returns. */
 let projectDirOverride: string | null = null;
 
+// ADR-282: the write gate looks for projects around and inside the files; this database has none.
+const { initializeDatabase } = await import('@/modules/database/init-db.js');
+await initializeDatabase();
+
 mock.module('@/modules/database/index.js', {
   namedExports: {
     projectsDb: {
@@ -194,7 +198,6 @@ mock.module('@/modules/database/index.js', {
 
 // The AI helpers are never exercised here; keep their heavy graphs out.
 mock.module('@/claude-sdk.js', { namedExports: { queryClaudeSDK: async () => undefined } });
-mock.module('@/cursor-cli.js', { namedExports: { spawnCursor: async () => undefined } });
 // ADR-152 A1 §3.5: the gate itself is covered by credential-gate.entry-points.test.ts.
 mock.module('@/services/isolation/credential-gate.js', {
   namedExports: { admitCredentialTurn: () => ({ principalId: 1, grantedBy: null }), credentialNotLinkedPayload: () => null },
@@ -300,9 +303,11 @@ test('B-GIT-SEC-1: read-only user is refused POST /discard on a project he can R
   spawnCalls = [];
   const res = await request('POST', '/api/git/discard', { project: PUBLIC_PROJECT, file: 'a.txt' });
 
-  assert.equal(res.status, 404);
-  assert.deepEqual(res.json, { error: 'Project not found' });
+  assert.equal(res.status, 403, 'he sees the project, so the refusal says why (ADR-282 section 10)');
+  assert.equal(res.json.code, 'PROJECT_WRITE_REQUIRED');
   assert.equal(spawnCalls.length, 0, 'no git process for an unauthorized mutation');
+  const hidden = await request('POST', '/api/git/discard', { project: PRIVATE_PROJECT, file: 'a.txt' });
+  assert.deepEqual([hidden.status, hidden.json], [404, { error: 'Project not found' }], 'a hidden one is not disclosed');
 });
 
 test('B-GIT-SEC-1: every mutating endpoint is covered by the write gate', async () => {
@@ -326,8 +331,8 @@ test('B-GIT-SEC-1: every mutating endpoint is covered by the write gate', async 
   for (const [route, body] of mutations) {
     spawnCalls = [];
     const res = await request('POST', route, { project: PUBLIC_PROJECT, ...body });
-    assert.equal(res.status, 404, `${route} must refuse a non-writable caller`);
-    assert.deepEqual(res.json, { error: 'Project not found' }, `${route} body`);
+    assert.equal(res.status, 403, `${route} must refuse a non-writable caller`);
+    assert.equal(res.json.code, 'PROJECT_WRITE_REQUIRED', `${route} body`);
     assert.equal(spawnCalls.length, 0, `${route} must not spawn git`);
   }
 });

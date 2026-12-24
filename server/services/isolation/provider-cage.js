@@ -14,12 +14,21 @@
  *   bwrap --unshare-user --unshare-pid --unshare-ipc \
  *         --ro-bind / / --dev /dev --proc /proc \
  *         --tmpfs /run --tmpfs /tmp \
+ *         --bind <cwd> <cwd> --bind <writePath> <writePath>… \
+ *         --bind <pinned> <pinned>… \
  *         --tmpfs <hidePath>… \
- *         --bind <writePath> <writePath>… \
  *         --tmpfs <usersRoot> --bind <usersRoot>/<userId> <usersRoot>/<userId> \
- *         --bind <cwd> <cwd> \
+ *         --tmpfs <hideLast> --ro-bind <keep> <keep>… \
  *         --ro-bind /dev/null <maskFile>… \
+ *         --remount-ro <hideLast>… \
  *         -- <cmd> <args...>
+ * <cwd> and <writePath> come before every hide (B-2186): a later mount wins, so a chat
+ * or terminal opened on the home folder does not bring back ~/.ssh or other members'
+ * folders. <cwd> `/` replaces the first --ro-bind.
+ * <pinned> are the folders between those and a hidden place, bound onto themselves:
+ * a mount point cannot be renamed ("Device or resource busy"), so a chat cannot move
+ * a hidden place to a path where the next launch would not hide it. They stay
+ * writable; moving a file across one is a copy (rename(2) gives EXDEV).
  * <hidePath> are extra owner-secret DIRECTORIES blanked with an empty tmpfs
  * (e.g. ~/.ssh — the fleet key); computed by the wiring layer, passed in.
  * <writePath> are shared stores the launching provider must keep WRITING to
@@ -32,13 +41,16 @@
  * $HOME readable; tmpfs cannot mount over a FILE — verified 2026-07-14 — so a
  * file needs the /dev/null bind). Masks are mounted LAST so no later bind
  * (user rebind, cwd, writePaths) can ever re-expose a masked credential.
+ * <hideLast> are directories that stay hidden even when the project contains them
+ * (B-2161: the folder of the configured database), read-only so that a write there
+ * fails instead of vanishing; <keep> are the entries of it a chat still needs.
  * Effect: another user's ~/.nassaj-users tree is hidden (tmpfs over the root,
  * only the caller's own dir re-bound rw), host runtime sockets like
  * /run/docker.sock disappear (tmpfs /run), /proc/<pid>/root is sealed by the new
  * user+pid namespace, while the child still boots normally (whole FS read-only).
  *
  * Scope: caging is opt-in behind NASSAJ_PROVIDER_CAGE=true and applies to the
- * local-CLI providers (claude/agy/opencode/cursor). Two exemption
+ * local-CLI providers (claude/agy/opencode). Two exemption
  * classes never get wrapped — see CAGE_EXEMPT_PROVIDERS.
  *
  * Per-mode caging (SL-6 / ADR-062, 2026-07-22): glm lives in
@@ -52,7 +64,7 @@
  * hazard). See cageEnabled + CAGEABLE_AGENT_PROVIDERS. An omitted/`'chat'` mode is
  * byte-identical to the pre-SL-6 behaviour (kimi/glm/deepseek exempt).
  *
- * @typedef {'claude'|'codex'|'agy'|'cursor'|'opencode'|'kimi'|'deepseek'|'glm'} ProviderName
+ * @typedef {'claude'|'codex'|'agy'|'opencode'|'kimi'|'deepseek'|'glm'} ProviderName
  * @typedef {'chat'|'agent'|''|undefined|null} ProviderMode
  */
 
@@ -289,6 +301,124 @@ export function checkBundledCageBwrap({ candidates = bundledBwrapCandidates, rep
 
 // --- caged launch builder ---------------------------------------------------
 
+/** Fresh user / pid / ipc namespaces (unprivileged userns). */
+const NAMESPACE_ARGS = Object.freeze(['--unshare-user', '--unshare-pid', '--unshare-ipc']);
+
+/** The virtual mounts that every cage lays over the host file system. */
+const VIRTUAL_MOUNTS = Object.freeze([
+  '--dev',
+  '/dev',
+  '--proc',
+  '/proc',
+  // Empty /run hides host runtime sockets (e.g. /run/docker.sock).
+  '--tmpfs',
+  '/run',
+  // Isolated scratch space.
+  '--tmpfs',
+  '/tmp',
+]);
+
+/**
+ * The host file system, read-only, with the folders this launch may write to on top. Everything that
+ * hides comes after these, so no writable folder can bring a hidden place back.
+ *
+ * The whole disk as the working folder is writable from the start: a bind of `/` later would undo
+ * the virtual mounts.
+ * @param {string|undefined} cwd
+ * @param {string[]} writePaths see buildCagedLaunch
+ * @param {string[]} hidden every place the launch hides; the folders above them are pinned.
+ * @returns {string[]}
+ */
+function hostMounts(cwd, writePaths, hidden) {
+  const writable = [cwd, ...writePaths].filter(Boolean);
+  const pinned = foldersBetween(writable, hidden);
+  return [
+    cwd === '/' ? '--bind' : '--ro-bind', '/', '/',
+    ...VIRTUAL_MOUNTS,
+    ...[...writable.filter((dir) => dir !== '/'), ...pinned].flatMap((dir) => ['--bind', dir, dir]),
+  ];
+}
+
+/**
+ * The folders strictly between a `writable` folder and the `hidden` places below it, outer ones first.
+ * @param {string[]} writable @param {string[]} hidden
+ * @returns {string[]}
+ */
+function foldersBetween(writable, hidden) {
+  /** @type {Set<string>} */
+  const between = new Set();
+  for (const top of writable) {
+    for (const target of hidden) {
+      if (!target.startsWith(top === '/' ? top : `${top}/`)) continue;
+      for (let dir = path.dirname(target); dir.length > top.length; dir = path.dirname(dir)) between.add(dir);
+    }
+  }
+  return [...between].sort((a, b) => a.length - b.length);
+}
+
+/**
+ * The fixed hides, and this member's own folder back over them.
+ * @param {{ userId?: string|number|null, usersRoot?: string, hidePaths: string[] }} spec
+ *        see buildCagedLaunch
+ * @returns {string[]}
+ */
+function isolationMounts({ userId, usersRoot, hidePaths }) {
+  /** @type {string[]} */
+  const bwrapArgs = [];
+  // Blank out extra owner-secret directories (e.g. ~/.ssh — the fleet SSH key)
+  // with an empty tmpfs. MUST precede the per-user rebind below: if a hidden
+  // dir ever contained the rebind target, the later --bind re-exposes it on
+  // top; the reverse order would mask the user's own dir.
+  for (const p of hidePaths) {
+    if (p) bwrapArgs.push('--tmpfs', p);
+  }
+
+  // Hide the entire per-user root, then re-expose ONLY this user's dir (rw) so a
+  // caged provider can never read another user's sessions/credentials.
+  if (usersRoot) {
+    bwrapArgs.push('--tmpfs', usersRoot);
+    const uid = userId === undefined || userId === null ? '' : String(userId);
+    if (uid !== '') {
+      const userDir = path.join(usersRoot, uid);
+      bwrapArgs.push('--bind', userDir, userDir);
+    }
+  }
+  return bwrapArgs;
+}
+
+/**
+ * The hides that must win over every mount above.
+ * @param {{ hideLast: Array<{ path: string, keep: Array<{ path: string, link?: string, writable?: boolean }> }>,
+ *           maskFiles: string[] }} spec see buildCagedLaunch
+ * @returns {string[]}
+ */
+function finalHides({ hideLast, maskFiles }) {
+  /** @type {string[]} */
+  const bwrapArgs = [];
+  // After every bind above, so that none of them can bring the directory back (B-2161).
+  for (const { path: dir, keep } of hideLast) {
+    bwrapArgs.push('--tmpfs', dir);
+    for (const { path: p, link, writable } of keep) {
+      if (link) bwrapArgs.push('--symlink', link, p);
+      else bwrapArgs.push(writable ? '--bind' : '--ro-bind', p, p);
+    }
+  }
+
+  // Mask single credential FILES with a read-only bind of host /dev/null
+  // (tmpfs only mounts over directories — pointing it at a file aborts bwrap
+  // boot, verified 2026-07-14). Mounted LAST, deliberately: no later mount
+  // exists to re-expose a masked credential — not the per-user rebind, not a
+  // cwd that happens to contain one (e.g. a project rooted at $HOME), not a
+  // writePaths grant.
+  for (const f of maskFiles) {
+    if (f) bwrapArgs.push('--ro-bind', '/dev/null', f);
+  }
+
+  // Only now: a mask above may still need its mount point inside such a directory.
+  for (const { path: dir } of hideLast) bwrapArgs.push('--remount-ro', dir);
+  return bwrapArgs;
+}
+
 /**
  * Build the concrete `{ cmd, args }` to spawn for a provider run.
  *
@@ -308,7 +438,8 @@ export function checkBundledCageBwrap({ candidates = bundledBwrapCandidates, rep
  * @param {{ userId?: string|number|null, provider: ProviderName|string,
  *           mode?: ProviderMode|string,
  *           cmd: string, args?: string[], cwd?: string, usersRoot?: string,
- *           hidePaths?: string[], writePaths?: string[], maskFiles?: string[] }} spec
+ *           hidePaths?: string[], writePaths?: string[], maskFiles?: string[],
+ *           hideLast?: Array<{ path: string, keep: Array<{ path: string, link?: string, writable?: boolean }> }> }} spec
  *           mode: launch mode (SL-6). Passed straight to cageEnabled so an
  *           HTTP-hosted vendor's AGENT run is caged while its chat run is not;
  *           omitted/'chat' is the pre-SL-6 behaviour.
@@ -322,11 +453,15 @@ export function checkBundledCageBwrap({ candidates = bundledBwrapCandidates, rep
  *           of host /dev/null, mounted LAST so nothing re-exposes them;
  *           computed per provider/user by the caller (must exist — bwrap
  *           cannot create a mount point inside the read-only root).
+ *           hideLast: directories replaced by an empty read-only one AFTER the
+ *           project bind, with their `keep` entries put back: read-only, as a
+ *           link (`link`), or read-write (`writable`, the project itself).
  * @param {{ resolveBwrapPath?: () => (string|null) }} [deps] injectable seam (tests)
  * @returns {{ cmd: string, args: string[] }}
  */
 export function buildCagedLaunch(
-  { userId, provider, mode, cmd, args = [], cwd, usersRoot, hidePaths = [], writePaths = [], maskFiles = [] },
+  { userId, provider, mode, cmd, args = [], cwd, usersRoot, hidePaths = [], writePaths = [], maskFiles = [],
+    hideLast = [] },
   deps = {},
 ) {
   const passthrough = { cmd, args };
@@ -345,77 +480,16 @@ export function buildCagedLaunch(
     return passthrough;
   }
 
+  const hidden = [...hidePaths, usersRoot, ...hideLast.map((entry) => entry.path), ...maskFiles].filter(Boolean);
+  // Defense in depth (T-898 forgery closure): a masked credential listed in writePaths is never
+  // bound read-write. cageMountPlan already guarantees this, and the masks mount last anyway.
+  const stores = writePaths.filter((p) => !maskFiles.includes(p));
   const bwrapArgs = [
-    // Fresh user / pid / ipc namespaces (unprivileged userns).
-    '--unshare-user',
-    '--unshare-pid',
-    '--unshare-ipc',
-    // Whole host FS read-only, then overlay the writable / virtual mounts on top.
-    '--ro-bind',
-    '/',
-    '/',
-    '--dev',
-    '/dev',
-    '--proc',
-    '/proc',
-    // Empty /run hides host runtime sockets (e.g. /run/docker.sock).
-    '--tmpfs',
-    '/run',
-    // Isolated scratch space.
-    '--tmpfs',
-    '/tmp',
+    ...NAMESPACE_ARGS,
+    ...hostMounts(cwd, stores, hidden),
+    ...isolationMounts({ userId, usersRoot, hidePaths }),
+    ...finalHides({ hideLast, maskFiles }),
   ];
-
-  // Blank out extra owner-secret directories (e.g. ~/.ssh — the fleet SSH key)
-  // with an empty tmpfs. MUST precede the per-user rebind below: if a hidden
-  // dir ever contained the rebind target, the later --bind re-exposes it on
-  // top; the reverse order would mask the user's own dir.
-  for (const p of hidePaths) {
-    if (p) bwrapArgs.push('--tmpfs', p);
-  }
-
-  // Re-expose the shared stores/caches this provider must keep WRITING to
-  // (by-design-shared transcript stores, ~/.npm / ~/.cache for MCP). Placed
-  // AFTER the hides (a write grant beats a hide only when the caller asked for
-  // both explicitly) and BEFORE the usersRoot tmpfs + maskFiles, so isolation
-  // overlays always win over writability on any overlap.
-  //
-  // Defense in depth (T-898 forgery closure): a path that is ALSO in maskFiles is
-  // never emitted as a read-write bind. cageMountPlan already guarantees this, but
-  // enforcing it at the builder means no caller — now or later — can re-expose a
-  // masked credential by listing its real path in writePaths. Masks still mount
-  // LAST, so this only drops a contradictory bind; it can never weaken a mask.
-  const maskedSet = new Set(maskFiles.filter(Boolean));
-  for (const p of writePaths) {
-    if (p && !maskedSet.has(p)) bwrapArgs.push('--bind', p, p);
-  }
-
-  // Hide the entire per-user root, then re-expose ONLY this user's dir (rw) so a
-  // caged provider can never read another user's sessions/credentials.
-  if (usersRoot) {
-    bwrapArgs.push('--tmpfs', usersRoot);
-    const uid = userId === undefined || userId === null ? '' : String(userId);
-    if (uid !== '') {
-      const userDir = path.join(usersRoot, uid);
-      bwrapArgs.push('--bind', userDir, userDir);
-    }
-  }
-
-  // Writable project working dir (session output / edits land here).
-  if (cwd) {
-    bwrapArgs.push('--bind', cwd, cwd);
-  }
-
-  // Mask single credential FILES with a read-only bind of host /dev/null
-  // (tmpfs only mounts over directories — pointing it at a file aborts bwrap
-  // boot, verified 2026-07-14). Mounted LAST, deliberately: no later mount
-  // exists to re-expose a masked credential — not the per-user rebind, not a
-  // cwd that happens to contain one (e.g. a project rooted at $HOME), not a
-  // writePaths grant.
-  for (const f of maskFiles) {
-    if (f) bwrapArgs.push('--ro-bind', '/dev/null', f);
-  }
-
   bwrapArgs.push('--', cmd, ...args);
   return { cmd: bwrap, args: bwrapArgs };
 }

@@ -11,6 +11,7 @@ import { PINNED_VENDOR_DIGESTS } from '@/services/isolation/vendor-binary-integr
 
 import { installCompatAsset, OPENCODE_COMPAT_ASSET, type ReleaseAssetSpec } from './opencode-asset.js';
 import { hasErrorCode, type SnapshotErrorCode } from './snapshot/errors.js';
+import { fakeFetch, tarGz } from './__tests__/release-tarball.js';
 import { makeFixtureRoot, modeOf, removeFixture, writeFixtureFile } from './snapshot/__tests__/fixtures.js';
 
 const root = makeFixtureRoot();
@@ -20,50 +21,11 @@ const BIN = Buffer.from('#!fake opencode 1.18.32\n'.repeat(40));
 const START = 'https://github.com/anomalyco/opencode/releases/download/v1.18.32/opencode-linux-x64.tar.gz';
 const CDN = 'https://release-assets.githubusercontent.com/signed?x=1';
 
-type Entry = { name: string; data?: Buffer; type?: string; prefix?: string; badSum?: boolean };
-
-function header(e: Entry): Buffer {
-  const b = Buffer.alloc(512);
-  b.write(e.name, 0, 100);
-  b.write('0000755\0', 100);
-  b.write('0000000\0', 108);
-  b.write('0000000\0', 116);
-  b.write(`${(e.data?.length ?? 0).toString(8).padStart(11, '0')}\0`, 124);
-  b.write('00000000000\0', 136);
-  b.write('        ', 148);
-  b.write(e.type ?? '0', 156);
-  b.write('ustar\0', 257);
-  b.write('00', 263);
-  if (e.prefix) b.write(e.prefix, 345, 155);
-  let sum = 0;
-  for (const byte of b) sum += byte;
-  b.write(`${(e.badSum ? sum + 1 : sum).toString(8).padStart(6, '0')}\0 `, 148);
-  return b;
-}
-
-function tarGz(entries: Entry[], trailer = Buffer.alloc(1024)): Buffer {
-  const parts = entries.flatMap((e) => {
-    const data = e.data ?? Buffer.alloc(0);
-    return [header(e), data, Buffer.alloc((512 - (data.length % 512)) % 512)];
-  });
-  return zlib.gzipSync(Buffer.concat([...parts, trailer]));
-}
-
 function specFor(gz: Buffer, over: Partial<ReleaseAssetSpec> = {}): ReleaseAssetSpec {
   return {
     ...OPENCODE_COMPAT_ASSET, url: START, size: gz.length, capBytes: 1 << 20,
     tarballSha256: sha(gz), binarySha256: sha(BIN), version: '1.18.32', maxUncompressedBytes: 1 << 16, ...over,
   };
-}
-
-/** fetch stub: url → response factory; records every requested url. */
-function fakeFetch(routes: Record<string, () => Response>, seen: string[] = []): typeof fetch {
-  return (async (input: string | URL | Request) => {
-    const url = String(input);
-    seen.push(url);
-    const route = routes[url];
-    return route ? route() : new Response('nope', { status: 404 });
-  }) as typeof fetch;
 }
 
 const redirect = (to: string, status = 302) => () => new Response(null, { status, headers: { location: to } });

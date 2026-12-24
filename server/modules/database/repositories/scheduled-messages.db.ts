@@ -22,7 +22,7 @@ type StoredRow = {
   id: string; user_id: number; session_id: string; content: string; options_json: string;
   scheduled_for: string; available_at: string; status: ScheduledMessageStatus; attempts: number; max_attempts: number;
   lease_token: string | null; lease_expires_at: string | null; last_error_code: string | null;
-  sent_at: string | null; created_at: string; updated_at: string;
+  sent_at: string | null; created_at: string; updated_at: string; credential_id?: string | null;
 };
 
 export type ScheduledMessage = {
@@ -34,6 +34,8 @@ export type ScheduledMessage = {
   scheduledFor: string; availableAt: string; status: ScheduledMessageStatus; attempts: number; maxAttempts: number;
   leaseToken: string | null; leaseExpiresAt: string | null; lastErrorCode: string | null;
   sentAt: string | null; createdAt: string; updatedAt: string;
+  /** ADR-273 M5: the credential decided when scheduled; null on a legacy row. Never public. */
+  credentialId?: string | null;
 };
 
 export type ScheduledMessagesPage = Readonly<{
@@ -56,7 +58,9 @@ export type ScheduledMessagesDueSoon = Readonly<{
 const USER_SLOT = '{{user}}';
 
 /**
- * Set-wise equivalent of `isSessionWritableByUser` for persisted sessions.
+ * Which of a user's OWN scheduled messages are listed, counted and waited for by an update: chats
+ * they started, wrote in, or whose project holds them. Display only and wider than the write rule
+ * (ADR-282): someone removed still sees the message, which `isSessionWritableByUser` refuses when due.
  * `userExpr` fills every USER_SLOT: `?` for a bound user (keep the five
  * bindings in the order of `accessBindings`), or a column reference for a
  * per-row correlated check.
@@ -134,16 +138,21 @@ const mapRow = (row: StoredRow): ScheduledMessage => ({
   attempts: row.attempts, maxAttempts: row.max_attempts, leaseToken: row.lease_token,
   leaseExpiresAt: row.lease_expires_at, lastErrorCode: row.last_error_code,
   sentAt: row.sent_at, createdAt: row.created_at, updatedAt: row.updated_at,
+  credentialId: row.credential_id ?? null,
 });
 
 export const scheduledMessagesDb = {
-  create(input: { userId: number; sessionId: string; content: string; options: ScheduledMessageOptions; scheduledFor: string }): ScheduledMessage {
+  create(input: {
+    userId: number; sessionId: string; content: string; options: ScheduledMessageOptions; scheduledFor: string;
+    credentialId?: string | null;
+  }): ScheduledMessage {
     const db = getConnection();
     const id = randomUUID();
     db.prepare(`INSERT INTO scheduled_messages
-      (id, user_id, session_id, content, options_json, scheduled_for, available_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, input.userId, input.sessionId, input.content, JSON.stringify(input.options), input.scheduledFor, input.scheduledFor);
+      (id, user_id, session_id, content, options_json, scheduled_for, available_at, credential_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, input.userId, input.sessionId, input.content, JSON.stringify(input.options), input.scheduledFor,
+        input.scheduledFor, input.credentialId ?? null);
     return scheduledMessagesDb.getOwned(id, input.userId)!;
   },
 
@@ -164,7 +173,7 @@ export const scheduledMessagesDb = {
     ).all(...values) as StoredRow[]).map(mapRow);
   },
 
-  /** Lists only rows whose target session remains writable by their owner. */
+  /** Lists the owner's rows whose target session passes WRITABLE_SESSION_TEMPLATE. */
   listAccessibleOwned(
     userId: number,
     filters: { sessionId?: string; status?: ScheduledMessageStatus; limit: number; offset: number },
@@ -264,13 +273,16 @@ export const scheduledMessagesDb = {
     })();
   },
 
-  updateOwned(id: string, userId: number, input: { content: string; options: ScheduledMessageOptions; scheduledFor: string }): ScheduledMessage | null {
+  updateOwned(id: string, userId: number, input: {
+    content: string; options: ScheduledMessageOptions; scheduledFor: string; credentialId?: string | null;
+  }): ScheduledMessage | null {
     const result = getConnection().prepare(`UPDATE scheduled_messages
       SET content = ?, options_json = ?, scheduled_for = ?, available_at = ?, status = 'pending', attempts = 0,
           lease_token = NULL, lease_expires_at = NULL, last_error_code = NULL,
-          sent_at = NULL, updated_at = CURRENT_TIMESTAMP
+          sent_at = NULL, updated_at = CURRENT_TIMESTAMP, credential_id = IIF(?, ?, credential_id)
       WHERE id = ? AND user_id = ? AND status IN ('pending','failed')`)
-      .run(input.content, JSON.stringify(input.options), input.scheduledFor, input.scheduledFor, id, userId);
+      .run(input.content, JSON.stringify(input.options), input.scheduledFor, input.scheduledFor,
+        input.credentialId === undefined ? 0 : 1, input.credentialId ?? null, id, userId);
     return result.changes === 1 ? scheduledMessagesDb.getOwned(id, userId) : null;
   },
 

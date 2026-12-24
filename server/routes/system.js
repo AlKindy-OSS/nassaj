@@ -69,7 +69,6 @@ import { createReleaseDiscovery, releaseErrorPayload } from '../services/release
 import { createGitTagReleaseDiscovery } from '../services/git-tag-release-discovery.js';
 import { resolveUpdateHostCapability } from '../services/source-updater.js';
 import { toOwnerPrestageStatus } from '../services/update-prestage-status.js';
-import { createPrestageSettingsRouter } from './update-prestage-settings.js';
 import { createSourceAttachRouter } from './update-source-attach.js';
 import {
     buildPendingAction,
@@ -176,7 +175,10 @@ import {
 import { IMAGE_MB, IMAGE_COUNT, IMAGE_MB_KEY, IMAGE_COUNT_KEY, readImageLimits } from '../services/image-limits.js';
 import { appendGateStderr, gateReasonFromStderr } from '../shared/action-gate-reason.js';
 import { getDbBackupScheduler } from '../services/db-backup-scheduler.js';
-import { parseRetentionDays, RETENTION_DAYS_BOUNDS, RETENTION_DAYS_KEY } from '../modules/providers/shared/retention-policy.js';
+import {
+    parseRetentionDays, RETENTION_DAYS_BOUNDS, RETENTION_DAYS_KEY,
+    parseClosedRetentionDays, CLOSED_RETENTION_DAYS_BOUNDS, CLOSED_RETENTION_DAYS_KEY,
+} from '../modules/providers/shared/retention-policy.js';
 import {
     confirmRetentionSweep, disarmRetentionSweep, getRetentionSweepStatus, onRetentionDaysSaved,
 } from '../modules/providers/services/retention-sweep.service.js';
@@ -203,12 +205,6 @@ export function localUpdateFailure(res, error) {
     if (status === 400) console.warn(`[WARN] ${line}`); else console.error(`[ERROR] ${line}`);
     return res.status(status).json({ success: false, code });
 }
-
-// T-2030 (ADR-207 decision 4): the owner's prestage on/off + quarantine hours.
-router.use('/update/prestage', createPrestageSettingsRouter({
-    audit: (action, details) => auditLogDb.record(action, details),
-    onChange: () => updateRouteHooks.wakePrestager?.(),
-}));
 
 // ADR-216: the owner's release-branch re-attach (background operation + polling).
 router.use('/update/source-attach', createSourceAttachRouter({
@@ -324,7 +320,7 @@ router.post('/update/jobs/:jobId/confirm', requireRole('owner'), localUpdateLimi
  * `sourceAttach` is the ADR-216 re-attach service (null on a node that is not a git checkout).
  * @type {{ prestageStatus?: (() => Record<string, unknown> | null) | null, wakeAutoActivator?: (() => unknown) | null,
  *   sourceAttach?: object | null,
- *   wakePrestager?: (() => unknown) | null, noteReleaseDiscovered?: ((release: object) => unknown) | null,
+ *   noteReleaseDiscovered?: ((release: object) => unknown) | null,
  *   releaseDiscovery?: (() => Promise<{release: Record<string, unknown>}>) | null }}
  */
 let updateRouteHooks = {};
@@ -1036,9 +1032,15 @@ function strandedRuntimeOutcome(job, { gate, runtime, projectRoot, controlRoot, 
  * gate and before any request can start an activation, so the gate record is
  * the authority: an open gate means that activation is not in effect. Every
  * settlement carries a receipt; nothing here touches the gate or the tree.
+ *
+ * ADR-283 §3.6: a job that did not end `activated` takes its open command-board
+ * rows with it, in the same transaction. The restart they ask for can no longer
+ * run, yet a returned update left its "Restart" row listed.
  */
 export function reconcileStrandedActivationJobs({
     jobs = sourceUpdateJobsDb,
+    actions = pendingServerActionsDb,
+    transact = (fn) => getConnection().transaction(fn)(),
     readGate = () => createUpdateMaintenanceGate({ projectPath: APP_ROOT }).readRecoveryEvidence(),
     runtime = null,
     projectRoot = APP_ROOT,
@@ -1059,14 +1061,20 @@ export function reconcileStrandedActivationJobs({
         const identity = {
             jobId: job.id, transactionId: job.transaction_id, activationIdentitySha256: job.activation_identity_sha256,
         };
+        const returned = outcome.next === 'rolled_back' && gate.automaticReturn?.transactionId === job.transaction_id
+            ? { ...gate.automaticReturn, returnedToVersion: runtime?.version ?? null } : null;
         try {
-            jobs.appendActivationReceipt(identity, job.state, 'recovery', {
-                code: outcome.code, failedPhase: job.state, gateState: gate.state, gatePhase: gate.phase ?? null,
-                intervention: outcome.next === 'manual_recovery_required' ? 'human' : 'automatic',
-                ...(outcome.runtimeIdentities ? { runtimeIdentities: outcome.runtimeIdentities } : {}),
+            return transact(() => {
+                jobs.appendActivationReceipt(identity, job.state, 'recovery', {
+                    code: outcome.code, failedPhase: job.state, gateState: gate.state, gatePhase: gate.phase ?? null,
+                    intervention: outcome.next === 'manual_recovery_required' ? 'human' : 'automatic',
+                    ...(outcome.runtimeIdentities ? { runtimeIdentities: outcome.runtimeIdentities } : {}),
+                    ...(returned ? { automaticReturn: returned } : {}),
+                });
+                const settled = jobs.transitionActivation(identity, [job.state], outcome.next);
+                const rows = settled && outcome.next !== 'activated' ? settleSourceUpdateJobRows(job.id, outcome.code, actions) : 0;
+                return { jobId: job.id, state: settled ? outcome.next : job.state, settled, code: outcome.code, ...(rows ? { rows } : {}) };
             });
-            const settled = jobs.transitionActivation(identity, [job.state], outcome.next);
-            return { jobId: job.id, state: settled ? outcome.next : job.state, settled, code: outcome.code };
         } catch (error) {
             return { jobId: job.id, state: job.state, settled: false, error: String(error?.message || error).slice(0, 200) };
         }
@@ -1984,6 +1992,7 @@ router.put('/tmpfs-policy', requireRole('owner'), (req, res) => {
 // من هنا كي لا يبقى الاحتفاظ اعتقاداً بلا مصدر.
 const STORAGE_POLICY_KEYS = {
     retentionDays: RETENTION_DAYS_KEY,
+    closedRetentionDays: CLOSED_RETENTION_DAYS_KEY,
     imageMaxMb: IMAGE_MB_KEY,
     imageMaxCount: IMAGE_COUNT_KEY,
     attachmentMaxMb: ATTACHMENT_MAX_MB_KEY,
@@ -1992,6 +2001,7 @@ const STORAGE_POLICY_KEYS = {
 /** الحدود: الأدنى يمنع الحماقة، والأعلى يمنع الوعد الذي لا يُوفى. */
 const STORAGE_POLICY_BOUNDS = {
     retentionDays: RETENTION_DAYS_BOUNDS,
+    closedRetentionDays: CLOSED_RETENTION_DAYS_BOUNDS,
     imageMaxMb: IMAGE_MB,
     imageMaxCount: IMAGE_COUNT,
     attachmentMaxMb: ATTACHMENT_MAX_MB_BOUNDS,
@@ -2003,6 +2013,7 @@ const STORAGE_POLICY_BOUNDS = {
  */
 const STORAGE_POLICY_PARSERS = {
     retentionDays: stored => stored === null ? null : parseRetentionDays(stored),
+    closedRetentionDays: parseClosedRetentionDays,
     attachmentMaxMb: parseStoredAttachmentMb,
 };
 
@@ -2021,7 +2032,7 @@ function parseStoredPolicyValue(field, stored) {
  * Retention runs keep refusing while it is invalid (session-hard-delete.service).
  */
 function readStoragePolicy() {
-    const out = { retentionDaysInvalid: false };
+    const out = { retentionDaysInvalid: false, closedRetentionDaysInvalid: false };
     for (const [field, key] of Object.entries(STORAGE_POLICY_KEYS)) {
         // A database read failure still throws; only a corrupt stored period is tolerated.
         const stored = appConfigDb.getStrict(key);
@@ -2029,8 +2040,10 @@ function readStoragePolicy() {
         try {
             parsed = parseStoredPolicyValue(field, stored);
         } catch (error) {
-            if (field !== 'retentionDays') throw error;
-            Object.assign(out, { retentionDays: null, retentionDaysIsDefault: false, retentionDaysInvalid: true });
+            if (field !== 'retentionDays' && field !== 'closedRetentionDays') throw error;
+            out[field] = null;
+            out[`${field}IsDefault`] = false;
+            out[`${field}Invalid`] = true;
             continue;
         }
         out[field] = parsed ?? STORAGE_POLICY_BOUNDS[field].fallback;
@@ -2064,6 +2077,10 @@ router.put('/storage-policy', requireRole('owner'), (req, res) => {
         if (req.body?.[field] === undefined) continue;
         // JSON number only: Number() would coerce '120', true, [120] or null.
         const value = req.body[field];
+        if (field === 'closedRetentionDays' && value === null) {
+            updates[field] = null;
+            continue;
+        }
         const bounds = STORAGE_POLICY_BOUNDS[field];
         if (typeof value !== 'number' || !Number.isInteger(value) || value < bounds.min || value > bounds.max) {
             return res.status(400).json({
@@ -2080,10 +2097,10 @@ router.put('/storage-policy', requireRole('owner'), (req, res) => {
         // Keep the prior policy visible on any failure: one transaction, verified by readback.
         const saved = getConnection().transaction(() => {
             for (const [field, value] of Object.entries(updates)) {
-                appConfigDb.set(STORAGE_POLICY_KEYS[field], String(value));
+                appConfigDb.set(STORAGE_POLICY_KEYS[field], String(value ?? 'off'));
             }
             const policy = readStoragePolicy();
-            if (Object.entries(updates).some(([field, value]) => policy[field] !== value)) {
+            if (Object.entries(updates).some(([field, value]) => policy[field] !== value || policy[`${field}Invalid`])) {
                 throw new Error('Storage policy verification failed');
             }
             auditLogDb.record('storage_policy_set', {
@@ -2092,8 +2109,10 @@ router.put('/storage-policy', requireRole('owner'), (req, res) => {
                 ipAddress: clientIp(req),
                 userAgent: req.headers['user-agent'] ?? null,
             });
-            // ADR-259 D4: a shorter period returns the sweep to dry run until confirmed again.
-            if (updates.retentionDays !== undefined) onRetentionDaysSaved(updates.retentionDays, req.user?.id ?? null);
+            // Recheck both periods while the transaction can still be rolled back.
+            if (updates.retentionDays !== undefined || updates.closedRetentionDays !== undefined) {
+                onRetentionDaysSaved(policy.retentionDays, req.user?.id ?? null);
+            }
             return policy;
         })();
         return res.json({ ...saved, bounds: STORAGE_POLICY_BOUNDS });

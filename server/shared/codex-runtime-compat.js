@@ -237,8 +237,9 @@ export const CODEX_FORK_RPC_NOTIFICATIONS = Object.freeze(['initialized']);
 
 /**
  * B-2038 stage 3: App Server RPC methods the main-turn transport sends
- * (codex-app-server-rpc.ts CODEX_APP_SERVER_RUN_METHODS minus the optional
- * configRequirements/read, which only explains a refused status read).
+ * (codex-app-server-rpc.ts CODEX_APP_SERVER_RUN_METHODS minus two optional ones:
+ * configRequirements/read only explains a refused status read, and without
+ * config/read a turn runs without the session relay, ADR-280).
  */
 export const CODEX_TURN_RPC_METHODS = Object.freeze(['initialize', 'hooks/list', 'remoteControl/status/read',
   'thread/start', 'thread/resume', 'turn/start', 'turn/interrupt', 'turn/steer']);

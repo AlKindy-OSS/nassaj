@@ -10,7 +10,7 @@
  *    `missing_key` (the grantor's key is never read), with no key in any frame;
  *  • flag off: the legacy opencode path, byte for byte (no key read, no guard);
  *  • B-1551 M1: the env and the token read use the sender's OWN data dir
- *    (honorGrants:false); a session only in the grantor's dir is refused;
+ *    (no credential handle, ADR-273 OWN); a session only in the grantor's dir is refused;
  *  • B-1551 M2: case variants and models.dev aliases launch the canonical id.
  */
 // B-1544: must stay the first app-side import (HOME, DATABASE_PATH, harness roots).
@@ -59,7 +59,8 @@ const counted = (name: string) => (...args: unknown[]) => {
   return (realGuard as Record<string, (...a: unknown[]) => unknown>)[name](...args);
 };
 
-mock.module('child_process', { namedExports: { spawn: spawnFake } });
+const { default: _default, ...childProcess } = await import('node:child_process');
+mock.module('child_process', { namedExports: { ...childProcess, spawn: spawnFake } });
 mock.module('cross-spawn', { defaultExport: spawnFake });
 mock.module(url('./modules/database/index.js'), {
   namedExports: {
@@ -99,7 +100,7 @@ mock.module(url('./modules/providers/list/opencode/opencode-redaction-secrets.js
   namedExports: { collectOpenCodeTurnSecrets: () => [MOONSHOT_KEY, DEEPSEEK_KEY, GRANTOR_KEY] },
 });
 mock.module(url('./services/notification-orchestrator.js'), {
-  namedExports: { notifyRunFailed: () => undefined, notifyRunStopped: () => undefined },
+  namedExports: { notifyRunFailed: () => undefined, notifyRunStopped: () => undefined, notifyPermissionRequired: () => undefined },
 });
 mock.module(url('./shared/utils.js'), {
   namedExports: {
@@ -107,6 +108,10 @@ mock.module(url('./shared/utils.js'), {
     stampCoordinatorId: (payload: object) => payload,
     resolveOpenCodeBinaryPath: () => '/fake/opencode',
   },
+});
+// ADR-280: the session relay is not under test here (its own suite: opencode-cli.peer-relay.acceptance.test.ts).
+mock.module(url('./modules/peer-relay/index.js'), {
+  namedExports: { attachRelayToRun: async () => null, readPeerDeliveryTurn: () => null, recordSessionMode: () => undefined },
 });
 mock.module(url('./shared/cwd-check.js'), {
   namedExports: { checkCwdExists: async () => ({ ok: true }), buildCwdMissingPayload: () => ({}) },
@@ -129,7 +134,7 @@ mock.module(url('./services/isolation/resolve-provider-env.js'), {
   },
 });
 mock.module(url('./services/provider-run-presence.js'), {
-  namedExports: { beginProviderRun: () => ({ end: () => undefined, rekey: () => undefined, setPid: () => undefined }) },
+  namedExports: { beginProviderRun: () => ({ end: () => undefined, rekey: () => undefined, setPid: () => undefined, clearPid: () => undefined }) },
 });
 mock.module(url('./modules/providers/harness-update/spawn-admission.js'), {
   namedExports: { refuseSpawnIfHarnessUpdating: () => false },
@@ -137,7 +142,7 @@ mock.module(url('./modules/providers/harness-update/spawn-admission.js'), {
 // B-2080: the OpenCode version gate's probe; a gen-1 answer keeps the real run-command
 // (and its command-board/database imports) out of this unit's module graph.
 mock.module(url('./modules/providers/harness-update/run-command.js'), {
-  namedExports: { defaultRunVersion: async () => '1.19.6' },
+  namedExports: { defaultRunVersion: async () => 'opencode v2.6.4' },
 });
 mock.module(url('./services/isolation/opencode-baseurl-guard.js'), {
   namedExports: {
@@ -155,6 +160,7 @@ mock.module(url('./modules/providers/list/opencode/opencode-home.js'), {
       return '/nonexistent/opencode.db';
     },
     isOpenCodeSessionOnlyOnGrantTree: () => sessionOnGrantTree,
+    openCodeDataHomeMayHold: () => true,
   },
 });
 mock.module(url('./services/isolation/local-model-config.js'), {
@@ -191,9 +197,9 @@ mock.module(url('./modules/providers/list/opencode/opencode-run-permissions.js')
   namedExports: { ...realPermissions, resolveOpenCodePermissionParity: fakeOpenCodePermissionParity },
 });
 mock.module(url('./modules/providers/list/opencode/opencode-parity-runtime.js'), { namedExports: fakeOpenCodeParityRuntime });
-// Gen-1 launches never use the gen-2 engine or its database dependencies.
+// The suite injects one fake child, without a separate server.
 mock.module(url('./modules/providers/list/opencode/adapter/gen2/index.js'), {
-  namedExports: { OPENCODE_GEN2_ADAPTER: { generation: 2 } },
+  namedExports: { OPENCODE_GEN2_ADAPTER: (await import('./modules/providers/list/opencode/adapter/__tests__/single-child.js')).fixtureAdapter },
 });
 const { spawnOpenCode, isOpenCodeCarrierRun } = await import('./opencode-cli.js');
 const ORIGINAL_FLAG = process.env[FLAG];
@@ -337,7 +343,7 @@ test('flag off: the legacy opencode path, no key read and no guard', async () =>
 test('B-1551 M1: a spawn-vendor turn runs and reads tokens on the sender\'s own data dir', async () => {
   const { run } = await launch();
   assert.equal(spawned.length, 1);
-  assert.deepEqual(envOptions, [{ honorGrants: false }], 'child env built with grants off');
+  assert.deepEqual(envOptions, [undefined], 'child env built with no handle: own primary (ADR-273 OWN)');
   await finish(run);
   assert.deepEqual(dbPathOptions, [{ honorGrants: false }], 'token totals from the own opencode.db');
 });
@@ -345,7 +351,8 @@ test('B-1551 M1: a spawn-vendor turn runs and reads tokens on the sender\'s own 
 test('B-1551 M1: flag off keeps the grant-honoring env and token read', async () => {
   delete process.env[FLAG];
   const { run } = await launch();
-  assert.deepEqual(envOptions, [undefined]);
+  assert.equal(envOptions.length, 1);
+  assert.ok(envOptions[0] && 'credential' in (envOptions[0] as object), 'the turn handle is carried (PIN)');
   await finish(run);
   assert.deepEqual(dbPathOptions, [{ honorGrants: true }]);
 });
@@ -378,7 +385,7 @@ for (const [given, launched, providerId, host] of [
     const config = JSON.parse(String(env.OPENCODE_CONFIG_CONTENT));
     assert.deepEqual(Object.keys(config.provider), [providerId]);
     assert.equal(config.provider[providerId].options.baseURL, host);
-    assert.deepEqual(envOptions, [{ honorGrants: false }]);
+    assert.deepEqual(envOptions, [undefined]);
     assert.equal(audits[0]?.options.metadata?.model, launched, 'audit records the canonical id');
     assert.equal(audits[0]?.options.metadata?.vendor, providerId);
     await finish(run);

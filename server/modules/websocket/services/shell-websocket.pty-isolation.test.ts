@@ -33,6 +33,8 @@ import test, { mock } from 'node:test';
 // imports of connection.js / init-db.js are only legal for tests that live
 // inside server/modules/database/ itself.
 import { closeConnection, getConnection, initializeDatabase, projectsDb, userDb } from '@/modules/database/index.js';
+// eslint-disable-next-line boundaries/no-unknown -- the throwaway core of the B-2130 tests.
+import { miniPlugin, writeMiniCore } from '@/services/isolation/__fixtures__/agy-mini-core.js';
 import { installFakeHarnessOverrides } from '@/shared/__tests__/harness-binary-fixtures.js';
 import { acceptFixtureRuntimeCompat, createCodexMachineFixture } from '@/shared/tests/codex-release-fixture.js';
 
@@ -42,6 +44,8 @@ import { RETIRED_PROVIDER_IDS } from '../../../../shared/retiredProviders.js';
 // non-codex harness through its server override so no case depends on host installs.
 const harnessStubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pty-harness-stubs-'));
 const restoreHarnessOverrides = installFakeHarnessOverrides(harnessStubDir);
+const openCodeVersion = (version: string) => fs.writeFileSync(process.env.OPENCODE_PATH!, `#!/bin/sh\necho '${version}'\n`);
+openCodeVersion('opencode v2.6.4');
 test.after(() => {
   restoreHarnessOverrides();
   fs.rmSync(harnessStubDir, { recursive: true, force: true });
@@ -108,6 +112,7 @@ const resolveCalls: { userId: unknown; provider: string; mode: unknown }[] = [];
 const isolatedHomeByUser = new Map<string, string>();
 mock.module('@/services/isolation/resolve-provider-env.js', {
   namedExports: {
+    ...await import('@/services/isolation/resolve-provider-env.js'),
     resolveProviderEnv: (
       userId: unknown,
       provider: string,
@@ -204,6 +209,9 @@ function makeFakeWs() {
     on(event: string, cb: (arg: unknown) => void) {
       (listeners[event] ||= []).push(cb);
     },
+    async emitAsync(event: string, arg: unknown) {
+      for (const cb of listeners[event] ?? []) await cb(arg);
+    },
     emit(event: string, arg: unknown) {
       (listeners[event] || []).forEach((cb) => cb(arg));
     },
@@ -289,10 +297,10 @@ for (const retired of RETIRED_PROVIDER_IDS) {
 // refused under its own provider. The third column is the refusal a MEMBER gets
 // when the command is paired with a live provider instead: a command still in
 // PROVIDER_CANONICAL_LOGIN_COMMANDS fails the command-provider binding, while
-// the hermes and kimi logins left that map with their bodies (T-1953, ADR-229)
+// the retired bodies' logins left that map with their code (T-1953, ADR-229)
 // and are now arbitrary shell commands, which the role gate forbids to members.
 const RETIRED_LOGIN_COMMANDS: ReadonlyArray<[string, string, string]> = [
-  ['cursor', 'cursor-agent login', 'provider_mismatch'],
+  ['cursor', 'cursor-agent login', 'forbidden'],
   ['hermes', 'hermes setup --portal', 'forbidden'],
   ['kimi', 'kimi login', 'forbidden'],
 ];
@@ -415,7 +423,7 @@ test('Codex conversation terminal resumes the SDK thread directly, never opens a
     assert.equal(resolveCalls[0]?.provider, 'codex', 'Codex credentials are resolved per user');
     assert.equal(
       unwrapPtyCommand(spawnCalls[0]!).at(-1),
-      `'${codexExecutable()}' 'resume' '--include-non-interactive' '${sessionId}'`,
+      `'${codexExecutable()}' '-c' 'check_for_update_on_startup=false' 'resume' '--include-non-interactive' '${sessionId}'`,
       'SDK-created (non-interactive) thread is resumed by its exact id on the machine release'
     );
     assert.ok(String(spawnCalls[0]?.env.PATH).startsWith(
@@ -460,7 +468,7 @@ test('T-1872: codex login PTY runs the machine release by quoted realpath, never
     }));
     assert.equal(spawnCalls.length, 1, 'one login PTY spawned');
     const argv = unwrapPtyCommand(spawnCalls[0]!);
-    assert.equal(argv.at(-1), `'${codexExecutable()}' 'login' '--device-auth'`);
+    assert.equal(argv.at(-1), `'${codexExecutable()}' '-c' 'check_for_update_on_startup=false' 'login' '--device-auth'`);
     assert.ok(!/(^|\s)codex\s/u.test(argv.at(-1)!), 'no PATH-resolved codex word');
   });
 });
@@ -529,7 +537,7 @@ async function withEnforcement(root: string, body: () => void | Promise<void>): 
   }
 }
 
-test('B-1411 (flag off): a non-member owner and a team member may start in a public project (ADR-089)', async () => {
+test('B-1411 (flag off): a non-member platform owner may start in a public project, a team member may not (ADR-282)', async () => {
   await withIsolatedDatabase(() => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pty-b1411-off-'));
     try {
@@ -537,12 +545,13 @@ test('B-1411 (flag off): a non-member owner and a team member may start in a pub
       const owner = userDb.createUser('b1411-owner', 'hash', 'owner');
       const teammate = userDb.createUser('b1411-teammate', 'hash', 'user');
       projectsDb.createProjectPath(tempDir, 'B1411', creator.id);
-      for (const user of [owner, teammate]) {
-        spawnCalls.length = 0;
-        assert.equal(isProjectPathWritableByUser(tempDir, user.id), true, `chat gate: ${user.username}`);
-        assert.equal(openPty(user.id, tempDir), undefined, `PTY not refused: ${user.username}`);
-        assert.equal(spawnCalls.length, 1, `PTY spawned: ${user.username}`);
-      }
+      spawnCalls.length = 0;
+      assert.equal(isProjectPathWritableByUser(tempDir, teammate.id), false, 'chat gate refuses the teammate');
+      assert.equal(openPty(teammate.id, tempDir), 4404, 'PTY refused to the teammate');
+      assert.equal(spawnCalls.length, 0, 'nothing spawned for the teammate');
+      assert.equal(isProjectPathWritableByUser(tempDir, owner.id), true, 'chat gate opens to the owner');
+      assert.equal(openPty(owner.id, tempDir), undefined, 'PTY not refused to the owner');
+      assert.equal(spawnCalls.length, 1, 'PTY spawned for the owner');
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
@@ -642,13 +651,13 @@ test('B-MU-PTY-KEY (fail-closed): two no-user connections never collide on a sha
 });
 
 test('B5: an opencode PTY for a non-owner resolves the opencode (XDG) isolation, not claude', async () => {
-  await withIsolatedDatabase(() => {
+  await withIsolatedDatabase(async () => {
     spawnCalls.length = 0;
     resolveCalls.length = 0;
 
     const ws = makeFakeWs();
     handleShellConnection(ws as never, asRequest(42), deps);
-    ws.emit('message', initMessage(PROJECT_PATH, { provider: 'opencode' }));
+    await ws.emitAsync('message', initMessage(PROJECT_PATH, { provider: 'opencode' }));
 
     assert.equal(resolveCalls.length, 1, 'resolver consulted once');
     assert.equal(
@@ -872,7 +881,7 @@ test('SEC-SHELL-ROLE: a plain member sending a FREE-FORM command is refused (440
 });
 
 test('SEC-SHELL-ROLE: a plain member may still run the fixed provider-login command', async () => {
-  await withIsolatedDatabase(() => {
+  await withIsolatedDatabase(async () => {
     spawnCalls.length = 0;
     resolveCalls.length = 0;
 
@@ -881,7 +890,7 @@ test('SEC-SHELL-ROLE: a plain member may still run the fixed provider-login comm
     // keep being able to authenticate their OWN isolated provider credentials.
     const ws = makeFakeWs();
     handleShellConnection(ws as never, asRequest(12, 'user'), deps);
-    ws.emit('message', initMessage(PROJECT_PATH, {
+    await ws.emitAsync('message', initMessage(PROJECT_PATH, {
       provider: 'opencode',
       isPlainShell: true,
       initialCommand: 'opencode auth login',
@@ -1260,4 +1269,55 @@ test('B-1253: a NON-gate frame failure is refused as itself, never as update mai
     else process.env.NASSAJ_UPDATE_MODE = previousMode;
     if (previousEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = previousEnv;
   }
+});
+
+test('B-2130: an Antigravity terminal gets the member\'s nassaj plugin up to date; another terminal does not', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pty-b2130-')));
+  const core = path.join(root, 'core');
+  writeMiniCore(core, miniPlugin('new'));
+  process.env.NASSAJ_CORE_DIR = core;
+  const home = (id: number) => path.join(os.homedir(), '.nassaj-users', String(id));
+  const hooks = (id: number) => path.join(home(id), '.gemini', 'config', 'plugins', 'nassaj', 'hooks.json');
+  try {
+    await withIsolatedDatabase(() => {
+      for (const [id, provider] of [[2130, 'antigravity'], [2131, 'claude']] as const) {
+        fs.mkdirSync(path.dirname(hooks(id)), { recursive: true });
+        fs.writeFileSync(hooks(id), 'stale');
+        spawnCalls.length = 0;
+        const ws = makeFakeWs();
+        handleShellConnection(ws as never, asRequest(id), deps);
+        // A folder each: a new folder belongs to whoever starts in it first (ADR-282).
+        const folder = path.join(root, provider);
+        fs.mkdirSync(folder);
+        ws.emit('message', initMessage(folder, { provider }));
+        assert.equal(spawnCalls.length, 1, `${provider} terminal opened`);
+      }
+      assert.equal(fs.readFileSync(hooks(2130), 'utf8'), miniPlugin('new')['hooks.json'].replaceAll('@NASSAJ_CORE@', core));
+      assert.equal(fs.readFileSync(hooks(2131), 'utf8'), 'stale');
+    });
+  } finally {
+    delete process.env.NASSAJ_CORE_DIR;
+    for (const dir of [root, home(2130), home(2131)]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('OpenCode PTY refuses unsupported versions for starts, resumes and login, leaving the plain shell alone', async () => {
+  await withIsolatedDatabase(async () => {
+    spawnCalls.length = 0;
+    openCodeVersion('1.19.6');
+    try {
+      for (const options of [{}, { hasSession: true, sessionId: 'ses_test' },
+        { isPlainShell: true, initialCommand: 'opencode auth login' }]) {
+        const ws = makeFakeWs();
+        handleShellConnection(ws as never, asRequest(319), deps);
+        await ws.emitAsync('message', initMessage(PROJECT_PATH, { provider: 'opencode', ...options }));
+        assert.match(JSON.stringify(ws.sent), /opencode_major_unsupported/u);
+        assert.equal(spawnCalls.length, 0);
+      }
+      const plain = makeFakeWs();
+      handleShellConnection(plain as never, asRequest(320, 'owner'), deps);
+      await plain.emitAsync('message', initMessage(PROJECT_PATH, { provider: 'opencode', isPlainShell: true }));
+      assert.equal(spawnCalls.length, 1);
+    } finally { openCodeVersion('opencode v2.6.4'); }
+  });
 });

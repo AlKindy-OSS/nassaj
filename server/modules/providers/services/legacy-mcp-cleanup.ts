@@ -80,6 +80,12 @@ const unsafePath = (message: string): AppError => new AppError(message, {
   code: 'MCP_CLEANUP_UNSAFE_PATH', statusCode: 409,
 });
 
+const LOCK_MOVED = 'MCP_CLEANUP_LOCK_MOVED';
+
+/** The lock was released or handed over while it was being read: normal for a waiter. */
+const isLockGone = (error: unknown): boolean =>
+  ['ENOENT', LOCK_MOVED].includes((error as NodeJS.ErrnoException).code ?? '');
+
 const sameIdentity = (
   left: { dev: number | bigint; ino: number | bigint },
   right: { dev: number | bigint; ino: number | bigint },
@@ -320,6 +326,22 @@ const assertPinnedWriterAncestorsUnchanged = async (opened: PinnedWriterParent):
   }
 };
 
+/**
+ * Refuses a linked target before any lock is created. Without the lock the file may be
+ * replaced at any moment by its owner (B-2182), so its identity is checked only later,
+ * by assertWriterFinalSafe under the lock. A link count of 0 is a file just replaced.
+ */
+const assertWriterFinalNotLinked = async (opened: PinnedWriterParent): Promise<void> => {
+  try {
+    const current = await lstat(descriptorChild(opened.parentHandle, opened.finalName));
+    if (current.isSymbolicLink() || !current.isFile() || current.nlink > 1) {
+      throw unsafePath('MCP writer target must be one non-linked regular file.');
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+};
+
 const assertWriterFinalSafe = async (opened: PinnedWriterParent): Promise<void> => {
   const finalPath = descriptorChild(opened.parentHandle, opened.finalName);
   let before: Stats;
@@ -437,14 +459,19 @@ const readLockOwner = async (
   allowedNlinks: readonly number[] = [1],
 ): Promise<{ owner: CleanupLockOwner; stat: Stats }> => {
   const lockPath = descriptorChild(parentHandle, lockName);
+  const lockMoved = () => new AppError('Historical MCP cleanup lock was released while opening.', {
+    code: LOCK_MOVED, statusCode: 409,
+  });
   const before = await lstat(lockPath);
+  if (before.nlink === 0) throw lockMoved();
   if (before.isSymbolicLink() || !before.isFile() || !allowedNlinks.includes(before.nlink)) {
     throw unsafePath('Historical MCP cleanup lock path is unsafe.');
   }
   const handle = await open(lockPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   try {
     const opened = await handle.stat();
-    if (!opened.isFile() || !allowedNlinks.includes(opened.nlink) || !sameIdentity(before, opened)) {
+    if (opened.nlink === 0 || !sameIdentity(before, opened)) throw lockMoved();
+    if (!opened.isFile() || !allowedNlinks.includes(opened.nlink)) {
       throw unsafePath('Historical MCP cleanup lock identity changed while opening.');
     }
     const expectedUid = typeof process.getuid === 'function' ? process.getuid() : opened.uid;
@@ -514,7 +541,7 @@ const acquireCleanupLock = async (
             || latest.owner.token !== interrupted.owner.token
             || latest.owner.fence !== interrupted.owner.fence;
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+          if (isLockGone(error)) return true;
           throw error;
         }
       };
@@ -546,7 +573,7 @@ const acquireCleanupLock = async (
       try {
         siblingOwner = await readLockOwner(opened.parentHandle, siblingName, [1, 2]);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT' && await transitionMoved()) return;
+        if (isLockGone(error) && await transitionMoved()) return;
         throw error;
       }
       if (siblingOwner.stat.nlink !== 2) {
@@ -598,7 +625,7 @@ const acquireCleanupLock = async (
       await waitForExistingOwner();
       continue;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if (!isLockGone(error)) throw error;
     }
 
     const token = randomUUID();
@@ -976,7 +1003,7 @@ export async function withCanonicalMcpWriterLock<T>(
       options.secureFinalParent ?? true,
       options.testAfterDirectoryCreated,
     );
-    await assertWriterFinalSafe(opened);
+    await assertWriterFinalNotLinked(opened);
   } catch (error) {
     if (opened) await closeHandles(opened.directoryHandles);
     if (error instanceof AppError && error.code === 'MCP_CLEANUP_UNSAFE_PATH') {

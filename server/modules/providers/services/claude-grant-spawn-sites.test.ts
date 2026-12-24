@@ -199,7 +199,7 @@ describe('ADR-248 AT8/AT12 — warm grant processes (qa r1 H1: never cut a turn)
     const { owner, grantee } = grantPair();
     const calls: string[] = [];
     const entry = (sessionKey: string, life: number) => registerWarmCredentialProcess({
-      userId: grantee, unit: 'claude', principalId: owner, sessionKey, expiresAt: Date.now() + life,
+      userId: grantee, unit: 'claude', credentialId: `p${owner}-claude`, sessionKey, expiresAt: Date.now() + life,
       expire: () => { calls.push(`expire:${sessionKey}`); }, terminate: (reason: string) => { calls.push(`terminate:${reason}`); },
     });
     entry('s-a', 4 * HOUR);
@@ -214,7 +214,7 @@ describe('ADR-248 AT8/AT12 — warm grant processes (qa r1 H1: never cut a turn)
     const { owner, grantee } = grantPair();
     noteObservedTokenLifetime(3 * HOUR); // margin = min(5 h, 3 h − 1 h) = 2 h
     const calls: string[] = [];
-    registerWarmCredentialProcess({ userId: grantee, unit: 'claude', principalId: owner, sessionKey: () => 's-x',
+    registerWarmCredentialProcess({ userId: grantee, unit: 'claude', credentialId: `p${owner}-claude`, sessionKey: () => 's-x',
       expiresAt: Date.now() + 2.5 * HOUR, expire: () => { calls.push('expire'); }, terminate: () => { calls.push('terminate'); } });
     terminateStaleWarmProcesses({ userId: grantee, unit: 'claude', sessionId: 's-x' });
     assert.deepEqual(calls, []);
@@ -223,7 +223,7 @@ describe('ADR-248 AT8/AT12 — warm grant processes (qa r1 H1: never cut a turn)
   it('AT8: a revoked grant ends the warm process at the next admission', () => {
     const { owner, grantee } = grantPair();
     const reasons: string[] = [];
-    registerWarmCredentialProcess({ userId: grantee, unit: 'claude', principalId: owner, expiresAt: Date.now() + 7 * HOUR,
+    registerWarmCredentialProcess({ userId: grantee, unit: 'claude', credentialId: `p${owner}-claude`, expiresAt: Date.now() + 7 * HOUR,
       terminate: (reason: string) => { reasons.push(reason); } });
     credentialGrantsDb.revoke(owner, grantee, 'claude');
     terminateStaleWarmProcesses({ userId: grantee, unit: 'claude' });

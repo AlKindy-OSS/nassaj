@@ -59,11 +59,175 @@ describe('T-2089 S3 Claude hook runner', () => {
       assert.equal(hooks.PreToolUse[1].pluginRoot, plugin);
       fs.rmSync(path.join(configDir, 'plugins'), { recursive: true, force: true });
     });
-    it('refuses a non-command hook type and an enabled plugin that is not installed', () => {
+    it('refuses a non-command hook type', () => {
       assert.throws(() => collectClaudeHooks(source({ hooks: { PreToolUse: [group('', { type: 'prompt', prompt: 'x' })] } }), env()),
         { code: 'parity_hook_type_unsupported' });
-      assert.throws(() => collectClaudeHooks(source({ enabledPlugins: { 'ghost@market': true } }), env()),
-        { code: 'parity_hook_source_unreadable' });
+    });
+    describe('an enabled plugin and Claude\'s registry of installed ones', () => {
+      const registry = () => path.join(configDir, 'plugins', 'installed_plugins.json');
+      const registered = (entry: unknown) => JSON.stringify({ plugins: { 'ghost@market': entry } });
+      after(() => fs.rmSync(path.dirname(registry()), { recursive: true, force: true }));
+
+      const market = () => path.join(root, 'market');
+      const hook = (name: string) => ({ PreToolUse: [group('Bash', cmd(name))] });
+      /** The marketplace folder Claude knows, holding the plugin's own hooks. */
+      const marketplace = (entry: Record<string, unknown> = {}, top: Record<string, unknown> = {}) => {
+        fs.rmSync(market(), { recursive: true, force: true });
+        const write = (file: string, value: unknown) => {
+          fs.mkdirSync(path.dirname(path.join(market(), file)), { recursive: true });
+          fs.writeFileSync(path.join(market(), file), JSON.stringify(value));
+        };
+        write('plugins/ghost/hooks/hooks.json', { hooks: hook('from-market') });
+        write('.claude-plugin/marketplace.json', { name: 'market', ...top, plugins: [{ name: 'ghost', source: './plugins/ghost', ...entry }] });
+      };
+      type Known = { source?: object; at?: string; settings?: Record<string, unknown>; known?: string | null; prepare?: () => void };
+      /** The commands collected for a member, given the registry text and where Claude finds the marketplace. */
+      const commands = (text: string | null, { source: from = { source: 'directory', path: market() }, at = market(), settings = {}, known, prepare }: Known = {}) => {
+        fs.rmSync(path.dirname(registry()), { recursive: true, force: true });
+        fs.mkdirSync(path.dirname(registry()), { recursive: true });
+        if (text !== null) fs.writeFileSync(registry(), text);
+        const listing = known === undefined ? JSON.stringify({ market: { source: from, installLocation: at } }) : known;
+        if (listing !== null) fs.writeFileSync(path.join(configDir, 'plugins', 'known_marketplaces.json'), listing);
+        prepare?.();
+        return (collectClaudeHooks(source({ enabledPlugins: { 'ghost@market': true }, ...settings }), env()).PreToolUse ?? [])
+          .map((each: { command: string }) => each.command);
+      };
+      const refused = (text: string | null, known: Known = {}, label?: string) =>
+        assert.throws(() => commands(text, known), { code: 'parity_hook_source_unreadable' }, label);
+      const unusable = () => [null, '{"plugins":{}}', '{"version":2}', registered([]), registered([{}]), registered([{ scope: 'user' }]),
+        registered([{ installPath: path.join(root, 'gone') }])];
+
+      it('runs from the marketplace folder when no install path can be used, as Claude runs it', () => {
+        marketplace();
+        for (const text of unusable()) assert.deepEqual(commands(text), ['from-market'], String(text));
+      });
+      it('is skipped when Claude has no folder or no entry for it', () => {
+        fs.rmSync(market(), { recursive: true, force: true });
+        for (const text of unusable()) {
+          assert.deepEqual(commands(text, { known: null }), [], `unknown marketplace: ${text}`);
+          assert.deepEqual(commands(text), [], `folder gone: ${text}`);
+        }
+        marketplace({ name: 'other' });
+        assert.deepEqual(commands(null), [], 'not in the marketplace');
+        marketplace({ source: './plugins/gone' });
+        assert.deepEqual(commands(null), [], 'its folder is gone');
+      });
+      it('is found through the marketplaces named in settings too', () => {
+        marketplace();
+        const extra = (from: object) => ({ known: null, settings: { extraKnownMarketplaces: { market: { source: from } } } });
+        assert.deepEqual(commands(null, extra({ source: 'directory', path: market() })), ['from-market']);
+        assert.deepEqual(commands(null, extra({ source: 'file', path: path.join(market(), '.claude-plugin', 'marketplace.json') })), ['from-market']);
+        assert.deepEqual(commands(null, extra({ source: 'github', repo: 'a/b' })), [], 'nothing on disk');
+        assert.deepEqual(commands(null, { ...extra({ source: 'directory', path: market() }), known: '{"market":{"installLocation":"/nonexistent/m"}}' }), ['from-market']);
+      });
+      it('a bare name follows pluginRoot; hooks written in the marketplace entry count', () => {
+        marketplace({ source: 'ghost' }, { metadata: { pluginRoot: './plugins' } });
+        assert.deepEqual(commands(null), ['from-market']);
+        marketplace({ hooks: hook('from-entry') });
+        assert.ok(commands(null).includes('from-entry'));
+      });
+      it('a local marketplace wins over the installed copy, a downloaded one does not', () => {
+        const copy = path.join(root, 'copy');
+        fs.mkdirSync(path.join(copy, 'hooks'), { recursive: true });
+        fs.writeFileSync(path.join(copy, 'hooks', 'hooks.json'), JSON.stringify({ hooks: hook('from-copy') }));
+        const text = registered([{ installPath: copy }]);
+        marketplace({ hooks: hook('from-entry') });
+        assert.ok(commands(text).includes('from-market'));
+        assert.deepEqual(commands(text, { source: { source: 'github', repo: 'a/b' } }).sort(), ['from-copy', 'from-entry']);
+        assert.deepEqual(commands(text, { known: null }), ['from-copy']);
+      });
+      it('is skipped when its source is remote and nothing is installed, hooks in its entry included, as Claude skips it', () => {
+        const kinds = [{ source: 'github', repo: 'a/b' }, { source: 'url', url: 'https://example.invalid/a.git' }, { source: 'npm', package: 'a' },
+          { source: 'git-subdir', url: 'https://example.invalid/a.git', path: 'p' }];
+        for (const from of kinds) {
+          for (const entry of [{ source: from }, { source: from, hooks: hook('from-entry') }]) {
+            marketplace(entry);
+            for (const text of unusable()) assert.deepEqual(commands(text), [], JSON.stringify([entry, text]));
+          }
+        }
+        const copy = path.join(root, 'remote-copy');
+        fs.mkdirSync(path.join(copy, 'hooks'), { recursive: true });
+        fs.writeFileSync(path.join(copy, 'hooks', 'hooks.json'), JSON.stringify({ hooks: hook('from-copy') }));
+        assert.ok(commands(registered([{ installPath: copy }])).includes('from-entry'), 'once installed, its hooks run');
+        assert.ok(commands(registered([{ installPath: copy }])).includes('from-copy'));
+        fs.writeFileSync(path.join(copy, 'hooks', 'hooks.json'), '{broken');
+        refused(registered([{ installPath: copy }]), {}, 'installed but unreadable');
+      });
+      describe('downloaded, but missing from the registry', () => {
+        const remote = { source: { source: 'github', repo: 'a/b' } };
+        const cache = () => path.join(configDir, 'plugins', 'cache');
+        /** Puts each version in Claude's cache, then collects as commands() does. */
+        const cached = (versions: string[], text: string | null, known: Known = {}) => {
+          for (const version of versions) {
+            fs.mkdirSync(path.join(root, 'cache-src', version, 'hooks'), { recursive: true });
+            fs.writeFileSync(path.join(root, 'cache-src', version, 'hooks', 'hooks.json'), JSON.stringify({ hooks: hook(`cached-${version}`) }));
+          }
+          return commands(text, { ...known, prepare: () => {
+            for (const version of versions) fs.cpSync(path.join(root, 'cache-src', version), path.join(cache(), 'market', 'ghost', version), { recursive: true });
+            known.prepare?.();
+          } });
+        };
+        it('runs the version its entry names', () => {
+          marketplace({ ...remote, version: '1.0.0' });
+          assert.deepEqual(cached(['1.0.0', '2.0.0'], '{"plugins":{}}'), ['cached-1.0.0']);
+        });
+        it('runs the cached version when its entry names none', () => {
+          marketplace(remote);
+          assert.deepEqual(cached(['1.0.0'], '{"plugins":{}}'), ['cached-1.0.0']);
+        });
+        it('runs every cached version when its entry names none', () => {
+          marketplace(remote);
+          assert.deepEqual(cached(['1.0.0', '2.0.0'], '{"plugins":{}}').sort(), ['cached-1.0.0', 'cached-2.0.0']);
+        });
+        it('runs with no registry file at all', () => {
+          marketplace({ ...remote, version: '1.0.0' });
+          assert.deepEqual(cached(['1.0.0'], null), ['cached-1.0.0']);
+        });
+        it('is skipped when the version its entry names is not cached', () => {
+          marketplace({ ...remote, version: '3.0.0' });
+          assert.deepEqual(cached(['1.0.0'], '{"plugins":{}}'), []);
+        });
+        it('is skipped when its marketplace is unknown', () => {
+          marketplace({ ...remote, version: '1.0.0' });
+          assert.deepEqual(cached(['1.0.0'], '{"plugins":{}}', { known: null }), []);
+        });
+        it('is skipped when the registry names a path that is gone', () => {
+          marketplace({ ...remote, version: '1.0.0' });
+          assert.deepEqual(cached(['1.0.0'], registered([{ installPath: path.join(root, 'gone') }])), []);
+        });
+        it('is refused when a name or a link leads out of the cache', () => {
+          for (const version of ['../../../../outside', '..', '', 'a/b', 7]) {
+            marketplace({ ...remote, version });
+            assert.throws(() => cached(['1.0.0'], null), { code: 'parity_hook_source_unreadable' }, String(version));
+          }
+          fs.mkdirSync(path.join(root, 'outside-cache'), { recursive: true });
+          marketplace({ ...remote, version: 'linked' });
+          const prepare = () => fs.symlinkSync(path.join(root, 'outside-cache'), path.join(cache(), 'market', 'ghost', 'linked'));
+          assert.throws(() => cached(['1.0.0'], null, { prepare }), { code: 'parity_hook_source_unreadable' }, 'link');
+        });
+      });
+      it('is refused when its source is unknown or leads out of the marketplace', () => {
+        fs.mkdirSync(path.join(root, 'elsewhere', 'hooks'), { recursive: true });
+        for (const from of [{}, { source: 'new-kind' }, '../elsewhere', './../elsewhere', path.join(root, 'elsewhere'), './link', 'ghost', 7, undefined]) {
+          marketplace({ source: from });
+          fs.symlinkSync(path.join(root, 'elsewhere'), path.join(market(), 'link'));
+          refused(null, {}, JSON.stringify(from));
+        }
+      });
+      it('is refused when a list Claude keeps cannot be read', () => {
+        marketplace();
+        for (const text of ['{broken', '[]', 'null', '{"plugins":"x"}', '{"plugins":[]}', registered({}), registered('x')]) refused(text, {}, text);
+        refused(null, { at: 'market' }, 'a local folder that is not a full path');
+        for (const known of ['{broken', '[]', '{"market":7}']) refused(null, { known }, known);
+        fs.writeFileSync(path.join(market(), '.claude-plugin', 'marketplace.json'), '{broken');
+        refused(null);
+      });
+      it('is refused when its installed copy is there but broken', () => {
+        const broken = path.join(root, 'plugin-broken');
+        fs.mkdirSync(path.join(broken, 'hooks'), { recursive: true });
+        fs.writeFileSync(path.join(broken, 'hooks', 'hooks.json'), '{broken');
+        refused(registered([{ installPath: broken }]), { known: null });
+      });
     });
     it('matchers follow Claude: empty and * match all, otherwise an anchored regex', () => {
       assert.equal(matcherMatches('', 'Bash'), true);
@@ -155,7 +319,7 @@ describe('T-2089 S3 Claude hook runner', () => {
     });
     it('caps concurrency', async () => {
       const started = Date.now();
-      await runner({ PreToolUse: [group('', cmd('sleep 0.3'), cmd('sleep 0.3'), cmd('sleep 0.3'))] }, { maxConcurrent: 1 }).preToolUse(pre());
+      await runner({ PreToolUse: [group('', cmd('sleep 0.3'), cmd('sleep  0.3'), cmd('sleep   0.3'))] }, { maxConcurrent: 1 }).preToolUse(pre());
       assert.ok(Date.now() - started >= 850, `elapsed ${Date.now() - started}`);
     });
     it('never runs in tmpfs', () => {
@@ -216,6 +380,79 @@ describe('T-2089 S3 Claude hook runner', () => {
     it('engine.userPromptSubmit runs the hooks', async () => {
       const engine = engineWith({ hooks: { UserPromptSubmit: [group('', cmd('echo halt >&2; exit 2'))] } });
       assert.deepEqual(await engine.userPromptSubmit({ prompt: 'hi' }), { blocked: true, reason: 'halt', additionalContext: [], notices: [] });
+    });
+  });
+  describe('identical hooks (measured on 2.1.355)', () => {
+    const runs = (name: string) => fs.readFileSync(path.join(cwd, name), 'utf8').length;
+
+    it('one command under two matchers or two sources runs once, with the last definition\'s timeout', async () => {
+      const command = 'printf x >> once; sleep 0.4';
+      const slow = runner({ PreToolUse: [group('Bash', cmd(command, { timeout: 0.1 })), group('*', cmd(command, { timeout: 5 }))] });
+      assert.deepEqual((await slow.preToolUse(pre())).notices, []);
+      assert.equal(runs('once'), 1);
+      const short = runner({ PreToolUse: [group('Bash', cmd(command, { timeout: 5 })), group('*', cmd(command, { timeout: 0.1 }))] });
+      assert.match((await short.preToolUse(pre())).notices[0], /timed out/);
+      assert.equal(runs('once'), 2);
+    });
+
+    it('another spelling, or the same command of a plugin, is another hook', async () => {
+      const hook = (command: string, pluginRoot: string | null) => ({ matcher: '*', command, timeout: 5, pluginRoot });
+      const own = createClaudeHookRunner({ hooks: { Stop: [hook('printf x >> twice', null), hook('printf x  >> twice', null), hook('printf x >> twice', '/plugin')] } as never,
+        env: env(), cwd, sessionId: 's', transcriptPath: '/dev/null', permissionMode: 'default' });
+      await own.stop({});
+      assert.equal(runs('twice'), 3);
+    });
+  });
+
+  describe('continue: false (measured on 2.1.355)', () => {
+    const says = (value: unknown) => cmd(`printf '%s' '${JSON.stringify(value)}'`);
+
+    it('before a tool: not a decision, the turn ends after the tool; a deny in the same answer still denies', async () => {
+      const stop = await runner({ PreToolUse: [group('*', says({ continue: false, stopReason: 'enough' }))] }).preToolUse(pre());
+      assert.deepEqual([stop.decision, stop.stopTurn], [null, 'enough']);
+      const both = await runner({ PreToolUse: [group('*', says({ continue: false, stopReason: 'enough',
+        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' } }))] }).preToolUse(pre());
+      assert.deepEqual([both.decision, both.reason, both.stopTurn], ['deny', 'no', 'enough']);
+    });
+
+    it('after a tool that failed: Claude ignores it', async () => {
+      const result = await runner({ PostToolUseFailure: [group('*', says({ continue: false, stopReason: 'enough' }))] })
+        .postToolUseFailure({ ...pre(), error: 'x', is_interrupt: false } as never);
+      assert.deepEqual([result.block, result.stopTurn], [false, undefined]);
+    });
+  });
+
+  describe('a stopped turn', () => {
+    const gone = (file: string) => {
+      const pid = Number(fs.readFileSync(path.join(cwd, file), 'utf8'));
+      try { process.kill(pid, 0); return false; } catch { return true; }
+    };
+    const until = async (ready: () => boolean) => { for (let i = 0; i < 200 && !ready(); i += 1) await new Promise((resolve) => setTimeout(resolve, 20)); assert.ok(ready()); };
+
+    it('kills the running hooks with their children, starts none that waited, and still ends the session', async () => {
+      const own = runner({ PreToolUse: Array.from({ length: 6 }, (_, i) => group('*', cmd(`echo $i > started${i}; sleep 30 & echo $! > kid${i}.tmp; mv kid${i}.tmp kid${i}; wait`))),
+        UserPromptSubmit: [{ hooks: [cmd('touch asked')] }], SessionEnd: [{ hooks: [cmd('touch ended')] }] });
+      const call = own.preToolUse(pre());
+      await until(() => [0, 1, 2, 3].every((i) => fs.existsSync(path.join(cwd, `kid${i}`))));
+      const at = Date.now();
+      own.abort();
+      assert.equal((await call).decision, 'deny', 'an undecided call is never allowed');
+      assert.ok(Date.now() - at < 1000);
+      await until(() => [0, 1, 2, 3].every((i) => gone(`kid${i}`)));
+      assert.equal((await own.userPromptSubmit({ prompt: 'x' })).blocked, true);
+      await own.sessionEnd({ reason: 'other' });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      assert.deepEqual(['kid4', 'kid5', 'asked', 'ended'].map((file) => fs.existsSync(path.join(cwd, file))), [false, false, false, true]);
+    });
+
+    it('one member\'s slow hooks never hold every slot of the server', async () => {
+      const slow = Array.from({ length: 5 }, () => runner({ PreToolUse: Array.from({ length: 4 }, (_, i) => group('*', cmd(`sleep 3${' '.repeat(i)}`))) }, { owner: 1 }));
+      const waiting = slow.map((own) => own.preToolUse(pre()));
+      const at = Date.now();
+      await runner({ PreToolUse: [group('*', cmd('exit 0'))] }, { owner: 2 }).preToolUse(pre());
+      assert.ok(Date.now() - at < 1500, `another member waited ${Date.now() - at} ms`);
+      for (const own of slow) own.abort();
+      await Promise.all(waiting);
     });
   });
 });

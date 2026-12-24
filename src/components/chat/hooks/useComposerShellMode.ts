@@ -21,6 +21,7 @@ import {
   setComposerShellModeActive,
   subscribeComposerInserts,
 } from '../../../stores/composerInsertStore';
+import { subscribePlacedDrafts } from '../drafts/draftStore';
 import { classifyShellCommand, needsShellConfirm } from '../utils/shellCommandRisk';
 
 export type ShellUnavailableReason = 'loading' | 'forbidden' | 'raw_exec_disabled';
@@ -69,6 +70,13 @@ export function useComposerShellMode({ input, onClearInput }: Options): Composer
   // Attached shell output lands in the draft for review: leave shell mode so
   // that draft can only be sent as chat, never run by a stray Enter.
   useEffect(() => subscribeComposerInserts(() => setEnabled(false)), []);
+
+  // ADR-281: a reminder's draft is chat text too. The flag drops at once, before the
+  // autosave of the placed text reads it and stores an empty draft.
+  useEffect(() => subscribePlacedDrafts(() => {
+    setComposerShellModeActive(false);
+    setEnabled(false);
+  }), []);
 
   useEffect(() => {
     setComposerShellModeActive(active);

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import {
+  activeClaudeCredentialIsApiKey,
   claudeSelectionState,
   listClaudeUsageSources,
   type ClaudeSelectionState,
@@ -100,13 +101,15 @@ export type ClaudeUsageAvailability = 'fresh' | 'stale' | 'unknown';
  * Why an option has no fresh read (T-2159). CLAUDE_NOT_LINKED: no credential;
  * CLAUDE_TOKEN_EXPIRED: a read-only token past its expiry (never refreshed for
  * a grantor or an inactive option); CLAUDE_TOKEN_REJECTED: Anthropic refused
- * it; CLAUDE_USAGE_UNAVAILABLE: transient (rate limit, network, upstream).
+ * it; CLAUDE_USAGE_UNAVAILABLE: transient (rate limit, network, upstream);
+ * CLAUDE_API_KEY_NO_USAGE: an API key, which has no subscription window (ADR-273).
  */
 export type ClaudeUsageOptionCode =
   | 'CLAUDE_NOT_LINKED'
   | 'CLAUDE_TOKEN_EXPIRED'
   | 'CLAUDE_TOKEN_REJECTED'
-  | 'CLAUDE_USAGE_UNAVAILABLE';
+  | 'CLAUDE_USAGE_UNAVAILABLE'
+  | 'CLAUDE_API_KEY_NO_USAGE';
 
 /** One credential's quota as the multi-grantor UI renders it (T-2159). */
 export type ClaudeUsageOption = {
@@ -115,6 +118,8 @@ export type ClaudeUsageOption = {
   availability: ClaudeUsageAvailability;
   usage: ClaudeUsageSummary | null;
   code: ClaudeUsageOptionCode | null;
+  /** ADR-273 §3.8 (feature on only). */
+  credentialId?: string;
 };
 
 type OptionRead = Pick<ClaudeUsageOption, 'availability' | 'usage' | 'code'>;
@@ -236,6 +241,9 @@ class ClaudeUsageService {
     userId: string | number | null = null,
     runEffect?: RunEffect,
   ): Promise<ClaudeUsageSummary & { source: ClaudeUsageSource }> {
+    if (userId !== null && activeClaudeCredentialIsApiKey(Number(userId))) {
+      throw new AppError('An API key has no subscription usage window.', { code: 'CLAUDE_API_KEY_NO_USAGE', statusCode: 404 });
+    }
     const selected = userId === null ? { kind: 'own' } as const : claudeSelectionState(Number(userId)).selected;
     const usage = selected.kind === 'own'
       ? await this.getOwnUsage(this.ownCredentialsPath(userId), runEffect)
@@ -269,10 +277,11 @@ class ClaudeUsageService {
     const options = await Promise.all(sources.map((plan) => this.getOption(userId, plan, runEffect)));
     // A grant may be withdrawn while another source is still being read.
     const { sources: live, ...state } = listClaudeUsageSources(userId);
-    const active = new Map(live.map(({ source, active }) =>
-      [source.kind === 'own' ? null : source.ownerUserId, active]));
+    const keyOf = ({ source, credentialId }: Pick<ClaudeUsageSourcePlan, 'source' | 'credentialId'>) =>
+      credentialId ?? (source.kind === 'own' ? null : source.ownerUserId);
+    const active = new Map(live.map((plan) => [keyOf(plan), plan.active]));
     return { ...state, options: options.flatMap(option => {
-      const selected = active.get(option.source.kind === 'own' ? null : option.source.ownerUserId);
+      const selected = active.get(keyOf(option));
       return selected === undefined ? [] : [{ ...option, active: selected }];
     }) };
   }
@@ -284,12 +293,15 @@ class ClaudeUsageService {
    */
   async getOption(userId: number, plan: ClaudeUsageSourcePlan, runEffect?: RunEffect): Promise<ClaudeUsageOption> {
     const { source, active } = plan;
+    if (source.kind === 'api_key') {
+      return { ...plan, availability: 'unknown', usage: null, code: 'CLAUDE_API_KEY_NO_USAGE' };
+    }
     if (source.kind === 'grant') {
-      return { source, active, ...(await this.readOnlyUsage(this.grantorCredentialsPath(source.ownerUserId), runEffect)) };
+      return { ...plan, ...(await this.readOnlyUsage(this.grantorCredentialsPath(source.ownerUserId), runEffect)) };
     }
     const credPath = this.ownCredentialsPath(userId);
-    if (!active) return { source, active, ...(await this.readOnlyUsage(credPath, runEffect)) };
-    return { source, active, ...(await this.ownOptionRead(credPath, runEffect)) };
+    if (!active) return { ...plan, ...(await this.readOnlyUsage(credPath, runEffect)) };
+    return { ...plan, ...(await this.ownOptionRead(credPath, runEffect)) };
   }
 
   /** The active own credential, through the refreshing path, as an option read. */
@@ -623,7 +635,7 @@ class ClaudeUsageService {
    * (ADR-152 A1 §3.4), never given the operator's ~/.claude.
    */
   private ownCredentialsPath(userId: string | number | null): string {
-    const env = resolveProviderEnv(userId, 'claude', process.env, 'chat', { honorGrants: false });
+    const env = resolveProviderEnv(userId, 'claude', process.env);
     const credPath = path.join(resolvedKnob(env, 'CLAUDE_CONFIG_DIR'), '.credentials.json');
     if (Number.isInteger(Number(userId)) && Number(userId) > 0) this.pathOwners.set(credPath, Number(userId));
     return credPath;

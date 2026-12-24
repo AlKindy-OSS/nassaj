@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { selectDshAbortRun } from '../dsh-acp-runtime.js';
+import { selectAbortRun } from '../../../services/select-abort-run.js';
 
 const tab = { readyState: 1 };
 const otherTab = { readyState: 1 };
@@ -20,26 +20,26 @@ const runB = { runId: 'b', sessionId: null, clientMsgId: 'turn-b', writer: { ws:
 const named = { runId: 'n', sessionId: 'dsh-s1', clientMsgId: 'turn-n', writer: { ws: otherTab } };
 
 test('empty id + key: the run with the key on this socket, not the newest', () => {
-  assert.deepEqual(selectDshAbortRun([runA, runB], '', tab, 'turn-a'), { run: runA, stale: false });
+  assert.deepEqual(selectAbortRun([runA, runB], '', tab, 'turn-a'), { run: runA, stale: false });
 });
 
 test('empty id + key nobody on this socket carries: stale, nothing chosen', () => {
-  assert.deepEqual(selectDshAbortRun([runA, runB], '', tab, 'turn-x'), { run: null, stale: true });
-  assert.deepEqual(selectDshAbortRun([named], '', tab, 'turn-n'), { run: null, stale: false },
+  assert.deepEqual(selectAbortRun([runA, runB], '', tab, 'turn-x'), { run: null, stale: true });
+  assert.deepEqual(selectAbortRun([named], '', tab, 'turn-n'), { run: null, stale: false },
     'another socket\'s run is never a target, and an empty socket is just "nothing running"');
 });
 
 test('empty id without a key keeps the legacy newest-run-on-socket choice', () => {
-  assert.deepEqual(selectDshAbortRun([runA, runB], '', tab, null), { run: runB, stale: false });
+  assert.deepEqual(selectAbortRun([runA, runB], '', tab, null), { run: runB, stale: false });
 });
 
 test('named id: a run started by another turn is stale', () => {
-  assert.deepEqual(selectDshAbortRun([named], 'dsh-s1', tab, 'turn-old'), { run: null, stale: true });
-  assert.deepEqual(selectDshAbortRun([named], 'dsh-s1', tab, 'turn-n'), { run: named, stale: false });
-  assert.deepEqual(selectDshAbortRun([named], 'dsh-s1', tab, null), { run: named, stale: false });
+  assert.deepEqual(selectAbortRun([named], 'dsh-s1', tab, 'turn-old'), { run: null, stale: true });
+  assert.deepEqual(selectAbortRun([named], 'dsh-s1', tab, 'turn-n'), { run: named, stale: false });
+  assert.deepEqual(selectAbortRun([named], 'dsh-s1', tab, null), { run: named, stale: false });
 });
 
 test('a run recorded without a clientMsgId keeps the legacy named stop', () => {
   const unkeyed = { ...named, clientMsgId: null };
-  assert.deepEqual(selectDshAbortRun([unkeyed], 'dsh-s1', tab, 'turn-1'), { run: unkeyed, stale: false });
+  assert.deepEqual(selectAbortRun([unkeyed], 'dsh-s1', tab, 'turn-1'), { run: unkeyed, stale: false });
 });

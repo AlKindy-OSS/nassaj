@@ -107,7 +107,7 @@ function renderPair(initial: { id: string; __provider: string } | null, sendOk =
       engineProvider: null,
       permissionMode: ps.permissionMode,
       cyclePermissionMode: ps.cyclePermissionMode,
-      cursorModel: 'cursor', claudeModel: 'claude', codexModel: 'gpt-5',
+      claudeModel: 'claude', codexModel: 'gpt-5',
       antigravityModel: 'ag', opencodeModel: 'oc', hermesModel: 'hermes', kimiModel: 'kimi',
       deepseekModel: 'deepseek', glmModel: 'glm',
       isLoading: false, canAbortSession: false, tokenBudget: null,

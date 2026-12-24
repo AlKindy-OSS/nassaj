@@ -6,9 +6,13 @@ import {
 } from '@/modules/providers/services/harness-link-mode.service.js';
 import { userDb } from '@/modules/database/index.js';
 import { isMemberActor } from '@/services/isolation/credential-actor.js';
-import { resolveCredentialPrincipal } from '@/services/isolation/credential-principal.js';
+import { credentialChoiceOf, resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
+import { isGrantableKey } from '@/services/isolation/credential-principal.js';
+import { multiCredentialsEnabled } from '@/services/isolation/multi-credentials-flag.js';
 import type { LLMProvider, ProviderAuthStatus } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
+
+import { describeCredential, implicitPrimary, isLinked, kindOf } from './named-credentials.view.js';
 
 /** The isolation key of a provider id ('antigravity' is stored as 'agy'). */
 const isolationKeyOf = (provider: string): string => (provider === 'antigravity' ? 'agy' : provider);
@@ -24,11 +28,25 @@ export function presentGrantedStatus(
   providerName: string,
 ): ProviderAuthStatus {
   if (!isMemberActor(userId)) return { ...status, email: null, grantedBy: null };
-  const { grantedBy } = resolveCredentialPrincipal(userId, isolationKeyOf(providerName));
+  const { grantedBy } = credentialChoiceOf(userId, isolationKeyOf(providerName));
   if (grantedBy === null || grantedBy === undefined) return { ...status, grantedBy: null };
   const grantorId = Number(grantedBy);
   const username = userDb.getUserById(grantorId)?.username ?? null;
   return { ...status, email: null, grantedBy: username ? { userId: grantorId, username } : null };
+}
+
+/**
+ * T-2260: with several accounts per provider, `authenticated` speaks for the account a new chat
+ * runs on, so the settings card of the member's own first account needs that account's own state.
+ */
+function accountFields(providerName: string, userId: string | number | null | undefined): Pick<ProviderAuthStatus, 'credential' | 'ownAccount'> {
+  const choice = multiCredentialsEnabled() && isGrantableKey(isolationKeyOf(providerName))
+    ? resolveCredentialChoice({ user: userId, unit: isolationKeyOf(providerName) }) : null;
+  if (!choice) return {};
+  const first = implicitPrimary(choice.actorId, choice.unit);
+  const linked = isLinked(first);
+  const credential = describeCredential(choice.credentialId, choice.actorId);
+  return { ownAccount: { linked, kind: linked ? kindOf(first) : null }, ...(credential ? { credential } : {}) };
 }
 
 /** Antigravity is subscription-only and OpenCode key-only: neither has a link mode. */
@@ -51,7 +69,8 @@ export const providerAuthService = {
     userId?: string | number | null,
   ): Promise<ProviderAuthStatus> {
     const provider = providerRegistry.resolveProvider(providerName);
-    return presentGrantedStatus(await provider.auth.getStatus(userId), userId, providerName);
+    const status = presentGrantedStatus(await provider.auth.getStatus(userId), userId, providerName);
+    return { ...status, ...accountFields(providerName, userId) };
   },
 
   /**

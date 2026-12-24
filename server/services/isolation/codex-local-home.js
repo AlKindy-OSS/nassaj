@@ -27,7 +27,7 @@ import path from 'node:path';
 
 import TOML from '@iarna/toml';
 
-import { hookTrustToml } from './codex-hook-trust.js';
+import { hookTrustToml, isCodexListingUnanswered } from './codex-hook-trust.js';
 import { derivedConfigDirFor, ensurePrivateDir, linkEntry, withDerivedDirLock } from './engine-pin-config-dir.js';
 
 export const CODEX_LOCAL_HOME_CODE = 'CODEX_LOCAL_HOME_FAILED';
@@ -119,7 +119,10 @@ async function writeHookTrust(localHome, hookTrust) {
   fs.rmSync(file, { force: true });
   if (!fs.existsSync(path.join(localHome, 'hooks.json'))) return;
   let entries;
-  try { entries = await hookTrust(localHome); } catch { throw refusal('hooks could not be listed'); }
+  try { entries = await hookTrust(localHome); } catch (error) {
+    if (isCodexListingUnanswered(error)) throw error; // plain "send again", ready for the member
+    throw refusal('hooks could not be listed');
+  }
   if (entries.length === 0) throw refusal('hooks could not be trusted');
   fs.writeFileSync(file, hookTrustToml(entries), { mode: 0o600 });
 }

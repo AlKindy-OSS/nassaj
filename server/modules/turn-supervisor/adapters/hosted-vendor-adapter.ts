@@ -3,6 +3,7 @@ import { VENDOR_RUNTIME } from '@/modules/providers/index.js';
 import {
   TurnAdapterError,
   type HostedTurnProvider,
+  type TurnAdapterProbeRequest,
   type TurnAdapterRegistration,
   type TurnAdapterResult,
 } from './types.js';
@@ -15,6 +16,7 @@ export interface HostedVendorAdapterOptions {
   readonly resolveCredential: (
     provider: HostedTurnProvider,
     userId: string | number,
+    credential?: TurnAdapterProbeRequest['credential'],
   ) => string | null | undefined | Promise<string | null | undefined>;
   readonly fetchImpl?: typeof fetch;
 }
@@ -44,6 +46,7 @@ export function createHostedVendorAdapter(options: HostedVendorAdapterOptions): 
       const credential = await options.resolveCredential(
         request.provider as HostedTurnProvider,
         request.userId,
+        request.credential,
       );
       return typeof credential === 'string' && credential.length > 0;
     },
@@ -62,7 +65,7 @@ export function createHostedVendorAdapter(options: HostedVendorAdapterOptions): 
         throw new TurnAdapterError('effects_unsupported', 'Hosted turns cannot execute effects');
       }
 
-      const credential = await options.resolveCredential(provider, request.userId);
+      const credential = await options.resolveCredential(provider, request.userId, request.credential);
       if (!credential) {
         throw new TurnAdapterError('credential_unavailable', 'Provider credential is unavailable');
       }

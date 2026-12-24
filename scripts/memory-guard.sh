@@ -33,7 +33,7 @@
 #
 #   عدّ العمليات الأبناء (جلسات المزوّد الحيّة) يبقى معلومةً في نصّ الطلب للمالك:
 #   الـdrain يُبقي العملية القديمة حيّة حتى countActiveSessions==0، وهذا
-#   يقابل عمليات المزوّد الابنة (claude/agy/codex/cursor/opencode)
+#   يقابل عمليات المزوّد الابنة (claude/agy/codex/opencode)
 #   تحت PID العملية؛ فيعرف المالك قبل الضغط هل سيقطع restart جلسات حيّة.
 #
 # ⚠️ قراءة فقط: أثره الوحيد صفّ طلب في لوحة الأوامر. لا safe-restart ولا
@@ -126,7 +126,7 @@ done
 PROC_NAME="${PROC_NAME:-${NASSAJ_PROCESS_NAME:-nassaj-dev}}"
 THRESHOLD_MB="${MEM_GUARD_THRESHOLD_MB:-850}"
 FORCE_MB="${MEM_GUARD_FORCE_MB:-}"
-PROVIDERS_RE="${MEM_GUARD_PROVIDERS_RE:-claude|agy|codex|cursor|opencode}"
+PROVIDERS_RE="${MEM_GUARD_PROVIDERS_RE:-claude|agy|codex|opencode}"
 LOG_FILE="${MEM_GUARD_LOG:-$PM2_HOME/logs/nassaj-memory-guard.log}"
 STATE_FILE="${MEM_GUARD_STATE:-$PM2_HOME/logs/nassaj-memory-guard.state}"
 FAIL_FILE="${MEM_GUARD_FAIL_STATE:-$STATE_FILE.fail}"

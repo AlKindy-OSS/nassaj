@@ -22,8 +22,10 @@ export type MemberRemovedAccessLost = {
   projectPath: string;
   userId: number;
   removedBy: number | null;
-  /** Whether the removed user can still reach the project (admin, mode 'all'). */
+  /** Whether the removed user can still READ the project (admin, mode 'all'). */
   stillHasAccess: boolean;
+  /** Whether they may still write in it, or start anything there (ADR-282: owner, admin). */
+  stillHasWrite: boolean;
 };
 
 /** The owner switched project visibility (ADR-233). In-memory mode already updated. */

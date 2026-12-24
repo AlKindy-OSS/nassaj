@@ -14,7 +14,7 @@
  * baseline or musl build on its own). It downloads the same tarball the script would, pinned
  * and verified, and places the binary at the same path, exactly as gen 1 is installed today.
  */
-import type { ReleaseAssetSpec } from '@/modules/providers/harness-update/opencode-asset.js';
+import type { PinnedAssetSpec } from '@/modules/providers/harness-update/opencode-asset.js';
 
 import { openCodeAdapterFor } from './opencode-adapter.js';
 
@@ -23,9 +23,9 @@ import { openCodeAdapterFor } from './opencode-adapter.js';
  * tarball 128 643 736 bytes, its npm `dist.integrity` (sha512) matched the bytes; two entries,
  * `package/package.json` and `package/bin/opencode` (270 481 584 bytes); `--version` prints
  * `opencode v2.6.4` in an isolated HOME without starting a service.
- * Every gen-2 pin bump re-runs the S0b kill criteria and the real-binary suites first.
+ * The crossing lands on this release; the update button then brings the newest one (ADR-275 S4).
  */
-export const OPENCODE_GEN2_RELEASE: ReleaseAssetSpec = Object.freeze({
+export const OPENCODE_GEN2_RELEASE: PinnedAssetSpec = Object.freeze({
   url: 'https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.6.4.tgz',
   allowedHosts: Object.freeze(['registry.npmjs.org']),
   maxRedirects: 0,
@@ -54,7 +54,7 @@ export function openCodeGenerationOf(version: string | null | undefined): number
   return match ? Number.parseInt(match[1], 10) : null;
 }
 
-/** True when `version` is the crossing's generation or newer (the ordinary updater stays off it). */
+/** True when `version` is the crossing's generation or newer (`opencode upgrade` stays off it). */
 export function isOpenCodeCrossed(version: string | null | undefined): boolean {
   const generation = openCodeGenerationOf(version);
   return generation !== null && generation >= CROSSING_GENERATION;

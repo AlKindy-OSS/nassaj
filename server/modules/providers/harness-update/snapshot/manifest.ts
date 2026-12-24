@@ -100,7 +100,9 @@ export interface StoreSet {
 export interface StoreBackupRecord {
   coverage: StoreCoverageEntry[];
   sets: StoreSet[];
+  /** Written by versions before ADR-275 and required by them; no longer read (now empty). */
   preFingerprint: string;
+  /** Live digest after an ordinary update of those versions; the data-loss facts compare with it. */
   postFingerprint: string | null;
   totalBytes: number;
 }

@@ -28,6 +28,11 @@ process.env.NASSAJ_PROVIDER_SECRETS_KEY = crypto.randomBytes(32).toString('base6
 
 const { initializeDatabase, closeConnection, userDb, credentialGrantsDb } = await import('@/modules/database/index.js');
 const { resolveProviderEnv, INHERITED_CREDENTIAL_ENV } = await import('./resolve-provider-env.js');
+const { resolveCredentialChoice } = await import('./credential-choice.js');
+/** ADR-273: a spawn passes its admitted handle, the member's current choice for the unit. */
+const spawnEnv = (user: unknown, provider: string, base: NodeJS.ProcessEnv = {}, mode: 'chat' | 'agent' = 'chat') =>
+  resolveProviderEnv(user as never, provider as never, base, mode,
+    { credential: resolveCredentialChoice({ user, unit: provider }) });
 const { NASSAJ_HOST_SECRET_EXACT_DENY } = await import('./sanitize-vendor-agent-env.js');
 const { KNOWN_PROVIDERS } = await import('./known-providers.js');
 const { SYSTEM_ACTOR } = await import('./credential-actor.js');
@@ -99,7 +104,7 @@ describe('§3.5 per provider × {member, grantee, SYSTEM_ACTOR}: only the owner\
     for (const mode of ['chat', 'agent'] as const) {
       it(`${provider}/${mode}`, () => {
         const asMember = resolveProviderEnv(member.id, provider, operatorEnv(), mode);
-        const asGrantee = resolveProviderEnv(grantee.id, provider, operatorEnv(), mode);
+        const asGrantee = spawnEnv(grantee.id, provider, operatorEnv(), mode);
         const asSystem = resolveProviderEnv(SYSTEM_ACTOR as never, provider, operatorEnv(), mode);
         assertNoInherited(asMember, `${provider}/${mode}/member`);
         assertNoInherited(asGrantee, `${provider}/${mode}/grantee`);
@@ -117,6 +122,7 @@ describe('§3.5 per provider × {member, grantee, SYSTEM_ACTOR}: only the owner\
 
 describe('§3.5 status checks stop treating an inherited env token as linked', () => {
   it('claude: an inherited CLAUDE_CODE_OAUTH_TOKEN does not make a member linked', async () => {
+    // eslint-disable-next-line boundaries/dependencies -- the test drives the real login probe, which the barrel does not export.
     const { ClaudeProviderAuth } = await import('@/modules/providers/list/claude/claude-auth.provider.js');
     const member = userDb.createUser('strip-claude-status', 'hash', 'user');
     const saved = { ...process.env };
@@ -135,6 +141,7 @@ describe('§3.5 status checks stop treating an inherited env token as linked', (
   });
 
   it('opencode: an inherited OPENAI_API_KEY in the server env does not make a member linked', async () => {
+    // eslint-disable-next-line boundaries/dependencies -- the test drives the real login probe, which the barrel does not export.
     const { OpenCodeProviderAuth } = await import('@/modules/providers/list/opencode/opencode-auth.provider.js');
     const member = userDb.createUser('strip-opencode-status', 'hash', 'user');
     const saved = process.env.OPENAI_API_KEY;
@@ -156,7 +163,7 @@ describe('B-1745: HOME-steered providers never inherit an operator XDG base dir'
     PATH: '/usr/bin', HOME: operatorHome,
     ...Object.fromEntries(XDG.map((name) => [name, path.join(operatorHome, `.${name.toLowerCase()}`)])),
   });
-  for (const provider of ['agy', 'cursor', 'qwen']) {
+  for (const provider of ['agy', 'qwen']) {
     it(`${provider}: member and system actor envs carry no inherited XDG_*`, () => {
       for (const actor of [member.id, SYSTEM_ACTOR as never]) {
         const env = resolveProviderEnv(actor, provider, withXdg());

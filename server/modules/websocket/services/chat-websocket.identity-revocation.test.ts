@@ -20,7 +20,7 @@ import { listUserOwnedRuns } from './user-run-revocation.service.js';
 import { transparentWriterWith, transparentWriterWithSend } from './writer-proxy.js';
 
 const PROVIDERS = [
-  'claude', 'cursor', 'codex', 'antigravity', 'opencode',
+  'claude', 'codex', 'antigravity', 'opencode',
   'kimi', 'glm', 'qwen',
 ] as const;
 
@@ -36,7 +36,6 @@ function harness(current = true) {
     getProviderRunsOwnedByWriter: () => runs,
     isProviderRunOwnershipCurrent: () => current,
     abortClaudeSDKSession: async (id: string) => { calls.push(`claude:${id}`); return true; },
-    abortCursorSession: (id: string) => (calls.push(`cursor:${id}`), true),
     abortCodexSession: (id: string) => (calls.push(`codex:${id}`), true),
     abortAntigravitySession: (id: string) => (calls.push(`antigravity:${id}`), true),
     abortOpenCodeSession: (id: string) => (calls.push(`opencode:${id}`), true),
@@ -51,11 +50,10 @@ test('T-1854 (qa M4): abortProviderRun aborts only the run this writer owns, and
   const rawWs = { readyState: 1, send: () => undefined };
   const writer = new WebSocketWriter(rawWs as never, 17);
   writer.bindRevocableRun('affected', 'opencode');
-  writer.bindRevocableRun('unrelated', 'cursor');
+  writer.bindRevocableRun('unrelated', 'codex');
   const calls: string[] = [];
   const dependencies = {
     abortOpenCodeSession: (id: string) => (calls.push(`opencode:${id}`), true),
-    abortCursorSession: (id: string) => (calls.push(`cursor:${id}`), true),
   };
   assert.equal(abortProviderRun(writer, dependencies as never, 'affected'), true);
   assert.deepEqual(calls, ['opencode:affected'], 'the unrelated run on the same socket is untouched');
@@ -64,7 +62,7 @@ test('T-1854 (qa M4): abortProviderRun aborts only the run this writer owns, and
     'nothing owned yet = retry later');
 
   const foreign = harness(false);
-  foreign.dependencies.getProviderRunsOwnedByWriter = () => [{ sessionId: 'x', provider: 'cursor', token: {} }];
+  foreign.dependencies.getProviderRunsOwnedByWriter = () => [{ sessionId: 'x', provider: 'codex', token: {} }];
   assert.equal(abortProviderRun(foreign.writer, foreign.dependencies as never, 'x'), false,
     'a registration this writer does not own (stale token) is never aborted');
   assert.deepEqual(foreign.calls, []);

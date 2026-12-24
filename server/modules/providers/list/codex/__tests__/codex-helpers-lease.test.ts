@@ -24,6 +24,7 @@ import { CODEX_LEASE_MAX_AGE_MS, sumCodexSdkLeaseMemory } from '@/modules/turn-s
 
 import { decideCodexHelpers } from '../codex-helpers-switch.js';
 import {
+  defaultCodexLeaseDeps,
   CODEX_LEASE_STALE_MS,
   CODEX_TURN_RESERVE_PERCENT,
   CodexHelpersLeases,
@@ -439,4 +440,20 @@ test('a leaked lease reserves nothing after 120 s, so it cannot lower B for othe
   assert.equal((await decide(leases, 'pe-x1')).helpers, false, '78 + 3 (young leak) >= 80');
   host.now += CODEX_LEASE_MAX_AGE_MS;
   assert.equal((await decide(leases, 'pe-x2')).helpers, true, '78 + 0 < 80');
+});
+
+test('without /proc (Windows) nothing is reclaimed and nothing is reported as failed', () => {
+  const warnings: unknown[] = [];
+  const unavailable = () => { throw new Error('ENOENT: /proc'); };
+  const leases = new CodexHelpersLeases({
+    ...defaultCodexLeaseDeps(), db: unavailable, identity: unavailable, log: { warn: (...entry: unknown[]) => { warnings.push(entry); } },
+  } as never);
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  try {
+    assert.equal(leases.reclaimSafely(), 0);
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+  }
+  assert.deepEqual(warnings, []);
 });

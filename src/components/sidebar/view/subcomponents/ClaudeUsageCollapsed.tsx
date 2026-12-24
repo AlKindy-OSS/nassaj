@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 // T-1822: استبدال useClaudeUsage بالمخزن المشترك لتجنّب مضاعفة الطلبات.
-import { useClaudeUsageShared as useClaudeUsage } from '../../../quick-settings-panel/hooks/useClaudeUsageShared';
+import { useChatClaudeUsage as useClaudeUsage, useChatCredentialId } from '../../../credential-switch/chatCredentialUsage';
 import { useAuth } from '../../../auth/context/AuthContext';
 import {
   clampUtilization,
@@ -133,7 +133,9 @@ export function ClaudeUsageCollapsed({ sessionProvider }: ClaudeUsageCollapsedPr
     quota.surface === 'provider-windows' ||
     (quota.surface === 'claude-windows' && Boolean(activeModel));
   const wantsCycle = quota.surface === 'cycle' || quota.surface === 'provider-windows';
-  const providerQuota = useProviderQuota(effectiveProvider, activeModel, isNarrow && wantsWindows);
+  const providerQuota = useProviderQuota(
+    effectiveProvider, activeModel, isNarrow && wantsWindows, useChatCredentialId(effectiveProvider),
+  );
   const quotaWindows = providerQuota.windows;
   // لا نُشغّل fallback أثناء idle/loading؛ ننتظر حكماً نهائياً من مصدر الحصة
   // حتى لا تومض دورة الاشتراك قبل وصول نوافذ Codex/GLM.
@@ -167,6 +169,7 @@ export function ClaudeUsageCollapsed({ sessionProvider }: ClaudeUsageCollapsedPr
 
   // غير كلود: دورة التجديد إن كانت مرساتها مُكتشَفة/يدوية، وإلا صمت.
   if (!claudeWindowsAllowed) {
+    if (providerQuota.status === 'api-key') return null;
     const creditDisplay = resolveCreditDisplay(
       providerQuota.status === 'success' ? providerQuota.data?.extraUsageCredits : undefined,
     );

@@ -95,7 +95,9 @@ test('real PM2 container keeps the MANUAL pre-import refusal but serves 503 inst
     try {
         writeFileSync(path.join(value.root, 'dist-server/server/services/update-maintenance-gate.js'),
             'export function createUpdateMaintenanceGate(){return {readPublicStatus(){return {state:"MANUAL",gateClosed:true,phase:"BOOTSTRAP_CLAIMED"}}, async recoverOrDeclareManual(){return {state:"MANUAL"}}}}');
-        copyFileSync('server/services/health-degraded.js', path.join(value.root, 'dist-server/server/services/health-degraded.js'));
+        for (const service of ['health-degraded.js', 'failed-update-page.js']) {
+            copyFileSync(`server/services/${service}`, path.join(value.root, 'dist-server/server/services', service));
+        }
         const port = await freePort();
         child = spawn(process.execPath, [CONTAINER], {
             env: { PATH: process.env.PATH, pmx: 'false', pm_exec_path: value.entry, SERVER_PORT: String(port), HOST: '127.0.0.1' },

@@ -29,6 +29,8 @@ export const DISK_USAGE_CEILING = 0.97;
 const TERMINAL: ReadonlySet<ManifestState> = new Set(['succeeded', 'noop', 'rolled_back', 'abandoned']);
 /** ADR-268 §6: the OpenCode 2 crossing snapshot stays until gen 1 is retired (S10). */
 const isCrossing = (m: HarnessSnapshotManifest): boolean => m.kind === 'crossing' && m.state === 'succeeded';
+/** A settled crossing never counts toward the cap: one that failed is kept only for its data (ADR-275 I2). */
+const isSettledCrossing = (m: HarnessSnapshotManifest): boolean => isCrossing(m) || (m.kind === 'crossing' && (m.state === 'rolled_back' || m.state === 'abandoned'));
 const PAYLOAD_DIRS = ['binary', 'stores'];
 
 /** One audited deletion (no paths, no member ids). */
@@ -48,6 +50,8 @@ export interface PruneOptions {
   maxAgeMs?: number;
   maxRuns?: number;
   asideSweepDirs?: string[];
+  /** True for a settled job whose payload is still needed until it expires. */
+  keepPayload?: (m: HarnessSnapshotManifest) => boolean;
   audit?: (event: RetentionAuditEvent) => void;
 }
 
@@ -107,14 +111,15 @@ function isRestoreSettled(m: HarnessSnapshotManifest): boolean {
 }
 
 /** Jobs of one harness whose snapshot payload may go (terminal and out of window). */
-function expiredSnapshots(jobs: LoadedJob[], now: number, maxAgeMs: number, maxRuns: number): Set<LoadedJob> {
+function expiredSnapshots(jobs: LoadedJob[], opts: ResolvedPrune, maxRuns: number): Set<LoadedJob> {
+  const needed = (m: HarnessSnapshotManifest): boolean => isCrossing(m) || (m.expiresAt > opts.now && opts.keepPayload?.(m) === true);
   const kept = new Set(
     jobs.filter((j) => j.manifest.state === 'succeeded' && !isCrossing(j.manifest))
       .sort((a, b) => b.manifest.createdAt - a.manifest.createdAt)
       .slice(0, maxRuns),
   );
-  return new Set(jobs.filter((j) => TERMINAL.has(j.manifest.state) && isRestoreSettled(j.manifest) && !isCrossing(j.manifest)
-    && (now - j.manifest.createdAt > maxAgeMs || !kept.has(j))));
+  return new Set(jobs.filter((j) => TERMINAL.has(j.manifest.state) && isRestoreSettled(j.manifest)
+    && (opts.now - j.manifest.createdAt > opts.maxAgeMs || !kept.has(j)) && !needed(j.manifest)));
 }
 
 function asidePaths(m: HarnessSnapshotManifest): string[] {
@@ -125,14 +130,36 @@ function asidesExpired(m: HarnessSnapshotManifest, now: number, maxAgeMs: number
   return !m.restore || now - m.restore.startedAt > maxAgeMs;
 }
 
+/** One member's closed folder must not stop the cleanup, or the updates, of everyone else. */
+function isAccessDenied(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === 'EACCES' || code === 'EPERM';
+}
+
+function listAsides(dir: string): string[] {
+  try {
+    if (!lstatOrNull(dir)?.isDirectory()) return [];
+    return fs.readdirSync(dir).filter((n) => n.includes(ASIDE_INFIX)).map((n) => path.join(dir, n));
+  } catch (error) {
+    if (isAccessDenied(error)) return [];
+    throw error;
+  }
+}
+
+/** Deletes what exists of `paths`; what may not be touched is left for a later pass. */
 function removeAll(paths: string[]): { count: number; bytes: number } {
   let count = 0;
   let bytes = 0;
   for (const p of paths) {
-    if (!lstatOrNull(p)) continue;
-    bytes += treeBytes(p);
-    fs.rmSync(p, { recursive: true, force: true });
-    count += 1;
+    try {
+      if (!lstatOrNull(p)) continue;
+      const size = treeBytes(p);
+      fs.rmSync(p, { recursive: true, force: true });
+      bytes += size;
+      count += 1;
+    } catch (error) {
+      if (!isAccessDenied(error)) throw error;
+    }
   }
   return { count, bytes };
 }
@@ -160,8 +187,7 @@ function pruneJob(job: LoadedJob, snapshotExpired: boolean, opts: ResolvedPrune,
 /** Deletes aside files in `dirs` no manifest references, older than the max age (by ctime). */
 function sweepOrphanAsides(dirs: string[], referenced: Set<string>, opts: ResolvedPrune, report: PruneReport): void {
   for (const dir of dirs) {
-    if (!lstatOrNull(dir)?.isDirectory()) continue;
-    const stale = fs.readdirSync(dir).filter((n) => n.includes(ASIDE_INFIX)).map((n) => path.join(dir, n))
+    const stale = listAsides(dir)
       .filter((p) => !referenced.has(p) && opts.now - (lstatOrNull(p)?.ctimeMs ?? opts.now) > opts.maxAgeMs);
     const res = removeAll(stale);
     if (res.count === 0) continue;
@@ -181,7 +207,7 @@ export function pruneSnapshots(options: PruneOptions): PruneReport {
   const harnesses = options.harness ? [options.harness] : [...new Set(allJobs.map((j) => j.harness))];
   for (const harness of harnesses) {
     const jobs = allJobs.filter((j) => j.harness === harness);
-    const expired = expiredSnapshots(jobs, opts.now, opts.maxAgeMs, maxRuns);
+    const expired = expiredSnapshots(jobs, opts, maxRuns);
     for (const job of jobs) pruneJob(job, expired.has(job), opts, report);
   }
   sweepOrphanAsides(opts.asideSweepDirs ?? [], referenced, opts, report);
@@ -202,10 +228,10 @@ export function assertDiskHeadroom(bytesNeeded: number, dir: string, statfs: Sta
   if (size <= 0 || (used + bytesNeeded) / size > DISK_USAGE_CEILING) throw snapshotError('INSUFFICIENT_STORAGE');
 }
 
-/** True when `jobDir` holds the kept crossing snapshot (an unreadable manifest counts toward the cap). */
+/** True when `jobDir` holds a settled crossing snapshot (an unreadable manifest counts toward the cap). */
 function isCrossingDir(jobDir: string): boolean {
   try {
-    return isCrossing(loadManifest(jobDir));
+    return isSettledCrossing(loadManifest(jobDir));
   } catch {
     return false;
   }

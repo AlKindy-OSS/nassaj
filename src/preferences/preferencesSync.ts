@@ -69,7 +69,7 @@ export interface SyncedPreference {
  * keys default to the serverKey. The owners listed are informational.
  *
  * Local-only device state (activeTab, permissionMode-*,
- * cursorSessionId/pendingSessionId, sidebar finished-unopened set, project
+ * pendingSessionId, sidebar finished-unopened set, project
  * membership filter, file-tree view mode, quick-settings handle position,
  * GitHub-stars / upstream-version caches, auth-token) is intentionally absent.
  */
@@ -89,12 +89,10 @@ const SYNCED_STORAGE_KEYS: string[] = [
   'codeEditorFontSize',
   // settings controller permissions + projectSortOrder (JSON objects)
   'claude-settings',
-  'cursor-tools-settings',
   'codex-settings',
   // per-provider models (useChatProviderState.ts); the agent of a new chat is
   // the server default, not a member preference (T-2236)
   'claude-model',
-  'cursor-model',
   'codex-model',
   'opencode-model',
   'antigravity-model',

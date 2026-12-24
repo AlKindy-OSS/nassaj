@@ -18,6 +18,7 @@ import type { WebSocketWriter } from '@/modules/websocket/services/websocket-wri
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 import { chatImageStoreDatabaseLinkStubs } from '../../../../tests/helpers/chat-image-store-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
 import { dispatchAuthorizedProviderCommand } from './chat-websocket.permission-test-helper.js';
 
 // Repos live under /var/tmp, never the real home (review, Low).
@@ -36,20 +37,22 @@ let sessionRow: SessionRow | null = null;
 const registeredPaths = new Set<string>();
 const members = new Set<number>([MEMBER, INACTIVE_MEMBER]);
 
+const projectAt = (projectPath: string) => registeredPaths.has(projectPath)
+    ? { project_id: 'project-shared', created_by: CREATOR } : null;
+await mockProjectFolders(projectAt);
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
     ...chatImageStoreDatabaseLinkStubs(),
     projectsDb: {
-      getProjectPath: (projectPath: string) => registeredPaths.has(projectPath)
-        ? { project_id: 'project-shared', created_by: CREATOR } : null,
+      getProjectPath: projectAt,
       isProjectVisibleToUser: () => true,
       isProjectWritableByUser: (_projectId: string, userId: number) => userId === CREATOR || members.has(userId),
     },
     projectMembersDb: {
       getRole: (_projectId: string, userId: number) => (members.has(userId) ? 'member' : null),
     },
-    // ADR-104 participant arm: grants write with enforcement off, but is not membership.
+    // Taking part in the chat: neither membership nor write (ADR-282).
     participantsDb: {
       resolveStrictSpawnOwnerUserId: () => CREATOR,
       getOwnersBySessionIds: () => [{ sessionId: SESSION_ID, userId: CREATOR, username: 'creator' }],
@@ -133,7 +136,7 @@ test('isSharedSessionWriter: explicit member with write only; participant arm an
   await withCreatorConversation(async () => {
     assert.equal(service.isSharedSessionWriter(SESSION_ID, MEMBER), true, 'project_members row + write');
     assert.equal(service.isSharedSessionWriter(SESSION_ID, CREATOR), true, 'project creator');
-    assert.equal(service.isSessionWritableByUser(SESSION_ID, PARTICIPANT_ONLY), true, 'participant arm writes');
+    assert.equal(service.isSessionWritableByUser(SESSION_ID, PARTICIPANT_ONLY), false, 'ADR-282: taking part grants no write');
     assert.equal(service.isSharedSessionWriter(SESSION_ID, PARTICIPANT_ONLY), false, 'participant arm alone is insufficient');
     assert.equal(service.isSharedSessionWriter(SESSION_ID, INACTIVE_MEMBER), false, 'inactive user');
     assert.equal(service.isSharedSessionWriter(SESSION_ID, null), false, 'anonymous');
@@ -164,11 +167,11 @@ test('creator resume: client-injected sharedResume/sharedParticipant are overwri
   });
 });
 
-test('participant-only sender keeps the strict principal refusal', async () => {
+test('participant-only sender is refused by the project rule before any workspace is opened (ADR-282)', async () => {
   await withCreatorConversation(async (repo) => {
     const seen: { options?: Frame } = {};
     const refusal = await send(PARTICIPANT_ONLY, resumeData(repo, 'participant-1'), seen);
-    assert.equal(refusal?.code, 'session_workspace_unavailable');
+    assert.equal(refusal?.code, 'project_write_required');
     assert.equal(seen.options, undefined, 'the provider never starts');
   });
 });
@@ -204,9 +207,11 @@ test('Codex writer reuses the original overlay with a server-minted grant only',
     assert.equal(seen.options?.sharedResume, true);
     const check = seen.options?.authorizeCodexSharedResume as () => Frame;
     assert.deepEqual(check(), { sessionId: SESSION_ID, ownerId: CREATOR, userId: MEMBER, projectPath: repo, jsonlPath });
-    for (const principal of [PARTICIPANT_ONLY, INACTIVE_MEMBER]) {
+    for (const [principal, code] of [
+      [PARTICIPANT_ONLY, 'project_write_required'], [INACTIVE_MEMBER, 'shared_writing_unsupported'],
+    ] as const) {
       const refusal = await send(principal, resumeData(repo, 'refuse-' + principal, forged), {}, 'codex');
-      assert.equal(refusal?.code, 'shared_writing_unsupported');
+      assert.equal(refusal?.code, code);
     }
     const own: { options?: Frame } = {};
     assert.equal(await send(CREATOR, resumeData(repo, 'creator-codex', forged), own, 'codex'), undefined);

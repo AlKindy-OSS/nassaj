@@ -30,12 +30,12 @@ All six are declared `abstract` on `AbstractProvider`
 six. Two of them have shared abstract base classes a provider can extend instead
 of implementing the interface from scratch — `McpProvider`
 (`shared/mcp/mcp.provider.ts`) and `SkillsProvider`
-(`shared/skills/skills.provider.ts`). The Cursor provider is the reference for
-this pattern: `CursorMcpProvider extends McpProvider` and
-`CursorSkillsProvider extends SkillsProvider`, while `models`, `auth`,
+(`shared/skills/skills.provider.ts`). The Codex provider is the reference for
+this pattern: `CodexMcpProvider extends McpProvider` and
+`CodexSkillsProvider extends SkillsProvider`, while `models`, `auth`,
 `sessions`, and `sessionSynchronizer` are implemented concretely because they
 depend on the provider's native SDK/CLI event and history formats. New providers
-(`kimi`, `deepseek`, `glm`) follow the same Cursor pattern: they inherit
+(`kimi`, `deepseek`, `glm`) follow the same pattern: they inherit
 `McpProvider`/`SkillsProvider` and implement the remaining four facets directly.
 
 The services that consume them are:
@@ -50,14 +50,13 @@ Current provider ids in this repo are:
 
 - `claude`
 - `codex`
-- `cursor`
 - `antigravity`
 - `opencode`
 - `kimi`
 - `deepseek`
 - `glm`
 
-`qwen` is no longer a harness id (ADR-229). Its key slot and the `qwen-plan` models stay live through OpenCode.
+`cursor` is no longer a harness id (ADR-229 amendment). `qwen` is not one either (ADR-229). Its key slot and the `qwen-plan` models stay live through OpenCode.
 
 Those ids are mirrored in backend unions and frontend provider constants. If
 adding a new provider, update every place that hardcodes this list.
@@ -115,7 +114,7 @@ server/modules/providers/list/<provider>/
   <provider>-session-synchronizer.provider.ts
 ```
 
-The existing provider folders include `claude`, `codex`, `cursor`, `antigravity`,
+The existing provider folders include `claude`, `codex`, `antigravity`,
 and `opencode`.
 
 ## What Each Facet Does
@@ -182,7 +181,6 @@ Current MCP formats in this repo are:
 | --- | --- | --- | --- |
 | Claude | `.mcp.json` in user / local / project locations | `user`, `local`, `project` | `stdio`, `http`, `sse` |
 | Codex | `$CODEX_HOME/config.toml` | `user` | `stdio`, `http` |
-| Cursor | `.cursor/mcp.json` | `user`, `project` | `stdio`, `http` |
 | Antigravity/agy | `$HOME/.gemini/config/mcp_config.json` | `user` | `stdio`, `http` |
 | OpenCode | `~/.config/opencode/opencode.json` or `<workspace>/opencode.json` (`.jsonc` is read when present) | `user`, `project` | `stdio`, `http` |
 
@@ -203,7 +201,6 @@ Current skill discovery roots are:
 | --- | --- | --- | --- | --- |
 | Claude | `~/.claude/skills` | `<workspace>/.claude/skills` | `/` | Also discovers Claude plugin skills from enabled plugin installs. Command skills live under `commands/`; markdown skills live under `skills/` and are scanned recursively. |
 | Codex | `~/.agents/skills`, `~/.codex/skills/.system`, `/etc/codex/skills` | `<workspace>/.agents/skills`, `path.dirname(workspacePath)/.agents/skills`, topmost git root `.agents/skills` | `$` | Overlapping roots are deduplicated before scanning. |
-| Cursor | `~/.cursor/skills` | `<workspace>/.cursor/skills`, `<workspace>/.agents/skills` | `/` | Uses slash-style commands. |
 | OpenCode | `~/.config/opencode/skills`, `~/.claude/skills`, `~/.agents/skills` | Cwd-to-topmost-git-root `.opencode/skills`, `.claude/skills`, and `.agents/skills` | `/` | Reuses OpenCode, Claude, and Agents skill locations. Overlapping roots are deduplicated before scanning. |
 
 Command forms currently used by the providers are:
@@ -211,7 +208,6 @@ Command forms currently used by the providers are:
 - Claude user/project skills: `/skill-name`
 - Claude plugin skills: `/plugin-name:skill-name`
 - Codex skills: `$skill-name`
-- Cursor skills: `/skill-name`
 - OpenCode skills: `/skill-name`
 
 6. Implement sessions.
@@ -248,7 +244,6 @@ Current session sync roots are:
 | --- | --- | --- |
 | Claude | `~/.claude/projects/**/*.jsonl` | Uses `~/.claude/history.jsonl` for name lookup and the trailing `ai-title`, `last-prompt`, or `custom-title` entries for title recovery. |
 | Codex | `~/.codex/sessions/**/*.jsonl` | Uses `~/.codex/session_index.jsonl` for title lookup and the last `task_complete` message for a fallback title. |
-| Cursor | `~/.cursor/projects/**/*.jsonl` | Uses sibling `worker.log` to recover `workspacePath`, then derives the session title from the first user prompt. |
 | OpenCode | `~/.local/share/opencode/opencode.db` | Reads active sessions/messages/parts from OpenCode's shared SQLite database and stores `jsonl_path` as `null` so deleting one app session cannot remove the shared DB. |
 
 8. Register the provider.

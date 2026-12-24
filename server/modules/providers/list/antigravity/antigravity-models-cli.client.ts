@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
 
+import type { CredentialHandle } from '@/services/isolation/credential-choice.js';
 import { resolveHarnessBinary } from '@/shared/harness-binaries.js';
 import { beginHarnessLaunch } from '@/modules/providers/harness-update/spawn-admission.js';
 import { createIdentityCircuit } from '@/modules/providers/list/antigravity/antigravity-identity-circuit.js';
 import { resolveCatalogEnv } from '@/services/isolation/resolve-provider-env.js';
-import type { ProviderModelOption, ProviderModelsDefinition } from '@/shared/types.js';
+import type { ProviderCatalogReadOptions, ProviderModelOption, ProviderModelsDefinition } from '@/shared/types.js';
 import { ANTIGRAVITY_FALLBACK_MODELS } from '@/modules/providers/list/antigravity/antigravity-models.provider.js';
 
 /**
@@ -211,13 +212,16 @@ export function parseAgyModelsOutput(stdout: unknown): ProviderModelsDefinition 
  */
 export async function readAntigravityModelsFromCli(
   userId: string | number | null,
+  { explicitRefresh = false }: ProviderCatalogReadOptions = {},
+  credential?: CredentialHandle,
 ): Promise<ProviderModelsDefinition | null> {
-  if (cliCircuit.isOpen(userId, Date.now())) {
+  if (!explicitRefresh && cliCircuit.isOpen(userId, Date.now(), credential?.credentialId)) {
     return null;
   }
+  const generation = cliCircuit.generation(userId);
   let catalog: ProviderModelsDefinition | null = null;
   try {
-    const env = resolveCatalogEnv(userId, 'agy', process.env);
+    const env = resolveCatalogEnv(userId, 'agy', process.env, credential);
     if (!env) {
       return null;
     }
@@ -228,11 +232,16 @@ export async function readAntigravityModelsFromCli(
     catalog = null;
   }
   if (catalog) {
-    cliCircuit.recordSuccess(userId);
+    cliCircuit.recordSuccess(userId, generation, credential?.credentialId);
   } else {
-    cliCircuit.recordFailure(userId, Date.now());
+    cliCircuit.recordFailure(userId, Date.now(), generation, credential?.credentialId);
   }
   return catalog;
+}
+
+/** B-2133: `userId` moved to another account; the old one's failures no longer count. */
+export function forgetAgyModelsCliAccount(userId: string | number | null): void {
+  cliCircuit.forget(userId);
 }
 
 /** Resets the CLI breaker. Exported for unit tests only. */

@@ -84,6 +84,7 @@ mock.module('node-pty', {
 
 mock.module('@/services/isolation/resolve-provider-env.js', {
   namedExports: {
+    ...await import('@/services/isolation/resolve-provider-env.js'),
     resolveProviderEnv: (_userId: unknown, _provider: string, baseEnv: Record<string, string>) => ({ ...baseEnv }),
   },
 });
@@ -232,7 +233,7 @@ test('refuses each gate condition before spawn with a final 4403', async () => {
 test('provider-login allowlist still works for role user', async () => {
   await withDb(async () => {
     const logins: Array<[string, string]> = [
-      ['claude', 'claude setup-token'], ['cursor', 'cursor-agent login'], ['codex', 'codex login'],
+      ['claude', 'claude setup-token'], ['codex', 'codex login'],
       ['codex', 'codex login --device-auth'], ['opencode', 'opencode auth login'],
       ['claude', 'claude auth login'], ['agy', 'agy'],
     ];

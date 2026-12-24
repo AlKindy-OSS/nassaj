@@ -1,7 +1,8 @@
+import type { CredentialHandle } from '@/services/isolation/credential-choice.js';
 import { createIdentityCircuit } from '@/modules/providers/list/antigravity/antigravity-identity-circuit.js';
 import { ANTIGRAVITY_FALLBACK_MODELS } from '@/modules/providers/list/antigravity/antigravity-models.provider.js';
 import { readAntigravityAccessToken } from '@/modules/providers/list/antigravity/antigravity-token-reader.js';
-import type { ProviderModelOption, ProviderModelsDefinition } from '@/shared/types.js';
+import type { ProviderCatalogReadOptions, ProviderModelOption, ProviderModelsDefinition } from '@/shared/types.js';
 
 /**
  * Live Antigravity (agy) model-catalog client.
@@ -47,6 +48,11 @@ const circuit = createIdentityCircuit(CIRCUIT_FAILURE_THRESHOLD, CIRCUIT_COOLDOW
  */
 function degradedFallbackCatalog(): ProviderModelsDefinition {
   return { ...ANTIGRAVITY_FALLBACK_MODELS, degraded: true };
+}
+
+/** B-2133: `userId` moved to another account; the old one's failures no longer count. */
+export function forgetAntigravityCatalogAccount(userId: string | number | null): void {
+  circuit.forget(userId);
 }
 
 /** Resets breaker state. Exported for unit tests only. */
@@ -150,8 +156,9 @@ export function parseCatalog(body: unknown): ProviderModelsDefinition | null {
  */
 async function fetchLiveCatalog(
   userId: string | number | null,
+  credential?: CredentialHandle,
 ): Promise<ProviderModelsDefinition | null> {
-  const token = await readAntigravityAccessToken(userId);
+  const token = await readAntigravityAccessToken(userId, credential);
   if (!token) {
     return null;
   }
@@ -205,19 +212,22 @@ export async function getAntigravityModelCatalog(
   // what hid the leak — every member's catalog was fetched on the operator's
   // token. `null` still means the operator, but the caller has to say so.
   userId: string | number | null,
+  { explicitRefresh = false }: ProviderCatalogReadOptions = {},
+  credential?: CredentialHandle,
 ): Promise<ProviderModelsDefinition> {
   const now = Date.now();
 
-  if (circuit.isOpen(userId, now)) {
+  if (!explicitRefresh && circuit.isOpen(userId, now, credential?.credentialId)) {
     return degradedFallbackCatalog();
   }
 
-  const liveCatalog = await fetchLiveCatalog(userId);
+  const generation = circuit.generation(userId);
+  const liveCatalog = await fetchLiveCatalog(userId, credential);
   if (liveCatalog) {
-    circuit.recordSuccess(userId);
+    circuit.recordSuccess(userId, generation, credential?.credentialId);
     return liveCatalog;
   }
 
-  circuit.recordFailure(userId, Date.now());
+  circuit.recordFailure(userId, Date.now(), generation, credential?.credentialId);
   return degradedFallbackCatalog();
 }

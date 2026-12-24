@@ -450,3 +450,50 @@ test('D6: a tick younger than 23 h after the last run returns at once', async ()
   const second = await runRetentionSweepTick();
   assert.equal(second, null);
 });
+
+test('Closed sessions use their own clock, and reopening during confirmation cancels deletion', async () => {
+  const session = seedConversation(SANDBOX_HOME, 'claude', { updatedAt: oldDate(), projectPath });
+  const db = getConnection();
+  const close = (age: number) => db.prepare('INSERT OR REPLACE INTO closed_sessions(session_id, closed_at) VALUES (?, ?)')
+    .run(session.id, new Date(clock - age * DAY).toISOString());
+  appConfigDb.set('closed_session_retention_days', '7');
+  close(7);
+  assert.equal(getRetentionSweepStatus().preview!.total, 0);
+  db.prepare('UPDATE closed_sessions SET closed_at = NULL WHERE session_id = ?').run(session.id);
+  assert.equal(getRetentionSweepStatus().preview!.skipped.badDate, 1);
+  close(8);
+  const { preview, cutoff } = getRetentionSweepStatus();
+  assert.equal(preview!.total, 1);
+  const request = { count: 1, olderThanDays: D, cutoff, confirm: 'delete 1 conversations older than 30 days' };
+  assert.throws(() => confirmRetentionSweep(owner.id, request));
+  const body = { ...request, closedRetentionDays: 7, confirm: 'delete 1 conversations general 30 days closed 7 days' };
+  const pending = confirmRetentionSweep(owner.id, body);
+  db.prepare('DELETE FROM closed_sessions WHERE session_id = ?').run(session.id);
+  await pending.run;
+  assert.ok(rowExists(session.id));
+  close(8);
+  await confirmRetentionSweep(owner.id, body).run;
+  assert.equal(rowExists(session.id), false);
+});
+
+test('Changing closed duration holds queued deletion, corrupt settings hold all deletion', async () => {
+  const item = seedConversation(SANDBOX_HOME, 'claude', { updatedAt: daysBefore(clock, 10), projectPath });
+  getConnection().prepare('INSERT INTO closed_sessions(session_id, closed_at) VALUES (?, ?)')
+    .run(item.id, daysBefore(clock, 15));
+  const setClosed = (value: string) => appConfigDb.set('closed_session_retention_days', value);
+  setClosed('12');
+  assert.equal(getRetentionSweepStatus().preview!.total, 0, 'later activity protects the session');
+  setClosed('7');
+  const { cutoff, preview } = getRetentionSweepStatus();
+  assert.equal(preview!.total, 1, 'shorter closed policy overrides general duration');
+  const run = confirmRetentionSweep(owner.id, { count: 1, olderThanDays: D, closedRetentionDays: 7, cutoff,
+    confirm: 'delete 1 conversations general 30 days closed 7 days' });
+  setClosed('1');
+  await run.run;
+  assert.ok(rowExists(item.id));
+  assert.equal(getRetentionSweepStatus().mode, 'dry_run');
+  setClosed('0');
+  assert.equal(getRetentionSweepStatus().holdReason, 'policy_invalid');
+  setClosed('off');
+  assert.equal(getRetentionSweepStatus().preview!.total, 0);
+});

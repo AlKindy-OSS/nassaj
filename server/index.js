@@ -20,16 +20,17 @@ import { assertRealtimePrincipalCurrent } from '@/modules/account-wallet/index.j
 import {
     configureSessionControl, createRunPrincipalCheck, createSessionWriteGate,
 } from '@/modules/session-control/index.js';
-import { AppError, WORKSPACES_ROOT, validateWorkspacePath } from '@/shared/utils.js';
+import { AppError, WORKSPACES_ROOT, resolveOpenCodeBinaryPath, validateWorkspacePath } from '@/shared/utils.js';
 import { buildProjectFileTreeResponse, getFileTree } from './utils/file-tree.js';
 import { buildPartialProjectFileTreeResponse } from './utils/file-tree-partial.js';
 import { assertSessionAccessible, claudeUsageService, closeSessionsWatcher, primeGrantBearerCliVersion, configureClaudeResumeBridge, configureClaudeSharedTurnAuthority, configureSessionAgents, forkSessionAtMessage, forkSessionFromSideQuery, initializeSessionsWatcher, isSessionAccessibleByUser, notifyProjectMetadataChanged, notifySessionMetadataChanged, isSessionOwnProjectOwner, isSessionTurnStopPrivileged, readSessionWorkflowAgents, registerActiveSessionSource, sendSessionAgentsSnapshot, setEngineSwitchLivenessProbe, setSessionLivenessProbes, startCostLedgerScheduler, startParkedTranscriptSweep, stopCostLedgerScheduler, pinEngineRetentionAtBoot, startRetentionSweepScheduler } from '@/modules/providers/index.js';
 import { broadcastToSessionMirrors, countLiveMirrors, createWebSocketServer } from '@/modules/websocket/index.js';
 // B-213: the durable run ledger (a reply that outlived a restart).
-import { isSessionRunningInMemory, orphanRunControl, startOrphanRunWatcher } from '@/modules/providers/index.js';
+import { isSessionRunningInMemory, orphanRunControl, probeSessionLiveness, startOrphanRunWatcher } from '@/modules/providers/index.js';
 import {
     abortSessionTurn, dispatchProviderCommand, isModelActivityFrame,
-    isProjectPathWritableByUser, isSessionWritableByUser, isSharedSessionWriter, isSharedSessionWritingEnabled, stopSessionTurnForUser,
+    isOwnVisibleSession, isProjectPathWritableByUser, isSessionVisibleToUser, isSessionWritableByUser, isSharedSessionWriter,
+    isSharedSessionWritingEnabled, stopSessionTurnForUser,
 } from '@/modules/websocket/services/chat-websocket.service.js';
 import { terminateAllShellSessionsForUpdate } from '@/modules/websocket/services/shell-websocket.service.js';
 import { WebSocketWriter } from '@/modules/websocket/services/websocket-writer.service.js';
@@ -39,8 +40,9 @@ import {
 } from '@/modules/scheduled-messages/index.js';
 import {
     createPeerRelayRuntime, createPeerRelayTestSeamsRouter, parkPeerRowsAfterHumanStop, peerRelaySettingsRoutes,
-    peerRelayTestSeamsEnabled,
+    peerRelayTestSeamsEnabled, releaseParkedPeerRowsForTurn, stopRelayMcpListener,
 } from '@/modules/peer-relay/index.js';
+import { createRemindersRuntime } from '@/modules/reminders/index.js';
 import { sessionCostService } from '@/modules/providers/services/cost/session-cost.service.js';
 import {
     closeUniversalConversationShadowRuntime,
@@ -81,10 +83,12 @@ import { settleReleaseUpdateWaiter } from '../scripts/lib/client-publication-con
 
 import { bodyParserErrorResponse } from './middleware/global-body-limits.js';
 import { findAppRoot, getModuleDir } from './utils/runtime-paths.js';
-import { acquireCodexLaunchIdentity, prewarmCodexLaunchIdentity } from './shared/codex-executable.js';
-import { prewarmCodexRuntimeCompat } from './shared/codex-runtime-compat.js';
+import { runCodexBootProbes } from './modules/providers/list/codex/codex-boot-probes.js';
+import { acquireCodexLaunchIdentity } from './shared/codex-executable.js';
 import { checkBundledCageBwrap } from './services/isolation/provider-cage.js';
+import { recordCageDatabase } from './services/isolation/provider-cage-database.js';
 import { claudeGrantOwnDirEnabled, enforceGrantMarginAtBoot } from './services/isolation/claude-grant-own-dir.js';
+import { syncAgyPluginsAtBoot } from './services/isolation/agy-member-plugin.js';
 import { admitCredentialTurn } from './services/isolation/credential-gate.js';
 import { contextGuard } from './modules/context-guard/index.js';
 import { clientIp } from './utils/client-ip.js';
@@ -93,7 +97,8 @@ import { corsAllowedOrigins } from './config/cors-origins.js';
 import { serverPort } from './config/server-port.js';
 import { sanitizeAttachmentName, resolveCollisionFreeDest } from './utils/attachment-helpers.js';
 import {
-    openReadableProjectFile, isProjectSecretFileAt, isResolvedPathInsideRootReal, pathHasGitDirSegment,
+    openReadableProjectFile, isProjectSecretFileAt, deletionRemovesProjectSecret, DEPENDENCY_DIR_NAME,
+    isResolvedPathInsideRootReal, pathHasGitDirSegment,
 } from './utils/path-guard.js';
 import {
     SECRET_FILE_AUDIT_ACTION,
@@ -163,22 +168,18 @@ import {
     attachClaudeSDKSession,
 } from './claude-sdk.js';
 import {
-    spawnCursor,
-    abortCursorSession,
-    isCursorSessionActive,
-    getActiveCursorSessions,
-} from './cursor-cli.js';
-import {
     queryCodex,
     abortCodexSession,
     isCodexSessionActive,
     getActiveCodexSessions,
+    countCodexRuns,
 } from './openai-codex.js';
 import { spawnCodexSideQuery } from './services/codex-app-server.js';
 import {
     spawnAntigravity,
     abortAntigravitySession,
     isAntigravitySessionActive,
+    isAntigravityConversationActive,
     getActiveAntigravitySessions,
     attachAntigravitySession,
 } from './agy-cli.js';
@@ -211,6 +212,7 @@ import {
 } from './modules/providers/list/dsh/dsh-acp-runtime.js';
 import {
     resolveParityPermission,
+    pendingParityPermissions,
     cancelAllParityPermissions,
 } from './services/permission-parity/parity-permissions.js';
 import { warnDshPathOverride } from './modules/providers/list/dsh/dsh-launch.js';
@@ -233,6 +235,7 @@ import { applySsoBootPolicy, assertSsoApiKeyGateRegistered } from './services/ss
 import './services/sso-config.service.js';
 import adminRoutes from './routes/admin.js';
 import credentialGrantsRoutes from './routes/credential-grants.js';
+import credentialsRoutes, { credentialDefaultsRouter } from './routes/credentials.js';
 import credentialSharingRoutes from './routes/credential-sharing.js';
 import cursorRoutes from './routes/cursor.js';
 import projectBoardRoutes from './routes/project-board.js';
@@ -292,6 +295,7 @@ import { createHarnessAvailabilityRouter } from './modules/harness-availability/
 import { createCodexTransportRouter } from './modules/providers/list/codex/codex-transport.routes.js';
 import { isHarnessTurnedOffByOwner, sessionProviderOrLegacy } from './modules/harness-availability/index.js';
 import { getKnownValueService, startModelRedactionBundle } from './services/model-redaction/known-value-runtime.js';
+import { readRedactionPolicy } from './services/model-redaction/claude-redaction-gate.js';
 import modelRedactionRoutes from './routes/model-redaction.js';
 import { createModelRedactionWarningRouter } from './routes/model-redaction-warning.js';
 import { auditRunRedactionWarning } from './services/model-redaction/session-warning.js';
@@ -299,6 +303,7 @@ import participantsRoutes from './modules/providers/participants.routes.js';
 import { createSessionPermissionFenceRouter } from './modules/providers/session-permission-fence.routes.js';
 import { readSessionTokenUsage } from './modules/providers/services/session-token-usage.service.js';
 import { providerModelsService } from './modules/providers/services/provider-models.service.js';
+import { scheduledCredentialOf } from './modules/providers/services/session-credential.service.js';
 import workflowSupervisorLaunchRoutes, { configureLaunchRunAudit } from './modules/workflow-supervisor/launch.route.js';
 import { ensureBackgroundTasksWatcher } from './modules/workflow-supervisor/background-tasks-watcher.service.js';
 import {
@@ -310,7 +315,7 @@ import {
 import { createTurnSupervisorLifecycle } from './modules/turn-supervisor/lifecycle.js';
 import { createTurnCheckpointMaintenance } from './modules/turn-checkpoints/index.js';
 import { scheduleCodexLeaseBootReclaim } from './modules/providers/list/codex/codex-helpers-lease.js';
-import { initializeDatabase, closeConnection, getConnection, messageCoordinationDb, projectsDb, sessionsDb, participantsDb, appConfigDb, pendingServerActionsDb, sessionOutcomesDb, sourceUpdateJobsDb, hashSourceUpdateIdempotencyKey, sourceUpdateRequestFingerprint, isSourceUpdateLeaseOwnerAlive, scheduledMessagesDb, userDb, auditLogDb, closedSessionsDb, canAccessProject, canAccessRegisteredProjectPath, captureWorkspaceTopologyFence, isWorkspaceTopologyFenceCurrent, describePlatformModeVisibilityRisk, isProjectMembershipEnforced, DEVICE_COOKIE, getHardDeleteReadiness, isSecureDeleteActive, isSchemaGroupUnavailableError, schemaCatchupStatus } from './modules/database/index.js';
+import { initializeDatabase, closeConnection, getConnection, messageCoordinationDb, projectsDb, sessionsDb, participantsDb, appConfigDb, pendingServerActionsDb, sessionOutcomesDb, sourceUpdateJobsDb, hashSourceUpdateIdempotencyKey, sourceUpdateRequestFingerprint, isSourceUpdateLeaseOwnerAlive, scheduledMessagesDb, credentialRegistryDb, userDb, auditLogDb, closedSessionsDb, canAccessProject, canAccessRegisteredProjectPath, captureWorkspaceTopologyFence, isWorkspaceTopologyFenceCurrent, describePlatformModeVisibilityRisk, isProjectMembershipEnforced, DEVICE_COOKIE, getHardDeleteReadiness, isSecureDeleteActive, isSchemaGroupUnavailableError, schemaCatchupStatus } from './modules/database/index.js';
 import { installProcessFatalHandlers } from './services/process-fatal-handlers.js';
 import { onSessionOutcomeChange } from './modules/websocket/services/session-outcome.service.js';
 import { broadcastSessionOutcome } from './modules/websocket/services/presence.service.js';
@@ -319,10 +324,15 @@ import {
     isWorkspacePathStillAllowed,
 } from './modules/websocket/services/project-membership-revocation.service.js';
 import { onProjectAccessLost } from './modules/projects/services/project-access-events.js';
+import { recordUnaddedLaunchers } from './modules/projects/services/project-launcher-record.service.js';
 import { loadProjectVisibilityMode } from './modules/projects/services/project-visibility.service.js';
+import { inadmissiblePathError, isFolderOpenForProject } from './modules/projects/services/project-management.service.js';
+import { isProjectTargetWritable } from './modules/projects/services/project-path-write.service.js';
+import { refuseTargetWrite, sendProjectWriteRefusal } from './utils/project-write-response.js';
 import { createProjectVisibilityRouter } from './modules/projects/project-visibility.routes.js';
 import { wireAgyAcpLifecycle } from './modules/providers/list/antigravity/agy-acp-lifecycle.js';
-import { shutdownAgyAcp } from './modules/providers/list/antigravity/agy-acp-runner.js';
+import { agyBinaryIdentity, isAgyAcpEnabled, shutdownAgyAcp } from './modules/providers/list/antigravity/agy-acp-runner.js';
+import { prewarmAgyRunPolicy } from './modules/providers/list/antigravity/agy-run-policy.js';
 import { stopCodexAppServerRuns } from './modules/providers/list/codex/codex-app-server-run.js';
 import { isProjectVisible, coerceUserId } from './modules/projects/index.js';
 import { filterBrowsableWorkspaceDirs, isWorkspaceDirBrowsable } from './modules/projects/services/workspace-browse-visibility.service.js';
@@ -332,28 +342,31 @@ import { createPrestageSlot } from './services/update-prestage-slot.js';
 import { createUpdatePrestager, readFreeBytes, readMemAvailableBytes, releasePolicyRequiresVerification, verifySignedReleasePort } from './services/update-prestager.js';
 import { createServerQuiescenceReader, createSourceAttachRestartIssuer, createSourceAttachService } from './services/source-attach-operation.js';
 import { attachFetchDeadlineMs, createAttachGit } from '../scripts/lib/release-branch-attach.mjs';
-import { readStoredPrestageSettings } from './services/update-prestage-settings.js';
 import { systemResourceSampler } from '@/services/system-resource-sampler.service.js';
 import { createSourceUpdateWorker, durableReceiptFile, gateMetricsForTransaction } from './services/source-update-worker.js';
 import { recordActivatedStageTimings } from './services/update-activation-timing.js';
 import { createUpdateDeferralScheduler } from './services/update-deferral-scheduler.js';
 import {
-    deriveUpdateJobActivationIdleAt, deriveUpdateJobDeferral, deriveUpdateJobFailure, deriveUpdateJobPollHint,
+    deriveAutomaticReturn, deriveUpdateJobActivationIdleAt, deriveUpdateJobAutomaticReturn, deriveUpdateJobDeferral, deriveUpdateJobFailure, deriveUpdateJobPollHint,
     deriveUpdateJobPrestage, deriveUpdateJobScheduledDueSoon, deriveUpdateJobTimeline,
 } from './services/update-job-snapshot.js';
 import { mountNodeOverlay } from './services/node-overlay-static.js';
 import { mountPublicContent } from './services/public-content-static.js';
 import { resolvePublicPageContentRoot } from './services/public-page-agent-guidance.js';
 import { loadNodeEnvAllowlist } from './lib/node-env-allowlist.js';
-import { notifyUserIfEnabled, createNotificationEvent } from './services/notification-orchestrator.js';
+import { notifyReminderDue, notifyUserIfEnabled, createNotificationEvent } from './services/notification-orchestrator.js';
 import { createReleaseDiscovery } from './services/release-discovery.js';
 import { createGitTagReleaseDiscovery } from './services/git-tag-release-discovery.js';
 import { createUpdatePreflight, preflightResponse } from './services/update-preflight.js';
 import { resolveReleaseSource } from './services/release-source-config.js';
 import { buildPendingAction } from './services/server-actions.js';
+import { sendFailedUpdatePage } from './services/failed-update-page.js';
 import { resolveDegraded } from './services/health-degraded.js';
 import { readRuntimeIdentity } from './services/runtime-identity.js';
 import { assertLegacyTransitionAllowed, requireStartupAdmission, confirmStartupServing } from './bootstrap-startup-context.js';
+import { onDesktopStop, reportDesktopRefusal } from './platform/desktop-launcher-channel.js';
+import { boundDesktopDrain, desktopHealthFields, desktopHostMiddleware, desktopProfileActive, isDesktopHostAccepted, refuseDesktopServiceAction, refuseDesktopUpdate } from './platform/desktop-profile.js';
+import { platformHealthFields, unsupportedCapabilities } from './platform/capabilities.js';
 import { createUpdateMaintenanceGate } from './services/update-maintenance-gate.js';
 import { pruneSourceUpdateCandidates } from './services/source-update-candidate-retention.js';
 import { startDbBackupScheduler, dbBackupHealth } from './services/db-backup-scheduler.js';
@@ -376,6 +389,7 @@ import { ensureOwnerBootstrapped } from './services/bootstrap-owner.service.js';
 import { enforcePlatformIsolationGuard } from './services/platform-isolation-guard.service.js';
 import { enforceDockerSockBootGuard } from './services/isolation/docker-sock-boot-guard.js';
 import { resolveSecurityPosture } from './services/isolation/security-posture.js';
+import { configureSessionCredentialBroadcast } from './services/isolation/session-credential-pin.js';
 import {
     attachmentUploadErrorResponse, checkAttachmentRequestSize, createAttachmentUploadLimiter, readAttachmentLimit,
 } from './services/attachment-limits.js';
@@ -455,6 +469,16 @@ try {
         : '[update] NASSAJ_RELEASE_SOURCE is invalid; update capability disabled. '
             + `Set it to a credential-free GitHub repository URL, then run the governed safe restart: ${error.message}`);
 }
+// ADR-276 D2: the installer updates the desktop edition. The same switch leaves the updater, its
+// worker, the discovery and the auto-activator unbuilt.
+const desktopProfile = desktopProfileActive();
+if (desktopProfile) {
+    releaseSourceInvalid = true;
+    updateHostCapability = Object.freeze({
+        ready: false, protocol: null, runtimeStrategy: 'unsupported', jobStrategy: null,
+        blockedReasonCode: 'desktop_update_managed',
+    });
+}
 const sourceVersionHealthMiddleware = createSourceVersionHealthMiddleware(path.join(APP_ROOT, 'package.json'));
 // ADR-216: the release-branch re-attach service; built below once the gate and
 // the restart queue exist. /health reads its two booleans.
@@ -486,16 +510,14 @@ const readPreviewLedger = () => {
 };
 const countGovernedActiveSessions = () => [
     getActiveClaudeSDKSessions,
-    getActiveCursorSessions,
-    getActiveCodexSessions,
     getActiveAntigravitySessions,
     getActiveOpenCodeSessions,
     getActiveGlmSessions,
-].reduce((total, getSessions) => total + getSessions().length, 0) + countDshRuns();
+].reduce((total, getSessions) => total + getSessions().length, 0) + countCodexRuns() + countDshRuns();
 // ADR-241 D4 (B-1880): the hard-delete busy check reads the same live registries as
 // /health. DSH runs expose only a count and tmux CLI sessions no registry (L-a).
 for (const [name, getter] of [
-    ['claude', getActiveClaudeSDKSessions], ['cursor', getActiveCursorSessions], ['codex', getActiveCodexSessions],
+    ['claude', getActiveClaudeSDKSessions], ['codex', getActiveCodexSessions],
     ['antigravity', getActiveAntigravitySessions], ['opencode', getActiveOpenCodeSessions], ['glm', getActiveGlmSessions],
 ]) {
     registerActiveSessionSource(name, () => getter()
@@ -610,6 +632,7 @@ const updateNassajSource = releaseSourceInvalid ? null : createSourceUpdater({
     adoptionCarry: ({ manifest, serverDirectory }) => adoptionMayCarry({
         jobs: sourceUpdateJobsDb, projectRoot: APP_ROOT, manifest, serverDirectory,
     }),
+    redactionPolicy: readRedactionPolicy,
 });
 // git-checkout-v2 discovers a release from git tags via the node's own git
 // credentials (so a private source works), not the credential-free GitHub API
@@ -956,6 +979,11 @@ let normalAdmissionReady = false;
 const app = express();
 app.locals.authorizeProviderExecution = authorizeRuntimeProviderExecution;
 const requestMaintenanceGate = createUpdateMaintenanceGate({ projectPath: APP_ROOT });
+if (desktopProfile) {
+    app.use(desktopHostMiddleware(serverPort()));
+    app.use('/api/system/update', refuseDesktopUpdate);
+    app.use('/api/system/pending', refuseDesktopServiceAction);
+}
 app.use((req, res, next) => {
     const admission = requireStartupAdmission();
     const localHealthReady = privateSecurityReady && (Boolean(OID_PAIR_BOOTSTRAP) || normalAdmissionReady);
@@ -978,6 +1006,8 @@ app.use((req, res, next) => {
             }
             return next();
         }
+        // ADR-283 §3.6: a person opening the site after a failed update gets words, not JSON.
+        if (sendFailedUpdatePage(req, res, requestMaintenanceGate.readFailedUpdate)) return undefined;
         return res.status(503).json({ error: 'Source update maintenance in progress', code: 'source_update_maintenance' });
     } catch {
         return res.status(503).json({ error: 'Source update maintenance state unavailable', code: 'source_update_maintenance_unavailable' });
@@ -1024,6 +1054,7 @@ let chatDependencies;
 const wss = createWebSocketServer(server, {
     verifyClient: {
         isPlatform: IS_PLATFORM,
+        isHostAccepted: (req) => isDesktopHostAccepted(req, serverPort()),
         canAcceptApplications: () => normalAdmissionReady && !requestMaintenanceGate.readPublicStatus().gateClosed,
         authenticateWebSocket,
         authenticateDeviceWebSocket,
@@ -1049,7 +1080,6 @@ const wss = createWebSocketServer(server, {
         authorizeUniversalConversationShadow: universalConversationShadowCoreResolver.authorize,
         attestUniversalConversationLegacySession: universalConversationShadowCoreResolver.attest,
         queryClaudeSDK,
-        spawnCursor,
         queryCodex,
         spawnAntigravity,
         spawnOpenCode,
@@ -1058,6 +1088,7 @@ const wss = createWebSocketServer(server, {
         abortDshSession,
         isDshSessionActive,
         resolveParityPermission,
+        pendingParityPermissions,
         // ADR-152 A1 §3.5: refuse a turn with no linked credential before anything starts.
         admitCredentialTurn,
         // T-1801 M5: an admitted turn audits its redaction warnings (never throws).
@@ -1093,10 +1124,11 @@ const wss = createWebSocketServer(server, {
         // ADR-219 P2 (T-2208): a member's Stop parks the session's relayed messages; the
         // returned undo runs when the Stop stopped nothing (qa L2).
         parkPeerDeliveries: (sessionId) => parkPeerRowsAfterHumanStop(sessionId),
+        // ADR-280: a member's next accepted turn releases them, on every harness.
+        releasePeerDeliveries: (sessionId, principal, startedAt) => { releaseParkedPeerRowsForTurn(sessionId, principal, startedAt); },
         authorizeClaudeTurnStop,
         // B-213: display and STOP for a CLI that outlived the previous server.
         orphanRuns: orphanRunControl,
-        abortCursorSession,
         abortCodexSession,
         abortAntigravitySession,
         abortOpenCodeSession,
@@ -1109,7 +1141,6 @@ const wss = createWebSocketServer(server, {
         isProviderRunRegistrationCurrent,
         resolveToolApproval,
         isClaudeSDKSessionActive,
-        isCursorSessionActive,
         isCodexSessionActive,
         isAntigravitySessionActive,
         isOpenCodeSessionActive,
@@ -1121,7 +1152,6 @@ const wss = createWebSocketServer(server, {
         attachClaudeSDKSession,
         getPendingApprovalsForSession,
         getActiveClaudeSDKSessions,
-        getActiveCursorSessions,
         getActiveCodexSessions,
         getActiveAntigravitySessions,
         getActiveOpenCodeSessions,
@@ -1165,6 +1195,8 @@ const scheduledMessagesService = createScheduledMessagesService({
     canWriteSession: (sessionId, userId) => isSessionWritableByUser(sessionId, userId),
     // ADR-243 §4 (M1): person-addressed texts are rejected at create/edit and failed at dispatch.
     personNoteCheck: personNotePromptRefusal,
+    // ADR-273 M5: a scheduled message keeps the credential decided when it was scheduled.
+    credentialAtCreation: scheduledCredentialOf,
     audit: (action, metadata, userId) => {
         auditLogDb.record(action, { userId, metadata });
         if (SCHEDULED_HOLD_LAPSE_ACTIONS.has(action)) noteScheduledHoldLapse();
@@ -1174,6 +1206,7 @@ const scheduledMessagesService = createScheduledMessagesService({
     dispatch: createScheduledTurnDispatcher({
         canWriteProject: isProjectPathWritableByUser,
         getSession: (sessionId) => sessionsDb.getSessionById(sessionId),
+        hasCredentialPin: (sessionId, userId) => credentialRegistryDb.hasPin(sessionId, userId),
         // A real writer preserves the normal mirror fan-out and durable outcome
         // side effects; its primary sink is intentionally inert because this
         // server-owned turn has no originating browser socket.
@@ -1199,10 +1232,11 @@ const scheduledMessagesService = createScheduledMessagesService({
 // ADR-219 S1 (T-2072): the cross-session relay. Peer rows are delivered by a resume
 // turn through the same provider dispatch as scheduled messages, under the run user's
 // internal-service principal (`peer-message:<id>`); nothing runs until start().
-// T-2212 (owner 2026-12-14): any member who can write the target's project is delivered
-// directly (no hold, no approval); the turn runs on the target owner's own profile.
+// T-2212 (owner 2026-12-14): delivered directly (no hold, no approval). T-2276 (owner
+// 2026-12-23): only a member added to the target's project may send; the turn runs on his account.
 const peerRelayDispatcher = createPeerRelayRuntime({
-    isSessionRunLive: (sessionId) => isClaudeSDKSessionActive(sessionId),
+    // T-2276: a relayed turn that outlived the last server is still running: its row waits for its end.
+    isSessionRunLive: (sessionId) => isClaudeSDKSessionActive(sessionId) || orphanRunControl.isAlive(sessionId),
     // ADR-219 P2 live steer (T-2208): a row may join the target's running turn.
     findSteerTarget: (sessionId) => findClaudePeerSteerTarget(sessionId),
     resolveClaudeBinary: () => resolveHarnessBinary('claude'),
@@ -1210,7 +1244,10 @@ const peerRelayDispatcher = createPeerRelayRuntime({
         const cost = await sessionCostService.getSessionCost(sessionId, userId);
         return cost.available ? cost.totalUsd : null;
     },
-    canWriteSession: (sessionId, userId) => isSessionWritableByUser(sessionId, userId),
+    canReadSession: isSessionVisibleToUser,
+    isProjectMember: isSharedSessionWriter,
+    // T-2262: the running/idle mark of ListAgents, for every harness the server can probe.
+    sessionRunning: (sessionId, provider) => probeSessionLiveness(sessionId, provider),
     notifySession: (sessionId, serialized) => { broadcastToSessionMirrors(sessionId, serialized); },
     activeMemberCount: () => userDb.getActiveUserCount(),
     getUser: (userId) => userDb.getUserById(userId),
@@ -1228,6 +1265,25 @@ const peerRelayDispatcher = createPeerRelayRuntime({
     isUnsupportedPath: () => hostedTurnSupervisor.enabled({ provider: 'claude', mode: 'chat' }) === true,
     // The wall-clock cap of a delivery turn stops it like the user's STOP.
     abortSession: (sessionId) => abortClaudeSDKSession(sessionId),
+    // ADR-280: Codex sessions receive too, woken when idle.
+    codex: {
+        isLive: isCodexSessionActive, abort: abortCodexSession,
+        resolveBinary: () => acquireCodexLaunchIdentity().executablePath,
+        isUnsupportedPath: () => cliTurnSupervisor.enabledCell({ provider: 'codex', mode: 'chat' }) === true,
+    },
+    // ADR-280: and OpenCode sessions, on the store of the member they run for.
+    opencode: {
+        isLive: isOpenCodeSessionActive, abort: abortOpenCodeSession, resolveBinary: resolveOpenCodeBinaryPath,
+        isUnsupportedPath: () => cliTurnSupervisor.enabledCell({ provider: 'opencode', mode: 'chat' }) === true,
+    },
+    // ADR-280: and Antigravity sessions, in the home of the member they run for.
+    antigravity: {
+        // `agy -p` survives a killed server (B-213): until it ends, its conversation is still busy.
+        isLive: (sessionId) => isAntigravityConversationActive(sessionId) || orphanRunControl.isAlive(sessionId),
+        abort: abortAntigravitySession,
+        resolveBinary: () => resolveHarnessBinary('antigravity'),
+        isUnsupportedPath: () => cliTurnSupervisor.enabledCell({ provider: 'antigravity', mode: 'chat' }) === true,
+    },
 });
 
 // Make WebSocket server available to routes
@@ -1425,8 +1481,7 @@ app.get('/health', sourceVersionHealthMiddleware, async (req, res) => {
     };
     const activeSessions = {
         claude: safeCount(getActiveClaudeSDKSessions),
-        cursor: safeCount(getActiveCursorSessions),
-        codex: safeCount(getActiveCodexSessions),
+        codex: countCodexRuns(),
         antigravity: safeCount(getActiveAntigravitySessions),
         opencode: safeCount(getActiveOpenCodeSessions),
         glm: safeCount(getActiveGlmSessions),
@@ -1546,6 +1601,8 @@ app.get('/health', sourceVersionHealthMiddleware, async (req, res) => {
         timestamp: new Date().toISOString(),
         installMode,
         updateMode: resolveHostUpdateMode(),
+        ...desktopHealthFields(),
+        ...platformHealthFields(),
         // B-1842/B-1843: a root whose update writers failed closed is visible; the
         // reason code is owner-only (GET /api/system/update/preflight).
         updateWriters: publicUpdateWriters(),
@@ -1682,6 +1739,7 @@ const documentSharesRouter = createDocumentSharesRouter({
         ? canAccessRegisteredProjectPath(root, id)
         : projectsDb.isProjectPathOwnedOrMemberedBy(root, id)),
     canManageProject: (projectId, id) => isProjectMembershipEnforced() && canAccessProject(projectId, id),
+    canShareFile: isProjectTargetWritable,
     publicOrigin: process.env.NASSAJ_PUBLIC_ORIGIN,
     writer: applicationWriterLeaseMiddleware('document-share-write'),
     audit: (action, userId, shareId) => auditLogDb.record(action, { userId, metadata: { shareId } }),
@@ -1719,6 +1777,9 @@ app.use('/api/admin', authenticateToken, adminRoutes);
 
 // User-to-user credential grants (T-1675) — self-scoped, any authenticated member.
 app.use('/api/credential-grants', authenticateToken, credentialGrantsRoutes);
+// ADR-273: named credentials, each shared on its own (off unless NASSAJ_MULTI_CREDENTIALS).
+app.use('/api/credentials', authenticateToken, credentialsRoutes);
+app.use('/api/credential-defaults', authenticateToken, credentialDefaultsRouter);
 // ADR-152 A1 §3.10: the one-time provider-sharing retirement notice (owner role only).
 app.use('/api/credential-sharing', authenticateToken, credentialSharingRoutes);
 
@@ -1737,6 +1798,8 @@ app.use(createMentionableRouter({
 // ADR-243 §3/§5: person notes in the session chat. POST 30/min per user; GET 120/min.
 // Realtime goes to every live mirror of the session (B-137 gate at registration).
 configurePersonNoteBroadcast((sessionId, serialized) => { broadcastToSessionMirrors(sessionId, serialized); });
+// T-2260: a chat's other open pages learn that its account changed, and refetch.
+configureSessionCredentialBroadcast((sessionId, serialized) => { broadcastToSessionMirrors(sessionId, serialized); });
 app.use(createPersonNotesRouter({
     authenticate: authenticateToken,
     writeLimiter: createRateLimiter({
@@ -1845,6 +1908,26 @@ app.use('/api/notifications', authenticateToken, createNotificationsRouter({
     }),
 }));
 
+// ADR-281 (T-2275): the member's own reminders; the timer starts once serving.
+const remindersRuntime = createRemindersRuntime({
+    socketsOfUser: (userId) => trackedSocketsOfUser(userId),
+    isChatSocket: (socket) => connectedClients.has(socket),
+    push: notifyReminderDue,
+    writeLimiter: createRateLimiter({
+        windowMs: 60_000,
+        max: 60,
+        key: (req) => `user:${req.user?.id ?? 'anonymous'}`,
+        message: 'Too many requests, please slow down',
+    }),
+    readLimiter: createRateLimiter({
+        windowMs: 60_000,
+        max: 120,
+        key: (req) => `user:${req.user?.id ?? 'anonymous'}`,
+        message: 'Too many requests, please slow down',
+    }),
+});
+app.use('/api/reminders', authenticateToken, remindersRuntime.router);
+
 // Durable send-later queue. Every mutation and due-time dispatch is scoped to
 // the authenticated user and rechecks current session write access.
 app.use('/api/scheduled-messages', authenticateToken, createScheduledMessagesRouter(scheduledMessagesService));
@@ -1861,6 +1944,9 @@ configureClaudeResumeBridge({ isSharedWriter: isSharedSessionWriter });
 configureClaudeSharedTurnAuthority({
     isSharedWriter: isSharedSessionWriter,
     isStopPrivileged: (sessionId, userId) => isSessionTurnStopPrivileged(sessionId, Number(userId)),
+    // T-2276: a relayed turn in a member's session runs on its sender's account; the member keeps his Stop.
+    // He keeps it after leaving the project (T-2278); answering its prompts also takes isSharedWriter.
+    isSessionOwner: isOwnVisibleSession,
 });
 // ADR-254 (T-2209): the gates behind an agent's control_sessions call. A target must
 // pass BOTH session gates of /sessions/bulk and abort-session; the stop keeps the P5 right.
@@ -1887,7 +1973,7 @@ app.use('/api/git', authenticateToken, (req, res, next) => {
     return applicationWriterLeaseMiddleware('git-write')(req, res, next);
 }, gitRoutes);
 
-// Cursor API Routes (protected)
+// Cursor was removed as a harness: every /api/cursor/* request gets provider_removed
 app.use('/api/cursor', authenticateToken, cursorRoutes);
 
 // Project Board API Routes (protected) — live view of docs/project-state.json
@@ -1997,7 +2083,6 @@ configureSessionAgents({
 
 setSessionLivenessProbes({
     claude: isClaudeSDKSessionActive,
-    cursor: isCursorSessionActive,
     codex: isCodexSessionActive,
     antigravity: isAntigravitySessionActive,
     opencode: isOpenCodeSessionActive,
@@ -2488,10 +2573,9 @@ const updatePreflight = createUpdatePreflight({
 
 /**
  * T-2024 S3 (ADR-207): background prestaging of the latest release on
- * release-mode git-checkout-v2 nodes. Decision 4 (owner 2026-10-15): prestage
- * immediately by default; the owner's node setting (T-2030) turns it off or
- * adds a delay and is read every cycle; NASSAJ_UPDATE_PRESTAGE=0 is the kill
- * switch and wins. Never fails startup.
+ * release-mode git-checkout-v2 nodes. Automatic and immediate, with no user
+ * setting (T-2270); a busy server is waited out. NASSAJ_UPDATE_PRESTAGE=0 is
+ * the operator's kill switch. Never fails startup.
  */
 function createNodeUpdatePrestager() {
     if (releaseSourceInvalid || !updateReleaseDiscovery || updateHostCapability.jobStrategy !== 'git-checkout-v2') return null;
@@ -2525,7 +2609,6 @@ function createNodeUpdatePrestager() {
         readMemAvailable: () => readMemAvailableBytes(),
         readFreeDisk: () => readFreeBytes(controlRoot),
         runGit: (args) => runFile('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: APP_ROOT }),
-        readSettings: () => readStoredPrestageSettings(),
     });
 }
 try {
@@ -2562,11 +2645,7 @@ function createNodeSourceAttachService() {
         }),
         queueRestart: queueSourceAttachRestart,
         verifySignedRelease: verifySignedReleasePort,
-        requireVerified: () => {
-            let stored = null;
-            try { stored = readStoredPrestageSettings(); } catch { stored = null; }
-            return releasePolicyRequiresVerification(process.env, stored);
-        },
+        requireVerified: () => releasePolicyRequiresVerification(process.env),
         deadlineMs: attachFetchDeadlineMs(process.env),
         summarizeOpenTerminals: () => summarizeOpenTerminals(),
         audit: (action, details) => auditLogDb.record(action, details),
@@ -2581,8 +2660,6 @@ try {
 // re-confirm route wakes the auto-activator (T-2024 S0 follow-up).
 setUpdateRouteHooks({
     prestageStatus: updatePrestager ? () => updatePrestager.status() : null,
-    // T-2030: an owner settings change is applied now, not at the next poll.
-    wakePrestager: updatePrestager ? () => updatePrestager.wake() : null,
     // T-2025: the banner shares this node's discovery cache, and a release it
     // discovers wakes the prestager once instead of at the next 30 min poll.
     releaseDiscovery: updateReleaseDiscovery,
@@ -2672,8 +2749,14 @@ app.get('/api/system/update/jobs/active', authenticateToken, requireRole('owner'
     const job = sourceUpdateJobsDb.getActiveForOwner(ownerId);
     res.set('Cache-Control', 'no-store');
     return res.json({ job: job ? toActiveUpdateJobPayload(job, updateJobAbandoner.evaluate(job),
-        updateJobReplacer.evaluate(job, updateLatestRelease.peek())) : null });
+        updateJobReplacer.evaluate(job, updateLatestRelease.peek())) : null,
+        automaticReturn: deriveAutomaticReturn(readAutomaticReturnEvidence(), SERVER_RUNTIME_IDENTITY.runtimeVersion) });
 });
+
+/** The gate's last automatic return (ADR-283), or null; an unreadable journal tells nothing. */
+function readAutomaticReturnEvidence() {
+    try { return requestMaintenanceGate.readRecoveryEvidence().automaticReturn ?? null; } catch { return null; }
+}
 
 app.get('/api/system/update/jobs/:jobId', authenticateToken, requireRole('owner'), (req, res) => {
     const ownerId = req.user?.id;
@@ -2693,6 +2776,9 @@ app.get('/api/system/update/jobs/:jobId', authenticateToken, requireRole('owner'
         // T-1804: WHICH files drifted, structurally. The message is sanitized
         // (paths folded to basenames), so naming them there misled the operator.
         manifestDrift: failure.manifestDrift,
+        // ADR-283 §3.6: set when this release could not start and the previous one came back by itself.
+        automaticReturn: deriveUpdateJobAutomaticReturn(job, sourceUpdateJobsDb,
+            { evidence: readAutomaticReturnEvidence(), runtimeVersion: SERVER_RUNTIME_IDENTITY.runtimeVersion }),
         error: job.error_code ? { code: job.error_code, message: job.error_message } : null,
         createdAt: job.created_at, updatedAt: job.updated_at, completedAt: job.completed_at,
         activationTargetDigest: job.activation_identity_sha256 ?? null,
@@ -2914,6 +3000,11 @@ app.post('/api/create-folder', authenticateToken,
         // missing one, before any existence probe (404 vs 409 would name folders).
         if (!isWorkspaceDirBrowsable(parentDir, coerceUserId(req.user?.id))) {
             return res.status(404).json({ error: 'Parent directory does not exist' });
+        }
+        // ADR-282: no folder inside a project the caller was not added to.
+        if (!isFolderOpenForProject(targetPath, coerceUserId(req.user?.id))) {
+            const refusal = inadmissiblePathError();
+            return res.status(refusal.statusCode).json({ error: refusal.message, code: refusal.code });
         }
         try {
             await fs.promises.access(parentDir);
@@ -3164,10 +3255,10 @@ app.put('/api/projects/:projectId/file', authenticateToken,
         }
 
         // B-138 write guard: reject when the caller may not WRITE here (creator /
-        // member / participant — NOT mere public visibility). 404 (not 403) keeps
-        // the B-PRIV non-disclosure guarantee for private projects.
+        // member, ADR-282 — NOT mere public visibility). 403 when the caller sees
+        // the project, else 404, so a hidden one is not disclosed (B-PRIV).
         if (!projectsDb.isProjectWritableByUser(projectId, coerceUserId(req.user?.id))) {
-            return res.status(404).json({ error: 'Project not found' });
+            return sendProjectWriteRefusal(req, res, projectId);
         }
 
         // Projects are now addressed by DB `projectId`, resolved to their path here.
@@ -3193,6 +3284,9 @@ app.put('/api/projects/:projectId/file', authenticateToken,
             return res.status(403).json({ error: validation.error });
         }
         const resolved = validation.resolved;
+        // ADR-282: a file of a project registered inside this one follows that project's rule,
+        // also when the save lands in a session's own copy.
+        if (refuseTargetWrite(req, res, [path.join(projectRoot, path.relative(fileRoot, resolved))])) return;
         // B-1593: writing a project secret file needs an explicit confirmation.
         // B-1825: and an owner/admin; a member gets 403 secret_file_admin_only
         // (by name, or for an existing file also by content).
@@ -3209,8 +3303,8 @@ app.put('/api/projects/:projectId/file', authenticateToken,
         const relativeDocumentPath = path.relative(fileRoot, resolved);
         // Shared documents live under the project root only; the share store
         // refuses an overlay root (it sits under `.git`), so an overlay copy
-        // takes the guarded plain write.
-        if (!fileScope.overlay && isShareableDocument(relativeDocumentPath)) {
+        // takes the guarded plain write. Windows shares no documents (ADR-276 D3).
+        if (process.platform !== 'win32' && !fileScope.overlay && isShareableDocument(relativeDocumentPath)) {
             await saveSharedDocumentAtomically(fileRoot, relativeDocumentPath, content);
         } else {
             await fsPromises.writeFile(resolved, content, 'utf8');
@@ -3575,10 +3669,10 @@ app.post('/api/projects/:projectId/files/create', authenticateToken,
         }
 
         // B-138 write guard: reject when the caller may not WRITE here (creator /
-        // member / participant — NOT mere public visibility). 404 (not 403) keeps
-        // the B-PRIV non-disclosure guarantee for private projects.
+        // member, ADR-282 — NOT mere public visibility). 403 when the caller sees
+        // the project, else 404, so a hidden one is not disclosed (B-PRIV).
         if (!projectsDb.isProjectWritableByUser(projectId, coerceUserId(req.user?.id))) {
-            return res.status(404).json({ error: 'Project not found' });
+            return sendProjectWriteRefusal(req, res, projectId);
         }
 
         // Resolve the project directory through the DB using the new projectId.
@@ -3596,6 +3690,7 @@ app.post('/api/projects/:projectId/files/create', authenticateToken,
         }
 
         const resolvedPath = validation.resolved;
+        if (refuseTargetWrite(req, res, [resolvedPath])) return;
 
         // Check if already exists
         try {
@@ -3656,10 +3751,10 @@ app.put('/api/projects/:projectId/files/rename', authenticateToken,
         }
 
         // B-138 write guard: reject when the caller may not WRITE here (creator /
-        // member / participant — NOT mere public visibility). 404 (not 403) keeps
-        // the B-PRIV non-disclosure guarantee for private projects.
+        // member, ADR-282 — NOT mere public visibility). 403 when the caller sees
+        // the project, else 404, so a hidden one is not disclosed (B-PRIV).
         if (!projectsDb.isProjectWritableByUser(projectId, coerceUserId(req.user?.id))) {
-            return res.status(404).json({ error: 'Project not found' });
+            return sendProjectWriteRefusal(req, res, projectId);
         }
 
         // Resolve the project directory through the DB using the new projectId.
@@ -3691,6 +3786,9 @@ app.put('/api/projects/:projectId/files/rename', authenticateToken,
             return res.status(403).json({ error: newValidation.error });
         }
 
+        // ADR-282: both ends, and every project inside a renamed folder.
+        if (refuseTargetWrite(req, res, [resolvedOldPath, resolvedNewPath], { asEntry: true })) return;
+
         // Check if new path already exists
         try {
             await fsPromises.access(resolvedNewPath);
@@ -3701,9 +3799,11 @@ app.put('/api/projects/:projectId/files/rename', authenticateToken,
 
         // B-1825: a member may not rename a project secret file (by name or by
         // content) nor give any file a secret name; `.env.bak` -> `notes.txt`
-        // would otherwise reopen it to every member without confirmation.
+        // would otherwise reopen it to every member without confirmation. B-2125: nor hide
+        // a folder holding a secret under the name the delete check skips.
         if (!roleSatisfies(req.user?.role, 'admin')
-            && (await isProjectSecretFileAt(resolvedOldPath) || classifySecretPath(resolvedNewPath) !== null)) {
+            && (await isProjectSecretFileAt(resolvedOldPath) || classifySecretPath(resolvedNewPath) !== null
+                || (newName === DEPENDENCY_DIR_NAME && await deletionRemovesProjectSecret(resolvedOldPath)))) {
             auditSecretFileDenied(req, projectId, projectRoot, resolvedOldPath, 'rename');
             return sendSecretFileAdminOnly(res);
         }
@@ -3745,11 +3845,11 @@ app.delete('/api/projects/:projectId/files', authenticateToken,
         }
 
         // B-138 write guard: DELETE is a mutation, so it needs WRITE authorization
-        // (creator / member / participant — NOT mere public visibility). Without
+        // (creator / member, ADR-282 — NOT mere public visibility). Without
         // this a non-member could delete files in another user's public project.
-        // 404 (not 403) keeps the B-PRIV non-disclosure guarantee for private ones.
+        // 403 when the caller sees the project, else 404 (B-PRIV non-disclosure).
         if (!projectsDb.isProjectWritableByUser(projectId, coerceUserId(req.user?.id))) {
-            return res.status(404).json({ error: 'Project not found' });
+            return sendProjectWriteRefusal(req, res, projectId);
         }
 
         // Resolve the project directory through the DB using the new projectId.
@@ -3777,6 +3877,15 @@ app.delete('/api/projects/:projectId/files', authenticateToken,
         // Prevent deleting the project root itself
         if (resolvedPath === path.resolve(projectRoot)) {
             return res.status(403).json({ error: 'Cannot delete project root directory' });
+        }
+
+        // ADR-282: nor what belongs to, or holds, a project the caller was not added to.
+        if (refuseTargetWrite(req, res, [resolvedPath], { asEntry: true })) return;
+
+        // B-2125: a member may not delete a project secret file, nor a folder holding one.
+        if (!roleSatisfies(req.user?.role, 'admin') && await deletionRemovesProjectSecret(resolvedPath)) {
+            auditSecretFileDenied(req, projectId, projectRoot, resolvedPath, 'delete');
+            return sendSecretFileAdminOnly(res);
         }
 
         // Delete based on type
@@ -3869,12 +3978,12 @@ const uploadFilesHandler = async (req, res) => {
             const { targetPath, relativePaths, requestedFileCount: requestedFileCountRaw } = req.body;
 
             // B-138 write guard: uploads MUTATE the project tree, so require WRITE
-            // authorization (creator / member / participant — NOT mere public
+            // authorization (creator / member, ADR-282 — NOT mere public
             // visibility). Temp uploads land in os.tmpdir(), so rejecting here
-            // (before any write into the project) fully protects the project. 404
-            // (not 403) keeps the B-PRIV non-disclosure guarantee for private ones.
+            // (before any write into the project) fully protects the project. 403
+            // when the caller sees it, else 404 (B-PRIV non-disclosure).
             if (!projectsDb.isProjectWritableByUser(projectId, coerceUserId(req.user?.id))) {
-                return res.status(404).json({ error: 'Project not found' });
+                return sendProjectWriteRefusal(req, res, projectId);
             }
 
             // Parse relative paths if provided (for folder uploads)
@@ -3933,6 +4042,11 @@ const uploadFilesHandler = async (req, res) => {
                 console.log('[DEBUG] Resolved target dir:', resolvedTargetDir);
             }
 
+            if (refuseTargetWrite(req, res, [resolvedTargetDir])) {
+                await Promise.all(req.files.map((file) => fsPromises.unlink(file.path).catch(() => {})));
+                return;
+            }
+
             // Ensure target directory exists
             try {
                 await fsPromises.access(resolvedTargetDir);
@@ -3964,6 +4078,12 @@ const uploadFilesHandler = async (req, res) => {
                 if (!destValidation.valid) {
                     console.log('[DEBUG] Destination validation failed for:', destPath);
                     // Clean up temp file
+                    await fsPromises.unlink(file.path).catch(() => {});
+                    continue;
+                }
+
+                // ADR-282: nor into a project inside this one that the caller was not added to.
+                if (!isProjectTargetWritable(destValidation.resolved, coerceUserId(req.user?.id))) {
                     await fsPromises.unlink(file.path).catch(() => {});
                     continue;
                 }
@@ -4129,10 +4249,10 @@ app.post('/api/projects/:projectId/upload-attachments', authenticateToken, attac
     try {
         // B-138 write guard: attachment uploads land inside the project tree
         // (.nassaj-uploads/inbox), so require WRITE authorization (creator /
-        // member / participant — NOT mere public visibility). 404 (not 403) keeps
-        // the B-PRIV non-disclosure guarantee for private projects.
+        // member, ADR-282 — NOT mere public visibility). 403 when the caller sees
+        // the project, else 404, so a hidden one is not disclosed (B-PRIV).
         if (!projectsDb.isProjectWritableByUser(req.params.projectId, coerceUserId(req.user?.id))) {
-            return res.status(404).json({ error: 'Project not found' });
+            return sendProjectWriteRefusal(req, res, req.params.projectId);
         }
 
         const fileFilter = (req, file, cb) => {
@@ -4194,6 +4314,10 @@ app.post('/api/projects/:projectId/upload-attachments', authenticateToken, attac
                 // project root (defends against a symlinked .nassaj-uploads that
                 // would otherwise escape the tree).
                 const inboxDir = path.join(projectRoot, '.nassaj-uploads', 'inbox');
+                if (refuseTargetWrite(req, res, [inboxDir])) {
+                    await cleanupTemps();
+                    return;
+                }
                 await fsPromises.mkdir(inboxDir, { recursive: true });
 
                 const realRoot = await fsPromises.realpath(projectRoot);
@@ -4459,7 +4583,8 @@ function resolveDrainExitCode(deps) {
 
 const SERVER_PORT = serverPort();
 const HOST = process.env.HOST || '0.0.0.0';
-const DISPLAY_HOST = getConnectableHost(HOST);
+// The desktop Host check accepts only the literal address, so the log must not say localhost.
+const DISPLAY_HOST = desktopProfile ? HOST : getConnectableHost(HOST);
 const VITE_PORT = process.env.VITE_PORT || 5173;
 const SOURCE_UPDATE_OWNERSHIP = Symbol.for('nassaj.sourceUpdate.bootstrapOwnership.v1');
 
@@ -4655,18 +4780,35 @@ async function startServer() {
         // stays ahead of the database exactly as it was before.
         const posture = resolveSecurityPosture();
         enforceDockerSockBootGuard({ shared: posture.shared, postureReason: posture.reason });
+        // ADR-276 D3: nothing the platform cannot enforce is skipped silently.
+        for (const { capability, reason } of unsupportedCapabilities()) console.warn(`[SECURITY] unsupported on this platform: ${capability} (${reason})`);
 
         const forwardStartup = requireStartupAdmission();
         if (forwardStartup && forwardStartup.phase !== 'security_startup_authorized') {
             throw new Error('root_security_startup_admission_required');
         }
+        // ADR-283 §3.1: the durable line after which a failed update is no longer returned
+        // by itself. Nothing before it may write the database; a throw here ends the start.
+        globalThis[SOURCE_UPDATE_OWNERSHIP]?.markMigrationsStarted();
         // Initialize authentication database
         // ADR-257 S0: each initializeDatabase sub-step is timed as `db_<name>`.
         await startupTimer.step('initialize_database', async () => {
             await initializeDatabase({ step: (name, fn) => startupTimer.step(`db_${name}`, fn) });
         });
+        // B-2161: before any chat can start, remember which folder holds the database.
+        recordCageDatabase();
         // ADR-233: the owner's persisted project visibility mode (env still wins).
         loadProjectVisibilityMode();
+        // ADR-282: once per database, before anyone connects: writes down who had started chats
+        // in a project without being added to it. A failure writes nothing and is retried next boot.
+        try {
+            const record = recordUnaddedLaunchers();
+            if (record.ran) console.log('[ADR-282] unadded chat starters recorded', { people: record.people.length });
+        } catch (error) {
+            console.error('[ADR-282] recording unadded chat starters failed; it runs again at the next start', {
+                error: error?.message ?? String(error),
+            });
+        }
         // ADR-248 (B-1920): a grant refresh margin not below the token lifetime − 1 h
         // turns NASSAJ_CLAUDE_GRANT_OWN_DIR off; the CLI version feeds the grant predicate.
         enforceGrantMarginAtBoot();
@@ -4700,7 +4842,10 @@ async function startServer() {
             console.warn('[permission-execution] local effects reconciled unknown after owner death',
                 permissionReconciliation);
         }
-        if (isPermissionReconciliationFatal(permissionReconciliation)) {
+        // ADR-283 §3.4: during an activation boot there is no clean retry either: this start
+        // is past the migrations mark, so ending it would turn a good update into MANUAL.
+        // `undefined` keeps the function's own default for every other boot (H6).
+        if (isPermissionReconciliationFatal(permissionReconciliation, activationPending ? false : undefined)) {
             throw new Error(
                 `PERMISSION_RECONCILIATION_BLOCKED:${JSON.stringify(permissionReconciliation)}`
             );
@@ -4792,6 +4937,7 @@ async function startServer() {
             serverBuildId: SERVER_BUILD_ID_LOADED_AT_STARTUP,
             clientBuildId: readBuildIdFile(CLIENT_BUILD_ID_PATH),
             commit: SERVER_RUNTIME_IDENTITY.runtimeCommit,
+            version: SERVER_RUNTIME_IDENTITY.runtimeVersion,
         } }));
         if (strandedActivations.length) console.warn('[source-update] stranded activation jobs reconciled', strandedActivations);
         if (globalThis[SOURCE_UPDATE_OWNERSHIP]?.artifact) throw new Error('artifact_runtime_job_not_verified');
@@ -4946,10 +5092,18 @@ async function startServer() {
         // T-1872: seal the machine Codex release once, then (part 2) judge it off the event
         // loop; a failure never aborts boot. ADR-257 §6 (S2′): after listen; a Codex launch
         // before it pays the identity hash itself, as with any cold cache.
-        postListenTasks.add('prewarm_codex_identity', () => {
-            prewarmCodexLaunchIdentity();
-            void prewarmCodexRuntimeCompat(acquireCodexLaunchIdentity);
-        });
+        postListenTasks.add('prewarm_codex_identity', () => { void runCodexBootProbes(); });
+        // ADR-278: members' agy homes get this core's nassaj plugin before the first chat or terminal.
+        postListenTasks.add('sync_agy_plugins', syncAgyPluginsAtBoot);
+        // ADR-275 S7: the same proof for agy, only once its ACP path is switched on (ADR-232 gate).
+        if (isAgyAcpEnabled()) {
+            postListenTasks.add('prewarm_agy_policy', () => {
+                void prewarmAgyRunPolicy(() => {
+                    const command = resolveHarnessBinary('antigravity');
+                    return { command, binaryId: agyBinaryIdentity(command) };
+                });
+            });
+        }
         // T-1872 qa I6: the cage tool is the repo-pinned bundled bwrap; say so loudly if absent.
         checkBundledCageBwrap();
 
@@ -4975,7 +5129,8 @@ async function startServer() {
         // B-1626 (ADR-207 slice R): after a verified activation (this boot settled
         // it above) and on every boot, retire old update candidates. Off the
         // startup path, under the writer lease; it never throws and never fails an update.
-        if (!forwardStartup && !OID_PAIR_BOOTSTRAP && !globalThis[SOURCE_UPDATE_OWNERSHIP]) {
+        // The desktop edition has no candidates, and its neighbours belong to the user.
+        if (!desktopProfile && !forwardStartup && !OID_PAIR_BOOTSTRAP && !globalThis[SOURCE_UPDATE_OWNERSHIP]) {
             const sweepCandidates = () => pruneSourceUpdateCandidates({
                 createGate: () => createUpdateMaintenanceGate({ projectPath: APP_ROOT }),
                 listJobReferences: () => sourceUpdateJobsDb.listCandidateRetentionReferences(),
@@ -5066,6 +5221,8 @@ async function startServer() {
         // minutes. The first sweep writes (UPDATE session_shares), so it must not run
         // in the security_startup_authorized phase; readers enforce expiry themselves.
         sessionShareRuntime.startSweeper();
+        // ADR-281: a write too (fires what came due while the server was down).
+        remindersRuntime.start();
         // B-213: prune the previous server's ended runs (a write: serving phase only) and
         // report each surviving reply's end with the existing idle frame (runEnded tells the
         // client to merge the transcript tail); also the hard-delete busy source (L3).
@@ -5108,7 +5265,6 @@ async function startServer() {
             // (every active session counts). Only the drain count changes;
             // getActiveClaudeSDKSessions() stays the display/WS-DIAG source.
             claude: ghostDetachEnabled() ? getDrainBlockingClaudeSessions() : getActiveClaudeSDKSessions(),
-            cursor: getActiveCursorSessions(),
             codex: getActiveCodexSessions().map((session) => session.id),
             antigravity: getActiveAntigravitySessions(),
             opencode: getActiveOpenCodeSessions(),
@@ -5120,15 +5276,17 @@ async function startServer() {
         });
         const drainSessionCounts = () => ({
             ...Object.fromEntries(Object.entries(drainSessionIdsByProvider()).map(([provider, ids]) => [provider, ids.length])),
-            // Every live dsh run, including one whose session id is not known yet.
+            // Every live Codex and dsh run, including one whose session id is not known yet.
+            codex: countCodexRuns(),
             dsh: countDshRuns(),
         });
         const drainBlockingSessions = () => {
             const byProvider = drainSessionIdsByProvider();
             return {
                 sessionIds: Object.values(byProvider).flat(),
-                // A dsh run before its first event has no id yet; it is never a scheduled turn.
-                unnamed: Math.max(0, countDshRuns() - byProvider.dsh.length),
+                // A Codex or dsh run before its first event has no id yet; it counts as other work.
+                unnamed: Math.max(0, countDshRuns() - byProvider.dsh.length)
+                    + Math.max(0, countCodexRuns() - byProvider.codex.length),
             };
         };
         const drainThenShutdown = createShutdownDrain({
@@ -5144,11 +5302,13 @@ async function startServer() {
                 // T-2094: no long-lived agy ACP process outlives the server.
                 shutdownAgyAcp();
                 peerRelayDispatcher.stop();
+                remindersRuntime.stop();
                 stopHarnessSnapshotPruneScheduler();
                 await stopDshProcesses();
                 // B-2038 I-9: an App Server turn still running at exit is interrupted and its
                 // detached process group reaped, never left behind.
                 await stopCodexAppServerRuns();
+                await stopRelayMcpListener();
                 await backgroundLifecycle.stop();
             },
             // Resolve every waiting approval BEFORE the sockets close, so a
@@ -5210,17 +5370,19 @@ async function startServer() {
                 // instead of respawning a ghost. Every other case keeps 0.
                 process.exit(resolveDrainExitCode({ requestedCode: code }));
             },
-            drainTimeoutMs: resolveDrainTimeoutMs(process.env.DRAIN_TIMEOUT_MS),
+            drainTimeoutMs: boundDesktopDrain(resolveDrainTimeoutMs(process.env.DRAIN_TIMEOUT_MS)),
         });
 
         process.on('SIGTERM', () => void drainThenShutdown('SIGTERM'));
         process.on('SIGINT', () => void drainThenShutdown('SIGINT'));
+        onDesktopStop((reason) => void drainThenShutdown(reason));
     } catch (error) {
         normalAdmissionReady = false; privateSecurityReady = false;
         server.close(); server.closeAllConnections?.(); wss.close();
         stopHarnessSnapshotPruneScheduler();
         try { await startupBackground?.stop(); } catch { /* process exit remains mandatory */ }
         console.error('[ERROR] Failed to start server:', error);
+        await reportDesktopRefusal(error);
         process.exit(1);
     }
 }

@@ -63,7 +63,7 @@ describe('ADR-226 parity engine adapters', () => {
       const witness = path.join(root, 'perm-request-witness');
       const settings = { hooks: { PermissionRequest: [{ hooks: [{ type: 'command', command: `touch ${witness}` }] }] } };
       const eng = engine('dontAsk', settings);
-      const verdict = await decide(eng, 'bash', bash('echo plain'));
+      const verdict = await decide(eng, 'bash', bash('node plain.js'));
       assert.equal(verdict.decision, 'deny');
       assert.match(verdict.reason, /dontAsk/);
       assert.equal(fs.existsSync(witness), false);

@@ -6,6 +6,17 @@ import type { HarnessPendingConfirmation } from '../../../../../../hooks/useHarn
 import { Button, Dialog, DialogContent, DialogTitle } from '../../../../../../shared/view/ui';
 import { isolateLtrRuns } from '../../../../../../utils/isolateLtrRuns';
 
+/** A server text; one with several lines reads as a list (spans, since it sits inside a label). */
+function AckText({ text }: { text: string }) {
+  const lines = text.split('\n');
+  if (lines.length === 1) return <>{isolateLtrRuns(text)}</>;
+  return (
+    <span role="list" className="block space-y-1.5 ps-4">
+      {lines.map(line => <span key={line} role="listitem" className="list-item list-disc">{isolateLtrRuns(line)}</span>)}
+    </span>
+  );
+}
+
 /**
  * The 409 CONFIRMATION_REQUIRED dialog (T-1871 stage 4, spec §9). Every
  * consequence line is the SERVER's own `textAr`/`textEn` — this component
@@ -56,7 +67,7 @@ export default function HarnessUpdateConfirmDialog({
                 disabled={submitting || expired}
                 aria-describedby={`harness-ack-${ack.kind}`}
               />
-              <span id={`harness-ack-${ack.kind}`} className="min-w-0 [overflow-wrap:anywhere]">{isolateLtrRuns(textOf(ack))}</span>
+              <span id={`harness-ack-${ack.kind}`} className="min-w-0 [overflow-wrap:anywhere]"><AckText text={textOf(ack)} /></span>
             </label>
           ))}
           {expired && (

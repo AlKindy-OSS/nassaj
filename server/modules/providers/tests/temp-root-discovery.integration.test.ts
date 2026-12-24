@@ -20,7 +20,6 @@ import {
 import { AntigravitySessionSynchronizer } from '@/modules/providers/list/antigravity/antigravity-session-synchronizer.provider.js';
 import { ClaudeSessionSynchronizer } from '@/modules/providers/list/claude/claude-session-synchronizer.provider.js';
 import { CodexSessionSynchronizer } from '@/modules/providers/list/codex/codex-session-synchronizer.provider.js';
-import { CursorSessionSynchronizer } from '@/modules/providers/list/cursor/cursor-session-synchronizer.provider.js';
 import { OpenCodeSessionSynchronizer } from '@/modules/providers/list/opencode/opencode-session-synchronizer.provider.js';
 import { VendorSessionSynchronizer } from '@/modules/providers/shared/vendor/vendor-session-synchronizer.provider.js';
 
@@ -32,8 +31,7 @@ import { VendorSessionSynchronizer } from '@/modules/providers/shared/vendor/ven
  * (a `codex exec` rollout with originator codex_exec and cwd /var/tmp/...,
  * a `claude -p` SDK transcript with cwd /var/tmp/...), with content sanitized.
  * Antigravity (USER_INPUT step) and vendor (`meta` line) shapes also come from
- * real files. Cursor uses the shape of its existing unit tests: this host has
- * no cursor project dir.
+ * real files.
  */
 
 const SID = '00000000-0000-7000-8000-00000000b162'; // synthetic v7, codex rollout id shape
@@ -294,25 +292,6 @@ test('Antigravity: a temp workspace registered at launch is not indexed by disco
     } finally {
       clearAntigravityProjectPath(brainId);
     }
-  });
-});
-
-test('Cursor: a chat whose workspace is a temp dir is not indexed', async () => {
-  await withBox(async ({ home, tempCwd }) => {
-    const chatId = 'c0c0c0c0-0000-4000-8000-00000000b162';
-    const base = path.join(home, '.cursor', 'projects', 'p');
-    mkdirSync(base, { recursive: true });
-    writeFileSync(path.join(base, 'worker.log'), `workspacePath=${tempCwd}\n`);
-    const chat = writeJsonl(path.join(base, 'agent-transcripts', chatId, `${chatId}.jsonl`),
-      [{ role: 'user', message: { content: [{ text: 'sanitized' }] } }]);
-    const sync = new CursorSessionSynchronizer();
-    await sync.synchronizeFile(chat);
-    await sync.synchronize();
-    assert.equal(sessionsDb.getSessionById(chatId), null);
-    assert.equal(projectCount(tempCwd), 0);
-    registerByUser(tempCwd);
-    await sync.synchronizeFile(chat);
-    assert.equal(sessionsDb.getSessionById(chatId)?.project_path, tempCwd, 'control: indexed once registered');
   });
 });
 

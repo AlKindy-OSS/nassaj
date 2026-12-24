@@ -39,6 +39,7 @@ import {
   materializeGovernanceCopy,
   readNeutralGovernance,
 } from '@/services/isolation/codex-governance-material.js';
+import type { CredentialHandle } from '@/services/isolation/credential-choice.js';
 
 import { resolveCodexHomeForUser } from './codex-home.js';
 
@@ -81,11 +82,12 @@ export type GovernanceResult = {
  *      and any residual per-user gap.
  *
  * @param userId authenticated spawner id (null = anonymous/system)
+ * @param credential the handle the run was admitted on (ADR-273); absent = the current choice
  * @returns whether the launch is governed; the caller BLOCKS the spawn on ok=false
  */
-export function ensureCodexGovernance(userId: string | number | null): GovernanceResult {
+export function ensureCodexGovernance(userId: string | number | null, credential: CredentialHandle | null = null): GovernanceResult {
   const uid = userId === undefined || userId === '' ? null : userId;
-  const codexHome = resolveCodexHomeForUser(uid);
+  const codexHome = resolveCodexHomeForUser(uid, credential);
   const agentsPath = path.join(codexHome, CODEX_AGENTS_FILENAME);
 
   // EXEMPTION FIRST, BEFORE ANY ATTESTATION OR REPAIR (owner decision

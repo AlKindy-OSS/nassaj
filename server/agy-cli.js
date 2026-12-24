@@ -6,29 +6,42 @@
 //     ~/.gemini/antigravity-cli/brain/<UUID>/ rather than a CLI-reported session id
 //   * output is plain text streamed on stdout; no JSON envelope to parse.
 //
-// Brain UUID discovery is filesystem-based: we snapshot existing UUID folders
-// before spawn and pick the newly-created one after the process exits. This
-// avoids depending on agy emitting any structured "session created" event.
+// A fresh run gets its own agy log file, and the brain UUID is read from it: agy
+// prints no id in text mode, and a new brain folder may be a sub-agent's or
+// another run's (B-2183).
 
 import { spawn } from 'child_process';
-import { promises as fs } from 'fs';
+import { existsSync, promises as fs } from 'fs';
 import path from 'path';
 import { StringDecoder } from 'string_decoder';
 
 import { withRuntimeInstructions as withCoordinationDirective } from './services/runtime-instructions.js';
 
-import { finalAgyTranscriptMessage } from './modules/providers/list/antigravity/agy-transcript-identity.js';
+import { finalAgyTranscriptMessage, lastAgyReplyModel } from './modules/providers/list/antigravity/agy-transcript-identity.js';
 import { getAgyBrainDir } from './modules/providers/list/antigravity/agy-brain-dir.js';
+import { AGY_TRANSCRIPT_FILE, agyLogFile } from './modules/providers/list/antigravity/agy-brain-layout.js';
 import {
+    AGY_CONVERSATION_UNIDENTIFIED, agyRunLogFile, askWhileSilent, readAgyRunConversations,
+} from './modules/providers/list/antigravity/agy-run-log.js';
+import { readAgyRunTranscript } from './modules/providers/list/antigravity/agy-run-transcript.js';
+import { completeAgyRecords } from './modules/providers/list/antigravity/agy-full-transcript.js';
+import { promptCarriesInstructions } from './modules/providers/list/antigravity/agy-user-request.js';
+import {
+    agyTurnBaselineSince,
     agyChecklistPlan,
     buildAgyTurnProgressRows,
     readAgyTaskFile,
+    summarizeAgyProgressStep,
     summarizeAgyTranscript,
 } from './modules/providers/list/antigravity/agy-progress.js';
 import { AGY_SPAWN_KEY_PATTERN } from './modules/providers/list/antigravity/agy-session-ids.js';
 import sessionManager from './sessionManager.js';
 import { messageAuthorsDb, participantsDb, providerRunFailuresDb, sessionsDb } from './modules/database/index.js';
 import { classifyAgyFailure, isQuotaFailure, parseQuotaResetMs } from './modules/providers/list/antigravity/agy-failure-reason.js';
+import { agyAccountTranscript } from './modules/providers/list/antigravity/agy-account-transcript.js';
+import { escapeAgyMarkup } from './modules/providers/list/antigravity/agy-user-request.js';
+import { agyRelayEnv, agyRelayFor, attachAgyTurn } from './modules/providers/list/antigravity/agy-relay.js';
+import { carryPeerStop, openRelayProcess, readPeerDeliveryTurn, recordSessionMode } from './modules/peer-relay/index.js';
 import {
     clearAntigravityProjectPath,
     registerAntigravityProjectPath,
@@ -43,9 +56,16 @@ import { resolveHarnessBinary } from './shared/harness-binaries.js';
 import { checkCwdExists, buildCwdMissingPayload } from './shared/cwd-check.js';
 import { mapSpawnError } from './shared/spawn-error.js';
 import { resolveProviderEnv } from './services/isolation/resolve-provider-env.js';
+import { agyProjectRefusal, agyRedactionEnabled, bindAgyCoverage, checkAgyProject } from './services/model-redaction/agy-project-coverage.js';
+import { syncAgyPluginForLaunch } from './services/isolation/agy-member-plugin.js';
+import { turnCredentialHandle } from './services/isolation/credential-choice.js';
+import { pinTurnCredential } from './services/isolation/session-credential-pin.js';
 import { withAssistantImageDir } from './services/assistant-image-dir.js';
 import { withDesignSkill } from './services/design-skill.js';
 import { assertModelRunActor } from './services/isolation/credential-actor.js';
+import { refusedByWords } from './services/isolation/credential-rejection.js';
+import { moveSessionRefusal } from './services/isolation/session-refusals.js';
+import { CAGE_DATABASE_REFUSED } from './services/isolation/provider-cage-refusal.js';
 import { resolveCagedLaunch } from './services/isolation/provider-cage-wiring.js';
 import { SessionRegistry } from './session-registry.js';
 import {
@@ -58,6 +78,7 @@ import {
     killPooledAgyForConversation,
     prepareAgyAcpLaunch,
 } from './modules/providers/list/antigravity/agy-acp-runner.js';
+import { AGY_POLICY_CODES, AgyPolicyRefusal } from './modules/providers/list/antigravity/agy-policy-refusal.js';
 
 
 // Per-session replay registry for agy (ADR-021 / PHASE-SR-0). Gated behind
@@ -214,27 +235,6 @@ async function brainExists(brainUUID, userId = null) {
     }
 }
 
-// B-ISO-AGYLOCK: narrow in-process mutex over the brain-UUID discovery window.
-//
-// agy reports no session id; we identify a fresh brain by diffing the BRAIN_DIR
-// snapshot taken before spawn against the dir after the brain folder appears. If
-// two fresh spawns interleave their snapshots, both could diff the same newly
-// created folder and bind the wrong conversation. We serialize ONLY the window
-// from "snapshot prior ids" to "new UUID assigned" — a few hundred ms — so it
-// never blocks conversation reads or other providers' spawns. Implemented as a
-// promise chain (no async-mutex dependency): each acquirer awaits the previous
-// release before snapshotting.
-let agyDiscoveryChain = Promise.resolve();
-
-function acquireDiscoveryLock() {
-    let release;
-    const ready = agyDiscoveryChain;
-    agyDiscoveryChain = new Promise((resolve) => {
-        release = resolve;
-    });
-    return ready.then(() => release);
-}
-
 function generateNassajSessionId() {
     // Pattern matches the cursor/codex adapters: timestamp + random suffix.
     // We avoid using brainUUID as the nassaj session id so multiple resumes of
@@ -298,6 +298,8 @@ function handOverSpawnKey({ ws, from, to, spawnStartedAtMs, workspaceBound, clea
     } catch (err) {
         console.error('[agy] failed to register handover target row:', err?.message || err);
     }
+    // ADR-280: a Stop pressed under the spawn key holds the conversation, accepted handover or not.
+    carryPeerStop(from, to);
     const verdict = requestAgySessionHandover(ws, { from, to, spawnStartedAtMs, workspaceBound });
     if (!verdict.accepted) {
         console.warn(JSON.stringify({
@@ -310,6 +312,7 @@ function handOverSpawnKey({ ws, from, to, spawnStartedAtMs, workspaceBound, clea
     }
     try {
         sessionsDb.adoptRuntimeSessionId(from, to);
+        moveSessionRefusal(from, to, userId);
     } catch (err) {
         // The handover is committed; the swap below still gives the user a
         // working conversation even if the stub cleanup is lost.
@@ -327,7 +330,7 @@ function handOverSpawnKey({ ws, from, to, spawnStartedAtMs, workspaceBound, clea
 }
 
 function buildTranscriptPath(brainUUID, userId = null) {
-    return path.join(getBrainDir(userId), brainUUID, '.system_generated', 'logs', 'transcript.jsonl');
+    return agyLogFile(getBrainDir(userId), brainUUID, AGY_TRANSCRIPT_FILE);
 }
 
 // Snapshot of a brain transcript taken before a resumed spawn:
@@ -337,69 +340,77 @@ function buildTranscriptPath(brainUUID, userId = null) {
 //   * hasInstructions — whether any USER_INPUT step already carries our
 //     <instructions> prefix. Conversations born outside the UI (Antigravity
 //     IDE, raw terminal) never received it.
+//   * lastModel — the model id of the last reply, or null (T-2274).
+//   * refused — the file is there but was not read, so lastStepIndex fences off nothing (see turnFence).
+//   * takenAtMs — when it was taken: agy records this turn's prompt later than that.
 async function readTranscriptState(brainUUID, userId = null) {
-  const state = { lastStepIndex: -1, hasInstructions: false, readable: false };
-    let content;
-    try {
-        content = await fs.readFile(buildTranscriptPath(brainUUID, userId), 'utf8');
-    } catch {
-        return state;
+    const takenAtMs = Date.now();
+    const state = { lastStepIndex: -1, hasInstructions: false, readable: false, refused: false, lastModel: null, takenAtMs };
+    const { entries, reason } = await readTranscriptEntries(brainUUID, userId);
+    if (!entries) return { ...state, refused: reason !== 'missing' };
+    state.readable = true;
+    state.lastModel = lastAgyReplyModel(entries);
+    for (const { step_index: stepIndex } of entries) {
+        if (typeof stepIndex === 'number' && stepIndex > state.lastStepIndex) state.lastStepIndex = stepIndex;
     }
-  state.readable = true;
-    for (const line of content.split('\n')) {
-        if (!line.trim()) continue;
-        try {
-            const entry = JSON.parse(line);
-            if (typeof entry.step_index === 'number' && entry.step_index > state.lastStepIndex) {
-                state.lastStepIndex = entry.step_index;
-            }
-            if (!state.hasInstructions
-                && entry.type === 'USER_INPUT'
-                && typeof entry.content === 'string'
-                && entry.content.includes('<instructions>')) {
-                state.hasInstructions = true;
-            }
-        } catch {
-            // Skip malformed lines; the transcript is append-only jsonl.
-        }
-    }
+    const prompts = entries.filter((entry) => entry.type === 'USER_INPUT');
+    state.hasInstructions = (await restoreCutTexts(prompts, brainUUID, userId)).some(promptCarriesInstructions);
     return state;
 }
 
-// Collects the PLANNER_RESPONSE text agy appended to the transcript AFTER the
-// given step index — i.e. the model's actual reply for the current turn.
-async function readNewPlannerText(brainUUID, userId, afterStepIndex) {
-    let content;
-    try {
-        content = await fs.readFile(buildTranscriptPath(brainUUID, userId), 'utf8');
-    } catch {
-        return '';
-    }
-    const parts = [];
-    for (const line of content.split('\n')) {
+// Step index this turn starts after. When the snapshot before the turn was refused, that is just before
+// the last USER_INPUT of this turn: with several inputs that gives only what follows the last one, and
+// nothing before agy records the first.
+function turnFence(snapshot, steps) {
+    return snapshot.refused ? agyTurnBaselineSince(steps, snapshot.takenAtMs) : snapshot.lastStepIndex;
+}
+
+// Parsed transcript.jsonl steps as `{ entries }`, or `{ reason }` when the file cannot be read.
+// Malformed lines are skipped; the transcript is append-only jsonl.
+async function readTranscriptEntries(brainUUID, userId) {
+    const { text, reason } = await readAgyRunTranscript(getBrainDir(userId), brainUUID);
+    if (reason) return { reason };
+    const entries = [];
+    for (const line of text.split('\n')) {
         if (!line.trim()) continue;
         try {
             const entry = JSON.parse(line);
-            if (entry.type === 'PLANNER_RESPONSE'
-                && entry.source === 'MODEL'
-                && typeof entry.step_index === 'number'
-                && entry.step_index > afterStepIndex
-                && typeof entry.content === 'string') {
-                const text = entry.content.trim();
-                if (text) parts.push(text);
-            }
+            if (entry && typeof entry === 'object') entries.push(entry);
         } catch {
-            // Skip malformed lines.
+            // Skipped: see above.
         }
     }
-    return parts.join('\n\n');
+    return { entries };
+}
+
+// B-2131/B-2132: agy cuts long texts in transcript.jsonl; take them whole from its full copy.
+async function restoreCutTexts(entries, brainUUID, userId) {
+    const root = await fs.realpath(getBrainDir(userId)).catch(() => null);
+    return root ? completeAgyRecords(entries, { root, cutPath: buildTranscriptPath(brainUUID, userId) }) : entries;
+}
+
+// Collects the PLANNER_RESPONSE text agy appended to the transcript after the
+// pre-spawn snapshot — i.e. the model's actual reply for the current turn.
+async function readNewPlannerText(brainUUID, userId, snapshot) {
+    const { entries = [] } = await readTranscriptEntries(brainUUID, userId);
+    const steps = snapshot.refused ? entries.map(summarizeAgyProgressStep).filter(Boolean) : [];
+    const afterStepIndex = turnFence(snapshot, steps);
+    const replies = entries.filter((entry) => entry.type === 'PLANNER_RESPONSE'
+        && entry.source === 'MODEL'
+        && typeof entry.step_index === 'number'
+        && entry.step_index > afterStepIndex
+        && typeof entry.content === 'string');
+    return (await restoreCutTexts(replies, brainUUID, userId))
+        .map((entry) => entry.content.trim())
+        .filter(Boolean)
+        .join('\n\n');
 }
 
 // The transcript write can lag the process exit by a beat; retry briefly so a
 // just-finished turn is not misread as "no new output".
-async function readNewPlannerTextWithRetry(brainUUID, userId, afterStepIndex, attempts = 5, delayMs = 400) {
+async function readNewPlannerTextWithRetry(brainUUID, userId, snapshot, attempts = 5, delayMs = 400) {
     for (let attempt = 0; attempt < attempts; attempt += 1) {
-        const text = await readNewPlannerText(brainUUID, userId, afterStepIndex);
+        const text = await readNewPlannerText(brainUUID, userId, snapshot);
         if (text) return text;
         await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
@@ -411,14 +422,16 @@ async function readNewPlannerTextWithRetry(brainUUID, userId, afterStepIndex, at
 // credential-principal brain root (getBrainDir(userId)); readAgyTaskFile
 // enforces the realpath containment. An aborted run or an unreadable
 // transcript yields no rows, never a guess.
-async function readTurnProgressRows(brainUUID, userId, afterStepIndex, sessionId, aborted) {
+async function readTurnProgressRows(brainUUID, userId, snapshot, sessionId, aborted) {
     if (!brainUUID || aborted) return [];
     try {
-        const transcript = await fs.readFile(buildTranscriptPath(brainUUID, userId), 'utf8');
+        const { text, reason } = await readAgyRunTranscript(getBrainDir(userId), brainUUID);
+        if (reason) return [];
+        const steps = summarizeAgyTranscript(text);
         const taskText = await readAgyTaskFile(getBrainDir(userId), brainUUID);
         return buildAgyTurnProgressRows({
-            steps: summarizeAgyTranscript(transcript),
-            afterStepIndex,
+            steps,
+            afterStepIndex: turnFence(snapshot, steps),
             brainUUID,
             sessionId,
             plan: taskText ? agyChecklistPlan(taskText) : null,
@@ -467,47 +480,67 @@ function resolveBrainUUIDFromDb(sessionId) {
     return extractBrainUUIDFromJsonlPath(row.jsonl_path) || row.session_id || null;
 }
 
-// Discovers the brain UUID created by a fresh agy run and binds it to its real
-// workspace path. Runs at most once per spawn (idempotent via the shared state
-// object). We register the real path in two places so a concurrent synchronize()
-// can never file the placeholder for this conversation:
-//   * the in-process registry the synchronizer consults before falling back, and
-//   * the DB row itself, so the binding survives once written.
-// Discovery is filesystem diff-based, so it works as soon as agy materializes the
-// brain folder (on first output) rather than waiting for process exit.
-async function discoverAndRegisterBrainSession(state, priorBrainIds, cleanCwd, finalSessionId, userId = null) {
-    if (state.discovered) {
-        return;
+/** B-2183: the one conversation the log of a run names that is new and in this home, or null (none, or more than one). */
+async function identifyConversation({ priorBrainIds, logFile }, userId) {
+    const found = [];
+    for (const id of await readAgyRunConversations(logFile)) {
+        if (!priorBrainIds.has(id) && await brainExists(id, userId)) found.push(id);
     }
+    return found.length === 1 ? found[0] : null;
+}
 
-    let currentBrainIds;
-    try {
-        currentBrainIds = await listBrainIds(userId);
-    } catch {
-        return;
-    }
-
-    const discoveredBrainUUID = [...currentBrainIds].find((id) => !priorBrainIds.has(id)) || null;
-    if (!discoveredBrainUUID) {
-        // The brain folder may not exist yet on the first chunk; retry on a later
-        // chunk or at close. Leave state.discovered false so we try again.
-        return;
-    }
-
-    state.discovered = true;
-    state.brainUUID = discoveredBrainUUID;
-    bindBrainToRun(discoveredBrainUUID, cleanCwd, finalSessionId, userId);
+/** B-2183: until its first output, a new run counts as busy only in its own conversation (agyRunOf). In memory only. */
+function identifyWhileSilent(turn, active, discovery) {
+    return askWhileSilent(async () => {
+        const brainUUID = await identifyConversation(discovery, turn.userId);
+        active.brainUUID ||= brainUUID;
+        return Boolean(active.brainUUID);
+    }, turn.relayStop.signal);
 }
 
 /**
+ * Binds a fresh `agy -p` run to the conversation its own log names (B-2183), once: a new brain folder
+ * alone may be a sub-agent's or another run's. Called on the first output, before each relay call and
+ * at close; while the log does not tell, the run stays unbound.
+ * The real workspace path is registered in the in-process registry the synchronizer consults and on
+ * the DB row, so a concurrent synchronize() never files the placeholder.
+ */
+async function discoverAndRegisterBrainSession(state, discovery, cleanCwd, finalSessionId, userId = null) {
+    if (state.discovered) return;
+    const brainUUID = await identifyConversation(discovery, userId);
+    if (!brainUUID || state.discovered) return;
+
+    keepAgyDefaultChoice(state.turn, brainUUID);
+    state.discovered = true;
+    state.brainUUID = brainUUID;
+    bindBrainToRun(brainUUID, cleanCwd, finalSessionId, userId, SKIPS_PERMISSIONS);
+}
+
+/** B-2183: a run that answered made a conversation its log does not name: say how the chat goes on, never guess. */
+async function reportUnidentifiedConversation(run, { priorBrainIds }, userId) {
+    const born = [...await listBrainIds(userId)].some((id) => !priorBrainIds.has(id));
+    if (!born) return;
+    console.warn('[agy] new conversation not identified; the chat stays unbound');
+    run.safeSend({ kind: 'notice', ...AGY_CONVERSATION_UNIDENTIFIED, sessionId: run.finalSessionId });
+}
+
+/** ADR-280 §5: the mode of `agy -p`, and of an ACP run Claude would stop nothing in. */
+const SKIPS_PERMISSIONS = 'bypassPermissions';
+
+/** Claude's own mode for an ACP run under its rules (ADR-275 S7). */
+const agyRunMode = (entry) => entry.state.live.policy?.mode ?? SKIPS_PERMISSIONS;
+
+/**
  * Binds a fresh conversation's brain UUID to its real workspace path and to
- * the run's session record. Shared by the `-p` discovery (snapshot diff) and
+ * the run's session record. Shared by the `-p` discovery (the run's log) and
  * the ACP path (session/new answers the UUID directly, T-2094).
  */
-function bindBrainToRun(brainUUID, cleanCwd, finalSessionId, userId) {
+function bindBrainToRun(brainUUID, cleanCwd, finalSessionId, userId, mode) {
     // Bind for the synchronizer first: this is synchronous and closes the race
     // window even if the DB write below is delayed or fails.
     registerAntigravityProjectPath(brainUUID, cleanCwd);
+    bindAgyCoverage(userId, finalSessionId, brainUUID);
+    recordSessionMode(brainUUID, userId, mode);
 
     const persisted = sessionManager.getSession(finalSessionId);
     if (persisted) {
@@ -597,7 +630,7 @@ function pickAgyModelLabel(model, catalogOptions) {
 // and any failure (no catalog, lookup error) degrades to a best-effort
 // pass-through of the raw value instead of breaking the run. Returns the label
 // string to pass to `--model`, or null to omit the flag entirely (agy default).
-async function resolveAgyModelLabel(model, userId = null, authenticatedPrincipal = undefined) {
+async function resolveAgyModelLabel(model, userId = null, authenticatedPrincipal = undefined, credential = null) {
     if (typeof model !== 'string' || !model.trim() || model.trim().toLowerCase() === 'auto') {
         return null;
     }
@@ -611,7 +644,7 @@ async function resolveAgyModelLabel(model, userId = null, authenticatedPrincipal
             './modules/providers/services/provider-models.service.js'
         );
         const result = await providerModelsService.getProviderModels(
-            'antigravity', {}, userId, authenticatedPrincipal
+            'antigravity', { credential }, userId, authenticatedPrincipal
         );
         options = result?.models?.OPTIONS ?? [];
     } catch (err) {
@@ -642,11 +675,11 @@ async function defaultGetChangedAgyModel(sessionId) {
 //   * fresh conversation (no brain to resume) -> honour the caller's
 //     creation-time selection, so a NEW agy session starts on the picked model;
 //   * resume WITH an explicit in-conversation re-pick -> that re-picked model;
-//   * plain resume (no re-pick) -> null: omit --model entirely so agy keeps its
-//     brain's OWN persisted model. The agy brain IS agy's per-session model
-//     memory, so forwarding the caller's (frontend-global) model on every resumed
-//     turn would let a model pick made in ANOTHER conversation bleed onto this one.
-// Returns the model string to resolve into an agy label, or null to omit --model.
+//   * plain resume (no re-pick) -> null, never the caller's (frontend-global)
+//     model: that would let a pick made in ANOTHER conversation bleed onto this one.
+// Null does not mean "agy remembers": a resumed conversation without --model runs on
+// the member's own agy setting (measured, agy 1.6.3), so the caller then takes the
+// model of the chat's last reply (resolveAgyTurnModel, T-2274).
 // `deps.getChangedActiveModel(sessionId)` is injectable for tests.
 async function resolveAgySpawnModel({ existingBrainUUID, sessionId, requestedModel }, deps = {}) {
     if (!existingBrainUUID) {
@@ -677,6 +710,76 @@ async function resolveAgySpawnModel({ existingBrainUUID, sessionId, requestedMod
 }
 
 /**
+ * The model of this turn (T-2274): the chat's own choice ('auto' included), else on
+ * a resume the model of its last reply (`inferred`), else null (no --model). A last
+ * model a live list no longer offers is left out; without a live list it is kept.
+ */
+async function resolveAgyTurnModel({ existingBrainUUID, sessionId, requestedModel, lastModel, userId, opts }) {
+    let chosen = await resolveAgySpawnModel({ existingBrainUUID, sessionId, requestedModel });
+    if (chosen === null && existingBrainUUID && existingBrainUUID !== sessionId) {
+        // Still addressed by its spawn key: the choice is kept under the brain UUID.
+        chosen = await resolveAgySpawnModel({ existingBrainUUID, sessionId: existingBrainUUID });
+    }
+    if (chosen !== null || !lastModel) return { spawnModel: chosen, inferred: false };
+    // A successful turn clears this record. Explicit picks above always take priority.
+    const rejected = /invalid model selection/i.test(providerRunFailuresDb.getFailure(existingBrainUUID)?.reason ?? '');
+    try {
+        const { providerModelsService } = await import('./modules/providers/services/provider-models.service.js');
+        const { models } = await providerModelsService.getProviderModels('antigravity',
+            { credential: turnCredentialHandle(opts, userId, 'agy', sessionId) }, userId, opts.authenticatedPrincipal);
+        if (models.degraded && rejected) return { spawnModel: null, inferred: false };
+        if (!models.degraded && !models.OPTIONS.some((option) => option.value === lastModel)) {
+            console.warn(`[agy] last model "${lastModel}" is no longer offered; using the agy default.`);
+            return { spawnModel: null, inferred: false };
+        }
+    } catch (err) {
+        if (rejected) return { spawnModel: null, inferred: false };
+        console.warn('[agy] model list unavailable; keeping the last model:', err?.message || err);
+    }
+    return { spawnModel: lastModel, inferred: true };
+}
+
+/**
+ * Records that a new chat was started on "agy default", so its next turn does not
+ * take the model that happened to answer. A named model is not recorded here: the
+ * replies carry it (keepUnansweredModel covers a chat without one). finishAgyTurn awaits the write.
+ */
+function keepAgyDefaultChoice(turn, brainUUID) {
+    if (turn.agyModelLabel) return;
+    turn.defaultChoiceKept = import('./modules/providers/services/provider-models.service.js')
+        .then(({ providerModelsService }) => providerModelsService.seedSessionModel('antigravity', brainUUID, 'auto'))
+        .catch((err) => console.warn('[agy] could not record the agy default choice:', err?.message || err));
+}
+
+/**
+ * A new chat whose first message failed, or was stopped, before any reply: no reply names its
+ * model, so the one it was started on is recorded, as if picked in the chat (ADR-279). Not when
+ * agy refused the model itself, or every later message would be refused too. The seed never
+ * replaces a choice already stored.
+ */
+async function keepUnansweredModel(turn, { code, discoveredBrainUUID, assistantText, failureReason }) {
+    if (code === 0 || !discoveredBrainUUID || !turn.agyModelLabel || assistantText) return;
+    if (classifyAgyFailure(failureReason, code) === 'model_not_supported') return;
+    try {
+        const { providerModelsService } = await import('./modules/providers/services/provider-models.service.js');
+        await providerModelsService.seedSessionModel('antigravity', discoveredBrainUUID, turn.spawnModel);
+    } catch (err) {
+        console.warn('[agy] could not record the model of an unanswered chat:', err?.message || err);
+    }
+}
+
+/** agy refused the last model (retired since the list was read): read the list again on the next send. */
+async function forgetRefusedAgyModel(turn, failureReason) {
+    if (!turn.modelInferred || !/invalid model selection/i.test(failureReason ?? '')) return;
+    try {
+        const { providerModelsService } = await import('./modules/providers/services/provider-models.service.js');
+        await providerModelsService.invalidateProviderModels('antigravity', turn.userId);
+    } catch (err) {
+        console.warn('[agy] could not drop the model list:', err?.message || err);
+    }
+}
+
+/**
  * Runs one agy turn. Shared preparation, then the ACP path when
  * NASSAJ_AGY_ACP is on (T-2094, read every turn), else — or when ACP declines
  * the turn (capability probe, pool full) — the `agy -p` path.
@@ -694,6 +797,7 @@ async function spawnAntigravity(command, options = {}, ws) {
     // (resolveProviderEnv) and which brain dir we read, so an isolated agy
     // reads/writes the same per-user brain store.
     const userId = ws?.userId ?? null;
+    syncAgyPluginForLaunch(userId, turnCredentialHandle(opts, userId, 'agy', sessionId)); // ADR-278: never throws
 
     // Brain UUID for resume: the in-memory sessionManager (`cliSessionId`) is
     // populated only during the run that created the conversation; after a
@@ -703,6 +807,13 @@ async function spawnAntigravity(command, options = {}, ws) {
     const existingSession = sessionId ? sessionManager.getSession(sessionId) : null;
     const existingBrainUUID = existingSession?.cliSessionId
         || (sessionId ? resolveBrainUUIDFromDb(sessionId) : null);
+
+    // ADR-280: this turn delivers another session's message; its text is no member's words.
+    const peerDelivery = readPeerDeliveryTurn(opts);
+    if (peerDelivery) {
+        const { state } = agyAccountTranscript(sessionId, userId);
+        if (state !== 'held') return refuseAgyPeerDelivery(ws, opts, state);
+    }
 
     // Stale-resume guard: a resume whose brain folder is gone must not
     // silently start a fresh conversation; the client offers a deliberate
@@ -722,13 +833,32 @@ async function spawnAntigravity(command, options = {}, ws) {
         return { code: 0, sessionId };
     }
 
-    const turn = await prepareAgyTurnInput(command, opts, ws, { userId, existingBrainUUID });
+    const turn = await prepareAgyTurnInput(peerDelivery ? escapeAgyMarkup(command) : command, opts, ws, { userId, existingBrainUUID });
     if (turn.result) return turn.result;
-    if (isAgyAcpEnabled()) {
-        const acpResult = await runAgyAcpTurn(turn);
-        if (acpResult) return acpResult;
+    turn.peerDelivery = peerDelivery;
+    turn.redactionOn = await agyRedactionEnabled();
+    const conflict = agyProjectRefusal(turn);
+    if (conflict) return refuseAgyPolicy(turn, conflict);
+    // ADR-280: where this turn reaches the session relay, or null. Aborting `relayStop` ends it.
+    turn.relay = await agyRelayFor(userId);
+    turn.relayStop = new AbortController();
+    try {
+        const acpResult = isAgyAcpEnabled() ? await runAgyAcpTurn(turn) : null;
+        return acpResult || await runAgyPrintTurn(turn);
+    } finally {
+        turn.relayStop.abort();
     }
-    return runAgyPrintTurn(turn);
+}
+
+/** ADR-280: the one frame of a relayed message this member's agy cannot take (or not now, `unreadable`). */
+function refuseAgyPeerDelivery(ws, { sessionId, clientMsgId }, state) {
+    ws.send(createNormalizedMessage({
+        kind: 'complete', provider: 'antigravity', sessionId, exitCode: 1, success: false, notStarted: true,
+        code: state === 'absent' ? 'peer_delivery_unavailable' : 'peer_record_unreadable',
+        error: 'This Antigravity conversation cannot be opened on this account.',
+        ...(clientMsgId ? { clientMsgId } : {}),
+    }));
+    return { code: 1, sessionId };
 }
 
 /**
@@ -777,13 +907,14 @@ async function prepareAgyTurnInput(command, opts, ws, { userId, existingBrainUUI
         }
     }
 
-    // T-874(1)/T-875: a model only on creation or an explicit re-pick; a plain
-    // resume keeps the brain's own model. The label is what agy's --model wants.
-    const spawnModel = await resolveAgySpawnModel({ existingBrainUUID, sessionId, requestedModel: model });
-    const agyModelLabel = await resolveAgyModelLabel(spawnModel, userId, opts.authenticatedPrincipal);
+    // The label is what agy's --model wants.
+    const { spawnModel, inferred: modelInferred } = await resolveAgyTurnModel({
+        existingBrainUUID, sessionId, requestedModel: model, lastModel: preSpawnTranscript.lastModel, userId, opts,
+    });
+    const agyModelLabel = await resolveAgyModelLabel(spawnModel, userId, opts.authenticatedPrincipal, turnCredentialHandle(opts, userId, 'agy', sessionId));
     return {
         command, opts, ws, userId, sessionId, existingBrainUUID, preSpawnTranscript,
-        commandToSend, cleanCwd, spawnModel, agyModelLabel,
+        commandToSend, cleanCwd, spawnModel, agyModelLabel, modelInferred,
     };
 }
 
@@ -818,6 +949,7 @@ function openAgyRun(turn) {
         isNewSession = true;
         sessionManager.createSession(finalSessionId, cwd);
     }
+    checkAgyProject(userId, finalSessionId, turn.cleanCwd);
     // B-40e: stamp sessionId on the writer as early as possible.
     if (ws && ws.setSessionId && typeof ws.setSessionId === 'function') {
         ws.setSessionId(finalSessionId);
@@ -825,7 +957,7 @@ function openAgyRun(turn) {
     registryKey = rekeyAgyRegistry(connectionId, finalSessionId) ?? registryKey;
     // B-N7: mark the session active in the single source of truth.
     agySessionRegistry.open(registryKey);
-    if (command) {
+    if (command && !turn.peerDelivery) {
         sessionManager.addMessage(finalSessionId, 'user', command);
     }
 
@@ -837,6 +969,8 @@ function openAgyRun(turn) {
     };
     run.safeSend = createAgySafeSend(ws, userId, registryKey);
     run.notifyTerminal = (outcome) => notifyAgyTerminal(run, turn, outcome);
+    // ADR-275 S13: set when the turn starts without some of the member's Claude hooks.
+    if (turn.policyNotice) run.safeSend({ kind: 'status', text: turn.policyNotice, canInterrupt: true, sessionId: finalSessionId });
     return run;
 }
 
@@ -909,7 +1043,7 @@ function notifyAgyTerminal(run, turn, { code = null, error = null } = {}) {
 }
 
 /** B-395 presence + participant/author records, shared by both paths. */
-function registerAgyRunPresence(turn, run, { pid, launchReservation }) {
+function registerAgyRunPresence(turn, run, { pid, launchReservation, mode }) {
     run.runPresence = beginProviderRun({
         provider: 'antigravity',
         writer: turn.ws,
@@ -918,11 +1052,16 @@ function registerAgyRunPresence(turn, run, { pid, launchReservation }) {
         pid,
         launchReservation,
     });
-    if (turn.ws?.userId) {
+    recordSessionMode(turn.existingBrainUUID, turn.userId, mode);
+    // A delivery is not a member writing there: it proves no starter and no author.
+    if (turn.ws?.userId && !turn.peerDelivery) {
         participantsDb.recordSpawn(run.finalSessionId, turn.ws.userId, {
             provider: 'antigravity',
             projectPath: turn.cleanCwd,
         });
+        // ADR-273 §3.3: the tree this conversation lives in.
+        pinTurnCredential({ sessionId: run.finalSessionId, writer: turn.ws,
+            credential: turnCredentialHandle(turn.opts, turn.ws.userId, 'agy', turn.sessionId) });
         // B-MU-UX-FIX-MSG-AUTHOR: who authored this prompt (best-effort hash match).
         messageAuthorsDb.recordUserMessage(run.finalSessionId, turn.ws.userId, turn.command);
     }
@@ -942,36 +1081,54 @@ function sendAgySessionCreated(turn, run) {
 }
 
 /**
- * The `agy -p` path (unchanged behaviour): snapshot-diff brain discovery for a
- * fresh conversation, transcript-derived reply for a resumed one.
+ * ADR-280: the relay of one `agy -p` process. A fresh conversation has no id until agy names it in
+ * its log, so `findSession` (set once the child runs) is asked before each tool call.
+ * @returns {Promise<{env: object, bindSession: (id: string) => void, findSession: null|(() => Promise<void>)}|null>}
+ */
+async function openAgyPrintRelay(turn) {
+    if (!turn.relay) return null;
+    const process = openRelayProcess();
+    turn.relayStop.signal.addEventListener('abort', process.close, { once: true });
+    const relay = { env: agyRelayEnv(turn.relay, process), bindSession: null, findSession: null };
+    const attached = await attachAgyTurn({
+        process, userId: turn.userId, sessionId: turn.existingBrainUUID || null, cwd: turn.cleanCwd,
+        permissionMode: SKIPS_PERMISSIONS, delivery: readPeerDeliveryTurn(turn.opts), signal: turn.relayStop.signal,
+        beforeCall: async () => { await relay.findSession?.(); },
+    });
+    if (!attached) return null;
+    relay.bindSession = attached.bindSession;
+    return relay;
+}
+
+/**
+ * The `agy -p` path: a fresh conversation is identified from the log of its own run
+ * (B-2183), the reply of a resumed one is read from its transcript.
  */
 async function runAgyPrintTurn(turn) {
     const { ws, userId, existingBrainUUID, cleanCwd, sessionId } = turn;
+    if (isHeldByAnotherTurn(turn)) return refuseAgyBusy(turn);
     // T-2094 QA 5: never two agy processes on one conversation.
     killPooledAgyForConversation(userId, existingBrainUUID);
 
-    // B-ISO-AGYLOCK: only fresh conversations race on UUID discovery, so only
-    // they serialize the window from "snapshot prior ids" to "UUID bound".
-    const releaseDiscoveryLock = existingBrainUUID ? null : await acquireDiscoveryLock();
-    let discoveryLockReleased = false;
-    const freeDiscoveryLock = () => {
-        if (releaseDiscoveryLock && !discoveryLockReleased) {
-            discoveryLockReleased = true;
-            releaseDiscoveryLock();
-        }
-    };
     // The clock is read first: a brain born before it cannot belong to this run,
     // which the session handover re-checks against the brain dir's birth time.
     const spawnStartedAtMs = Date.now();
     const priorBrainIds = await listBrainIds(userId);
+    const relay = await openAgyPrintRelay(turn);
 
     // T-1854 (qa H1b): last await before spawn — everything below through
     // spawn + activeSessions.set is synchronous, so a revoked run fence stops here.
-    if (ws?.runFenceRevoked) { freeDiscoveryLock(); return { code: 1, sessionId }; }
+    if (ws?.runFenceRevoked) return { code: 1, sessionId };
+    if (isHeldByAnotherTurn(turn)) return refuseAgyBusy(turn);
+    const conflict = agyProjectRefusal(turn);
+    if (conflict) return refuseAgyPolicy(turn, conflict);
     // agy in --print mode ignores the OS cwd; pin the workspace with --add-dir.
     const args = ['-p', turn.commandToSend, '--dangerously-skip-permissions'];
     if (cleanCwd) {
         args.push('--add-dir', cleanCwd);
+    }
+    if (relay) {
+        args.push('--add-dir', turn.relay.dir);
     }
     if (turn.agyModelLabel) {
         args.push('--model', turn.agyModelLabel);
@@ -979,20 +1136,31 @@ async function runAgyPrintTurn(turn) {
     if (existingBrainUUID) {
         args.push('--conversation', existingBrainUUID);
     }
+    const logFile = existingBrainUUID ? null : agyRunLogFile(getBrainDir(userId));
+    if (logFile) {
+        args.push('--log-file', logFile);
+    }
     const run = openAgyRun(turn);
-    const { agProcess, releaseHarnessLaunch } = spawnAgyPrintProcess(turn, run, args, freeDiscoveryLock);
-    activeSessions.set(run.finalSessionId, { process: agProcess, brainUUID: existingBrainUUID });
-    registerAgyRunPresence(turn, run, { pid: agProcess.pid, launchReservation: releaseHarnessLaunch });
+    if (turn.peerDelivery) turn.peerDelivery.consumed = true;
+    const { agProcess, releaseHarnessLaunch } = spawnAgyPrintProcess(turn, run, args, relay);
+    const active = {
+        process: agProcess, brainUUID: existingBrainUUID, relayStop: turn.relayStop, peerDelivery: Boolean(turn.peerDelivery),
+        ...(existingBrainUUID ? {} : { priorBrainIds, brainDir: getBrainDir(userId) }),
+    };
+    activeSessions.set(run.finalSessionId, active);
+    if (logFile) void identifyWhileSilent(turn, active, { priorBrainIds, logFile });
+    registerAgyRunPresence(turn, run, { pid: agProcess.pid, launchReservation: releaseHarnessLaunch, mode: SKIPS_PERMISSIONS });
     run.reportLimits = () => sendExecutionLimits(ws, { sessionId: run.finalSessionId, clientMsgId: turn.opts.clientMsgId },
         { provider: 'antigravity', transport: 'print', skip: args[2] === '--dangerously-skip-permissions' });
     if (!run.isNewSession) run.reportLimits();
-    return watchAgyPrintProcess(turn, run, agProcess, {
-        freeDiscoveryLock, priorBrainIds, spawnStartedAtMs,
-    });
+    return watchAgyPrintProcess(turn, run, agProcess, { priorBrainIds, logFile, spawnStartedAtMs, relay });
 }
 
+/** B-2161: the client shows `reason` as is; only a sandbox refusal is written for the user. */
+const cageReason = (err) => (err?.code === CAGE_DATABASE_REFUSED ? { reason: err.message } : {});
+
 /** Spawns the `agy -p` child (synchronous; the caller's fence check precedes it). */
-function spawnAgyPrintProcess(turn, run, args, freeDiscoveryLock) {
+function spawnAgyPrintProcess(turn, run, args, relay) {
     const { userId, cleanCwd } = turn;
     let agProcess;
     let releaseHarnessLaunch = null;
@@ -1014,15 +1182,19 @@ function spawnAgyPrintProcess(turn, run, args, freeDiscoveryLock) {
             // in their tree. No member ⇒ refused (ADR-152 A1 §3.4).
             // T-2175: plus the same servable image dir a Claude spawn gets (B-1930).
             // T-2179: plus the pinned design skill folder.
-            env: withDesignSkill(withAssistantImageDir(resolveProviderEnv(assertModelRunActor(userId), 'agy', process.env), cleanCwd)),
+            // ADR-273 PIN: the handle the entry point admitted for this turn. ADR-280: plus the relay's own variables.
+            env: {
+                ...withDesignSkill(withAssistantImageDir(resolveProviderEnv(assertModelRunActor(userId), 'agy', process.env, 'chat',
+                    { credential: turnCredentialHandle(turn.opts, userId, 'agy', turn.sessionId) }), cleanCwd)),
+                ...relay?.env,
+            },
             stdio: ['ignore', 'pipe', 'pipe'],
         });
     } catch (err) {
         releaseHarnessLaunch?.();
-        freeDiscoveryLock();
         // B-32: map spawn error to a structured code.
         const mapped = mapSpawnError(err);
-        run.safeSend({ kind: 'error', code: mapped.code, content: mapped.fallbackMessage, sessionId: run.finalSessionId });
+        run.safeSend({ kind: 'error', code: mapped.code, content: mapped.fallbackMessage, ...cageReason(err), sessionId: run.finalSessionId });
         run.notifyTerminal({ error: err });
         throw err;
     }
@@ -1036,9 +1208,19 @@ function watchAgyPrintProcess(turn, run, agProcess, discovery) {
     // Shared discovery state so the early stdout hook and the close-time
     // safety net never double-register the same brain UUID.
     const discoveryState = { discovered: false, brainUUID: existingBrainUUID };
+    const discoverBrain = () => discoverAndRegisterBrainSession(discoveryState, discovery, cleanCwd, finalSessionId, userId)
+        .then(() => {
+            if (!discoveryState.discovered) return;
+            const active = activeSessions.get(finalSessionId);
+            if (active?.process === agProcess) active.brainUUID = discoveryState.brainUUID;
+            discovery.relay?.bindSession(discoveryState.brainUUID);
+        })
+        .catch(() => { /* retried on next chunk / at close */ });
+    if (discovery.relay && !existingBrainUUID) discovery.relay.findSession = discoverBrain;
     // UTF-8 streaming decoder: a multibyte char may straddle a chunk boundary.
     const stdoutDecoder = new StringDecoder('utf8');
     const state = { assistantText: '', sessionCreatedSent: false, lastStderrError: null, terminalFailure: null };
+    discoveryState.turn = turn;
 
     return new Promise((resolve, reject) => {
         agProcess.stdout.on('data', (chunk) => {
@@ -1049,14 +1231,10 @@ function watchAgyPrintProcess(turn, run, agProcess, discovery) {
                 sendAgySessionCreated(turn, run);
                 run.reportLimits();
             }
-            // Bind the real workspace path as early as possible (agy has the
-            // brain folder by its first output) so a mid-run synchronize()
-            // resolves the real project, then free the discovery lock.
-            if (!existingBrainUUID && !discoveryState.discovered) {
-                discoverAndRegisterBrainSession(discoveryState, discovery.priorBrainIds, cleanCwd, finalSessionId, userId)
-                    .then(() => { if (discoveryState.discovered) discovery.freeDiscoveryLock(); })
-                    .catch(() => { /* retried on next chunk / at close */ });
-            }
+            // Bind the real workspace path as early as possible (agy names its
+            // conversation before its first output) so a mid-run synchronize()
+            // resolves the real project.
+            if (!existingBrainUUID && !discoveryState.discovered) void discoverBrain();
             run.turnTimer.markModelActivity();
             state.assistantText += text;
             // Resumed runs: stdout replays PREVIOUS turns — the reply is read
@@ -1067,22 +1245,22 @@ function watchAgyPrintProcess(turn, run, agProcess, discovery) {
         });
         agProcess.stderr.on('data', (data) => captureAgyStderr(data, state));
         agProcess.on('close', (code, signal) => {
+            turn.relayStop.abort();
             settleAgyPrintProcess(turn, run, agProcess, { code, signal, state, stdoutDecoder, discoveryState, discovery })
                 .then(resolve, reject);
         });
         agProcess.on('error', (err) => {
             state.terminalFailure = err.message || 'Antigravity process error';
-            failAgyPrintProcess(run, err, discovery);
+            failAgyPrintProcess(run, err);
             reject(err);
         });
     });
 }
 
 /** `error` event of a `-p` child: inactive, error frame, notification, drop window. */
-function failAgyPrintProcess(run, err, discovery) {
+function failAgyPrintProcess(run, err) {
     activeSessions.delete(run.finalSessionId);
     agySessionRegistry.setActive(run.registryKey, false);
-    discovery.freeDiscoveryLock();
     run.safeSend({ kind: 'error', content: err.message, sessionId: run.finalSessionId });
     run.notifyTerminal({ error: err });
     // B-N-DROP: post-close replay window, mirroring the close handler.
@@ -1124,12 +1302,15 @@ async function settleAgyPrintProcess(turn, run, agProcess, { code, signal, state
             run.safeSend({ kind: 'stream_delta', content: tail, sessionId: run.finalSessionId });
         }
     }
-    // Resumed run: the reply comes from the transcript steps of THIS run; the
-    // stdout text (which carries the replay) is only the fallback.
+    // Resumed run: the reply comes from the transcript steps of THIS run. The stdout text is only the
+    // fallback, also for a transcript that stays refused (B-2171): agy 1.6.3 prints this turn's reply
+    // alone there, an older one may repeat earlier replies before it.
     if (existingBrainUUID) {
         const newPlannerText = await readNewPlannerTextWithRetry(
-            existingBrainUUID, userId, turn.preSpawnTranscript.lastStepIndex,
+            existingBrainUUID, userId, turn.preSpawnTranscript,
         );
+        // B-2173: which text of a failed turn is new cannot be told here, so only the error is shown.
+        if (turn.preSpawnTranscript.refused && code !== 0) state.assistantText = '';
         state.assistantText = newPlannerText || state.assistantText;
         if (state.assistantText) {
             run.safeSend({ kind: 'stream_delta', content: state.assistantText, sessionId: run.finalSessionId });
@@ -1139,9 +1320,9 @@ async function settleAgyPrintProcess(turn, run, agProcess, { code, signal, state
     agySessionRegistry.setActive(run.registryKey, false);
     // Safety net: a run without stdout skipped the early discovery hook.
     if (!existingBrainUUID) {
-        await discoverAndRegisterBrainSession(discoveryState, discovery.priorBrainIds, cleanCwd, run.finalSessionId, userId);
+        await discoverAndRegisterBrainSession(discoveryState, discovery, cleanCwd, run.finalSessionId, userId);
+        if (!discoveryState.discovered && code === 0) await reportUnidentifiedConversation(run, discovery, userId);
     }
-    discovery.freeDiscoveryLock();
     return finishAgyTurn(turn, run, {
         code,
         assistantText: state.assistantText,
@@ -1159,12 +1340,13 @@ async function settleAgyPrintProcess(turn, run, agProcess, { code, signal, state
  * (sent after them it reached a view that had already moved), uses agy's own
  * words, and is persisted under the brain UUID so a reload still shows it.
  */
-function recordAgyTurnFailure(run, { code, failureReason, failureKey }) {
+function recordAgyTurnFailure(run, { code, failureReason, failureCode, failureKey }) {
     const reason = failureReason || getAgyExitMessage(code);
     run.safeSend({
         kind: 'error',
-        code: classifyAgyFailure(reason, code),
+        code: failureCode || classifyAgyFailure(reason, code),
         content: reason,
+        ...(failureCode ? null : refusedByWords('agy', reason)),
         sessionId: run.finalSessionId,
     });
     providerRunFailuresDb.recordFailure({
@@ -1182,9 +1364,9 @@ async function readAgyDurableTiming(turn, run, { timingSessionId, processComplet
     let finalTranscriptMessage = null;
     for (let attempt = 0; attempt < 5 && !finalTranscriptMessage; attempt++) {
         try {
-            const transcript = await fs.readFile(buildTranscriptPath(timingSessionId, turn.userId), 'utf8');
+            const { text = '' } = await readAgyRunTranscript(getBrainDir(turn.userId), timingSessionId);
             finalTranscriptMessage = finalAgyTranscriptMessage(
-                transcript, timingSessionId, turn.preSpawnTranscript.lastStepIndex,
+                text, timingSessionId, turn.preSpawnTranscript.lastStepIndex,
             );
         } catch {
             // No durable identity without readable native evidence.
@@ -1215,6 +1397,8 @@ async function finishAgyTurn(turn, run, outcome) {
     const { finalSessionId } = run;
     // The DB row carries the real path durably; drop the in-process binding.
     if (discoveredBrainUUID) clearAntigravityProjectPath(discoveredBrainUUID);
+    await turn.defaultChoiceKept;
+    await keepUnansweredModel(turn, outcome);
     if (outcome.assistantText && !ws?.isRunOutputRevoked?.()) {
         sessionManager.addMessage(finalSessionId, 'assistant', outcome.assistantText);
     }
@@ -1230,8 +1414,9 @@ async function finishAgyTurn(turn, run, outcome) {
     }));
     // Recorded under the BRAIN UUID: the spawn key is adopted by it on handover.
     const failureKey = discoveredBrainUUID || existingBrainUUID || finalSessionId;
-    if (code !== 0) recordAgyTurnFailure(run, { code, failureReason: outcome.failureReason, failureKey });
+    if (code !== 0) recordAgyTurnFailure(run, { code, failureReason: outcome.failureReason, failureCode: outcome.failureCode, failureKey });
     else providerRunFailuresDb.clearFailure(failureKey);
+    if (code !== 0) await forgetRefusedAgyModel(turn, outcome.failureReason);
 
     const timingSessionId = discoveredBrainUUID || existingBrainUUID;
     const durableTiming = await readAgyDurableTiming(turn, run, {
@@ -1239,7 +1424,7 @@ async function finishAgyTurn(turn, run, outcome) {
         processCompletedAt: outcome.processCompletedAt,
         eligible: code === 0 && !outcome.failed && !outcome.aborted,
     });
-    for (const row of await readTurnProgressRows(timingSessionId, userId, turn.preSpawnTranscript.lastStepIndex,
+    for (const row of await readTurnProgressRows(timingSessionId, userId, turn.preSpawnTranscript,
         finalSessionId, outcome.aborted)) {
         run.safeSend(row);
     }
@@ -1272,22 +1457,31 @@ function handOverAfterTurn(turn, run, boundBrainUUID, spawnStartedAtMs) {
 
 /** An ACP launch refused before the run opened (env guard, harness update, spawn error). */
 function refuseAgyAcpLaunch(turn, err) {
+    if (err instanceof AgyPolicyRefusal) return refuseAgyPolicy(turn, err);
     // B-32: the same structured mapping the `-p` spawn failure uses.
     const mapped = mapSpawnError(err);
     if (turn.ws) {
         turn.ws.send(createNormalizedMessage({
-            kind: 'error', code: mapped.code, content: mapped.fallbackMessage, sessionId: turn.sessionId || null, provider: 'antigravity',
+            kind: 'error', code: mapped.code, content: mapped.fallbackMessage, ...cageReason(err), sessionId: turn.sessionId || null, provider: 'antigravity',
         }));
     }
     throw err;
 }
 
+/** ADR-275 S7: Claude's rules cannot be applied to this turn, so it does not start. */
+function refuseAgyPolicy(turn, refusal) {
+    turn.ws?.send(createNormalizedMessage({
+        kind: 'error', code: refusal.code, content: refusal.message, sessionId: turn.sessionId || null, provider: 'antigravity',
+    }));
+    return { code: 1, sessionId: turn.sessionId };
+}
+
 /**
- * One conversation already has a turn in its ACP process (one process per
- * member per session): the project-standard `session_busy` refusal, as Claude
+ * One conversation already has a turn (in its ACP process, one per member per
+ * session; or a relayed one on either path, ADR-280): the project-standard `session_busy` refusal, as Claude
  * and Codex send it — one error frame, no `complete`.
  */
-function refuseAgyAcpBusy(turn) {
+function refuseAgyBusy(turn) {
     if (turn.ws) {
         const clientMsgId = turn.opts.clientMsgId;
         turn.ws.send(createNormalizedMessage({
@@ -1310,7 +1504,16 @@ async function runAgyAcpTurn(turn) {
     const { ws, userId, existingBrainUUID, cleanCwd } = turn;
     let plan;
     try {
-        plan = await prepareAgyAcpLaunch({ userId, cwd: cleanCwd, brainUUID: existingBrainUUID });
+        plan = await prepareAgyAcpLaunch({ userId, cwd: cleanCwd, brainUUID: existingBrainUUID, relay: turn.relay,
+            credential: turnCredentialHandle(turn.opts, userId, 'agy', turn.sessionId),
+            // ADR-275 S7: Claude's mode, rules, hooks and cards; null when Claude would stop nothing.
+            openPolicy: async (launch) => {
+                // Loaded here so the `agy -p` path never touches it.
+                const { openAgyRunPolicy } = await import('./modules/providers/list/antigravity/agy-run-policy.js');
+                return openAgyRunPolicy({ ...launch, request: turn.opts, writer: ws ?? undefined, resumed: Boolean(existingBrainUUID),
+                    relay: turn.relay,
+                    notice: (text) => { turn.policyNotice = text; } });
+            } });
     } catch (err) {
         return refuseAgyAcpLaunch(turn, err);
     }
@@ -1319,19 +1522,27 @@ async function runAgyAcpTurn(turn) {
         return null;
     }
     // T-1854 (qa H1b): last await before the spawn — admit + open are synchronous.
-    if (ws?.runFenceRevoked) { return { code: 1, sessionId: turn.sessionId }; }
+    if (ws?.runFenceRevoked) { plan.policy?.dispose(); return { code: 1, sessionId: turn.sessionId }; }
+    if (isHeldByAnotherTurn(turn)) { plan.policy?.dispose(); return refuseAgyBusy(turn); }
+    const conflict = agyProjectRefusal(turn);
+    if (conflict) { plan.policy?.dispose(); return refuseAgyPolicy(turn, conflict); }
     let admitted;
     try {
-        admitted = admitAgyAcpTurn(plan);
+        admitted = admitAgyAcpTurn(plan, Boolean(turn.agyModelLabel));
     } catch (err) {
+        plan.policy?.dispose();
         return refuseAgyAcpLaunch(turn, err);
     }
-    if (admitted.status === 'busy') return refuseAgyAcpBusy(turn);
+    if (admitted.status !== 'ready') plan.policy?.dispose();
+    if (admitted.status === 'busy') return refuseAgyBusy(turn);
     if (admitted.status === 'full') {
+        // `agy -p` cannot ask or be guarded, so a guarded turn never falls back to it.
+        if (plan.policy) return refuseAgyPolicy(turn, new AgyPolicyRefusal(AGY_POLICY_CODES.busy));
         console.warn(JSON.stringify({ event: 'agy_acp_fallback', reason: 'pool_full' }));
         return null;
     }
     const started = startAdmittedAgyAcpRun(turn, admitted);
+    plan.policy?.setSession(started.run.finalSessionId);
     return driveAgyAcpRun(turn, started.run, admitted.entry, { env: plan.env, active: started.active, spawnStartedAtMs: Date.now() });
 }
 
@@ -1345,9 +1556,11 @@ function startAdmittedAgyAcpRun(turn, admitted) {
     let run = null;
     try {
         run = openAgyRun(turn);
-        const active = { process: admitted.entry.handle.child, brainUUID: turn.existingBrainUUID, acpEntry: admitted.entry, aborted: false };
+        const active = { process: admitted.entry.handle.child, brainUUID: turn.existingBrainUUID, acpEntry: admitted.entry, aborted: false, relayStop: turn.relayStop,
+            peerDelivery: Boolean(turn.peerDelivery) };
         activeSessions.set(run.finalSessionId, active);
-        registerAgyRunPresence(turn, run, { pid: admitted.entry.handle.pid, launchReservation: admitted.releaseLaunch });
+        registerAgyRunPresence(turn, run, { pid: admitted.entry.handle.pid, launchReservation: admitted.releaseLaunch,
+            mode: agyRunMode(admitted.entry) });
         return { run, active };
     } catch (err) {
         agyAcpPool.release(admitted.entry, { keep: false });
@@ -1368,25 +1581,41 @@ function startAdmittedAgyAcpRun(turn, admitted) {
 async function driveAgyAcpRun(turn, run, entry, { env, active, spawnStartedAtMs }) {
     let assistantText = '';
     let discoveredBrainUUID = null;
+    // ADR-280: the process keeps its credential between turns; it works only while this one runs.
+    const relayProcess = entry.state.live.relay;
+    const relayRun = relayProcess ? await attachAgyTurn({
+        process: relayProcess, userId: turn.userId, sessionId: turn.existingBrainUUID || null, cwd: turn.cleanCwd,
+        permissionMode: agyRunMode(entry),
+        delivery: readPeerDeliveryTurn(turn.opts), signal: turn.relayStop.signal,
+    }) : null;
+    if (turn.peerDelivery) turn.peerDelivery.consumed = true;
     const outcome = await driveAgyAcpTurn(entry, {
         userId: turn.userId,
         env,
         cwd: turn.cleanCwd,
         brainUUID: turn.existingBrainUUID,
         text: turn.commandToSend,
+        projectRefusal: (sessionId) => agyProjectRefusal({ ...turn, sessionId }),
+        prompt: String(turn.command ?? ''),
         modelValue: turn.spawnModel,
         modelLabel: turn.agyModelLabel,
+        onModelRefused: (sessionId) => run.safeSend({
+            kind: 'status', sessionId, canInterrupt: true,
+            text: 'تعذّر تغيير النموذج في Antigravity. تستمر المحادثة بالنموذج الحالي. / Antigravity could not apply the model change. Continuing with the current model.',
+        }),
         isRevoked: () => turn.ws?.runFenceRevoked === true || active.aborted,
         onSessionReady: ({ brainUUID, isNew }) => {
+            relayRun?.bindSession(brainUUID);
             if (isNew) {
                 discoveredBrainUUID = brainUUID;
+                keepAgyDefaultChoice(turn, brainUUID);
                 active.brainUUID = brainUUID;
-                // session/new answered the brain UUID: no snapshot diff, no lock.
-                bindBrainToRun(brainUUID, turn.cleanCwd, run.finalSessionId, turn.userId);
+                // session/new answered the brain UUID: nothing to look up.
+                bindBrainToRun(brainUUID, turn.cleanCwd, run.finalSessionId, turn.userId, agyRunMode(entry));
                 if (run.isNewSession) sendAgySessionCreated(turn, run);
             }
             sendExecutionLimits(turn.ws, { sessionId: run.finalSessionId, clientMsgId: turn.opts.clientMsgId },
-                { provider: 'antigravity', transport: 'acp', skip: AGY_ACP_ARGS.includes('--dangerously-skip-permissions') });
+                { provider: 'antigravity', transport: 'acp', skip: !entry.state.live.policy && AGY_ACP_ARGS.includes('--dangerously-skip-permissions') });
         },
         onText: (text) => {
             run.turnTimer.markModelActivity();
@@ -1394,6 +1623,7 @@ async function driveAgyAcpRun(turn, run, entry, { env, active, spawnStartedAtMs 
             run.safeSend({ kind: 'stream_delta', content: text, sessionId: run.finalSessionId });
         },
     });
+    turn.relayStop.abort();
     activeSessions.delete(run.finalSessionId);
     agySessionRegistry.setActive(run.registryKey, false);
     const code = active.aborted ? 1 : outcome.code;
@@ -1402,6 +1632,7 @@ async function driveAgyAcpRun(turn, run, entry, { env, active, spawnStartedAtMs 
         assistantText,
         discoveredBrainUUID,
         failureReason: outcome.failureReason || (active.aborted ? 'agy run was stopped.' : null),
+        failureCode: outcome.failureCode,
         failed: code !== 0,
         aborted: active.aborted,
         processCompletedAt: new Date().toISOString(),
@@ -1412,6 +1643,7 @@ async function driveAgyAcpRun(turn, run, entry, { env, active, spawnStartedAtMs 
 function abortAntigravitySession(sessionId) {
     const session = activeSessions.get(sessionId);
     if (!session?.process) return false;
+    session.relayStop?.abort();
     // T-2094: an ACP turn is cancelled first (session/cancel, ≤5 s), then killed.
     if (session.acpEntry) {
         session.aborted = true;
@@ -1451,6 +1683,28 @@ function isAntigravitySessionActive(sessionId) {
     return activeSessions.has(sessionId);
 }
 
+/** The running turn of a conversation, whatever id it was started under, or null. */
+function agyRunOf(brainUUID) {
+    for (const [sessionId, run] of activeSessions) {
+        if (sessionId === brainUUID || run.brainUUID === brainUUID) return run;
+        // A new conversation nassaj has not matched to its run yet: born since, in that run's folder.
+        if (!run.brainUUID && run.priorBrainIds && !run.priorBrainIds.has(brainUUID)
+            && existsSync(path.join(run.brainDir, brainUUID))) return run;
+    }
+    return null;
+}
+
+/** ADR-280: a relayed turn and a member's never run in one conversation together, whichever came first. */
+function isHeldByAnotherTurn(turn) {
+    const running = turn.existingBrainUUID ? agyRunOf(turn.existingBrainUUID) : null;
+    return running !== null && (Boolean(turn.peerDelivery) || running.peerDelivery === true);
+}
+
+/** ADR-280: true while any turn works in the conversation; a new one counts before nassaj knows its id. */
+function isAntigravityConversationActive(brainUUID) {
+    return isAntigravitySessionActive(brainUUID) || agyRunOf(brainUUID) !== null;
+}
+
 function getActiveAntigravitySessions() {
     // Match the shared CLI adapter shape (array of session ids) so the
     // get-active-sessions endpoint stays uniform across providers.
@@ -1471,6 +1725,7 @@ export {
     spawnAntigravity,
     abortAntigravitySession,
     isAntigravitySessionActive,
+    isAntigravityConversationActive,
     getActiveAntigravitySessions,
     attachAntigravitySession,
     agySessionRegistry,

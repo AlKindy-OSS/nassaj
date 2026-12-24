@@ -6,6 +6,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import { exchangePaths } from './lib/atomic-exchange-capability.mjs';
+
 const HASH = /^[a-f0-9]{64}$/;
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/;
 const REFERENCE = /^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,199}$/;
@@ -164,7 +166,7 @@ export function checkBridgeConfig(root, id) {
 }
 
 function exchangeFiles(ctx) {
-    const result = spawnSync('/usr/bin/mv', ['--exchange', '--no-copy', '-T', ctx.env, ctx.swap], { stdio: 'ignore' });
+    const result = exchangePaths(ctx.env, ctx.swap, { mv: '/usr/bin/mv', options: { stdio: 'ignore' } });
     if (result.status !== 0) fail('atomic_exchange_failed');
     syncDirectory(ctx.root); syncDirectory(ctx.work);
 }

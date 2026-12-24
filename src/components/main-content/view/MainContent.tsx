@@ -99,6 +99,7 @@ function MainContent({
   onShowSettings,
   externalMessageUpdate,
   newSessionTrigger,
+  newChatNotice,
   onNewSession,
   terminals,
   selectedTerminalId,
@@ -356,6 +357,7 @@ function MainContent({
                 autoScrollToBottom={autoScrollToBottom}
                 externalMessageUpdate={externalMessageUpdate}
                 newSessionTrigger={newSessionTrigger}
+                newChatNotice={newChatNotice}
                 onNewSession={onNewSession}
                 onSelectedSessionClosedChange={onSelectedSessionClosedChange}
               />

@@ -40,6 +40,7 @@
     "invalidTitle": "Nome del terminale non valido.",
     "invalidCwd": "Directory di lavoro non valida.",
     "invalidInitialCommand": "Comando iniziale non valido.",
+    "sandboxRefused": "Il terminale non è stato aperto perché la sandbox non è riuscita a nascondere il database del server. Se questa cartella contiene il database, aprine un'altra. Altrimenti chiedi all'amministratore di controllare la cartella del database e riavviare il server.",
     "createFailed": "Impossibile creare il terminale. Riprova.",
     "renameFailed": "Impossibile rinominare il terminale. Riprova.",
     "deleteFailed": "Impossibile eliminare il terminale. Riprova.",

@@ -21,6 +21,7 @@ import { getSharedVendorKey } from '@/services/isolation/provider-secrets-store.
 import { listServiceSecretValues } from '@/shared/secret-path-guard.js';
 import { findAppRoot, getModuleDir } from '@/utils/runtime-paths.js';
 
+import { armUnusedNode } from './claude-redaction-gate.js';
 import { defaultRedactionDir } from './host-fingerprint-set.js';
 import {
   collectClaudeSettingsValues, collectCredentialFileValues, collectHostSecretValues,
@@ -91,6 +92,7 @@ export function getKnownValueService(): KnownValueService {
 /**
  * T-2147 (ADR-236 Addendum U3), at server start: deploy or verify the Claude redaction hook bundle
  * and put its entries into the managed tier; every later Claude spawn re-verifies it. Never throws.
+ * T-2273: a node nobody used yet refuses, from its first chat, a Claude start whose check fails.
  */
 export function startModelRedactionBundle(): void {
   try {
@@ -101,6 +103,7 @@ export function startModelRedactionBundle(): void {
   } catch (error) {
     console.warn('[model-redaction] redaction_bundle_start_failed', { error: (error as Error)?.name ?? 'unknown' });
   }
+  armUnusedNode({ auditLogDb, modelRedactionDb });
 }
 
 /** `{has(token)}` for redactForModel's `knownFingerprints`. */

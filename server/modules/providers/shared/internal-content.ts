@@ -18,6 +18,7 @@ export const INTERNAL_CONTENT_PREFIXES = [
 export const CODEX_INTERNAL_CONTENT_PREFIXES = [
   '<environment_context>',
   '<cwd>',
+  '<hook_prompt ',
 ] as const;
 
 /** Claude's resume summary opens the continued conversation as a user turn. */

@@ -19,7 +19,7 @@ import { applyInstall, planInstall } from '../../../scripts/claude-redaction-hoo
 import { applyOperatorPolicy } from '../isolation/claude-managed-settings.js';
 
 import {
-  checkClaudeHookDriftForSpawn, claudeHookStateForUser, getClaudeHookDriftStatus, resetClaudeHookDriftForTests,
+  claudeHookStateForUser, getClaudeHookDriftStatus, inspectClaudeHookForSpawn, recordClaudeHookDrift, resetClaudeHookDriftForTests,
 } from './claude-hook-drift.js';
 import { startRedactionBundleDeploy, stopRedactionBundleDeployForTests } from './redaction-bundle-deploy.js';
 import { runWarnings } from './session-warning.js';
@@ -67,14 +67,15 @@ function staleNode() {
   return { home, core, member };
 }
 
-/** One Claude spawn for member 2 as claude-sdk runs it: policy seeding, then the drift check. */
+/** One Claude spawn for member 2 as claude-sdk runs it: policy seeding, then the check of what it loads. */
 function spawnClaude(node) {
   applyOperatorPolicy(node.member, node.home);
   const env = { HOME: node.home, CLAUDE_CONFIG_DIR: node.member, PATH: '/usr/bin:/bin' };
   const ws = path.join(root, 'ws');
   fs.mkdirSync(ws, { recursive: true });
-  return checkClaudeHookDriftForSpawn(env, ws, { userId: 2, managedSettingsDir: path.join(node.home, '.claude'),
-    logger: { warn() {} } }).result;
+  const { result } = inspectClaudeHookForSpawn(env, ws, { userId: 2, managedSettingsDir: path.join(node.home, '.claude') });
+  recordClaudeHookDrift(2, result);
+  return result;
 }
 
 const warningsFor = (userId) => runWarnings({ provider: 'claude', sessionId: null, userId }, {

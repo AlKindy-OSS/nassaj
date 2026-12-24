@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 
 import { useAgyConnection } from '../../../../../hooks/useAgyConnection';
+import { announceProviderAccountChanged } from '../../../../../../provider-auth/providerAccountEvents';
 import type { AuthStatus } from '../../../../../types/types';
 
 import AccountContent, { type UserCredentialLink } from './AccountContent';
@@ -30,9 +31,11 @@ export default function AgyConnectionSection({ authStatus, onLogin }: AgyConnect
   const openModal = useCallback(() => setIsModalOpen(true), []);
   const closeModal = useCallback(() => setIsModalOpen(false), []);
 
-  // Re-check status when the terminal process exits (agy login finished).
+  // Re-check status when the terminal process exits (agy login finished). The server is not told of
+  // a sign-in made in a terminal, so the models are read past its cached list (B-2133).
   const handleProcessComplete = useCallback(() => {
     void refresh();
+    announceProviderAccountChanged('antigravity', { bypassCache: true });
   }, [refresh]);
 
   const handleRecheck = useCallback(() => {

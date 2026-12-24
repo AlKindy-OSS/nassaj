@@ -44,6 +44,12 @@ function rawCommandHit(rule, command) {
   return false;
 }
 
+/**
+ * Deny/ask match of a PowerShell rule: its literal head anywhere in the command, in any letter case. Another
+ * name of the same command (`ri` for `Remove-Item`) passes; the engine asks then (`cannotJudge`).
+ */
+const powerShellRuleHits = (rule, call) => rawCommandHit({ ...rule, pattern: rule.pattern.toLowerCase() }, String(call.input.command ?? '').toLowerCase());
+
 /** Deny/ask match of a bash rule against a split call. */
 function bashRuleHits(rule, call) {
   if (!call.split.parseable) return rawCommandHit(rule, call.input.command);
@@ -108,6 +114,7 @@ export function ruleCovers(rule, call, anchors) {
   switch (rule.kind) {
     case 'tool': return toolRuleCovers(rule, call);
     case 'bash': return call.cls === 'bash' && rule.effect !== 'allow' && bashRuleHits(rule, call);
+    case 'powershell': return call.cls === 'powershell' && rule.effect !== 'allow' && powerShellRuleHits(rule, call);
     case 'path': return pathRuleCovers(rule, call, anchors);
     case 'domain': {
       if (call.cls !== 'fetch') return false;

@@ -4,15 +4,23 @@
  * The bundle's entry files carry `@BUNDLE_DIR@` where the wrapper names its bundle directory:
  *  - the server renders its verified deployed directory, single-quoted for `sh`;
  *  - the maintainer install into nassaj-core renders the legacy `"$HOME/nassaj-core/…"` word.
- * Shared by the server and scripts/claude-redaction-hook-bundle.mjs. Built-ins only.
  */
 
-/** The tag every redaction entry carries (the in-server engines skip tagged hooks, R5). */
-export const REDACTION_TAG = '# nassaj-service-gate:secret-redact';
+import { CLAUDE_HOOK_ENTRIES } from './claude-hook-bundle-pin.js';
+import { REDACTION_TAG, withoutHooks, withoutTaggedHooks } from './redaction-hook-tags.js';
+
+export { REDACTION_TAG, withoutTaggedHooks };
+
 /** Placeholder for the bundle directory in settings-entry.json and write-guard-entry.json. */
 export const BUNDLE_DIR_TOKEN = '@BUNDLE_DIR@';
 /** The word nassaj-core's own settings.json uses (the wrapper runs `$HOME/nassaj-core`). */
 export const CORE_BUNDLE_DIR_WORD = '"$HOME/nassaj-core/hooks/model-secret-redact"';
+// Read the literal Node assignment from the pinned template, never from a deployed file or shell.
+const pinnedCommand = CLAUDE_HOOK_ENTRIES.find(entry => entry.name === 'redact')?.command;
+/** The absolute Node path reviewed with the redaction bundle (ADR-265 A1.3). */
+export const SYSTEM_NODE = pinnedCommand?.match(/; n=(\/(?:[a-zA-Z0-9_-]+\/)+node); /u)?.[1];
+if (!SYSTEM_NODE) throw new Error('Pinned redaction template has no fixed Node path.');
+const NODE_ASSIGNMENT = `n=${SYSTEM_NODE};`;
 /** A deployed bundle directory named by a rendered entry: `…/model-secret-redact/<bundleId>`. */
 const DEPLOYED_ID_RE = /model-secret-redact\/([0-9a-f]{64})(?=['/])/g;
 const CONTROL_RE = /[\u0000-\u001f\u007f]/;
@@ -33,40 +41,35 @@ export function renderEntry(template, dirWord) {
     hook: { ...template.hook, command: template.hook.command.replaceAll(BUNDLE_DIR_TOKEN, dirWord) } };
 }
 
+/** `entry` running `node` first, and SYSTEM_NODE when that file is gone (T-2273). */
+function withNode(entry, node) {
+  if (node === SYSTEM_NODE) return entry;
+  if (!entry.hook.command.includes(NODE_ASSIGNMENT)) throw new Error('entry template has no node assignment');
+  const command = entry.hook.command.replace(NODE_ASSIGNMENT, () => `n=${shellQuote(node)}; [ -x "$n" ] || ${NODE_ASSIGNMENT}`);
+  return { ...entry, hook: { ...entry.hook, command } };
+}
+
 /**
- * The entries for a deployed directory, or null when its path holds a control character (a newline
- * would end the `d=` assignment; quoting cannot make it safe).
+ * The entries for a deployed directory, or null when a path holds a control character (a newline
+ * would end the `d=` or `n=` assignment; quoting cannot make it safe).
  * @param {ReadonlyArray<object>} templates
  * @param {string} dir absolute
+ * @param {string} [node] absolute path of the Node to run; SYSTEM_NODE leaves the commands as they are
  */
-export function renderDeployedEntries(templates, dir) {
-  if (CONTROL_RE.test(dir)) return null;
-  return templates.map((template) => renderEntry(template, shellQuote(dir)));
+export function renderDeployedEntries(templates, dir, node = SYSTEM_NODE) {
+  if (CONTROL_RE.test(dir) || CONTROL_RE.test(node)) return null;
+  return templates.map((template) => withNode(renderEntry(template, shellQuote(dir)), node));
 }
 
 /** True when `command` is a tagged entry rendered for a server-deployed bundle (it names a bundle id). */
 const isDeployedCommand = (command) => command.includes(REDACTION_TAG) && [...command.matchAll(DEPLOYED_ID_RE)].length > 0;
 
-/** `hooks` without the hooks whose command matches `drop`; groups left empty are dropped. */
-function withoutHooks(hooks, drop) {
-  const next = {};
-  for (const [event, groups] of Object.entries(hooks && typeof hooks === 'object' && !Array.isArray(hooks) ? hooks : {})) {
-    if (!Array.isArray(groups)) {
-      next[event] = groups;
-      continue;
-    }
-    next[event] = groups.map((group) => {
-      const list = Array.isArray(group?.hooks) ? group.hooks : [];
-      const kept = list.filter((hook) => !drop(String(hook?.command ?? '')));
-      return kept.length === list.length ? group : { ...group, hooks: kept };
-    }).filter((group) => !Array.isArray(group?.hooks) || group.hooks.length > 0);
-  }
-  return next;
-}
-
-/** `hooks` (a settings `hooks` object) without any tagged hook; groups left empty are dropped. */
-export function withoutTaggedHooks(hooks) {
-  return withoutHooks(hooks, (command) => command.includes(REDACTION_TAG));
+/** The entries of a settings `hooks` object that name a server-deployed bundle, as withRedactionEntries takes them. */
+export function deployedEntriesIn(hooks) {
+  return Object.entries(hooks && typeof hooks === 'object' ? hooks : {}).flatMap(([event, groups]) =>
+    (Array.isArray(groups) ? groups : []).flatMap((group) => (Array.isArray(group?.hooks) ? group.hooks : [])
+      .filter((hook) => isDeployedCommand(String(hook?.command ?? '')))
+      .map((hook) => ({ event, matcher: group.matcher, hook }))));
 }
 
 /**

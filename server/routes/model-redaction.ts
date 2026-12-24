@@ -4,9 +4,12 @@
  * (server/index.js); the owner check is repeated in the service, because Express
  * path matching is case-insensitive and a mount guard alone could be slipped.
  *
- *   GET /api/model-redaction  → { enabled, switchMacOk, updatedAt, status, events, coverage, gaps, missingGuards }
+ *   GET /api/model-redaction  → { enabled, switchMacOk, updatedAt, status, claudeHook, claudeStart, events, coverage,
+ *                                 gaps, missingGuards }
  *   PUT /api/model-redaction  { enabled: boolean } → same view
  *
+ * `claudeStart` (T-2273) is `{ armedAt }`: since when this server refuses to start Claude without a working check
+ * (null: it still starts with a warning); null on Windows or when that cannot be read.
  * `events` (M5) are the hook's last 24 h counts; `coverage` and `gaps` are the
  * per-harness levels and declared holes of ADR-236 §5, for the settings screen. `missingGuards`
  * (T-2189) names the Codex guards this server's nassaj-core lacks (fleet lag), for the owner's fix line.

@@ -90,3 +90,9 @@ test('B1007 invalid command identity is not echoed even when dispatch throws', a
   await f.send({ ...command('cmid_valid'), command: { invalid: true } });
   assert.equal(f.errors()[0].clientMsgId, undefined);
 });
+
+test('T-2260: a run that rejects after telling the whole end of its turn adds no second error', async () => {
+  const f = fixture({ getSessionProvider: () => { throw Object.assign(new Error('exited with code 1'), { turnEndReported: true }); } });
+  await f.send(command('cmid_one'));
+  assert.deepEqual(f.errors(), []);
+});

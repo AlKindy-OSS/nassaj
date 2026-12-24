@@ -19,7 +19,7 @@ const t = ((key: string, options?: Record<string, string>) => options?.name ? `$
 const fetchMock = vi.fn();
 const wallet = {
   generation: 7, activeSlotId: 'slot-a', accounts: [
-    { slotId: 'slot-a', displayName: 'Nawras', isActive: true, lastUsedAt: null },
+    { slotId: 'slot-a', displayName: 'Nader', isActive: true, lastUsedAt: null },
     { slotId: 'slot-b', displayName: 'Maha', isActive: false, lastUsedAt: null },
   ],
 };
@@ -30,7 +30,7 @@ function response(body: unknown, status = 200) {
 
 function renderSwitcher() {
   return render(<AccountSwitcher t={t} onShowSettings={vi.fn()} onLegacyLogout={vi.fn()}
-    current={{ displayName: 'Nawras', secondary: 'Owner' }} />);
+    current={{ displayName: 'Nader', secondary: 'Owner' }} />);
 }
 
 afterEach(() => {
@@ -43,7 +43,7 @@ it('loads device accounts with a credentialed, token-free read', async () => {
   fetchMock.mockResolvedValue(response(wallet));
   vi.stubGlobal('fetch', fetchMock);
   renderSwitcher();
-  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nawras' }));
+  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nader' }));
   await screen.findByRole('menuitem', { name: /Maha/ });
   expect(fetchMock).toHaveBeenCalledWith('/api/auth/accounts', expect.objectContaining({ credentials: 'same-origin', cache: 'no-store' }));
   expect(fetchMock.mock.calls[0][1].headers).toBeUndefined();
@@ -56,7 +56,7 @@ it('mints operation-scoped CSRF and switches without setting Origin', async () =
     .mockResolvedValueOnce(response({ generation: 8, activeSlotId: 'slot-b', account: wallet.accounts[1] }));
   vi.stubGlobal('fetch', fetchMock);
   renderSwitcher();
-  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nawras' }));
+  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nader' }));
   fireEvent.click(await screen.findByRole('menuitem', { name: /Maha/ }));
 
   await waitFor(() => expect(getIdentityBarrierSnapshot().phase).toBe('committed'));
@@ -81,7 +81,7 @@ it('adds a local account without retaining credentials or changing active identi
     .mockResolvedValueOnce(response({ ...wallet, generation: 8, accounts: [...wallet.accounts, added] }));
   vi.stubGlobal('fetch', fetchMock);
   renderSwitcher();
-  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nawras' }));
+  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nader' }));
   fireEvent.click(await screen.findByRole('menuitem', { name: 'account.add' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'account.identifier' }), { target: { value: ' sara_ali ' } });
   const password = document.querySelector('input[type="password"]') as HTMLInputElement;
@@ -116,7 +116,7 @@ it('B-1534: a duplicate add keeps the dialog open with an explicit message and n
     .mockResolvedValueOnce(response(wallet));
   vi.stubGlobal('fetch', fetchMock);
   renderSwitcher();
-  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nawras' }));
+  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nader' }));
   fireEvent.click(await screen.findByRole('menuitem', { name: 'account.add' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'account.identifier' }), { target: { value: 'maha' } });
   fireEvent.change(document.querySelector('input[type="password"]')!, { target: { value: 'secret' } });
@@ -137,7 +137,7 @@ it('a wallet edit that unexpectedly changed the active account takes the revocat
     .mockResolvedValueOnce(response(moved));
   vi.stubGlobal('fetch', fetchMock);
   renderSwitcher();
-  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nawras' }));
+  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nader' }));
   fireEvent.click(await screen.findByRole('menuitem', { name: 'account.add' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'account.identifier' }), { target: { value: 'sara' } });
   fireEvent.change(document.querySelector('input[type="password"]')!, { target: { value: 'secret' } });
@@ -156,7 +156,7 @@ it('removing a non-active account preserves drafts and outbox', async () => {
     .mockResolvedValueOnce(response(nextWallet));
   vi.stubGlobal('fetch', fetchMock);
   renderSwitcher();
-  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nawras' }));
+  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nader' }));
   fireEvent.click(await screen.findByRole('menuitem', { name: 'account.manage' }));
   fireEvent.click(screen.getByRole('button', { name: 'account.remove' }));
   const removeButtons = await screen.findAllByRole('button', { name: 'account.remove' });
@@ -177,7 +177,7 @@ it('refreshes the wallet after a generation conflict without replaying the mutat
     .mockResolvedValueOnce(response({ ...wallet, generation: 8, activeSlotId: 'slot-b', accounts: wallet.accounts.map((account) => ({ ...account, isActive: account.slotId === 'slot-b' })) }));
   vi.stubGlobal('fetch', fetchMock);
   renderSwitcher();
-  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nawras' }));
+  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nader' }));
   fireEvent.click(await screen.findByRole('menuitem', { name: /Maha/ }));
 
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
@@ -193,7 +193,7 @@ it('releases the barrier after a rejected pre-commit mutation', async () => {
     .mockResolvedValueOnce(response({ code: 'add_account_failed' }, 401));
   vi.stubGlobal('fetch', fetchMock);
   renderSwitcher();
-  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nawras' }));
+  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nader' }));
   fireEvent.click(await screen.findByRole('menuitem', { name: 'account.add' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'account.identifier' }), { target: { value: 'missing@example.com' } });
   fireEvent.change(document.querySelector('input[type="password"]')!, { target: { value: 'wrong-secret' } });
@@ -213,7 +213,7 @@ it('reconciles instead of unlocking when the mutation outcome is unknown', async
     }));
   vi.stubGlobal('fetch', fetchMock);
   renderSwitcher();
-  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nawras' }));
+  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nader' }));
   fireEvent.click(await screen.findByRole('menuitem', { name: /Maha/ }));
   await waitFor(() => expect(getIdentityBarrierSnapshot().phase).toBe('committed'));
   expect(getIdentityBarrierSnapshot().reason).toBe('active_identity_conflict');
@@ -228,7 +228,7 @@ it('asks before switching when the current account has an unsent draft', async (
     .mockResolvedValueOnce(response({ generation: 8, activeSlotId: 'slot-b', account: wallet.accounts[1] }));
   vi.stubGlobal('fetch', fetchMock);
   renderSwitcher();
-  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nawras' }));
+  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nader' }));
   fireEvent.click(await screen.findByRole('menuitem', { name: /Maha/ }));
   expect(await screen.findByRole('button', { name: 'account.switchConfirm' })).toBeTruthy();
   expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -240,7 +240,7 @@ it('supports Escape and directional keyboard navigation without a focus trap', a
   fetchMock.mockResolvedValue(response({ ...wallet, accounts: [wallet.accounts[0]] }));
   vi.stubGlobal('fetch', fetchMock);
   renderSwitcher();
-  const trigger = screen.getByRole('button', { name: 'account.switcherLabel:Nawras' });
+  const trigger = screen.getByRole('button', { name: 'account.switcherLabel:Nader' });
   fireEvent.click(trigger);
   const menu = await screen.findByRole('menu');
   fireEvent.keyDown(menu, { key: 'End' });
@@ -257,7 +257,7 @@ it('B-1836: a CSRF/origin rejection on add shows its own translated message, not
     .mockResolvedValueOnce(response({ code: 'csrf_or_origin_rejected', error: 'Request rejected' }, 403));
   vi.stubGlobal('fetch', fetchMock);
   renderSwitcher();
-  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nawras' }));
+  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nader' }));
   fireEvent.click(await screen.findByRole('menuitem', { name: 'account.add' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'account.identifier' }), { target: { value: 'maha' } });
   fireEvent.change(document.querySelector('input[type="password"]')!, { target: { value: 'secret' } });
@@ -284,7 +284,7 @@ it.each([true, false])('isolates browser push during a switch, accepted=%s', asy
       : response({ code: 'switch_rejected', wallet }, 403));
   vi.stubGlobal('fetch', fetchMock);
   renderSwitcher();
-  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nawras' }));
+  fireEvent.click(screen.getByRole('button', { name: 'account.switcherLabel:Nader' }));
   fireEvent.click(await screen.findByRole('menuitem', { name: /Maha/ }));
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
   expect(JSON.parse(fetchMock.mock.calls[2][1].body).pushBinding).toBe(pushTicket.binding);

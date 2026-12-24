@@ -27,7 +27,7 @@
  *
  * A. Chat entry points — `refuseSpawnIfHarnessUpdating` (writer frame):
  *    claude-sdk.js queryClaudeSDK → claude · openai-codex.js queryCodex → codex
- *    cursor-cli.js → cursor · opencode-cli.js → opencode · agy-cli.js → antigravity
+ *    opencode-cli.js → opencode · agy-cli.js → antigravity
  *
  * B. Writer-less spawns — `assertHarnessNotUpdating` / `isSpawnBlockedForRunProvider`:
  *    claude-sdk.js probeClaudeBuiltInCommands → claude
@@ -41,7 +41,6 @@
  *    turn-supervisor/adapters/claude-sdk-adapter.ts (probe+invoke) → claude
  *    turn-supervisor/adapters/codex-cli-adapter.ts (probe+invoke) → codex
  *    turn-supervisor/adapters/extended-cli-adapter.ts (probe+invoke) → opencode
- *    list/cursor/cursor-models.provider.ts (`cursor-agent --list-models`) → cursor
  *    list/opencode/opencode-models.provider.ts (`opencode models`) → opencode
  *    list/antigravity/antigravity-models-cli.client.ts (`agy models`) → antigravity
  *    websocket/shell-websocket.service.ts (provider PTY lifecycle) → selected harness
@@ -61,7 +60,11 @@
  *      not provider harnesses.
  */
 
-import { RUN_PROVIDER_TO_HARNESS } from '../../../../shared/harness-availability.contract.js';
+import {
+  HARNESS_NOT_READY_ON_WINDOWS_CODE,
+  HARNESS_NOT_READY_ON_WINDOWS_MESSAGE,
+  RUN_PROVIDER_TO_HARNESS,
+} from '../../../../shared/harness-availability.contract.js';
 import { createNormalizedMessage } from '../../../shared/utils.js';
 // eslint-disable-next-line boundaries/dependencies -- synchronous admission must read the durable recovery marker without importing the database barrel graph.
 import { appConfigDb } from '../../database/repositories/app-config.js';
@@ -127,7 +130,7 @@ const HARNESS_UPDATING = Object.freeze({ code: 'harness_updating', retryable: tr
  * `beginHarnessLaunch` and the boolean form used by writer-less sites — ends
  * here. Returns null when a spawn of `runProviderId` is admitted, else the
  * typed refusal, checked in this order:
- *   1. availability (`harness_disabled`, not retryable, or the retryable
+ *   1. availability (`harness_disabled` or `harness_not_ready_on_windows`, not retryable, or the retryable
  *      `harness_availability_unavailable`) — BEFORE the lease and the ledger;
  *   2. the harness is mid-update, recovery-blocked or not yet reconciled at
  *      boot (`harness_updating`, retryable).
@@ -171,6 +174,7 @@ export function harnessUpdatingMessage(runProviderId) {
 
 /** User-facing message for a typed admission refusal. */
 export function admissionRefusalMessage(runProviderId, refusal) {
+  if (refusal.code === HARNESS_NOT_READY_ON_WINDOWS_CODE) return HARNESS_NOT_READY_ON_WINDOWS_MESSAGE;
   if (refusal.code === 'harness_disabled') return `The ${runProviderId} runtime is turned off on this node.`;
   if (refusal.code === 'harness_availability_unavailable') {
     return 'Runtime availability cannot be read right now. Please try again in a moment.';

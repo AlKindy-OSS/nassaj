@@ -44,6 +44,8 @@ export type PeerMessageView = {
   deliveredAt: number | null;
   /** `resume`, or `steer` once it joined the target's running turn (T-2208); null before a claim. */
   deliveryPath: string | null;
+  /** ADR-280: nassaj returned the session's final answer; the session did not send it itself. */
+  automatic?: boolean;
 };
 
 /** Cap on remembered messages; the oldest by `updatedAt` is dropped first. */
@@ -88,6 +90,7 @@ export function parsePeerMessageView(value: unknown): PeerMessageView | null {
     updatedAt: m.updatedAt,
     deliveredAt: isTime(m.deliveredAt) ? m.deliveredAt : null,
     deliveryPath: optionalText(m.deliveryPath),
+    automatic: m.automatic === true,
   };
 }
 

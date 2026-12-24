@@ -2,7 +2,7 @@
  * opencode "restore compatible" asset install (T-1871 stage 3, spec §10,
  * qa condition 4).
  *
- * Downloads the pinned release tarball with a fixed URL, at most 3 redirects
+ * Downloads a release tarball, at most 3 redirects
  * and only across {github.com, release-assets.githubusercontent.com}; the
  * Content-Length AND the streamed byte count must equal the published size
  * (hard cap 80 MB) and the tarball sha256 must match. The archive is parsed
@@ -28,26 +28,32 @@ import { copyFileHashed, fsyncPath, hashFile } from './snapshot/durable-fs.js';
 import { snapshotError } from './snapshot/errors.js';
 import { assertJobId, restoreTempPath } from './snapshot/paths.js';
 
-/** A fixed, code-owned release asset description. */
+/**
+ * A release asset: either pinned in code, or the newest one its registry publishes. A published one
+ * has no size or sha256 known in advance, so it is trusted by the vendor's sha512 alone.
+ */
 export interface ReleaseAssetSpec {
   url: string;
   allowedHosts: readonly string[];
   maxRedirects: number;
-  size: number;
+  size?: number;
   capBytes: number;
-  tarballSha256: string;
+  tarballSha256?: string;
   /** The vendor's own fingerprint when it publishes one (npm `dist.integrity`, base64 sha512). */
   tarballSha512?: string;
   entryName: string;
-  /** Other regular entries the archive may carry; they are read past, never written. */
-  skipEntries?: readonly string[];
-  binarySha256: string;
+  /** Other regular entries the archive may carry (`any`: whatever they are named); read past, never written. */
+  skipEntries?: readonly string[] | 'any';
+  binarySha256?: string;
   version: string;
   maxUncompressedBytes: number;
 }
 
+/** An asset pinned in code: every fingerprint is known before the download. */
+export type PinnedAssetSpec = ReleaseAssetSpec & Required<Pick<ReleaseAssetSpec, 'size' | 'tarballSha256' | 'binarySha256'>>;
+
 /** opencode 1.18.32 linux-x64 (docs/ops/t1871-measurements.md §c2, B-1370). */
-export const OPENCODE_COMPAT_ASSET: ReleaseAssetSpec = Object.freeze({
+export const OPENCODE_COMPAT_ASSET: PinnedAssetSpec = Object.freeze({
   url: 'https://github.com/anomalyco/opencode/releases/download/v1.18.32/opencode-linux-x64.tar.gz',
   allowedHosts: Object.freeze(['github.com', 'release-assets.githubusercontent.com']),
   maxRedirects: 3,
@@ -151,9 +157,11 @@ export async function downloadVerified(
   spec: ReleaseAssetSpec,
   signal?: AbortSignal,
 ): Promise<void> {
+  if (!spec.tarballSha256 && !spec.tarballSha512) throw snapshotError('ASSET_DIGEST_MISMATCH');
   const declared = Number(res.headers.get('content-length'));
   if (!Number.isSafeInteger(declared) || declared > spec.capBytes) throw snapshotError('ASSET_TOO_LARGE');
-  if (declared !== spec.size) throw snapshotError('ASSET_SIZE_MISMATCH');
+  const size = spec.size ?? declared;
+  if (declared !== size) throw snapshotError('ASSET_SIZE_MISMATCH');
   if (!res.body) throw snapshotError('ASSET_SIZE_MISMATCH');
   const hash = createHash('sha256');
   const vendorHash = spec.tarballSha512 ? createHash('sha512') : null;
@@ -167,7 +175,7 @@ export async function downloadVerified(
     });
     for (let r = await read(); !r.done; r = await read()) {
       received += r.value.length;
-      if (received > spec.size || received > spec.capBytes) {
+      if (received > size || received > spec.capBytes) {
         await reader.cancel();
         throw snapshotError('ASSET_TOO_LARGE');
       }
@@ -179,8 +187,8 @@ export async function downloadVerified(
   } finally {
     fs.closeSync(fd);
   }
-  if (received !== spec.size) throw snapshotError('ASSET_SIZE_MISMATCH');
-  if (hash.digest('hex') !== spec.tarballSha256) throw snapshotError('ASSET_DIGEST_MISMATCH');
+  if (received !== size) throw snapshotError('ASSET_SIZE_MISMATCH');
+  if (spec.tarballSha256 && hash.digest('hex') !== spec.tarballSha256) throw snapshotError('ASSET_DIGEST_MISMATCH');
   if (vendorHash && vendorHash.digest('base64') !== spec.tarballSha512) throw snapshotError('ASSET_DIGEST_MISMATCH');
 }
 
@@ -281,8 +289,9 @@ class SingleEntryExtractor extends Writable {
       return;
     }
     const { name, size } = parseTarHeader(block);
-    const skipped = this.spec.skipEntries?.includes(name) ?? false;
-    if (name !== this.spec.entryName && !skipped) throw snapshotError('ASSET_ENTRY_NAME_MISMATCH');
+    const { entryName, skipEntries } = this.spec;
+    const skipped = name !== entryName && (skipEntries === 'any' || (skipEntries?.includes(name) ?? false));
+    if (name !== entryName && !skipped) throw snapshotError('ASSET_ENTRY_NAME_MISMATCH');
     if (this.seen.has(name)) throw snapshotError('ASSET_ENTRY_DUPLICATE');
     if (size > this.spec.maxUncompressedBytes) throw snapshotError('ASSET_TOO_LARGE');
     this.seen.add(name);
@@ -329,9 +338,12 @@ function makeStagingDir(parent: string, jobId: string): string {
   return dir;
 }
 
-async function verifyExtracted(bin: string, spec: ReleaseAssetSpec, readVersion: AssetInstallOptions['readVersion']): Promise<void> {
-  if (hashFile(bin).sha256 !== spec.binarySha256) throw snapshotError('ASSET_DIGEST_MISMATCH');
+/** The sha256 of the extracted binary, once it matches the pin (when there is one) and the version. */
+async function verifyExtracted(bin: string, spec: ReleaseAssetSpec, readVersion: AssetInstallOptions['readVersion']): Promise<string> {
+  const { sha256 } = hashFile(bin);
+  if (spec.binarySha256 && sha256 !== spec.binarySha256) throw snapshotError('ASSET_DIGEST_MISMATCH');
   if ((await readVersion(bin)) !== spec.version) throw snapshotError('ASSET_VERSION_MISMATCH');
+  return sha256;
 }
 
 function installOver(bin: string, dest: string, jobId: string, sha: string): void {
@@ -361,8 +373,8 @@ export async function installCompatAsset(opts: AssetInstallOptions): Promise<voi
     await downloadVerified(res, tarball, spec, signal);
     const bin = path.join(staging, path.basename(spec.entryName));
     await extractSingleEntry(tarball, bin, spec);
-    await verifyExtracted(bin, spec, opts.readVersion);
-    installOver(bin, opts.destPath, opts.jobId, spec.binarySha256);
+    const sha256 = await verifyExtracted(bin, spec, opts.readVersion);
+    installOver(bin, opts.destPath, opts.jobId, sha256);
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }

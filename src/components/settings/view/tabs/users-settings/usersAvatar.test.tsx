@@ -29,7 +29,7 @@ vi.mock('../../../hooks/useUsersAdmin', () => ({
     users: [
       {
         id: 2,
-        username: 'نورس',
+        username: 'نادر',
         role: 'admin',
         status: 'active',
         created_at: '2026-01-01T00:00:00Z',
@@ -80,7 +80,7 @@ describe('avatar في صفوف قائمة المستخدمين (T-1685)', () => 
     const avatars = screen.getAllByRole('img');
     expect(avatars.length).toBeGreaterThanOrEqual(2);
 
-    expect(avatars.find((el) => el.getAttribute('aria-label')?.includes('نورس'))).toBeTruthy();
+    expect(avatars.find((el) => el.getAttribute('aria-label')?.includes('نادر'))).toBeTruthy();
     expect(avatars.find((el) => el.getAttribute('aria-label')?.includes('alice'))).toBeTruthy();
   });
 
@@ -90,7 +90,7 @@ describe('avatar في صفوف قائمة المستخدمين (T-1685)', () => 
     const body = document.querySelector('body')!;
     // 'alice' بلا avatar_url → 'A'
     expect(body.textContent).toContain('A');
-    // 'نورس' لها color:blue → 'ن'
+    // 'نادر' لها color:blue → 'ن'
     expect(body.textContent).toContain('ن');
   });
 
@@ -100,7 +100,7 @@ describe('avatar في صفوف قائمة المستخدمين (T-1685)', () => 
     const avatars = screen.getAllByRole('img');
 
     const norseLabel = avatars.find((el) =>
-      el.getAttribute('aria-label')?.includes('نورس'),
+      el.getAttribute('aria-label')?.includes('نادر'),
     )?.getAttribute('aria-label') ?? '';
     expect(norseLabel).toContain('users.roles.admin');
     expect(norseLabel).not.toContain('participants.roles');
@@ -125,8 +125,8 @@ describe('avatar في صفوف قائمة المستخدمين (T-1685)', () => 
   it('التلميح يعرض users.neverLoggedIn حين last_login فارغ', () => {
     render(<UsersSettingsTab />);
 
-    // 'نورس' لها last_login: null
-    const html = focusAvatarAndGetBody('نورس');
+    // 'نادر' لها last_login: null
+    const html = focusAvatarAndGetBody('نادر');
     expect(html).toContain('users.neverLoggedIn');
     expect(html).not.toContain('participants.lastSeen');
   });

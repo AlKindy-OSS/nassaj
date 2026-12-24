@@ -30,7 +30,7 @@ describe('extended CLI mechanical adapters', () => {
       let cleaned = false;
       const adapter = createExtendedCliAdapter(provider, {
         executableProbe: async () => true,
-        versionProbe: async () => '1.18.40',
+        versionProbe: async () => 'opencode v2.6.7',
         opencodeCapabilityProbe: async () => true,
         resolveEnv: () => ({ PROVIDER_SECRET: 'server-only' }),
         createRoleHome: async () => ROLE,
@@ -63,10 +63,11 @@ describe('extended CLI mechanical adapters', () => {
 
       const args = spec?.args ?? [];
       assert.equal(args.some((arg) => ['--continue', '-c', '--resume', '-r', '--session', '--session-id'].includes(arg)), false);
-      assert.ok(args.includes('--pure')); assert.ok(args.includes('supervisor'));
-      const config = JSON.parse(String(spec?.env.OPENCODE_CONFIG_CONTENT)) as { tools: Record<string, boolean>; agent: Record<string, { tools: Record<string, boolean> }> };
-      assert.equal(config.tools['*'], false); assert.equal(config.tools.task, false);
-      assert.equal(config.agent.supervisor.tools['*'], false);
+      assert.ok(args.includes('--standalone')); assert.ok(args.includes('supervisor'));
+      const config = JSON.parse(String(spec?.env.OPENCODE_CONFIG_CONTENT));
+      assert.deepEqual(config.agents.supervisor.permissions, [{ action: '*', resource: '*', effect: 'deny' }]);
+      assert.match(config.agents.supervisor.system, /private role/u);
+      assert.equal(spec?.env.OPENCODE_DISABLE_PROJECT_CONFIG, '1');
     });
   }
 
@@ -89,7 +90,7 @@ describe('extended CLI mechanical adapters', () => {
     for (const provider of ['opencode'] as const) {
       const options = {
         binary: '/fake/bin', executableProbe: async () => true,
-        versionProbe: async () => '1.18.40',
+        versionProbe: async () => 'opencode v2.6.7',
         opencodeCapabilityProbe: async () => true,
       };
       assert.equal(await createExtendedCliAdapter(provider, options).probe({ provider, userId: 1 }), false, provider);
@@ -99,7 +100,7 @@ describe('extended CLI mechanical adapters', () => {
     }
   });
 
-  it('accepts any reporting opencode release but refuses a silent or missing binary', async () => {
+  it('requires a supported OpenCode release and a successful capability probe', async () => {
     const make = (versionProbe: () => Promise<string>, executableProbe = async () => true, capable = true) =>
       createExtendedCliAdapter('opencode', {
         binary: '/fake/opencode', executableProbe, versionProbe, opencodeCapabilityProbe: async () => capable,
@@ -107,13 +108,15 @@ describe('extended CLI mechanical adapters', () => {
         createRoleHome: async () => ROLE, cleanupRoleHome: async () => {},
         spawnCapture: async () => ({ code: 0, stdout: 'answer', stderr: '' }),
       });
-    for (const version of ['1.18.32', '1.18.40', '2.0.0']) {
+    for (const version of ['opencode v2.6.7', '2.0.0']) {
       assert.equal(await make(async () => version).probe({ provider: 'opencode', userId: 1 }), true, version);
     }
-    assert.equal(await make(async () => '').probe({ provider: 'opencode', userId: 1 }), false);
-    const missing = make(async () => '1.18.40', async () => false);
+    for (const version of ['', '1.18.32', 'opencode v1.19.6', '3.0.0', 'usage 2.6.7']) {
+      assert.equal(await make(async () => version).probe({ provider: 'opencode', userId: 1 }), false, version);
+    }
+    const missing = make(async () => 'opencode v2.6.7', async () => false);
     assert.equal(await missing.probe({ provider: 'opencode', userId: 1 }), false);
-    const incapable = make(async () => '1.18.40', async () => true, false);
+    const incapable = make(async () => 'opencode v2.6.7', async () => true, false);
     assert.equal(await incapable.probe({ provider: 'opencode', userId: 1 }), false, 'capability probe fails closed');
     await assert.rejects(incapable.invoke({
       provider: 'opencode', userId: 1, model: 'x', prompt: 'x', persist: false, writer: { capture() {} },
@@ -122,14 +125,15 @@ describe('extended CLI mechanical adapters', () => {
 
   it('opencode capability: the resolved supervisor agent must have every tool off and deny *', () => {
     const { opencodeAgentIsToolless, OPENCODE_RUN_FLAGS, opencodeSpec } = extendedCliAdapterInternals;
-    const deny = { permission: '*', action: 'deny', pattern: '*' };
-    const doc = (tools: Record<string, boolean>, permission = [{ permission: '*', action: 'allow' }, deny]) =>
-      `log line\n${JSON.stringify({ name: 'supervisor', tools, permission })}\n`;
-    assert.equal(opencodeAgentIsToolless(doc({ bash: false, read: false, task: false })), true);
-    assert.equal(opencodeAgentIsToolless(doc({ bash: false, read: true })), false, 'one tool left on');
-    assert.equal(opencodeAgentIsToolless(doc({})), false, 'schema ignored: no tools resolved');
-    assert.equal(opencodeAgentIsToolless(doc({ bash: false }, [{ permission: '*', action: 'allow' }])), false);
-    assert.throws(() => opencodeAgentIsToolless('{not json}'));
+    const deny = { action: '*', resource: '*', effect: 'deny' };
+    const allow = { ...deny, effect: 'allow' };
+    const doc = (permissions: object[], id = 'supervisor') =>
+      JSON.stringify([{ id, mode: 'primary', system: extendedCliAdapterInternals.ROLE_SYSTEM, permissions }]);
+    assert.equal(opencodeAgentIsToolless(doc([allow, deny, { ...deny, action: 'browser' }])), true);
+    assert.equal(opencodeAgentIsToolless(doc([deny, allow])), false);
+    assert.equal(opencodeAgentIsToolless(doc([deny, { ...allow, action: 'read' }])), false);
+    assert.equal(opencodeAgentIsToolless(doc([deny], 'other')), false);
+    assert.equal(opencodeAgentIsToolless(doc([])), false);
     assert.equal(opencodeAgentIsToolless('no json at all'), false);
     const args = opencodeSpec({ binary: 'o', cwd: '/', env: {}, model: 'm', prompt: 'p', system: 's' }).args;
     for (const flag of OPENCODE_RUN_FLAGS) assert.ok(args.includes(flag), `cell uses ${flag}`);
@@ -142,7 +146,7 @@ describe('extended CLI mechanical adapters', () => {
   it('never falls back on effects, cancellation, launch failure, or empty response', async () => {
     const controller = new AbortController(); controller.abort();
     const adapter = createExtendedCliAdapter('opencode', {
-      executableProbe: async () => true, versionProbe: async () => '1.18.40',
+      executableProbe: async () => true, versionProbe: async () => 'opencode v2.6.7',
       opencodeCapabilityProbe: async () => true, resolveEnv: () => ({}),
       createRoleHome: async () => ROLE, cleanupRoleHome: async () => {},
       spawnCapture: async () => ({ code: 0, stdout: '', stderr: '' }),
@@ -158,7 +162,7 @@ describe('extended CLI mechanical adapters', () => {
   async function probedOpencodeCell(env: NodeJS.ProcessEnv, stderr = '', code = 0) {
     const seen = { spawned: false, roleCreated: false, model: '' };
     const adapter = createExtendedCliAdapter('opencode', {
-      env, executableProbe: async () => true, versionProbe: async () => '1.18.40',
+      env, executableProbe: async () => true, versionProbe: async () => 'opencode v2.6.7',
       opencodeCapabilityProbe: async () => true,
       resolveEnv: () => ({}), turnSecrets: () => ['grantor-deepseek-key-0001'],
       createRoleHome: async () => { seen.roleCreated = true; return ROLE; }, cleanupRoleHome: async () => {},

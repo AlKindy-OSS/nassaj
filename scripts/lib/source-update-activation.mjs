@@ -8,6 +8,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 
+import { exchangePaths } from './atomic-exchange-capability.mjs';
 import { CARRY_GENERATION_NAMES, parseCarriedPlan, proveCarriedByHash } from './dependency-carry.mjs';
 import { assertSourceUpdateAction, isSourceUpdateActionShape } from './source-update-action-schema.mjs';
 import { gitlinkPaths, parseTreeEntries, sameEntry } from './source-update-gitlinks.mjs';
@@ -325,7 +326,7 @@ export function assertActivationIdentity(pinned, options) {
 }
 
 function exchange(left, right) {
-    const result = spawnSync('mv', ['--exchange', '--no-copy', '-T', left, right], { encoding: 'utf8' });
+    const result = exchangePaths(left, right);
     if (result.status !== 0) throw new Error(`Activation atomic exchange failed: ${(result.stderr || result.stdout || '').trim()}`);
 }
 
@@ -507,6 +508,10 @@ export function exchangeGenerations(validation, injected = {}) {
  * ADR-257 §1 (S8): a carried `node_modules` is never moved; once client and
  * server are back, its full hash must still equal the carried digest, or the
  * rollback fails closed (`dependency_carry_changed`, the caller's MANUAL path).
+ * ADR-283 §3.3: the server goes back LAST. The process that rolls back runs the
+ * target's server tree, so a kill at any earlier step is resumed by the same code
+ * at the next start; once the previous server is live, nothing is left to move.
+ * Steps are recorded per generation, so installed versions accept this order.
  */
 export function rollbackGenerations(validation, injected = {}) {
     if (!readReceipt(validation)) throw new Error('Activation rollback receipt is absent.');
@@ -514,7 +519,7 @@ export function rollbackGenerations(validation, injected = {}) {
     const receipt = prepareGenerationReceipt(validation, ledger);
     const compensable = (name) => replacedTargetCompensable(validation, receipt, name, injected.renames, injected.directoryIdentity);
     assertGenerationPositions(validation, receipt, ledger, compensable);
-    for (const name of ['client', 'server', 'nodeModules'].filter((entry) => validation.names.includes(entry))) {
+    for (const name of ['nodeModules', 'client', 'server'].filter((entry) => validation.names.includes(entry))) {
         mutateGeneration(validation, receipt, name, 'rollback', { ...injected, compensable }, ledger);
     }
     if (validation.carried) proveCarriedByHash({ carried: validation.carried, liveNodeModules: validation.live.nodeModules });
@@ -1092,12 +1097,22 @@ function writeIndex(root, names, to) {
 }
 
 /**
+ * ADR-283 §3.3: refuse, before the first file is written, what `moveBranch`
+ * would refuse after the last one (a detached HEAD, a branch at neither side).
+ * That refusal used to leave every file moved and the branch behind.
+ */
+function requireMovableBranch(root, fromCommit, toCommit) {
+    const [head, branchRef] = git(root, ['rev-parse', 'HEAD', '--symbolic-full-name', 'HEAD'], { encoding: 'utf8' }).split('\n');
+    if (!/^refs\/heads\/[A-Za-z0-9._/-]+$/.test(branchRef || '')) throw new Error('Source activation branch is invalid.');
+    if (head !== fromCommit && head !== toCommit) throw new Error('Source activation branch CAS mismatch.');
+    return branchRef;
+}
+
+/**
  * Move the branch with the ref CAS of `update-ref <new> <old>`. Only when that
  * refuses is the head read, to tell an idempotent re-apply from a mismatch.
  */
-function moveBranch(root, fromCommit, toCommit) {
-    const branchRef = git(root, ['symbolic-ref', '-q', 'HEAD'], { encoding: 'utf8' }).trim();
-    if (!/^refs\/heads\/[A-Za-z0-9._/-]+$/.test(branchRef)) throw new Error('Source activation branch is invalid.');
+function moveBranch(root, branchRef, fromCommit, toCommit) {
     const moved = spawnSync('git', ['update-ref', branchRef, toCommit, fromCommit], { cwd: root, encoding: 'utf8' });
     if (moved.status === 0) return branchRef;
     const head = git(root, ['rev-parse', '--verify', `${branchRef}^{commit}`], { encoding: 'utf8' }).trim();
@@ -1117,6 +1132,7 @@ function applySourceDirection(options, fromCommit, toCommit) {
     const plan = planDirection(root, fromCommit, toCommit);
     const blobs = readBlobs(root, plan.installs
         .filter((name) => !sameEntry(plan.currents.get(name), plan.to.get(name))).map((name) => plan.to.get(name).oid));
+    const branchRef = requireMovableBranch(root, fromCommit, toCommit);
     // The plan passed and the blobs are in memory, so nothing above wrote. A
     // caller that must distinguish a refused write from a partial one
     // (rollback of a pre-write failure is a no-op) learns the boundary here.
@@ -1124,7 +1140,7 @@ function applySourceDirection(options, fromCommit, toCommit) {
     writeWorktree(root, plan, blobs, options.progress);
     writeIndex(root, plan.names, plan.to);
     options.progress?.(null, 'index-applied');
-    return { branchRef: moveBranch(root, fromCommit, toCommit), paths: plan.names.length };
+    return { branchRef: moveBranch(root, branchRef, fromCommit, toCommit), paths: plan.names.length };
 }
 
 /** Journal-callback-driven, idempotent manifest-only source activation. */

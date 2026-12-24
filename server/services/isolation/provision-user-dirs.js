@@ -68,6 +68,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
+import { SHARED_COPY_FAILED, shareEntryOnWindows } from '../../platform/shared-entry.js';
 import { auditLogDb } from '../../modules/database/index.js';
 
 import {
@@ -263,11 +264,16 @@ function ensureDir(dir) {
 /**
  * Creates a symlink target<-link if `target` exists and `link` is not already
  * present. Never throws on a pre-existing link or a missing target — shared
- * resources are optional and must not block provisioning.
+ * resources are optional and must not block provisioning. On Windows a share that
+ * cannot be made refuses instead (shared-entry.js).
  */
 function ensureSymlink(target, link) {
   try {
     if (!fs.existsSync(target)) {
+      return;
+    }
+    if (process.platform === 'win32') {
+      shareEntryOnWindows(target, link);
       return;
     }
     if (fs.existsSync(link) || isSymlink(link)) {
@@ -275,6 +281,7 @@ function ensureSymlink(target, link) {
     }
     fs.symlinkSync(target, link);
   } catch (err) {
+    if (process.platform === 'win32') throw err;
     // A pre-existing dangling link or race is non-fatal; log and continue.
     console.error('[provision] symlink failed', {
       link,
@@ -423,6 +430,72 @@ function unlinkForeignCredential(credentialPath) {
 }
 
 /**
+ * Builds one CODEX_HOME: the private dir, the governance copy, the persona material and
+ * the delegates dir. Shared by the member's own `.codex` and the home of an extra Codex
+ * key (ADR-273 §2.3), so no Codex home can exist without governance.
+ * @param {string} codexDir absolute CODEX_HOME
+ * @param {ReturnType<typeof listGovernanceExemptions>} exemptions the owner's exemptions
+ */
+function provisionCodexHome(codexDir, exemptions) {
+  ensureDir(codexDir);
+
+  // Neutral Codex governance (ADR-057 §5 — MANDATORY, fail-closed at spawn;
+  // hardened 2026-07-12 remediation): materialize AGENTS.md into every user's
+  // isolated CODEX_HOME as a real, read-only (0444) COPY of the neutral source so a
+  // spawned Codex session reads nassaj's governance on launch — Codex (and opencode)
+  // ingest $CODEX_HOME/AGENTS.md. The source is the SAME base the Claude
+  // CLAUDE.md/NASSAJ.md links above use — ~/.claude/AGENTS.md, which bootstrap-node.sh
+  // points at the governance repo's AGENTS.md on every fleet node: the build-agents NEUTRAL
+  // output (no Claude-only mechanics — no /compact, session quotas, fable/opus model
+  // maps, hooks or ultracode). A COPY, NOT a symlink: a Codex turn runs
+  // danger-full-access, and a symlink to the shared fleet-wide source could be
+  // written THROUGH and corrupt governance for EVERY user on the node; a per-user
+  // copy caps the blast radius at that user's own next turn. "Governed" means the
+  // copy's fingerprint MATCHES the source (identity, not mere existence); a missing,
+  // drifted or subverted copy is rewritten here and re-checked by the fail-closed
+  // spawn guard. materializeGovernanceCopy never throws and logs a blocked-sessions
+  // marker when the neutral source is absent (owner decision 2026-07-12); the
+  // spawn-time guard is the hard enforcement if this fast path fails.
+  reconcileEngineGovernance(
+    exemptions,
+    'codex',
+    [path.join(codexDir, CODEX_AGENTS_FILENAME)],
+    () => materializeGovernanceCopy(codexDir),
+  );
+
+  // Persona reference material (T-909, best-effort — NOT governance): AGENTS.md's
+  // own text points readers at `.agents/agents.md` (relative to itself) for each
+  // agent's full persona. Antigravity gets this from ~/.claude/.agents/agents.md
+  // directly; Codex never had a materialized copy at $CODEX_HOME/.agents/agents.md,
+  // so a coordinator turn following that reference found it missing and reported it
+  // as a limitation. Mirrors materializeGovernanceCopy's read-only COPY mechanics
+  // but is deliberately non-blocking: see codex-governance-material.js.
+  materializePersonaCopy(codexDir);
+
+  // Coordinator delegate agents dir (T-886): pre-create the (empty)
+  // $CODEX_HOME/agents dir so a coordinator-role launch materializes its read-only
+  // delegate TOMLs into an existing 0700 dir. The TOMLs themselves are written at
+  // LAUNCH (the resolved model is only known then), not during provisioning — this
+  // just guarantees the directory exists and is owner-only.
+  ensureDir(path.join(codexDir, CODEX_AGENTS_SUBDIR));
+}
+
+/**
+ * Provisions the CODEX_HOME of an extra Codex key (ADR-273 §2.3) like `.codex`. Runs on
+ * every launch (idempotent copies); it writes and links no credential.
+ * @param {string|number} ownerId the credential's owner
+ * @param {string} codexHome absolute home under the owner's `.nassaj-credentials/`
+ * @returns {string} the same home
+ */
+export function provisionCodexCredentialHome(ownerId, codexHome) {
+  provisionUserDirs(ownerId);
+  ensureDir(path.dirname(path.dirname(codexHome)));
+  ensureDir(path.dirname(codexHome));
+  provisionCodexHome(codexHome, listGovernanceExemptions(ownerId));
+  return codexHome;
+}
+
+/**
  * Ensures the isolated config tree + shared symlinks exist for a user.
  * Idempotent and safe under concurrency.
  *
@@ -556,47 +629,7 @@ export function provisionUserDirs(userId) {
 
     // --- Codex (isolated credentials + SHARED neutral governance) ---
     const codexDir = path.join(userRoot, '.codex');
-    ensureDir(codexDir);
-
-    // Neutral Codex governance (ADR-057 §5 — MANDATORY, fail-closed at spawn;
-    // hardened 2026-07-12 remediation): materialize AGENTS.md into every user's
-    // isolated CODEX_HOME as a real, read-only (0444) COPY of the neutral source so a
-    // spawned Codex session reads nassaj's governance on launch — Codex (and opencode)
-    // ingest $CODEX_HOME/AGENTS.md. The source is the SAME base the Claude
-    // CLAUDE.md/NASSAJ.md links above use — ~/.claude/AGENTS.md, which bootstrap-node.sh
-    // points at the governance repo's AGENTS.md on every fleet node: the build-agents NEUTRAL
-    // output (no Claude-only mechanics — no /compact, session quotas, fable/opus model
-    // maps, hooks or ultracode). A COPY, NOT a symlink: a Codex turn runs
-    // danger-full-access, and a symlink to the shared fleet-wide source could be
-    // written THROUGH and corrupt governance for EVERY user on the node; a per-user
-    // copy caps the blast radius at that user's own next turn. "Governed" means the
-    // copy's fingerprint MATCHES the source (identity, not mere existence); a missing,
-    // drifted or subverted copy is rewritten here and re-checked by the fail-closed
-    // spawn guard. materializeGovernanceCopy never throws and logs a blocked-sessions
-    // marker when the neutral source is absent (owner decision 2026-07-12); the
-    // spawn-time guard is the hard enforcement if this fast path fails.
-    reconcileEngineGovernance(
-      exemptions,
-      'codex',
-      [path.join(codexDir, CODEX_AGENTS_FILENAME)],
-      () => materializeGovernanceCopy(codexDir),
-    );
-
-    // Persona reference material (T-909, best-effort — NOT governance): AGENTS.md's
-    // own text points readers at `.agents/agents.md` (relative to itself) for each
-    // agent's full persona. Antigravity gets this from ~/.claude/.agents/agents.md
-    // directly; Codex never had a materialized copy at $CODEX_HOME/.agents/agents.md,
-    // so a coordinator turn following that reference found it missing and reported it
-    // as a limitation. Mirrors materializeGovernanceCopy's read-only COPY mechanics
-    // but is deliberately non-blocking: see codex-governance-material.js.
-    materializePersonaCopy(codexDir);
-
-    // Coordinator delegate agents dir (T-886): pre-create the (empty)
-    // $CODEX_HOME/agents dir so a coordinator-role launch materializes its read-only
-    // delegate TOMLs into an existing 0700 dir. The TOMLs themselves are written at
-    // LAUNCH (the resolved model is only known then), not during provisioning — this
-    // just guarantees the directory exists and is owner-only.
-    ensureDir(path.join(codexDir, CODEX_AGENTS_SUBDIR));
+    provisionCodexHome(codexDir, exemptions);
 
     // NO credential is linked here for anyone (ADR-105): each user runs their own
     // `codex login`. This one carried the sharpest edge of the four — the linked
@@ -731,6 +764,7 @@ export function provisionUserDirs(userId) {
 
     provisioned.add(key);
   } catch (err) {
+    if (err?.message === SHARED_COPY_FAILED) throw err;
     // Do not mark as provisioned so a later spawn can retry.
     console.error('[provision] provisionUserDirs failed', {
       userId: key,

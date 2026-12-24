@@ -91,14 +91,12 @@ const MAX_SKILL_FOLDER_BYTES = 30 * 1024 * 1024;
 const WRITE_SUPPORTED_PROVIDERS: ReadonlySet<SkillsProvider> = new Set([
   'claude',
   'codex',
-  'cursor',
 ]);
 
 // Install paths shown in the add-skill dialog.
 const PROVIDER_SKILL_PATHS: Partial<Record<SkillsProvider, string>> = {
   claude: '~/.claude/skills/<skill-name>/SKILL.md',
   codex: '~/.agents/skills/<skill-name>/SKILL.md',
-  cursor: '~/.cursor/skills/<skill-name>/SKILL.md',
 };
 
 // Harnesses whose private store a member may write (server PRIVATE_SKILL_PROVIDERS).

@@ -31,6 +31,8 @@ export type ModelRedactionView = {
   status: KnownValueStatus;
   /** T-1801 M6: the worst Claude hook drift state over members' latest spawns, and each member's (codes only). */
   claudeHook: { state: string; problems: string[]; checkedAt: string; byUser: Record<string, { state: string; problems: string[]; checkedAt: string }> };
+  /** T-2273: since when this server refuses to start Claude without the check (null: not yet); null on Windows or when it cannot be read. */
+  claudeStart: { armedAt: string | null } | null;
 };
 
 /** Interactive sign-ins only; an unverified platform principal is never the owner. */
@@ -65,6 +67,17 @@ function existingHostKey(): Buffer | null {
   }
 }
 
+/** Since when the start gate (claude-redaction-gate.js) refuses; null when it cannot be read, and on Windows, where it does not run. */
+function claudeStart(): ModelRedactionView['claudeStart'] {
+  if (process.platform === 'win32') return null;
+  try {
+    const armedAt = modelRedactionDb.getArmedAt();
+    return { armedAt: armedAt === null ? null : new Date(armedAt).toISOString() };
+  } catch {
+    return null;
+  }
+}
+
 /** The switch and the host-set status, for the owner. Read only: creates nothing. */
 export function describeModelRedaction(actor: ModelRedactionActor): ModelRedactionView {
   requireOwner(actor);
@@ -73,6 +86,7 @@ export function describeModelRedaction(actor: ModelRedactionActor): ModelRedacti
     enabled: stored.enabled, switchMacOk: stored.macOk, updatedAt: stored.updatedAt,
     status: getKnownValueService().getStatus(),
     claudeHook: getClaudeHookDriftStatus(),
+    claudeStart: claudeStart(),
   };
 }
 

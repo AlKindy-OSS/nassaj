@@ -132,7 +132,7 @@ export default function ScheduledMessagesCenter({
                               <bdi data-scheduled-project className="max-w-full truncate text-xs font-semibold text-foreground" title={projectName}>{projectName}</bdi>
                               <span data-scheduled-status className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${message.status === 'failed' ? 'bg-destructive/10 text-destructive' : message.status === 'running' ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300' : 'bg-amber-500/10 text-amber-700 dark:text-amber-300'}`}>{statusLabel}</span>
                               <time dateTime={message.scheduledFor} className="text-xs text-muted-foreground">{scheduledTime}</time>
-                              {!message.invalidOptions && <ScheduledPermissionMode mode={message.options.permissionMode} className="px-2 py-0.5 text-[11px]" />}
+                              {!message.invalidOptions && <ScheduledPermissionMode mode={message.options.permissionMode} provider={message.provider} className="px-2 py-0.5 text-[11px]" />}
                             </div>
                             <button type="button" onClick={() => onOpenSession(message.sessionId)} className="mt-2 flex max-w-full items-center gap-1.5 text-start text-sm font-medium text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                               <MessageSquare aria-hidden="true" className="size-4 shrink-0" />

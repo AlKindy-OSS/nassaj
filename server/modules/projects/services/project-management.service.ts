@@ -1,16 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import {
-  canAccessProjectPath,
-  isProjectMembershipEnforced,
-  projectsDb,
-} from '@/modules/database/index.js';
+import { isProjectMembershipEnforced, projectsDb } from '@/modules/database/index.js';
+import { projectPathWriteState } from '@/modules/projects/services/project-path-write.service.js';
 import type {
   CreateProjectPathResult,
   ProjectRepositoryRow,
   WorkspacePathValidationResult,
 } from '@/shared/types.js';
+// eslint-disable-next-line boundaries/no-unknown -- dependency-free shared guard.
 import { isForbiddenProjectRoot } from '@/shared/secret-path-guard.js';
 import { pathHasGitDirSegment } from '../../../../shared/git-safety.js';
 import { AppError, normalizeProjectPath, validateWorkspacePath } from '@/shared/utils.js';
@@ -56,6 +54,11 @@ type CreateProjectServiceResult = {
   project: ProjectApiView;
 };
 
+/** Whether `userId` may create a project or a folder at `folder` (ADR-282). */
+export function isFolderOpenForProject(folder: string, userId: number | null): boolean {
+  return projectPathWriteState(folder, userId, 'launch') !== 'refused';
+}
+
 const defaultDependencies: CreateProjectDependencies = {
   validatePath: validateWorkspacePath,
   ensureWorkspaceDirectory: async (projectPath: string): Promise<void> => {
@@ -75,23 +78,28 @@ const defaultDependencies: CreateProjectDependencies = {
   ): CreateProjectPathResult => projectsDb.createProjectPath(projectPath, customName, createdBy),
   getProjectByPath: (projectPath: string): ProjectRepositoryRow | null =>
     projectsDb.getProjectPath(projectPath),
-  // ADR-172 (B-1423): a registered project path — or a path nested inside one —
-  // is admitted only for callers who can access that project. Unregistered
-  // paths stay open (creation flow). Off when membership is not enforced, where
-  // every project is readable by every user and existence is not a secret.
-  isPathAdmitted: (projectPath: string, userId: number | null): boolean =>
-    !isProjectMembershipEnforced() || canAccessProjectPath(projectPath, userId),
+  // ADR-282: a registered project path, or a path nested inside one, is admitted only for people
+  // who may write in that project, in both modes. Unregistered paths stay open (creation flow) unless
+  // they hold a project the caller may not write in.
+  isPathAdmitted: isFolderOpenForProject,
 };
 
 /**
- * One response for every path a caller may not use. It carries no project
- * state, so a non-member cannot tell a registered path from any other refusal.
+ * The refusal of a folder inside, or holding, a project the caller was not added to. In mode 'members' it is
+ * the answer of any other bad path and carries no project state, so a hidden project stays hidden;
+ * in mode 'all' everyone sees every project, so it names the reason.
  */
-function inadmissiblePathError(): AppError {
-  return new AppError('Invalid project path', {
-    code: 'INVALID_PROJECT_PATH',
-    statusCode: 400,
-    details: 'Path validation failed',
+export function inadmissiblePathError(): AppError {
+  if (isProjectMembershipEnforced()) {
+    return new AppError('Invalid project path', {
+      code: 'INVALID_PROJECT_PATH',
+      statusCode: 400,
+      details: 'Path validation failed',
+    });
+  }
+  return new AppError('This folder belongs to, or holds, a project you were not added to.', {
+    code: 'PROJECT_WRITE_REQUIRED',
+    statusCode: 403,
   });
 }
 

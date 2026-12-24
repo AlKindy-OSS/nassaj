@@ -59,14 +59,14 @@ describe('AccountContent — whose credential the agent runs on', () => {
 
   it('granted: names the grantor and never shows an email', () => {
     // A server bug that still sent the grantor's email must not reach the screen.
-    mount({ ...base, email: 'grantor@example.com', grantedBy: { userId: 1, username: 'ibrahim' } });
-    expect(screen.getByText(/providerStatus\.grantedBy:.*ibrahim/)).toBeTruthy();
+    mount({ ...base, email: 'grantor@example.com', grantedBy: { userId: 1, username: 'idris' } });
+    expect(screen.getByText(/providerStatus\.grantedBy:.*idris/)).toBeTruthy();
     expect(screen.queryByText(/grantor@example\.com/)).toBeNull();
     expect(screen.queryByText(/providerStatus\.own/)).toBeNull();
   });
 
   it('granted on a member with no own link: no contradictory "link your account" alert', () => {
-    mount({ ...base, email: null, grantedBy: { userId: 1, username: 'ibrahim' } }, unlinked());
+    mount({ ...base, email: null, grantedBy: { userId: 1, username: 'idris' } }, unlinked());
     expect(screen.getByText(/providerStatus\.grantedBy/)).toBeTruthy();
     expect(screen.queryByText('claudeConnection.banner')).toBeNull();
   });
@@ -82,5 +82,32 @@ describe('AccountContent — whose credential the agent runs on', () => {
     mount({ ...base, authenticated: false, email: null }, unlinked());
     expect(screen.getByText('claudeConnection.banner')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'claudeConnection.linkButton' })).toBeTruthy();
+  });
+
+  it('flag off, on an API key: the subscription is not called connected', () => {
+    mount({ ...base, email: null, method: 'api_key' }, { ...unlinked(), connected: true });
+    expect(screen.queryByText('agents.authStatus.connected')).toBeNull();
+    expect(screen.queryByText('agents.authStatus.disconnected')).toBeNull();
+    expect(screen.queryByText('claudeConnection.banner')).toBeNull();
+  });
+
+  describe('the server tells the first account from the one in use (ADR-273)', () => {
+    const extraKeyRuns = { ...base, email: null, method: 'api_key' };
+
+    it('an extra key in use does not make an unlinked first account «connected»', () => {
+      mount({ ...extraKeyRuns, ownAccount: { linked: false, kind: null } }, unlinked());
+      expect(screen.queryByText('agents.authStatus.connected')).toBeNull();
+      expect(screen.getByText('providerStatus.notLinked')).toBeTruthy();
+    });
+
+    it('a linked subscription stays connected while an extra key runs', () => {
+      mount({ ...extraKeyRuns, ownAccount: { linked: true, kind: 'subscription' } }, { ...unlinked(), connected: true });
+      expect(screen.getByText('agents.authStatus.connected')).toBeTruthy();
+    });
+
+    it('a first account that is a key is not a connected subscription', () => {
+      mount({ ...extraKeyRuns, ownAccount: { linked: true, kind: 'api_key' } }, { ...unlinked(), connected: true });
+      expect(screen.queryByText('agents.authStatus.connected')).toBeNull();
+    });
   });
 });

@@ -43,9 +43,13 @@ import { checkCwdExists, buildCwdMissingPayload } from './shared/cwd-check.js';
 import { mapSpawnError } from './shared/spawn-error.js';
 import { auditLogDb, participantsDb } from './modules/database/index.js';
 import { resolveProviderEnv } from './services/isolation/resolve-provider-env.js';
+import { turnCredentialHandle } from './services/isolation/credential-choice.js';
+import { pinTurnCredential } from './services/isolation/session-credential-pin.js';
+import { noteTranscriptHome } from './services/transcript-home-events.js';
 import { withAssistantImageDir } from './services/assistant-image-dir.js';
 import { withDesignSkill } from './services/design-skill.js';
 import { assertModelRunActor } from './services/isolation/credential-actor.js';
+import { isRefusedCodexRetry, refusedByWords } from './services/isolation/credential-rejection.js';
 import { assertLinkModeRunAllowed } from './services/isolation/link-mode-run-gate.js';
 import { materializeCodexHomeHooks } from './services/isolation/codex-home-hooks.js';
 import { CODEX_HOOK_TRUST_CODE, ensureCodexHomeHookTrust } from './services/isolation/codex-hook-trust.js';
@@ -59,12 +63,13 @@ import { beginProviderRun } from './services/provider-run-presence.js';
 import { refuseSpawnIfHarnessUpdating } from './modules/providers/harness-update/spawn-admission.js';
 import { PROCESS_TAG_ENV_VAR } from './services/session-process-monitor.js';
 import { permissionProcessTag } from './modules/execution-permissions/process-tag-identity.js';
-import { classifyCodexFailure } from './modules/providers/list/codex/codex-failure.js';
+import { classifyCodexFailure, readCodexFailureMessage } from './modules/providers/list/codex/codex-failure.js';
 import {
   createCodexLiveProgressPhases,
   isCodexProgressItem,
   stampCodexProgressPhase,
 } from './modules/providers/list/codex/codex-progress.js';
+import { createCodexLiveRuns, untilStopped } from './modules/providers/list/codex/codex-live-runs.js';
 import { createCodexRunSubagentTail } from './modules/providers/list/codex/codex-rollout-tail.js';
 import {
   codexMultiAgentConfig,
@@ -72,9 +77,17 @@ import {
   resolveCodexAgentCap,
   resolveCodexMultiAgentEngine,
 } from './modules/providers/list/codex/codex-multi-agent.js';
-import { composeCodexLaunchConfig } from './modules/providers/list/codex/codex-launch-config.js';
+import { codexDeliveryLaunchMode, codexEffectivePermissionMode, composeCodexLaunchConfig } from './modules/providers/list/codex/codex-launch-config.js';
 import { CODEX_APP_SERVER_SHUTDOWN, createCodexAppServerThread } from './modules/providers/list/codex/codex-app-server-run.js';
+import { recordCodexRedaction } from './services/model-redaction/codex-redaction-status.js';
+import { prepareCodexRedaction } from './services/model-redaction/codex-redaction-probe.js';
+import { modelRedactionSwitchOn, REDACTION_HOOK_DRIFT_NOTICE_CODE } from './services/model-redaction/claude-hook-drift.js';
+import { SESSION_CONTROL_TURN } from './modules/session-control/index.js';
+import { codexMemberTools } from './modules/providers/list/codex/codex-member-tools.js';
 import { selectCodexTurnTransport } from './modules/providers/list/codex/codex-turn-transport.js';
+import { isCodexPolicyRefusal, openCodexRunPolicy } from './modules/providers/list/codex/codex-run-policy.js';
+import { codexTurnWebSearch, codexWebSearchNotice } from './modules/providers/list/codex/codex-web-search.js';
+import { codexPolicyRequest } from './services/permission-parity/codex-policy-mode.js';
 import {
   armCodexSteerRun,
   bindCodexSteerSession,
@@ -123,16 +136,18 @@ import {
 } from './modules/providers/list/codex/codex-turn-metrics.js';
 import { settleTurnTiming } from './modules/providers/services/turn-timing.service.js';
 import { markRunVerdictSeen } from './modules/websocket/index.js';
+import { attachRelayToRun, isRelayOffered, codexModeCategory, readPeerDeliveryTurn, recordSessionMode } from './modules/peer-relay/index.js';
 import { bindCodexDisplayReceipt, captureCodexReceiptWindow, resolveCodexUserProof, codexReceiptPayloadHash } from './modules/providers/list/codex/codex-receipt-proof.js';
 
-// Track active sessions
-const activeCodexSessions = new Map();
+/** Every turn from the moment it is sent (codex-live-runs.js). */
+const codexRuns = createCodexLiveRuns();
 // B-1616 / ADR-206: `features.multi_agent` governs v1 models only (true for a helpers-on
 // turn since S9, false when B = 0). On v2-engine models the per-turn slot key is the switch. Owner decision 2026-10-13: Nassaj applies no sub-agent count cap; Codex's own
 // default (or the user's config) decides. codexMultiAgentConfig pins the thread-cap keys only
 // when the operator sets NASSAJ_CODEX_AGENT_CAP. The ADR-199 P4b tail is gated per run on
 // the model's engine (codexRunMayDelegate), not on this flag.
-const activeCodexTurnLocks = new Set();
+/** Conversation id → its turn: `run`, and `done`, which settles once the turn is over and the lock is free. */
+const activeCodexTurnLocks = new Map();
 
 async function prepareCodexInput(command, images) {
   const imageList = Array.isArray(images) ? images : [];
@@ -565,7 +580,7 @@ const LOCAL_ENGINE_REFUSAL_CODES = new Set([
  * @param {WebSocket|object} ws - WebSocket connection or response writer
  */
 export function queryCodex(command, options = {}, ws) {
-  let lockKey = null, locked = false;
+  let lockKey = null, lock = null;
   try {
     // T-1749/ADR-159: refuse a new spawn while codex is mid-update. Inside the try so an
     // options accessor failure still surfaces as a rejected Promise, never a sync throw.
@@ -575,18 +590,23 @@ export function queryCodex(command, options = {}, ws) {
     const clientMsgIdField = typeof options.clientMsgId === 'string' && options.clientMsgId
       ? { clientMsgId: options.clientMsgId } : {};
     lockKey = typeof options.sessionId === 'string' && options.sessionId ? options.sessionId : null;
-    if (lockKey && activeCodexTurnLocks.has(lockKey)) {
+    const holder = lockKey ? activeCodexTurnLocks.get(lockKey) : null;
+    // B-2114: a turn stopped before it reached Codex is unwinding; the next message waits for that moment.
+    if (holder?.run?.status === 'aborted' && !holder.run.entered) return holder.done.then(() => queryCodex(command, options, ws));
+    if (holder) {
       sendMessage(ws, createNormalizedMessage({
         kind: 'error', code: 'session_busy', content: 'This Codex conversation is already processing another message.',
         sessionId: lockKey, provider: 'codex', ...clientMsgIdField,
       }));
       return Promise.resolve();
     }
-    if (lockKey) { activeCodexTurnLocks.add(lockKey); locked = true; }
+    const run = codexRuns.begin(options, ws);
+    if (lockKey) { lock = { run, done: Promise.resolve() }; activeCodexTurnLocks.set(lockKey, lock); }
     // A synchronous entry has no suspended formal-argument register retaining command's backing string.
-    const running = queryCodexUnlocked(command, options, ws);
+    const running = queryCodexUnlocked(command, options, ws, run);
     command = undefined;
-    return running.catch(error => {
+    const turn = running.catch(error => {
+      if (run.status === 'aborted' && !run.entered) { givePermissionBack(options.permissionExecution); return; }
       if (!(error instanceof HistoryBudgetError)) throw error;
       options.permissionExecution?.notStarted();
       sendMessage(ws, createNormalizedMessage({
@@ -594,10 +614,19 @@ export function queryCodex(command, options = {}, ws) {
         sessionId: lockKey, ...clientMsgIdField,
         ...(error.code === 'HISTORY_BUSY' ? { retryAfter: 1 } : {}),
       }));
-    }).finally(() => { if (lockKey) activeCodexTurnLocks.delete(lockKey); });
+    }).finally(() => { codexRuns.end(run); if (lockKey) activeCodexTurnLocks.delete(lockKey); });
+    if (lock) lock.done = turn.then(() => {}, () => {});
+    return turn;
   } catch (error) {
-    if (locked) activeCodexTurnLocks.delete(lockKey);
+    if (lock) activeCodexTurnLocks.delete(lockKey);
     return Promise.reject(error);
+  }
+}
+
+/** A turn stopped before its permission was used gives it back; one already used or given back is settled. */
+function givePermissionBack(permissionExecution) {
+  try { permissionExecution?.notStarted(); } catch (error) {
+    if (error?.code !== 'DECISION_NOT_SETTLEABLE') throw error;
   }
 }
 
@@ -614,23 +643,42 @@ function nextCodexHistoryEvent(iterator, signal) {
   });
 }
 
-function queryCodexUnlocked(command, options = {}, ws) {
-  return queryCodexOwned({ command, options, ws });
+/**
+ * ADR-273 L5: a Codex rollout stays in the home it started in, so another credential named for
+ * its chat starts nothing: the client offers a new chat on it instead.
+ */
+function codexSwitchRefusalFrame(sessionId, credentialId, clientMsgIdField) {
+  return createNormalizedMessage({
+    kind: 'complete', provider: 'codex', sessionId, exitCode: 1, success: false, notStarted: true,
+    code: 'CREDENTIAL_SWITCH_NEEDS_NEW_CHAT',
+    error: 'This chat stays on the credential it started on. Start a new chat on the other one.',
+    credential: { code: 'CREDENTIAL_SWITCH_NEEDS_NEW_CHAT', provider: 'codex', action: 'start_new_chat', credentialId },
+    ...clientMsgIdField,
+  });
+}
+
+function queryCodexUnlocked(command, options = {}, ws, run) {
+  return queryCodexOwned({ command, options, ws, run });
 }
 
 async function queryCodexOwned(invocation) {
   let command = invocation.command;
-  const options = invocation.options, ws = invocation.ws;
+  const options = invocation.options, ws = invocation.ws, run = invocation.run;
   invocation.command = undefined; invocation = undefined;
   // Ownership begins before the first awaited preflight, including branch/model/baseline failures.
-  const abortController = new AbortController();
+  const { abortController } = run;
+  const orStopped = (work, late) => untilStopped(abortController.signal, work, late);
   let transferHandle, branchContext = null, coordinatorTokenBudget = null;
   let codex, thread, preparedInput, streamedTurn, streamIterator;
   // B-2038 stage 4: the steer side of an App Server run (null on the SDK transport or in plan mode).
   let codexSteer = null;
+  // ADR-280: this turn's session relay (list and send tools, and their token), or null.
+  let relayRun = null;
   // ADR-227 / T-2107: the local-engine launch, or null for a cloud Codex chat.
   let localRun = null;
   let sharedBridge = null;
+  // ADR-275 S6: Claude's rules and cards for this run's tools.
+  let runPolicy = null;
   let transferEffectEntered = false, iteratorDone = false;
   let receiptWindow = null, reservedNewReceiptSession = null, receiptPayloadHash = null;
   // ADR-206 S2: the run tag of a helpers lease this turn still has to finish (B = 1 only).
@@ -639,6 +687,8 @@ async function queryCodexOwned(invocation) {
   const clientMsgIdField = typeof options.clientMsgId === 'string' && options.clientMsgId
     ? { clientMsgId: options.clientMsgId }
     : {};
+  // ADR-280: the relayed message this turn delivers, or null.
+  const peerDelivery = readPeerDeliveryTurn(options);
   // B-1489: one nonce per spawn scopes the per-turn SDK `item_N` counters.
   const turnNonce = randomUUID();
   const responseToMessageIdField = typeof options.clientMsgId === 'string' && options.clientMsgId
@@ -685,7 +735,11 @@ async function queryCodexOwned(invocation) {
   // $CODEX_HOME/AGENTS.md resolves to non-empty neutral governance. If it still
   // cannot be established after a single re-provision/relink attempt, REFUSE the
   // launch with a structural error — no Codex process is constructed, no turn runs.
-  const governance = ensureCodexGovernance(ws?.userId ?? null);
+  // ADR-273 PIN: the one credential of this turn, admitted by its entry point; every home below follows it.
+  const turnCredential = turnCredentialHandle(options, ws?.userId, 'codex', options.sessionId);
+  // T-2260: OpenAI refused the account; a local server is not one.
+  const refusalOf = (failure) => (localRun ? null : refusedByWords('codex', readCodexFailureMessage(failure)));
+  const governance = ensureCodexGovernance(ws?.userId ?? null, turnCredential);
   if (!governance.ok) {
     console.error('[Codex] launch REFUSED — nassaj governance not established', {
       userId: ws?.userId ?? null,
@@ -731,9 +785,20 @@ async function queryCodexOwned(invocation) {
     const sourceSession = assertHistorySourceAccessible(sessionId, requesterUserId, 'restamp');
     const sourceHome = sourceSession.jsonl_path
       ? codexHomeForSessionFile(sourceSession.jsonl_path)
-      : resolveCodexHomeForUser(requesterUserId);
-    const requesterHome = resolveCodexHomeForUser(requesterUserId);
+      : resolveCodexHomeForUser(requesterUserId, turnCredential);
+    const requesterHome = resolveCodexHomeForUser(requesterUserId, turnCredential);
     if (path.resolve(sourceHome) !== path.resolve(requesterHome)) {
+      if (peerDelivery) { // A copy would answer in another conversation: never delivered there.
+        permissionExecution?.notStarted();
+        sendMessage(ws, createNormalizedMessage({ kind: 'complete', provider: 'codex', sessionId, exitCode: 1, success: false,
+          notStarted: true, code: 'peer_delivery_unavailable', error: 'This Codex conversation is kept in another home.', ...clientMsgIdField }));
+        return;
+      }
+      if (turnCredential?.source === 'request') {
+        sendMessage(ws, codexSwitchRefusalFrame(sessionId, turnCredential.credentialId, clientMsgIdField));
+        permissionExecution?.notStarted();
+        return;
+      }
       await sessionsService.withHistoryLeaseCallback(sessionId, requesterUserId, {
         limit: null, offset: 0, access: 'restamp',
       }, abortController.signal, (history, lease) => {
@@ -756,10 +821,12 @@ async function queryCodexOwned(invocation) {
   );
 
   const workingDirectory = cwd || projectPath || process.cwd();
+  // ADR-280 D1: a delivery runs in the mode the relay resolved; parity never lifts it to bypass.
+  const pinned = peerDelivery !== null && permissionMode !== 'bypassPermissions';
   const { sandboxMode, approvalPolicy } = mapPermissionModeToCodexOptions(
-    permissionMode,
+    pinned ? codexDeliveryLaunchMode(permissionMode) : permissionMode,
     process.env,
-    permissionExecution,
+    pinned ? null : permissionExecution,
   );
   // Network access is only a workspace-write concern (danger-full-access already
   // has the network; read-only has no writes to exfiltrate through). Under
@@ -838,8 +905,33 @@ async function queryCodexOwned(invocation) {
 
   const isCrossHomeBranch = branchContext !== null;
   let capturedSessionId = isCrossHomeBranch ? null : sessionId;
+  // ADR-275 S13: the member's Claude hooks that this chat runs without; said once the conversation has its id.
+  let hooksNotice = null;
+  let limitsReported = false;
+  let relayUnavailable = false;
+  const reportRelayNotice = () => {
+    if (!limitsReported || !relayUnavailable) return;
+    relayUnavailable = false;
+    sendMessage(ws, createNormalizedMessage({
+      kind: 'status', sessionId: capturedSessionId, provider: 'codex', canInterrupt: true,
+      text: thread?.transport === 'app-server'
+        ? 'تعذّر ربط أدوات الجلسات والتذكيرات والتحكم والتفويض لهذه الرسالة. / Session and reminder tools, session control and delegation are unavailable for this turn.'
+        : 'تعمل الرسالة عبر SDK دون أدوات الجلسات والتذكيرات والتحكم والتفويض. / This SDK turn lacks session and reminder tools, session control and delegation.',
+    }));
+  };
+  const reportHooksNotice = () => {
+    if (hooksNotice) sendMessage(ws, createNormalizedMessage({ kind: 'status', text: hooksNotice, sessionId: capturedSessionId, provider: 'codex', canInterrupt: true }));
+    hooksNotice = null;
+  };
   let sessionCreatedSent = false;
   let terminalFailure = null;
+  // T-2260: the frame fields of a refused account, once the error frame carries them.
+  let accountRefused = null;
+  /** A refused turn has an ordinary end too, or the page keeps showing it as running. */
+  const sendRefusedEnd = () => sendMessage(ws, createNormalizedMessage({
+    kind: 'complete', provider: 'codex', exitCode: 1, success: false,
+    actualSessionId: capturedSessionId || sessionId || null, sessionId: capturedSessionId || sessionId || null, ...clientMsgIdField,
+  }));
   let turnAborted = false;
   // ADR-206 §6: an error cleans up only before the turn's first completed agent reply.
   let sawCompletedReply = false;
@@ -858,7 +950,7 @@ async function queryCodexOwned(invocation) {
   // B = 0 for `direct`, smoothed CPU >= 80%, a failed memory check (S2), project-layer
   // roles (C3; $CODEX_HOME and the operator ~/.codex are user layers) or the operator
   // switch; it pins root-only slots for this launch only and puts a notice in the slot.
-  const runCodexHome = resolveCodexHomeForUser(requesterUserId);
+  const runCodexHome = resolveCodexHomeForUser(requesterUserId, turnCredential);
   // ADR-206 §6: a tag is never reused across launches (the decision is consumed once; the
   // fallback is a random UUID), which is what makes the 1 s start-time slack of cleanup safe.
   // ADR-206 S2: it also names this turn's helpers lease (turn_id `codex:<tag>`).
@@ -893,7 +985,7 @@ async function queryCodexOwned(invocation) {
   });
   const subagentTail = createCodexRunSubagentTail({
     enabled: subagentTailEnabled,
-    codexHome: () => resolveCodexHomeForUser(requesterUserId),
+    codexHome: () => resolveCodexHomeForUser(requesterUserId, turnCredential),
     signal: abortController.signal,
     sessionId: () => capturedSessionId || sessionId || null,
     emit: (msg) => {
@@ -921,6 +1013,13 @@ async function queryCodexOwned(invocation) {
     runTag: processRunTag,
   });
 
+  // ADR-280 §5: the mode of this run in Claude's words. Under Claude's rules (ADR-275) it is
+  // Claude's own; the sandbox and approval values tell it only for a run without them.
+  const relayMode = () => (runPolicy ? { permissionMode: runPolicy.mode } : {
+    permissionMode: codexEffectivePermissionMode(sandboxMode, approvalPolicy),
+    modeCategory: codexModeCategory(sandboxMode, approvalPolicy),
+  });
+
   // Record the authenticated human who spawned this run once a session id is
   // known. Idempotent; skipped for unauthenticated runs (no ws.userId).
   const recordParticipant = (sid) => {
@@ -928,11 +1027,14 @@ async function queryCodexOwned(invocation) {
       return;
     }
     participantRecorded = true;
+    recordSessionMode(sid, ws.userId, relayMode().permissionMode);
     participantsDb.recordSpawn(sid, ws.userId, {
       provider: 'codex',
       projectPath: sharing ? projectPath : workingDirectory,
       ...(sharing ? { sharedWriter: true } : {}),
     });
+    // ADR-273 §3.3: a local run spends no Codex credential, so it pins none.
+    if (!localRun) pinTurnCredential({ sessionId: sid, credential: turnCredential, writer: ws });
   };
 
   try {
@@ -977,7 +1079,14 @@ async function queryCodexOwned(invocation) {
     let spawnEnv;
     // B-2038 stage 3: the hooks this launch trusted, re-checked by an App Server run's own process.
     let trustedHooks = [];
+    let turnTransport;
+    const memberTurn = options[SESSION_CONTROL_TURN] === true && !peerDelivery && permissionExecution?.mode !== 'enforce'
+      && Boolean(options.authenticatedPrincipal);
+    let redaction;
+    let redactionFailed = false;
     try {
+      // B-2114: a stop during any of these steps ends the wait, and nothing starts after it.
+      abortController.signal.throwIfAborted();
       // ADR-227 / T-2107: a local-pinned chat, or a new chat on a local model, runs
       // on the member's own local server or is refused; a cloud chat never moves.
       const localPath = codexLocalPathOrThrow({
@@ -987,27 +1096,29 @@ async function queryCodexOwned(invocation) {
       // run never falls back to the (possibly a grantor's) ChatGPT subscription.
       // A local run carries no OpenAI credential at all, so the gate does not apply.
       if (sharing && localPath) throw new Error('CODEX_SHARED_LOCAL_UNAVAILABLE');
-      if (!localPath) await assertLinkModeRunAllowed(ws?.userId ?? null, 'codex');
+      if (!localPath) await assertLinkModeRunAllowed(ws?.userId ?? null, 'codex', { credential: turnCredential });
       // An admitted launch runs only the identity its decision fingerprinted.
       launchIdentity = permissionExecution
         ? codexIdentityFromExecution(permissionExecution) : acquireCodexLaunchIdentity();
       // T-1872 part 2: a machine release Nassaj cannot speak to refuses here (cached verdict).
-      await assertCodexRuntimeCompatible(launchIdentity);
-      localRun = localPath ? await resolveCodexLocalRunOrThrow({
+      await orStopped(assertCodexRuntimeCompatible(launchIdentity));
+      localRun = localPath ? await orStopped(resolveCodexLocalRunOrThrow({
         userId: ws?.userId, storedEngine: localPath.storedEngine,
         requestedModel: resolvedModel ?? null,
-        codexBin: launchIdentity.executablePath, cwd: workingDirectory,
+        codexBin: launchIdentity.executablePath, codexDigest: launchIdentity.treeDigest, cwd: workingDirectory, signal: abortController.signal,
         // T-2107 qa high 6: no explicit re-pick → a bare rollout id may be the pinned server's.
         qualifyBareModel: Boolean(sessionId)
           && !(await providerModelsService.getChangedActiveModel('codex', sessionId)).changed,
-      }) : null;
-      spawnEnv = localRun ? localRun.env : resolveProviderEnv(assertModelRunActor(ws?.userId), 'codex', process.env);
+      })) : null;
+      spawnEnv = localRun ? localRun.env : resolveProviderEnv(assertModelRunActor(ws?.userId), 'codex', process.env, 'chat',
+        { credential: turnCredential });
       if (sharing) {
         const { createSharedTurn } = await import('./modules/providers/list/codex/codex-shared-turn.js');
         const { materializeGovernanceCopy } = await import('./services/isolation/codex-governance-material.js');
         try {
           sharedBridge = createSharedTurn(options.authorizeCodexSharedResume, {
-            sessionId, userId: requesterUserId, projectPath, cwd: workingDirectory, writer: spawnEnv.CODEX_HOME,
+            sessionId, userId: requesterUserId, projectPath, cwd: workingDirectory,
+            credential: turnCredential, credentialHome: spawnEnv.CODEX_HOME,
           });
         } catch { throw new Error('CODEX_SHARED_RESUME_UNSAFE'); }
         const home = sharedBridge.home;
@@ -1015,10 +1126,10 @@ async function queryCodexOwned(invocation) {
         materializeCoordinatorAgents(home);
         materializeCodexSkillsForLaunch(home);
         materializePersonaCopy(home);
-        spawnEnv = { ...spawnEnv, HOME: path.dirname(runCodexHome), CODEX_HOME: home, CODEX_SQLITE_HOME: home };
+        spawnEnv = { ...spawnEnv, HOME: sharedBridge.memberRoot, CODEX_HOME: home, CODEX_SQLITE_HOME: home };
       }
       // T-2175: the same servable image dir a Claude spawn gets (B-1930). Env only, like
-      // Cursor/agy/OpenCode: developer instructions stay on the runtime-instructions
+      // agy/OpenCode: developer instructions stay on the runtime-instructions
       // facade (B-1941); the harness rules already name $NASSAJ_IMAGE_DIR.
       spawnEnv = withAssistantImageDir(spawnEnv, workingDirectory);
       // T-2179: the pinned design skill folder; its pointer rides the developer-instructions facade.
@@ -1032,9 +1143,36 @@ async function queryCodexOwned(invocation) {
       // set throws CODEX_HOOK_TRUST_CODE with a message the member can act on (qa round 1 M4).
       if (!localRun) {
         const codexHome = spawnEnv.CODEX_HOME || path.join(spawnEnv.HOME || os.homedir(), '.codex');
-        materializeCodexHomeHooks(codexHome);
-        trustedHooks = await ensureCodexHomeHookTrust({ codexBin: launchIdentity.executablePath, cwd: workingDirectory, codexHome });
+        // T-2260: the home may be newer than the server (a member or an extra key added since).
+        if (!sharing) void noteTranscriptHome('codex', path.join(codexHome, 'sessions'));
+        const installed = materializeCodexHomeHooks(codexHome);
+        trustedHooks = await ensureCodexHomeHookTrust({
+          codexBin: launchIdentity.executablePath, codexDigest: launchIdentity.treeDigest, cwd: workingDirectory, codexHome,
+          requireBlocking: !installed.reason, signal: abortController.signal,
+        });
       }
+      // B-2038 stage 3: the owner's transport switch (App Server by default), chosen once per turn.
+      turnTransport = await orStopped(selectCodexTurnTransport(launchIdentity, {
+        memberRelay: memberTurn && isRelayOffered(requesterUserId),
+      }));
+      console.log('[Codex] turn transport', turnTransport);
+      if (sharing && turnTransport.transport !== 'app-server') throw new Error('CODEX_SHARED_TRANSPORT_UNAVAILABLE');
+      // ADR-275 S6: every tool call of this run is decided by Claude's rules, or the run is refused here.
+      runPolicy = await orStopped(openCodexRunPolicy({
+        identity: launchIdentity, userId: requesterUserId, cwd: workingDirectory, env: spawnEnv,
+        codexHome: spawnEnv.CODEX_HOME || path.join(spawnEnv.HOME || os.homedir(), '.codex'),
+        request: codexPolicyRequest(options, permissionMode), writer: ws,
+        notice: (text) => { hooksNotice = text; if (limitsReported) reportHooksNotice(); },
+        transport: turnTransport.transport, transportReason: turnTransport.reason,
+      }), (late) => late?.end());
+      if (turnTransport.transport === 'app-server') {
+        redaction = await orStopped(prepareCodexRedaction({
+          identity: launchIdentity, lines: runPolicy?.configLines, homeHook: trustedHooks.find(entry => entry.engine === 'model-secret-redact'),
+          env: spawnEnv, userId: requesterUserId, cwd: workingDirectory,
+        }));
+        redactionFailed = redaction?.failed === true;
+      }
+      abortController.signal.throwIfAborted();
     } catch (identityError) {
       permissionExecution?.notStarted();
       throw identityError;
@@ -1080,19 +1218,16 @@ async function queryCodexOwned(invocation) {
     // Thread options with sandbox and approval settings. networkAccessEnabled is
     // included ONLY when the operator flag enabled it (workspace-write); omitting it
     // leaves the SDK from emitting any network_access config, so the default is OFF.
-    // Defense in depth (T-895/B-169): pin the built-in web-search channel OFF
-    // explicitly — the SDK otherwise leaves it to a default we don't control, and on
-    // a shared uid an implicit outbound search tool is another exfiltration path.
-    // Both keys of the SDK's ThreadOptions surface are set (webSearchEnabled:false +
-    // webSearchMode:'disabled').
+    // T-895/B-169: the built-in web search is always set explicitly, never left to a default. It
+    // fires no hook, so it is on only when Claude would search without asking (ADR-275 S9a).
+    const webSearch = codexTurnWebSearch(runPolicy, Boolean(localRun));
     const threadOptions = {
       workingDirectory,
       skipGitRepoCheck: true,
       sandboxMode,
       approvalPolicy,
       model: localRun ? localRun.local.model : resolvedModel,
-      webSearchEnabled: false,
-      webSearchMode: 'disabled',
+      ...webSearch.options,
       ...(networkAccessEnabled === true ? { networkAccessEnabled: true } : {}),
       ...(modelReasoningEffort ? { modelReasoningEffort } : {}),
     };
@@ -1103,13 +1238,19 @@ async function queryCodexOwned(invocation) {
     } else {
       thread = codex.startThread(threadOptions);
     }
-    // B-2038 stage 3: the owner's transport switch (App Server by default), chosen once per
-    // turn. `sdk` leaves the thread above untouched; the App Server thread falls back to it
-    // only before turn/start is written.
-    const turnTransport = await selectCodexTurnTransport(launchIdentity);
-    console.log('[Codex] turn transport', turnTransport);
-    if (sharing && turnTransport.transport !== 'app-server') throw new Error('CODEX_SHARED_TRANSPORT_UNAVAILABLE');
+    // `sdk` leaves the thread above untouched (only an unrestricted run gets here with it); the App
+    // Server thread falls back to it only for such a run and before turn/start is written.
     if (turnTransport.transport === 'app-server') {
+      relayRun = await attachRelayToRun({
+        userId: requesterUserId, sessionId: capturedSessionId || null, cwd: workingDirectory,
+        ...relayMode(),
+        memberTools: memberTurn
+          ? codexMemberTools({ principal: options.authenticatedPrincipal, signal: abortController.signal,
+            consumeApproval: runPolicy?.consumeMemberApproval }, options.toolsSettings?.allowVendorDelegation === true)
+          : undefined,
+        delivery: peerDelivery, signal: abortController.signal,
+        foreignSenders: () => codexSteer?.run.foreignSenderUserIds() ?? [],
+      });
       thread = createCodexAppServerThread({
         identity: launchIdentity,
         env: codexRunEnv,
@@ -1119,6 +1260,16 @@ async function queryCodexOwned(invocation) {
         codexHome: codexRunEnv.CODEX_HOME || path.join(codexRunEnv.HOME || os.homedir(), '.codex'),
         expectedHookTrust: trustedHooks.map(({ key, hash }) => ({ key, hash })),
         sdkThread: thread,
+        relay: relayRun ?? undefined,
+        onRelayUnavailable: () => {
+          if (!relayRun) return;
+          relayRun.end();
+          relayRun = null;
+          relayUnavailable = true;
+          reportRelayNotice();
+        },
+        policy: runPolicy,
+        redaction: redaction?.trust ? { ...redaction, untrusted: () => { redactionFailed = true; } } : undefined,
         sharedBridge: sharedBridge ? { ...sharedBridge, started: () => recordParticipant(sessionId) } : undefined,
       });
       codexSteer = armCodexSteerRun({
@@ -1128,23 +1279,19 @@ async function queryCodexOwned(invocation) {
       });
     }
 
+    relayUnavailable = !relayRun && isRelayOffered(requesterUserId);
     const registerSession = (id) => {
       if (!id) {
         return;
       }
       // B-2038: a steer to this session reaches this run (an SDK-transport run is live but unarmed).
+      relayRun?.bindSession(id);
       if (codexSteer) codexSteer.bind(id);
       else bindCodexSteerSession(id, null);
-      activeCodexSessions.set(id, {
-        thread,
-        codex,
-        status: 'running',
-        abortController,
-        startedAt: new Date().toISOString()
-      });
+      run.sessionId = id;
     };
 
-    // Existing sessions can be tracked immediately; new sessions are tracked after thread.started.
+    // The run is live since it was sent; a new session gets its id after thread.started.
     if (capturedSessionId) {
       registerSession(capturedSessionId);
       if (!sharing) recordParticipant(capturedSessionId);
@@ -1178,7 +1325,7 @@ async function queryCodexOwned(invocation) {
     preparedInput = await prepareCodexInput(branchContext ? branchContext.input : command, images);
     imagesTempDir = preparedInput.tempDir;
     // Identity selection is native; this bounded hash only verifies all submitted/displayed parts.
-    receiptPayloadHash = !branchContext && !options.files?.length && !options.attachments?.length
+    receiptPayloadHash = !peerDelivery && !branchContext && !options.files?.length && !options.attachments?.length
       ? codexReceiptPayloadHash(command, Array.isArray(images) ? images.map(image => image?.data) : []) : null;
     receiptWindow = capturedSessionId ? await captureCodexReceiptWindow(capturedSessionId, 'resume') : null;
 
@@ -1188,6 +1335,7 @@ async function queryCodexOwned(invocation) {
     abortController.signal.throwIfAborted();
     // A release swapped or edited since admission refuses before the start fence.
     assertCodexIdentityUnchanged(launchIdentity);
+    run.entered = true;
     turnUsageBoundaryAt = new Date().toISOString();
     if (permissionExecution) {
       permissionExecution.markStarted();
@@ -1195,6 +1343,7 @@ async function queryCodexOwned(invocation) {
     }
     // Only after the start fence: a refused start never entered the SDK, so its transfer is not stuck.
     permissionEffectAttempted = true;
+    if (peerDelivery) peerDelivery.consumed = true;
     transferEffectEntered = Boolean(transferHandle);
     launchMs = codexTurnLaunchMs();
     breakerTurn = registerCodexBreakerTurn(processRunTag, launchMs, helpersDecision.helpers, abortController);
@@ -1202,10 +1351,20 @@ async function queryCodexOwned(invocation) {
       signal: abortController.signal
     });
     streamIterator = streamedTurn.events[Symbol.asyncIterator]();
-    const reportLimits = () => sendExecutionLimits(ws, { sessionId: capturedSessionId, ...clientMsgIdField }, {
-      provider: 'codex', sandboxMode: threadOptions.sandboxMode, approvalPolicy: threadOptions.approvalPolicy,
-      networkAccessEnabled: threadOptions.networkAccessEnabled,
-    });
+    // The SDK cannot carry the session PostToolUse flags. Check the final transport
+    // after startup too: a resumed App Server thread may already have reported limits.
+    let checkedRedaction = false;
+    const reportLimits = () => {
+      sendExecutionLimits(ws, { sessionId: capturedSessionId, ...clientMsgIdField }, {
+        provider: 'codex', sandboxMode: threadOptions.sandboxMode, approvalPolicy: threadOptions.approvalPolicy,
+        networkAccessEnabled: threadOptions.networkAccessEnabled,
+      });
+      const text = codexWebSearchNotice(capturedSessionId, webSearch.reason);
+      if (text) sendMessage(ws, createNormalizedMessage({ kind: 'status', text, sessionId: capturedSessionId, provider: 'codex', canInterrupt: true }));
+      limitsReported = true;
+      reportRelayNotice();
+      reportHooksNotice();
+    };
     if (capturedSessionId) reportLimits();
     // ADR-206 §2.2: the user sees why this turn runs without helpers (one status line,
     // the T-1665 pattern). Sent once the turn is underway, never in place of it.
@@ -1254,7 +1413,7 @@ async function queryCodexOwned(invocation) {
             && !permissionExecution.isSessionBound()) {
             permissionExecution.bindSession(discoveredSessionId);
           }
-          activeCodexTurnLocks.add(discoveredSessionId);
+          activeCodexTurnLocks.set(discoveredSessionId, { run, done: null });
           reservedNewReceiptSession = discoveredSessionId;
           capturedSessionId = discoveredSessionId;
           registerSession(capturedSessionId);
@@ -1318,6 +1477,25 @@ async function queryCodexOwned(invocation) {
         }
       }
 
+      if (capturedSessionId && !checkedRedaction) {
+        checkedRedaction = true;
+        const sdk = turnTransport.transport === 'sdk' || thread.transport === 'sdk';
+        if (turnTransport.reason === 'member_relay' && !sdk && relayRun) {
+          sendMessage(ws, createNormalizedMessage({
+            kind: 'status', sessionId: capturedSessionId, provider: 'codex', canInterrupt: true,
+            text: 'استُخدم App Server لهذه الرسالة لربط أدوات نسّاج بأمان. بقي إعداد SDK محفوظًا. / This turn used App Server for secure tool access. Your SDK setting is unchanged.',
+          }));
+        }
+        recordCodexRedaction(requesterUserId, capturedSessionId, !sdk && !redactionFailed && Boolean(redaction?.trust));
+        if ((sdk || redactionFailed) && process.platform !== 'win32' && await modelRedactionSwitchOn()) {
+          sendMessage(ws, createNormalizedMessage({
+            kind: 'notice', noticeCode: REDACTION_HOOK_DRIFT_NOTICE_CODE, noticeLevel: 'warning',
+            noticeReason: sdk ? 'codex_transport' : 'unprotected', sessionId: capturedSessionId, provider: 'codex',
+            content: 'Tool output may reach Codex without secret redaction.',
+          }));
+        }
+      }
+
       // B-2038: the native turn is bound now; tell the starter and every mirror they may steer it.
       if (event.type === 'turn.started') codexSteer?.announce();
 
@@ -1335,13 +1513,6 @@ async function queryCodexOwned(invocation) {
       if (abortController.signal.aborted) {
         turnAborted = true;
         break;
-      }
-      if (capturedSessionId) {
-        const session = activeCodexSessions.get(capturedSessionId);
-        if (session?.status === 'aborted') {
-          turnAborted = true;
-          break;
-        }
       }
 
       // Codex item events are the first provider-attested indication of model
@@ -1361,8 +1532,13 @@ async function queryCodexOwned(invocation) {
         continue;
       }
 
+      // T-2260: one error frame says the account was refused: not each retry, nor the same failure again.
+      if (event.type === 'error' && !localRun && isRefusedCodexRetry(event.message)) continue;
+      if (accountRefused && (event.type === 'turn.failed' || event.type === 'error')) continue;
+
       if ((event.type === 'turn.failed' || event.type === 'error') && !terminalFailure) {
         terminalFailure = event.error || event.message || new Error('Turn failed');
+        accountRefused = refusalOf(terminalFailure);
         const failure = classifyCodexFailure(
           terminalFailure,
           capturedSessionId || sessionId || null,
@@ -1374,6 +1550,7 @@ async function queryCodexOwned(invocation) {
           ...clientMsgIdField,
           sessionId: capturedSessionId || sessionId || null,
           ...failure,
+          ...accountRefused,
         }));
         notifyRunFailed({
           userId: ws?.userId || null,
@@ -1439,6 +1616,7 @@ async function queryCodexOwned(invocation) {
       }
 
     }
+    relayRun?.end();
     // Read the rollout's last appended spawns/settlements, then release the fd.
     await subagentTail.stop({ drain: !turnAborted && !terminalFailure });
 
@@ -1535,30 +1713,33 @@ async function queryCodexOwned(invocation) {
         stopReason: 'completed'
       });
     }
+    if (accountRefused && !turnAborted) sendRefusedEnd();
 
   } catch (error) {
     permissionCaughtFailure = true;
-    const session = capturedSessionId ? activeCodexSessions.get(capturedSessionId) : null;
     const wasAborted =
       abortController.signal.aborted ||
-      session?.status === 'aborted' ||
       error?.name === 'AbortError' ||
       String(error?.message || '').toLowerCase().includes('aborted');
     // ADR-206 §3.4: a stop (user or breaker) is a known terminal, not a failure. Only a proven
-    // stop counts (our abort signal or the session marked aborted): a provider error whose text
+    // stop counts (our abort signal): a provider error whose text
     // says "aborted", or an AbortError we did not cause, must not run cleanup after a completed
     // reply and kill a server the user asked for (C1).
-    if (abortController.signal.aborted || session?.status === 'aborted') turnAborted = true;
+    if (abortController.signal.aborted) turnAborted = true;
 
-    if (!wasAborted && sharing && (error?.code === 'shared_write_transcript_unavailable'
-      || error?.message === 'CODEX_SHARED_TRANSPORT_UNAVAILABLE'
-      || error?.message === 'CODEX_SHARED_LOCAL_UNAVAILABLE'
+    const creatorOnly = sharing && (error?.message === 'CODEX_SHARED_TRANSPORT_UNAVAILABLE'
+      || error?.message === 'CODEX_SHARED_LOCAL_UNAVAILABLE');
+    if (!wasAborted && sharing && (creatorOnly || error?.code === 'shared_write_transcript_unavailable'
       || error?.message === 'CODEX_SHARED_RESUME_UNSAFE')) {
       sendMessage(ws, createNormalizedMessage({
         kind: 'complete', provider: 'codex', sessionId, exitCode: 1, success: false, notStarted: true,
-        code: 'shared_writing_unsupported', canFork: true, ...clientMsgIdField,
+        // B-2139: an account or record that cannot be used now is not "only its creator can continue".
+        code: creatorOnly ? 'shared_writing_unsupported' : 'shared_write_transcript_unavailable', canFork: true, ...clientMsgIdField,
         error: 'The original Codex conversation cannot be resumed safely.',
       }));
+    } else if (!wasAborted && accountRefused) {
+      // The process ends with an error after the turn failed; its cause has been told.
+      sendRefusedEnd();
     } else if (!wasAborted) {
       console.error('[Codex] Error:', error);
 
@@ -1578,6 +1759,10 @@ async function queryCodexOwned(invocation) {
         // ADR-227 / T-2107: a local-engine refusal reads intact (no key, no address).
         errorCode = 'spawn_failed';
         errorContent = error.message;
+      } else if (isCodexPolicyRefusal(error)) {
+        // ADR-275 S6: refused before any process; the message says what the member can do.
+        errorCode = error.code;
+        errorContent = error.message;
       } else if (error?.code === CODEX_RUNTIME_INCOMPATIBLE) {
         errorCode = 'codex_runtime_incompatible';
         errorContent = error.message;
@@ -1595,6 +1780,7 @@ async function queryCodexOwned(invocation) {
         const mapped = mapSpawnError(error);
         errorCode = classified.code === 'codex_turn_failed' ? mapped.code : classified.code;
         errorContent = classified.code === 'codex_turn_failed' ? mapped.fallbackMessage : classified.content;
+        accountRefused = refusalOf(error);
       }
 
       sendMessage(ws, createNormalizedMessage({
@@ -1607,7 +1793,9 @@ async function queryCodexOwned(invocation) {
         ...(errorCode === 'conversation_not_found'
           ? { staleSessionId: classified.staleSessionId, command: classified.command }
           : {}),
+        ...accountRefused,
       }));
+      if (accountRefused) sendRefusedEnd();
       if (!terminalFailure) {
         notifyRunFailed({
           userId: ws?.userId || null,
@@ -1620,6 +1808,8 @@ async function queryCodexOwned(invocation) {
     }
 
   } finally {
+    relayRun?.end();
+    runPolicy?.end();
     breakerTurn?.unregister();
     // ADR-206 §6 order: stop and drain the tail → cleanup → settle → presence.
     // ADR-199 P4b: the rollout fd never outlives the run (idempotent after the drain above).
@@ -1670,10 +1860,7 @@ async function queryCodexOwned(invocation) {
     // B-2038: what is still in flight settles (never re-sent); the session takes no more steers.
     if (codexSteer) codexSteer.close(turnAborted ? 'turn_aborted' : 'input_closed');
     else unbindCodexSteerSession(capturedSessionId, null);
-    // Update session status
-    if (capturedSessionId) {
-      activeCodexSessions.delete(capturedSessionId);
-    }
+    codexRuns.end(run);
   }
   } finally {
     // ADR-206 S2: a throw between the helpers decision and the turn body never ran the
@@ -1700,7 +1887,7 @@ async function queryCodexOwned(invocation) {
     streamedTurn = undefined; streamIterator = undefined; thread = undefined; codex = undefined;
     transferHandle?.release(); transferHandle = undefined;
     if (reservedNewReceiptSession) activeCodexTurnLocks.delete(reservedNewReceiptSession);
-    if (sharedBridge) await sharedBridge.finish();
+    sharedBridge?.cleanup();
   }
 }
 
@@ -1807,25 +1994,15 @@ function reportCodexTurnCleanup(ws, reason, cleanup, breach, fields) {
 }
 
 /**
- * Abort an active Codex session
- * @param {string} sessionId - Session ID to abort
- * @returns {boolean} - Whether abort was successful
+ * Stops a Codex turn, one still being prepared included. An empty id stops a new chat of the tab
+ * `rawWs`: the message `expectedTurnKey` started, or without a key the newest.
+ * @param {string} sessionId
+ * @param {unknown} [rawWs]
+ * @param {string|null} [expectedTurnKey] another turn is left alone and answered with `staleTarget`
+ * @returns {boolean | { aborted: false, staleTarget: true }} whether a turn was stopped
  */
-export function abortCodexSession(sessionId) {
-  const session = activeCodexSessions.get(sessionId);
-
-  if (!session) {
-    return false;
-  }
-
-  session.status = 'aborted';
-  try {
-    session.abortController?.abort();
-  } catch (error) {
-    console.warn(`[Codex] Failed to abort session ${sessionId}:`, error);
-  }
-
-  return true;
+export function abortCodexSession(sessionId, rawWs = null, expectedTurnKey = null) {
+  return codexRuns.abort(sessionId, rawWs, expectedTurnKey);
 }
 
 /**
@@ -1834,8 +2011,7 @@ export function abortCodexSession(sessionId) {
  * @returns {boolean} - Whether session is active
  */
 export function isCodexSessionActive(sessionId) {
-  const session = activeCodexSessions.get(sessionId);
-  return session?.status === 'running';
+  return codexRuns.active().some(({ id }) => id === sessionId);
 }
 
 /**
@@ -1843,19 +2019,12 @@ export function isCodexSessionActive(sessionId) {
  * @returns {Array} - Array of active session info
  */
 export function getActiveCodexSessions() {
-  const sessions = [];
+  return codexRuns.active();
+}
 
-  for (const [id, session] of activeCodexSessions.entries()) {
-    if (session.status === 'running') {
-      sessions.push({
-        id,
-        status: session.status,
-        startedAt: session.startedAt
-      });
-    }
-  }
-
-  return sessions;
+/** Live Codex turns, new chats without a session id yet included (drain). */
+export function countCodexRuns() {
+  return codexRuns.count();
 }
 
 /**
@@ -1877,17 +2046,5 @@ function sendMessage(ws, data) {
   }
 }
 
-// Clean up old completed sessions periodically
-setInterval(() => {
-  const now = Date.now();
-  const maxAge = 30 * 60 * 1000; // 30 minutes
-
-  for (const [id, session] of activeCodexSessions.entries()) {
-    if (session.status !== 'running') {
-      const startedAt = new Date(session.startedAt).getTime();
-      if (now - startedAt > maxAge) {
-        activeCodexSessions.delete(id);
-      }
-    }
-  }
-}, 5 * 60 * 1000); // Every 5 minutes
+// Drop stopped turns that never unwound.
+setInterval(() => codexRuns.dropStale(30 * 60 * 1000), 5 * 60 * 1000);

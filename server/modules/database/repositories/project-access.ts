@@ -23,7 +23,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { getConnection } from '@/modules/database/connection.js';
-import { WORKSPACES_ROOT, normalizeProjectPath } from '@/shared/utils.js';
+import { isPathInside, isUnsafeWindowsPath, plainWindowsPath, realPathSync } from '@/platform/windows-paths.js';
+// eslint-disable-next-line boundaries/no-unknown -- dependency-free shared guard.
+import { findForbiddenProjectRootReason } from '@/shared/secret-path-guard.js';
+import { WORKSPACES_ROOT, isInsideWorkspaceRoot, normalizeProjectPath } from '@/shared/utils.js';
 
 const ALL_PROJECTS_ROLES: ReadonlySet<string> = new Set(['owner', 'admin']);
 const TRUE_FLAG_VALUES: ReadonlySet<string> = new Set(['1', 'true', 'on', 'yes']);
@@ -388,7 +391,7 @@ export function listCanonicalProjectAliasIds(rawPath: string): string[] {
   if (!canonical) return [];
   const ids = new Set<string>();
   for (const entry of readProjectForms()) {
-    if (entry.forms.some(({ form }) => resolveFromNearestExistingAncestor(form) === canonical)) {
+    if (entry.forms.some((form) => resolveFromNearestExistingAncestor(form) === canonical)) {
       ids.add(entry.project_id);
     }
   }
@@ -599,9 +602,79 @@ export function userIsActivePlatformOwner(userId: number | null): boolean {
   return readActiveUserRole(userId) === 'owner';
 }
 
+/** Whether the account exists and is active. */
+export function isActiveUser(userId: number | null): boolean {
+  return readActiveUserRole(userId) !== null;
+}
+
+/**
+ * What a write gate is asked about: 'launch' = start something in the folder (a chat, an API
+ * run, a terminal, a new project or folder inside it); 'write' = change the project or one of
+ * its chats.
+ */
+export type ProjectWriteAct = 'launch' | 'write';
+
+/** Whether the user started a chat recorded in the project's folder or below it. */
+function startedChatInProject(projectId: string, userId: number): boolean {
+  return getConnection().prepare(`
+    SELECT 1 FROM projects p
+    JOIN sessions s ON s.project_path = p.project_path
+      OR substr(s.project_path, 1, length(p.project_path) + 1) = p.project_path || ?
+    JOIN session_participants sp ON sp.session_id = s.session_id
+    WHERE p.project_id = ? AND sp.user_id = ? AND sp.attribution = 'spawn'
+    LIMIT 1
+  `).get(path.sep, projectId, userId) !== undefined;
+}
+
+/**
+ * ADR-282 (T-2278): the ONE place that says what a platform owner or admin who was NOT added
+ * to a project may still do in it; an ordinary user may do nothing. Both answers are waiting
+ * for the owner, so today's behaviour is kept:
+ *  - owner: writes every project in both modes (B-1902);
+ *  - admin: writes every project in 'members' mode (ADR-172); in mode 'all' may launch
+ *    anywhere, and write only where they already started a chat (ADR-089).
+ * `projectId` null is a chat outside every registered project: both keep control in 'all'.
+ * To refuse a role, return false for it here. To let admins write everywhere in 'all', return
+ * true here and widen `hasExplicitProjectMembership` (shared conversations) with it.
+ */
+export function unaddedRoleMayWrite(
+  projectId: string | null,
+  userId: number | null,
+  act: ProjectWriteAct,
+): boolean {
+  const role = readActiveUserRole(userId);
+  if (!canSeeAllProjects({ role })) return false;
+  if (projectId === null) return !isProjectMembershipEnforced();
+  if (role === 'owner' || isProjectMembershipEnforced()) return true;
+  return act === 'launch' || startedChatInProject(projectId, userId as number);
+}
+
 /** Whether the user (by id) holds a see-all-projects platform role. */
 export function userCanSeeAllProjects(userId: number | null): boolean {
   return canSeeAllProjects({ role: readActiveUserRole(userId) });
+}
+
+/**
+ * ADR-282: whether the user was ADDED to the project: its creator or a project_members row.
+ * A project nobody claimed (no creator, no members: a folder registered only because a chat ran
+ * there) that lies inside another registered project follows that enclosing project, so people
+ * added to a project keep its sub-folders. Platform roles are not looked at here.
+ */
+export function isAddedToProject(
+  projectId: string,
+  userId: number | null,
+  seen: ReadonlySet<string> = new Set(),
+): boolean {
+  if (!Number.isInteger(userId) || seen.has(projectId)) return false;
+  const added = getConnection().prepare(`
+    SELECT 1 FROM projects p WHERE p.project_id = ? AND (p.created_by = ?
+      OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.project_id AND pm.user_id = ?))
+  `).get(projectId, userId, userId);
+  if (added) return true;
+  if (!isUnclaimed(projectId)) return false;
+  const followed = findFollowedProjects(projectId);
+  const visited = new Set([...seen, projectId]);
+  return followed.length > 0 && followed.every((project) => isAddedToProject(project.project_id, userId, visited));
 }
 
 /**
@@ -613,25 +686,11 @@ export function canAccessProject(projectId: string, userId: number | null): bool
   if (!Number.isInteger(userId) || typeof projectId !== 'string' || projectId === '') {
     return false;
   }
-  const row = getConnection().prepare(`
-    SELECT
-      p.created_by AS created_by,
-      EXISTS (
-        SELECT 1 FROM project_members pm
-        WHERE pm.project_id = p.project_id AND pm.user_id = ?
-      ) AS isMember
-    FROM projects p
-    WHERE p.project_id = ?
-  `).get(userId, projectId) as { created_by: number | null; isMember: number } | undefined;
-
-  if (!row) {
-    return false;
-  }
   const role = readActiveUserRole(userId);
-  if (role === null) {
+  if (role === null || !getConnection().prepare('SELECT 1 FROM projects WHERE project_id = ?').get(projectId)) {
     return false;
   }
-  return canSeeAllProjects({ role }) || row.created_by === userId || row.isMember === 1;
+  return canSeeAllProjects({ role }) || isAddedToProject(projectId, userId);
 }
 
 /** Active project paths the user may access under ADR-172 (flag-independent). */
@@ -659,7 +718,14 @@ export function listAccessibleProjectPaths(userId: number | null): string[] {
         )
       )
   `).all(userId, userId) as Array<{ project_path: string }>;
-  return rows.map((row) => row.project_path);
+  // Folders nobody claimed follow the project around them (isAddedToProject).
+  const unclaimed = db.prepare(`
+    SELECT project_id, project_path FROM projects p
+    WHERE p.isArchived = 0 AND p.created_by IS NULL
+      AND NOT EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.project_id)
+  `).all() as OwningProject[];
+  return [...rows, ...unclaimed.filter((row) => isAddedToProject(row.project_id, userId))]
+    .map((row) => row.project_path);
 }
 
 /**
@@ -684,7 +750,7 @@ function resolveFromNearestExistingAncestor(rawPath: string): string | null {
   const remainder: string[] = [];
   for (;;) {
     try {
-      return normalizeProjectPath(path.join(fs.realpathSync(existing), ...remainder));
+      return normalizeProjectPath(path.join(realPathSync(existing), ...remainder));
     } catch (error) {
       const fileError = error as NodeJS.ErrnoException;
       if (fileError.code !== 'ENOENT') return null;
@@ -702,9 +768,12 @@ function resolveFromNearestExistingAncestor(rawPath: string): string | null {
   }
 }
 
-/** Lexical and symlink-resolved absolute forms, fail-closed on lookup errors. */
+/**
+ * Lexical and symlink-resolved absolute forms, fail-closed on lookup errors. Windows opens `C:\work.` as
+ * `C:\work`, so that spelling must find the project that owns the folder.
+ */
 function candidatePaths(rawPath: string): string[] {
-  const lexical = normalizeProjectPath(path.resolve(rawPath));
+  const lexical = normalizeProjectPath(process.platform === 'win32' ? plainWindowsPath(rawPath) : path.resolve(rawPath));
   const canonical = resolveFromNearestExistingAncestor(lexical);
   return canonical ? [...new Set([lexical, canonical])] : [];
 }
@@ -717,7 +786,14 @@ function candidatePaths(rawPath: string): string[] {
  * location (the creation / first-run flow). Relative input is resolved against
  * the server cwd, as a spawn would; empty input → null.
  */
-type ProjectForms = { project_id: string; project_path: string; forms: Array<{ form: string; prefix: string }> };
+type ProjectForms = {
+  project_id: string;
+  project_path: string;
+  forms: string[];
+  /** Lazily read: the root is, or contains, a protected home directory. */
+  coversHome?: boolean;
+};
+type OwningProject = { project_id: string; project_path: string };
 
 /** Cached literal + realpath forms of every stored project path (qa ن1). */
 let formsCache: { signature: string; loadedAt: number; entries: ProjectForms[] } | null = null;
@@ -747,39 +823,107 @@ function readProjectForms(): ProjectForms[] {
     .all() as Array<{ project_id: string; project_path: string }>;
   const entries = rows.map((row) => ({
     ...row,
-    forms: candidatePaths(row.project_path).map((form) => ({ form, prefix: form === '/' ? '/' : `${form}/` })),
+    forms: candidatePaths(row.project_path),
   }));
   formsCache = { signature, loadedAt: now, entries };
   return entries;
 }
 
-export function findOwningProject(rawPath: string): { project_id: string; project_path: string } | null {
+/** The projects among `entries` whose root is the deepest one at or above a candidate path. */
+function deepestOwners(entries: ProjectForms[], candidates: string[]): OwningProject[] {
+  let bestDepth = -1;
+  const best = new Map<string, OwningProject>();
+  for (const entry of entries) {
+    // Stored path in both forms (qa م6): a project registered through a
+    // symlink must still own a request made with its real path, and vice versa.
+    for (const form of entry.forms) {
+      if (!candidates.some((candidate) => isPathInside(form, candidate))) continue;
+      const canonicalForm = resolveFromNearestExistingAncestor(form) ?? form;
+      const depth = canonicalForm.split(path.sep).filter(Boolean).length;
+      if (depth > bestDepth) {
+        best.clear();
+        bestDepth = depth;
+      }
+      if (depth === bestDepth) {
+        best.set(entry.project_id, { project_id: entry.project_id, project_path: entry.project_path });
+      }
+    }
+  }
+  return [...best.values()];
+}
+
+export function findOwningProject(rawPath: string): OwningProject | null {
   if (typeof rawPath !== 'string' || rawPath.trim() === '') {
     return null;
   }
   const candidates = candidatePaths(rawPath.trim());
   if (candidates.length === 0) return null;
-  let bestDepth = -1;
-  const best = new Map<string, { project_id: string; project_path: string }>();
-  for (const entry of readProjectForms()) {
-    // Stored path in both forms (qa م6): a project registered through a
-    // symlink must still own a request made with its real path, and vice versa.
-    for (const { form, prefix } of entry.forms) {
-      if (candidates.some((candidate) => candidate === form || candidate.startsWith(prefix))) {
-        const canonicalForm = resolveFromNearestExistingAncestor(form) ?? form;
-        const depth = canonicalForm.split(path.sep).filter(Boolean).length;
-        if (depth > bestDepth) {
-          best.clear();
-          bestDepth = depth;
-        }
-        if (depth === bestDepth) {
-          best.set(entry.project_id, { project_id: entry.project_id, project_path: entry.project_path });
-        }
-      }
-    }
-  }
-  if (best.size > 1) throw new ProjectOwnershipAmbiguousError();
-  return best.size === 1 ? [...best.values()][0] : null;
+  const best = deepestOwners(readProjectForms(), candidates);
+  if (best.length > 1) throw new ProjectOwnershipAmbiguousError();
+  return best[0] ?? null;
+}
+
+/** True when the project root is, or contains, a home directory (an old row; B-1373 refuses new ones). */
+function coversHome(entry: ProjectForms): boolean {
+  entry.coversHome ??= findForbiddenProjectRootReason(entry.project_path) === 'home';
+  return entry.coversHome;
+}
+
+/**
+ * ADR-282: the registered projects whose write rule governs `rawPath`; several when one folder
+ * is registered under aliases, none for an unregistered location. Same resolution as
+ * {@link findOwningProject}, with one difference: a registered home directory governs itself
+ * but not the folders under it, or nobody else could create a project anywhere below home.
+ * Throws when the path cannot be resolved, so the caller refuses.
+ */
+export function findProjectWriteOwners(rawPath: string): OwningProject[] {
+  const candidates = candidatePaths(rawPath.trim());
+  if (candidates.length === 0) throw new Error('project_path_unresolvable');
+  const governing = readProjectForms().filter(
+    (entry) => entry.forms.some((form) => candidates.includes(form)) || !coversHome(entry),
+  );
+  return deepestOwners(governing, candidates);
+}
+
+/** No creator and no members: a folder registered only because a chat ran there. */
+function isUnclaimed(projectId: string): boolean {
+  return getConnection().prepare(`
+    SELECT 1 FROM projects p WHERE p.project_id = ? AND p.created_by IS NULL
+      AND NOT EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.project_id)
+  `).get(projectId) !== undefined;
+}
+
+/**
+ * The project(s) an unclaimed one follows: the same folder claimed under another name, else the
+ * registered project(s) directly around it. A registered home surrounds nobody.
+ */
+function findFollowedProjects(projectId: string): OwningProject[] {
+  const entries = readProjectForms();
+  const own = entries.find((entry) => entry.project_id === projectId);
+  if (!own) return [];
+  const sameFolder = (entry: ProjectForms) => entry.forms.some((form) => own.forms.includes(form));
+  const aliases = entries.filter((entry) => entry !== own && sameFolder(entry) && !isUnclaimed(entry.project_id));
+  if (aliases.length > 0) return aliases;
+  return deepestOwners(entries.filter((entry) => !sameFolder(entry) && !coversHome(entry)), own.forms);
+}
+
+/**
+ * ADR-282: the registered projects at or below `rawPath`, archived ones too. `asEntry` judges the
+ * directory entry itself, which is what a delete or a rename changes: a link stays the link and is
+ * not followed. Throws when the path cannot be resolved, so the caller refuses.
+ */
+export function findProjectsWithin(rawPath: string, asEntry = false): OwningProject[] {
+  const target = rawPath.trim();
+  const candidates = asEntry
+    ? candidatePaths(path.dirname(target)).map((parent) => path.join(parent, path.basename(target)))
+    : candidatePaths(target);
+  if (candidates.length === 0) throw new Error('project_path_unresolvable');
+  return readProjectForms()
+    .filter((entry) => {
+      const forms = entry.forms.length > 0 ? entry.forms : [path.resolve(entry.project_path)];
+      return forms.some((form) => candidates.some((candidate) => isPathInside(candidate, form)));
+    })
+    .map(({ project_id, project_path }) => ({ project_id, project_path }));
 }
 
 /**
@@ -787,8 +931,10 @@ export function findOwningProject(rawPath: string): { project_id: string; projec
  * allowed (creation flow); inside a registered project → canAccessProject.
  *
  * Owner decision 2026-09-23 (qa م4, accepted risk B-1314): an UNREGISTERED
- * ancestor of projects (e.g. ~/Project) stays allowed. Membership
- * governs visibility, not OS isolation — every provider runs as one uid.
+ * ancestor of projects (e.g. ~/Project) stays allowed HERE. ADR-282 narrows it:
+ * the launch gate (projectPathWriteState) refuses that folder to whoever may not
+ * write in every project inside it. Membership governs visibility, not OS
+ * isolation — every provider runs as one uid.
  */
 export type WorkspaceProjectAdmission = {
   allowed: boolean;
@@ -809,10 +955,9 @@ export function resolveWorkspaceProjectAdmission(
   const targetLexical = normalizeProjectPath(path.resolve(rawPath.trim()));
   const rootCanonical = resolveFromNearestExistingAncestor(rootLexical);
   const targetCanonical = resolveFromNearestExistingAncestor(targetLexical);
-  const within = (candidate: string, root: string) => candidate === root || candidate.startsWith(`${root}${path.sep}`);
-  if (!rootCanonical || !targetCanonical
-      || !within(targetLexical, rootLexical)
-      || !within(targetCanonical, rootCanonical)) {
+  if (!rootCanonical || !targetCanonical || isUnsafeWindowsPath(rawPath.trim()) || isUnsafeWindowsPath(targetCanonical)
+      || !isInsideWorkspaceRoot(rootLexical, targetLexical)
+      || !isInsideWorkspaceRoot(rootCanonical, targetCanonical)) {
     return { allowed: false, resolvedPath: null, projectId: null };
   }
   let owner: { project_id: string; project_path: string } | null;

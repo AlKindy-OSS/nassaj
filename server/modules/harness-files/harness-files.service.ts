@@ -57,7 +57,6 @@ export const HARNESS_SUPPORT: readonly HarnessSupport[] = Object.freeze([
   { provider: 'opencode', support: 'shared-only', reason: 'shared_not_hideable' },
   { provider: 'glm', support: 'shared-only', reason: 'shared_not_hideable' },
   { provider: 'antigravity', support: 'shared-only', reason: 'no_shared_baseline' },
-  { provider: 'cursor', support: 'shared-only', reason: 'no_managed_skills' },
   { provider: 'deepseek', support: 'shared-only', reason: 'no_managed_skills' },
 ] as HarnessSupport[]);
 

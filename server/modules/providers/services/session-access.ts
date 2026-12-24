@@ -9,6 +9,8 @@ import {
   sessionsDb,
   userDb,
 } from '@/modules/database/index.js';
+// eslint-disable-next-line boundaries/dependencies -- a leaf; the projects barrel would import this file back.
+import { canWriteChat } from '@/modules/projects/services/project-path-write.service.js';
 
 /**
  * Session authorization predicate (B-IDOR-SESSION), split out of
@@ -59,39 +61,14 @@ export type SessionAccessMode = 'read' | 'write' | 'restamp';
  */
 
 /**
- * WRITE authorization for the project that owns a session, resolved from the
- * session's `project_path`.
- *
- * Sessions carry a path, not a project_id, while the write predicate is keyed by
- * project_id — so the path is resolved to its project row first. Fail-closed: an
- * empty path or a path with no project row returns false (the caller then falls
- * back to session participation only). Deliberately reuses
- * projectsDb.isProjectWritableByUser so the session write gate and the file
- * write gate cannot diverge; note that its public bypass is ABSENT by design —
- * 'public' confers read, never write.
- */
-function isProjectPathWritableByUser(projectPath: string | null | undefined, userId: number): boolean {
-  if (typeof projectPath !== 'string' || projectPath.trim().length === 0) {
-    return false;
-  }
-
-  const project = projectsDb.getProjectPath(projectPath);
-  if (!project) {
-    return false;
-  }
-
-  return projectsDb.isProjectWritableByUser(project.project_id, userId);
-}
-
-/**
  * The single session authorization predicate every session route flows through.
  *
- * Access is granted when the caller is a participant of THAT session (the run
- * path records the spawner as its 'owner' participant, so this is the
- * conversation-ownership route) OR, depending on `mode`, when they can see /
- * write the project the session lives in. Both branches resolve through the SAME
- * repository predicates the sidebar list layer and the file-write layer use, so
- * the content gate, the list gate and the mutation gate cannot silently diverge.
+ * READ is granted to a participant of THAT session or to whoever can see its
+ * project. WRITE follows the project's write rule alone (ADR-282): having
+ * started or joined the chat grants reading only, except for a chat outside
+ * every registered project, which only the person who started it may write.
+ * Both resolve through the SAME predicates the sidebar list and the file-write
+ * layer use, so the content, list and mutation gates cannot silently diverge.
  *
  * Fail-closed by construction: a null / non-integer requester (anonymous or
  * unresolved identity) is refused before any branch and never widens access.
@@ -108,6 +85,9 @@ export function isSessionAccessibleByUser(
   // Decided before every other branch so no participation arm can reach it.
   if (mode === 'restamp') {
     return canRestampSession(sessionId, projectPath, requesterUserId);
+  }
+  if (mode === 'write' && !isProjectMembershipEnforced()) {
+    return canWriteChat(sessionId, projectPath, requesterUserId, 'write');
   }
 
   let participant = false;
@@ -129,7 +109,8 @@ export function isSessionAccessibleByUser(
     return canAccessProject(owner.project_id, requesterUserId);
   }
 
-  if (isProjectMembershipEnforced() && findOwningProject(projectPath ?? '') === null) {
+  const enforcedOwner = isProjectMembershipEnforced() ? findOwningProject(projectPath ?? '') : null;
+  if (isProjectMembershipEnforced() && enforcedOwner === null) {
     try {
       return mode === 'read' && messageAuthorsDb.isAuthor(sessionId, requesterUserId);
     } catch {
@@ -139,7 +120,7 @@ export function isSessionAccessibleByUser(
 
   return mode === 'read'
     ? projectsDb.isProjectPathVisibleToUser(projectPath ?? null, requesterUserId)
-    : isProjectPathWritableByUser(projectPath, requesterUserId);
+    : enforcedOwner !== null && projectsDb.isProjectWritableByUser(enforcedOwner.project_id, requesterUserId);
 }
 
 /** Platform roles that may permanently delete any session they can write (B-1647). */

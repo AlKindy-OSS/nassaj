@@ -35,6 +35,29 @@ type ActionMenuProps = {
   disabled?: boolean;
 };
 
+const VIEWPORT_MARGIN = 8;
+
+/**
+ * Horizontal shift (px) that keeps the menu inside the viewport and inside any
+ * ancestor that clips or scrolls sideways. Uses layout offsets, not the menu's
+ * own rect, so the enter animation's scale never skews the result.
+ */
+function getInlineShift(root: HTMLElement, menu: HTMLElement): number {
+  let min = 0;
+  let max = document.documentElement.clientWidth;
+  for (let node = root.parentElement; node && node !== document.body; node = node.parentElement) {
+    if (!/auto|scroll|hidden|clip/.test(getComputedStyle(node).overflowX)) continue;
+    const rect = node.getBoundingClientRect();
+    min = Math.max(min, rect.left);
+    max = Math.min(max, rect.right);
+  }
+
+  const left = root.getBoundingClientRect().left + menu.offsetLeft;
+  const lowest = min + VIEWPORT_MARGIN;
+  const highest = max - VIEWPORT_MARGIN - menu.offsetWidth;
+  return Math.max(lowest, Math.min(left, highest)) - left;
+}
+
 export default function ActionMenu({
   label,
   triggerContent,
@@ -112,6 +135,23 @@ export default function ActionMenu({
       document.removeEventListener('keydown', closeOnEscape);
     };
   }, [isOpen, beginClose]);
+
+  // Runs before paint (and before the focus effect below, which would otherwise
+  // scroll an off-screen menu into view), so the menu never appears clipped.
+  React.useLayoutEffect(() => {
+    if (!isOpen) return;
+
+    const keepInView = () => {
+      const root = rootRef.current;
+      const menu = menuRef.current;
+      // `translate` composes with the animation's `transform` instead of losing to it.
+      if (root && menu) menu.style.translate = `${getInlineShift(root, menu)}px`;
+    };
+
+    keepInView();
+    window.addEventListener('resize', keepInView);
+    return () => window.removeEventListener('resize', keepInView);
+  }, [isOpen]);
 
   // Move focus into the menu on open and back to the trigger on a keyboard or
   // selection close, so keyboard and screen-reader navigation match the menu role.

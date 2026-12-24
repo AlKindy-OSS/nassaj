@@ -8,7 +8,7 @@ import type { Database } from 'better-sqlite3';
  * text. `ref_token` is the 128-bit CSPRNG proof anchor embedded in the
  * delivered wrapper; `state = 'delivering'` + the ref is the exactly-once
  * claim (م-8); `proof_scan_offset` is the target transcript's size at claim, so the
- * proof scan reads only what the delivery turn appended (qa م-7). P2 columns (stamped_mode, approval_*) exist now so P2 stays an
+ * proof scan reads what the delivery turn appended first (qa م-7). P2 columns (stamped_mode, approval_*) exist now so P2 stays an
  * additive change.
  *
  * `peer_session_cost_totals` keeps the last `total_cost_usd` a session's run
@@ -103,6 +103,15 @@ export const SESSION_PERMISSION_MODES_TABLE_INFO_SQL = 'PRAGMA table_info(sessio
 export const SESSION_PERMISSION_MODES_PARKED_AT_COLUMN_SQL =
   'ALTER TABLE session_permission_modes ADD COLUMN peer_parked_at INTEGER';
 
+/** Probe of the message table's columns, for the guarded ALTER below. */
+const PEER_MESSAGES_COLUMNS_SQL = 'PRAGMA table_info(peer_messages)';
+
+/**
+ * T-2276: the member whose account the sending run was on, who pays for the delivery. Null on a
+ * row queued before it: that one runs as its target's owner, as an older build runs every row.
+ */
+export const PEER_MESSAGES_RUN_USER_COLUMN_SQL = 'ALTER TABLE peer_messages ADD COLUMN run_user_id INTEGER';
+
 /** Every statement, in execution order (the reviewed startup contract mirrors it). */
 export const PEER_MESSAGES_MIGRATION_SQL = [
   PEER_MESSAGES_TABLE_SQL,
@@ -116,15 +125,17 @@ export const PEER_MESSAGES_MIGRATION_SQL = [
 ] as const;
 
 /**
- * Creates the relay tables and adds the park marker column (additive, idempotent,
- * no backfill). The probe and the ALTER share one immediate transaction so two
- * admitted processes cannot both add the column.
+ * Creates the relay tables and adds the park marker and payer columns (additive, idempotent,
+ * no backfill). The probes and the ALTERs share one immediate transaction so two
+ * admitted processes cannot both add a column.
  */
 export function migratePeerMessages(db: Database): void {
   for (const sql of PEER_MESSAGES_MIGRATION_SQL) db.exec(sql);
+  const lacks = (probe: string, name: string) =>
+    !(db.prepare(probe).all() as Array<{ name: string }>).some((column) => column.name === name);
   db.transaction(() => {
-    const columns = db.prepare(SESSION_PERMISSION_MODES_TABLE_INFO_SQL).all() as Array<{ name: string }>;
-    if (!columns.some((column) => column.name === 'peer_parked_at')) db.exec(SESSION_PERMISSION_MODES_PARKED_AT_COLUMN_SQL);
+    if (lacks(SESSION_PERMISSION_MODES_TABLE_INFO_SQL, 'peer_parked_at')) db.exec(SESSION_PERMISSION_MODES_PARKED_AT_COLUMN_SQL);
+    if (lacks(PEER_MESSAGES_COLUMNS_SQL, 'run_user_id')) db.exec(PEER_MESSAGES_RUN_USER_COLUMN_SQL);
   }).immediate();
 }
 

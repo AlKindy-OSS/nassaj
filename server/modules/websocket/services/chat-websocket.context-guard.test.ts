@@ -28,8 +28,10 @@ import type { WebSocketWriter } from '@/modules/websocket/services/websocket-wri
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 import { chatImageStoreDatabaseLinkStubs } from '../../../../tests/helpers/chat-image-store-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
 import { createPermissionTestWorkspaceModule, dispatchAuthorizedProviderCommand } from './chat-websocket.permission-test-helper.js';
 
+await mockProjectFolders(() => ({ project_id: 'test-project' }));
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),

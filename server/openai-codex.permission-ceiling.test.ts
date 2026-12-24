@@ -131,7 +131,7 @@ class FakeCodex {
 mock.module('@openai/codex-sdk', { namedExports: { Codex: FakeCodex } });
 
 // Now safe to import the modules under test (they pick up the tmp DB + HOME + mock).
-const { initializeDatabase, closeConnection, participantsDb, sessionsDb, userDb } = await import('@/modules/database/index.js');
+const { initializeDatabase, closeConnection, participantsDb, sessionsDb, userDb, credentialRegistryDb, projectsDb, getConnection } = await import('@/modules/database/index.js');
 const codexModule = await import('@/openai-codex.js');
 // ADR-206 S1: a busy CI host must not flip the per-turn helpers switch in this suite.
 const { codexHelpersRuntime } = await import('@/modules/providers/list/codex/codex-helpers-switch.js');
@@ -214,6 +214,8 @@ const fakeRolloutPath = path.join(
 const FAKE_ROLLOUT_HEADER = codexHeaderLine('fake-thread-id');
 fs.mkdirSync(path.dirname(fakeRolloutPath), { recursive: true });
 fs.writeFileSync(fakeRolloutPath, FAKE_ROLLOUT_HEADER);
+// ADR-282: resuming a chat needs being added to its project; its creator is.
+projectsDb.createProjectPath(sandboxCwd, null, permissionTestUser.id);
 sessionsDb.createSession('fake-thread-id', 'codex', sandboxCwd, undefined, undefined, undefined, fakeRolloutPath);
 participantsDb.recordSpawn('fake-thread-id', permissionTestUser.id);
 
@@ -590,6 +592,14 @@ describe('queryCodex live spawn — sandbox ceiling regression (T-884)', () => {
     assert.equal(config?.['features.multi_agent'], true, 'ADR-206 S9: v1 on for a B = 1 turn');
   });
 
+  it('ADR-134 A2: with the session relay on, the SDK launch still pins MCP empty and carries no relay entry', async () => {
+    const { armCrossHarnessRelay } = await import('@/modules/peer-relay/index.js');
+    armCrossHarnessRelay({});
+    try { await spawnAndCapture({}); } finally { armCrossHarnessRelay(null); }
+    assert.deepEqual(codexStarts.at(-1)?.config?.mcp_servers, {});
+    assert.doesNotMatch(JSON.stringify(codexStarts.at(-1)), /nassaj_relay|nprt_/u);
+  });
+
   // B-1616, owner decision 2026-10-13: Nassaj applies no sub-agent count cap. Every launch
   // path has features.multi_agent=true for B = 1 (ADR-206 S9) and sends NO thread-cap key unless an operator
   // sets NASSAJ_CODEX_AGENT_CAP, in which case both keys are pinned (the v2 key binds on v2).
@@ -819,6 +829,60 @@ describe('queryCodex post-turn context refresh', () => {
     assert.equal(native.tokenBudget.used, 100);
     assert.equal(native.tokenBudget.total, 258400);
     assert.equal(native.tokenBudget.contextSnapshot.source, 'codex.token_count');
+  });
+});
+
+describe('queryCodex on an account the provider refuses (T-2260)', () => {
+  const REFUSED = 'unexpected status 401 Unauthorized: Incorrect API key provided: sk-fake***0000. You can find your API key at https://platform.openai.com/account/api-keys., url: http://127.0.0.1:39401/v1/responses';
+  /** What Codex 0.179.0 streams, then how its process ends; returns the frames that end the turn. */
+  const endOf = async (events: object[], exits = true) => {
+    const ws = makeWs(permissionTestUser.id);
+    runStreamedEvents = async function* refusedTurn() {
+      yield* events;
+      if (exits) throw new Error('Codex Exec exited with code 1: Reading prompt from stdin...');
+    };
+    try { await queryCodex('ping', { cwd: sandboxCwd, model: 'gpt-5-codex', sessionId: 'fake-thread-id', clientMsgId: 'c1' }, ws); } finally { runStreamedEvents = null; }
+    return (ws.sent.map((m) => typeof m === 'string' ? JSON.parse(m) : m) as any[]).filter((m) => m?.kind === 'error' || m?.kind === 'complete');
+  };
+  const refused = (message: string) => [
+    ...[1, 2, 3, 4, 5].map((attempt) => ({ type: 'error', message: `Reconnecting... ${attempt}/5 (${message})` })),
+    { type: 'error', message }, { type: 'turn.failed', error: { message } },
+  ];
+  const withFlag = async (run: () => Promise<void>) => {
+    process.env.NASSAJ_MULTI_CREDENTIALS = '1';
+    try { await run(); } finally {
+      delete process.env.NASSAJ_MULTI_CREDENTIALS;
+      getConnection().prepare('DELETE FROM session_credential_pins WHERE session_id = ?').run('fake-thread-id');
+    }
+  };
+
+  it('ends the turn with one error in OpenAI\'s words and one normal end, however the process ends', () => withFlag(async () => {
+    const thrown = async () => { runStreamedFailure = new Error(REFUSED); return endOf([]); };
+    for (const frames of [await endOf(refused(REFUSED)), await endOf(refused(REFUSED), false), await thrown()]) {
+      assert.deepEqual(frames.map(({ kind, code, reason, exitCode, success, clientMsgId }) => ({ kind, code, reason, exitCode, success, clientMsgId })), [
+        { kind: 'error', code: 'credential_rejected', reason: REFUSED, exitCode: undefined, success: undefined, clientMsgId: 'c1' },
+        { kind: 'complete', code: undefined, reason: undefined, exitCode: 1, success: false, clientMsgId: 'c1' },
+      ]);
+    }
+  }));
+
+  it('goes on when a retry works, as when a login was renewed', () => withFlag(async () => {
+    const frames = await endOf([
+      refused(REFUSED)[0], { type: 'item.completed', item: { type: 'agent_message', id: 'item_1', text: 'done' } },
+      { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } },
+    ], false);
+    assert.deepEqual(frames.map(({ kind, exitCode }) => [kind, exitCode]), [['complete', undefined]]);
+  }));
+
+  it('an MCP 401 and the flag off end as before', async () => {
+    const codes = (frames: any[]) => frames.map(({ kind, code }) => [kind, code]);
+    const off = await endOf(refused(REFUSED));
+    assert.deepEqual(codes(off)[0], ['error', 'authentication_required']);
+    assert.equal(off.some(({ kind }) => kind === 'complete'), false);
+    await withFlag(async () => {
+      const frames = await endOf([{ type: 'turn.failed', error: { message: 'MCP client for `github` failed to start: 401 Unauthorized' } }]);
+      assert.equal(frames.some(({ code }) => code === 'credential_rejected'), false);
+    });
   });
 });
 
@@ -1243,3 +1307,44 @@ describe('queryCodex helpers lease (ADR-206 S2)', () => {
   });
 });
 
+describe('ADR-273 P3: a Codex chat keeps the credential it started on', () => {
+  const user = permissionTestUser.id;
+  const own = `p${user}-codex`;
+  const flagOn = { NASSAJ_MULTI_CREDENTIALS: '1' };
+  const started = (threadId: string) => async function* events() {
+    yield { type: 'thread.started', thread_id: threadId };
+    yield { type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text: 'ok' } };
+  };
+  const pinOf = (sessionId: string) => credentialRegistryDb.getPin(sessionId, user, 'codex');
+  const run = async (threadId: string, options: Record<string, unknown> = {}) => {
+    const ws = makeWs(user);
+    runStreamedEvents = started(threadId);
+    try { await queryCodex('ping', { cwd: sandboxCwd, model: 'gpt-5-codex', ...options }, ws); } finally { runStreamedEvents = null; }
+    return ws.sent.map((frame) => (typeof frame === 'string' ? JSON.parse(frame) : frame)) as Array<Record<string, any>>;
+  };
+
+  it('pins a new chat at thread.started, and writes nothing with the flag off', async () => {
+    await run('pin-thread-off');
+    assert.equal(pinOf('pin-thread-off'), null);
+    await withEnv(flagOn, async () => { await run('pin-thread-on'); });
+    assert.equal(pinOf('pin-thread-on'), own);
+  });
+
+  it('refuses another credential on an existing chat before anything starts, and offers a new chat', async () => {
+    await withEnv({ ...flagOn, NASSAJ_PROVIDER_SECRETS_KEY: Buffer.alloc(32, 7).toString('base64') }, async () => {
+      const { namedCredentialsService } = await import('@/modules/providers/services/named-credentials.service.js');
+      const caller = { userId: user, ipAddress: null };
+      const extra = namedCredentialsService.create(caller, { unit: 'codex', kind: 'api_key', displayName: 'Work' }).id;
+      await namedCredentialsService.setSecret(caller, extra, 'sk-codex-work-0123456789');
+      const { resolveCredentialChoice, CREDENTIAL_HANDLE } = await import('@/services/isolation/credential-choice.js');
+      const credential = resolveCredentialChoice({ user, unit: 'codex', sessionId: 'fake-thread-id', requestedCredentialId: extra });
+      const before = threadStarts.length;
+      const frames = await run('never', { sessionId: 'fake-thread-id', [CREDENTIAL_HANDLE]: credential });
+      assert.equal(threadStarts.length, before, 'no thread started');
+      const refusal = frames.find((frame) => frame.code === 'CREDENTIAL_SWITCH_NEEDS_NEW_CHAT');
+      assert.deepEqual([refusal?.kind, refusal?.notStarted, refusal?.credential?.action, refusal?.credential?.credentialId],
+        ['complete', true, 'start_new_chat', extra]);
+      assert.equal(pinOf('fake-thread-id'), null);
+    });
+  });
+});

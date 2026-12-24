@@ -14,10 +14,13 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 
 type AnyRecord = Record<string, any>;
 
-/** The only client requests this transport sends (`turn/steer`: B-2038 stage 4, at most once per steer). */
+/**
+ * The only client requests this transport sends (`turn/steer`: B-2038 stage 4, at most once per
+ * steer; `config/read`: ADR-280, the configured MCP server names, only for a run with the relay).
+ */
 export const CODEX_APP_SERVER_RUN_METHODS = Object.freeze([
   'initialize', 'hooks/list', 'remoteControl/status/read', 'configRequirements/read',
-  'thread/start', 'thread/resume', 'turn/start', 'turn/interrupt', 'turn/steer',
+  'thread/start', 'thread/resume', 'turn/start', 'turn/interrupt', 'turn/steer', 'config/read',
 ] as const);
 export type CodexAppServerRunMethod = (typeof CODEX_APP_SERVER_RUN_METHODS)[number];
 /** The only client notification. */
@@ -64,6 +67,7 @@ export class CodexAppServerRpc {
   private buffer: Buffer = Buffer.alloc(0);
   private nextId = 0;
   private closedReason: string | null = null;
+  private secret: string | null = null;
 
   constructor(child: ChildProcessWithoutNullStreams, options: CodexAppServerRpcOptions) {
     this.child = child;
@@ -105,6 +109,9 @@ export class CodexAppServerRpc {
     this.write({ method });
   }
 
+  /** From now on `secret` (JSON-safe characters only) is blanked in every frame the child sends. */
+  redact(secret: string): void { this.secret = secret; }
+
   /** Stop reading stdout (OS pipe back-pressure) / read again. */
   pause(): void { this.child.stdout.pause(); }
   resume(): void { this.child.stdout.resume(); }
@@ -145,7 +152,8 @@ export class CodexAppServerRpc {
       this.buffer = this.buffer.subarray(newline + 1);
       if (frame.length === 0) continue;
       let message: unknown;
-      try { message = JSON.parse(frame.toString('utf8')); } catch { return this.fail('INVALID_FRAME'); }
+      const text = this.secret ? frame.toString('utf8').replaceAll(this.secret, '[redacted]') : frame.toString('utf8');
+      try { message = JSON.parse(text); } catch { return this.fail('INVALID_FRAME'); }
       if (!this.dispatch(message, frame.length)) return this.fail('INVALID_FRAME');
       if (this.closedReason) return;
     }

@@ -65,9 +65,9 @@ test('a future OpenCode major is refused with the typed code and Arabic text', a
   assert.deepEqual(calls, ['/home/op/.opencode/bin/opencode --version']);
 });
 
-test('OpenCode 1.x is admitted', async () => {
-  assert.equal(await openCodeMajorRefusal(deps('1.18.32').value, new Map()), null);
-  assert.equal(await openCodeMajorRefusal(deps('1.19.6').value, new Map()), null);
+test('OpenCode 1.x requires an upgrade', async () => {
+  assert.ok(await openCodeMajorRefusal(deps('1.18.32').value, new Map()));
+  assert.ok(await openCodeMajorRefusal(deps('1.19.6').value, new Map()));
 });
 
 test('an unreadable or unresolvable version refuses launch', async () => {
@@ -84,8 +84,8 @@ test('the version is read once per binary identity and re-read after it changes'
   const cache = new Map();
   let key = 'k1';
   const { value, calls } = deps('1.18.32', { fileKey: () => key });
-  assert.equal((await resolveOpenCodeAdapter(value, cache)).adapter?.generation, 1);
-  assert.equal((await resolveOpenCodeAdapter(value, cache)).adapter?.generation, 1);
+  assert.equal((await resolveOpenCodeAdapter(value, cache)).refusal?.installedVersion, '1.18.32');
+  assert.equal((await resolveOpenCodeAdapter(value, cache)).refusal?.installedVersion, '1.18.32');
   assert.equal(calls.length, 1);
   key = 'k2';
   const updated = deps('opencode v2.6.4', { fileKey: () => key });

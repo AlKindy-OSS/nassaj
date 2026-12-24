@@ -132,6 +132,16 @@ describe('T-1801 M6 / T-2147 Claude hook drift check at spawn', () => {
     assert.deepEqual(check(h, foreign).problems, ['foreign_output_hook']);
   });
 
+  it('T-2273: disableAllHooks outside the managed tier does not reach entries the managed tier holds', () => {
+    const h = home();
+    const off = { disableAllHooks: true };
+    const problems = (managed, member) => checkClaudeHookDrift({ home: h.dir, isExecutable: allPresent, redaction: h.redaction,
+      sources: [...sources(managed, 'managed policy settings'), ...sources(member)] }).problems;
+    assert.deepEqual(problems(settingsOf(h), { ...settingsOf(h), ...off }), []);
+    assert.deepEqual(problems({}, { ...settingsOf(h), ...off }), ['hooks_disabled']);
+    assert.deepEqual(problems({ ...settingsOf(h), ...off }, settingsOf(h)), ['hooks_disabled'], 'the managed tier\'s own switch does');
+  });
+
   it('I9: results are kept per user; the owner sees the worst state, a member their own', () => {
     resetClaudeHookDriftForTests();
     const ok = check(home());

@@ -1,7 +1,7 @@
 import { access } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 
-import { collectOpenCodeTurnSecrets } from '@/modules/providers/index.js';
+import { collectOpenCodeTurnSecrets, isSupportedOpenCodeVersion } from '@/modules/providers/index.js';
 // eslint-disable-next-line boundaries/dependencies
 import { isSpawnBlockedForRunProvider } from '@/modules/providers/harness-update/spawn-admission.js';
 import { resolveModelRunEnv } from '@/services/isolation/credential-gate.js';
@@ -22,6 +22,7 @@ import {
   TurnAdapterError,
   type CliTurnProvider,
   type TurnAdapterCapabilities,
+  type TurnAdapterProbeRequest,
   type TurnAdapterRegistration,
   type TurnAdapterResult,
 } from './types.js';
@@ -39,6 +40,8 @@ export const EXTENDED_CLI_CAPABILITIES: TurnAdapterCapabilities = Object.freeze(
   nativeDelegation: Object.freeze({ supported: false, reason: 'supervisor_disables_native_delegation' }),
 });
 
+type Credential = TurnAdapterProbeRequest['credential'];
+
 type AdapterOptions = Readonly<{
   binary?: string;
   /** Feature-flag source for the spawn-only model rule (defaults to process.env). */
@@ -46,7 +49,7 @@ type AdapterOptions = Readonly<{
   /** Literal secrets of a turn, for stderr redaction (defaults to the M-6 collector). */
   turnSecrets?: (userId: string | number) => readonly string[];
   cwd?: string;
-  resolveEnv?: (userId: string | number, model?: string) => NodeJS.ProcessEnv;
+  resolveEnv?: (userId: string | number, model?: string, credential?: Credential) => NodeJS.ProcessEnv;
   executableProbe?: (binary: string) => Promise<boolean>;
   versionProbe?: (binary: string) => Promise<string>;
   /** opencode cell: the run flags exist and the zero-tools/deny config resolves (not a version pin). */
@@ -55,14 +58,6 @@ type AdapterOptions = Readonly<{
   cleanupRoleHome?: (role: EphemeralRoleHome) => Promise<void>;
   spawnCapture?: (input: IsolatedCliProcessSpec & { role: EphemeralRoleHome; signal?: AbortSignal }) => Promise<IsolatedCliResult>;
 }>;
-
-/**
- * opencode is not version-pinned (owner decision 2026-09-29): any release that
- * runs and reports a version is accepted, so the cell survives harness updates.
- */
-function versionAccepted(version: string): boolean {
-  return version !== '';
-}
 
 async function executable(binary: string): Promise<boolean> {
   if (!binary.includes('/')) return true;
@@ -85,32 +80,28 @@ async function defaultVersionProbe(binary: string): Promise<string> {
   try {
     const result = await captureCommand(binary, ['--version']);
     if (result.code !== 0) return '';
-    return `${result.stdout}\n${result.stderr}`.match(/\bv?(\d+\.\d+\.\d+)\b/u)?.[1] ?? '';
+    return result.stdout.trim();
   } catch { return ''; }
 }
 
 /** Flags the opencode cell passes to `opencode run` (see opencodeSpec). */
-const OPENCODE_RUN_FLAGS = Object.freeze(['--pure', '--format', '--agent', '--model']);
+const OPENCODE_RUN_FLAGS = Object.freeze(['--standalone', '--format', '--agent', '--model']);
 
-/** True when a resolved `debug agent` document keeps every tool off and denies `*`. */
+/** OpenCode applies the last matching permission. No rule after the global denial may grant a tool. */
 function opencodeAgentIsToolless(stdout: string): boolean {
-  const start = stdout.indexOf('{');
-  const end = stdout.lastIndexOf('}');
-  if (start < 0 || end <= start) return false;
-  const agent = JSON.parse(stdout.slice(start, end + 1)) as {
-    tools?: Record<string, unknown>; permission?: { permission?: unknown; action?: unknown }[];
-  };
-  const tools = Object.values(agent.tools ?? {});
-  const deniesAll = (agent.permission ?? []).some((rule) => rule.permission === '*' && rule.action === 'deny');
-  return tools.length > 0 && tools.every((enabled) => enabled === false) && deniesAll;
+  let agents;
+  try { agents = JSON.parse(stdout); } catch { return false; }
+  if (!Array.isArray(agents)) return false;
+  const matches = agents.filter((agent) => agent?.id === 'supervisor');
+  const [agent] = matches;
+  if (matches.length !== 1 || agent.mode !== 'primary' || agent.system !== ROLE_SYSTEM) return false;
+  const rules: { action: string; resource: string; effect: string }[] = agent.permissions;
+  if (!Array.isArray(rules)) return false;
+  const index = rules.findIndex((rule) => rule?.action === '*' && rule.resource === '*' && rule.effect === 'deny');
+  return index >= 0 && rules.slice(index).every((rule) => rule?.effect === 'deny');
 }
 
-/**
- * opencode cell capability probe, run in the same cage as the cell: `run --help`
- * must list the flags the cell uses, and `debug agent supervisor` under the
- * cell's OPENCODE_CONFIG_CONTENT must resolve to zero enabled tools. Fails closed
- * for this cell only; interactive opencode/GLM chat never calls it.
- */
+/** Probe the effective agent inside the same ephemeral cage as the turn. */
 async function defaultOpencodeCapabilityProbe(input: { binary: string; env: NodeJS.ProcessEnv; cwd: string }): Promise<boolean> {
   const role = await createEphemeralRoleHome();
   try {
@@ -119,7 +110,7 @@ async function defaultOpencodeCapabilityProbe(input: { binary: string; env: Node
     const helpText = `${help.stdout}\n${help.stderr}`;
     if (help.code !== 0 || !OPENCODE_RUN_FLAGS.every((flag) => helpText.includes(flag))) return false;
     const agent = await spawnInIsolatedCliCage({
-      binary: input.binary, args: ['debug', 'agent', 'supervisor'], cwd: input.cwd, env, role,
+      binary: input.binary, args: ['debug', 'agents', '--standalone'], cwd: input.cwd, env, role,
     });
     return agent.code === 0 && opencodeAgentIsToolless(agent.stdout);
   } catch { return false; }
@@ -145,28 +136,27 @@ function hiddenSystem(request: { hiddenContext?: readonly string[]; system?: str
   return [ROLE_SYSTEM, ...(request.hiddenContext ?? []), request.system ?? ''].filter(Boolean).join('\n\n');
 }
 
-function defaultResolvedEnv(userId: string | number, provider: ExtendedCliProvider, model?: string): NodeJS.ProcessEnv {
+function defaultResolvedEnv(userId: string | number, provider: ExtendedCliProvider, model?: string, credential?: Credential): NodeJS.ProcessEnv {
   // ADR-152 A1 §3.5: the credential gate admits the turn before the env exists.
-  return resolveModelRunEnv(userId, provider, process.env, 'agent', { model: model ?? null });
+  return resolveModelRunEnv(userId, provider, process.env, 'agent', { model: model ?? null, credential });
 }
 
 /** The cell's sanitized env with its zero-tools, deny-all inline config. */
 function opencodeCellEnv(env: NodeJS.ProcessEnv, system: string): NodeJS.ProcessEnv {
   const config = JSON.stringify({
-    default_agent: 'supervisor',
-    agent: { supervisor: { mode: 'primary', prompt: system, tools: { '*': false, task: false } } },
-    tools: { '*': false, task: false }, permission: { '*': 'deny', task: 'deny' },
+    agents: { supervisor: { mode: 'primary', system, permissions: [{ action: '*', resource: '*', effect: 'deny' }] } },
+    plugins: [], mcp: {}, lsp: false, formatter: false,
   });
-  return Object.freeze({ ...sanitizeVendorAgentEnv(env), OPENCODE_CONFIG_CONTENT: config });
+  return Object.freeze({ ...sanitizeVendorAgentEnv(env), OPENCODE_CONFIG_CONTENT: config, OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_DISABLE_AUTOUPDATE: '1' });
 }
 
 function opencodeSpec(input: { binary: string; cwd: string; env: NodeJS.ProcessEnv; model: string; prompt: string; system: string }): IsolatedCliProcessSpec {
   return Object.freeze({
     binary: input.binary, cwd: input.cwd,
     env: opencodeCellEnv(input.env, input.system),
-    // B-1785: `--` keeps a flag-shaped prompt as message text (yargs `--`; verified on opencode 1.19.5).
+    // B-1785: `--` keeps a flag-shaped prompt as message text.
     args: Object.freeze([
-      'run', '--pure', '--format', 'json', '--agent', 'supervisor', '--model', input.model, '--', input.prompt,
+      'run', '--standalone', '--format', 'json', '--agent', 'supervisor', '--model', input.model, '--', input.prompt,
     ]),
   });
 }
@@ -191,7 +181,7 @@ export function createExtendedCliAdapter(provider: ExtendedCliProvider, options:
   const flagEnv = options.env ?? process.env;
   const turnSecrets = options.turnSecrets ?? collectOpenCodeTurnSecrets;
   const resolveEnv = options.resolveEnv
-    ?? ((userId: string | number, model?: string) => defaultResolvedEnv(userId, provider, model));
+    ?? ((userId, model, credential) => defaultResolvedEnv(userId, provider, model, credential));
   const executableProbe = options.executableProbe ?? executable;
   const versionProbe = options.versionProbe ?? defaultVersionProbe;
   const createRole = options.createRoleHome ?? createEphemeralRoleHome;
@@ -204,7 +194,8 @@ export function createExtendedCliAdapter(provider: ExtendedCliProvider, options:
   const registration: TurnAdapterRegistration = {
     id: `${provider}-cli-supervisor-ephemeral`, capabilities: EXTENDED_CLI_CAPABILITIES,
     supports(candidate: string): candidate is ExtendedCliProvider { return candidate === provider; },
-    async probe({ userId }): Promise<boolean> {
+    async probe({ userId, credential }): Promise<boolean> {
+      pinnedAndSafe = false;
       // T-1749/ADR-159: never probe (spawn) a binary that is being replaced.
       if (isSpawnBlockedForRunProvider(provider)) return false;
       try {
@@ -213,10 +204,10 @@ export function createExtendedCliAdapter(provider: ExtendedCliProvider, options:
       } catch {
         return false;
       }
-      if (!await executableProbe(binary) || !versionAccepted(await versionProbe(binary))) return false;
+      if (!await executableProbe(binary) || !isSupportedOpenCodeVersion(await versionProbe(binary))) return false;
       let env: NodeJS.ProcessEnv;
       try {
-        env = resolveEnv(userId);
+        env = resolveEnv(userId, undefined, credential);
       } catch {
         return false; // no linked credential (or no member): this cell cannot run for them
       }
@@ -244,7 +235,7 @@ export function createExtendedCliAdapter(provider: ExtendedCliProvider, options:
       const role = await createRole();
       try {
         const common = {
-          binary, cwd, env: resolveEnv(request.userId, request.model), model: request.model,
+          binary, cwd, env: resolveEnv(request.userId, request.model, request.credential), model: request.model,
           prompt: request.prompt, system: hiddenSystem(request),
         };
         const spec = opencodeSpec(common);

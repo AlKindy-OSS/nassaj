@@ -10,12 +10,12 @@ const MAIN_TABS = new Set<SettingsMainTab>([
 
 /**
  * Every agent a settings deep link may name. The removed harnesses (kimi, qwen,
- * hermes — ADR-229) are not agents any more, and `isAgentDeepLinkable` below
+ * hermes, cursor — ADR-229) are not agents any more, and `isAgentDeepLinkable` below
  * also rejects the globally disabled ids (T-864/T-1906): a deep link naming one
  * falls back to the default agent rather than pin a tile that renders nothing.
  */
 const AGENTS = new Set<AgentProvider>([
-  'claude', 'cursor', 'codex', 'antigravity', 'opencode',
+  'claude', 'codex', 'antigravity', 'opencode',
   'deepseek', 'dsh', 'glm', 'sakana',
 ]);
 

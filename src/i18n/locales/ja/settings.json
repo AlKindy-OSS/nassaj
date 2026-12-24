@@ -117,6 +117,7 @@
     "hideSchedulingTools": "予約ツールを非表示",
     "autoScrollToBottom": "自動スクロール",
     "showHardwareUsage": "ハードウェア使用状況を表示",
+    "showSidebarSearch": "検索とアーカイブ切替を表示",
     "dragHandle": {
       "dragging": "ドラッグ中",
       "closePanel": "設定パネルを閉じる",
@@ -698,7 +699,7 @@
     "apiDocsLink": "APIドキュメント",
     "documentation": {
       "title": "外部APIドキュメント",
-      "description": "外部APIを使用してアプリケーションからClaude/Cursorセッションを起動する方法を学びます。",
+      "description": "外部APIを使用してアプリケーションからClaudeセッションを起動する方法を学びます。",
       "viewLink": "APIドキュメントを見る →"
     },
     "loading": "読み込み中...",
@@ -828,7 +829,6 @@
     "title": "MCPサーバー",
     "description": {
       "claude": "Model Context Protocolサーバーは、Claudeに追加のツールやデータソースを提供します",
-      "cursor": "Model Context Protocolサーバーは、Cursorに追加のツールやデータソースを提供します",
       "codex": "Model Context Protocolサーバーは、Codexに追加のツールやデータソースを提供します",
       "opencode": "Model Context Protocolサーバーは、OpenCodeに追加のツールやデータソースを提供します"
     },
@@ -1011,6 +1011,9 @@
         "result": {
           "title": "実行結果",
           "exitCode": "終了コード: {{code}}",
+          "copy": "コピー",
+          "copied": "コピーしました",
+          "copyFailed": "コピーできませんでした",
           "stdout": "出力 (stdout)",
           "stderrChannel": "診断出力 (stderr)",
           "stderrChannelHint": "多くのコマンドラインツールは、通常の進捗や結果の報告をこのチャネルに書き出します。実行の成否は上の終了コードで判断してください。",
@@ -1219,22 +1222,22 @@
     "added": "追加済みプラットフォーム"
   },
   "credentialGrants": {
-    "heading": "認証情報の共有",
+    "heading": "アカウントの共有",
     "given": {
-      "title": "あなたの認証情報",
+      "title": "あなたのアカウント",
       "placeholder": "メンバーを追加…",
       "noMembers": "ほかのメンバーはまだいません",
       "noMatch": "一致するメンバーがいません",
-      "declined": "自分の認証情報を使用中",
+      "declined": "自分のアカウントを使用中",
       "remove": "{{member}} との共有を停止",
       "ownDirNote": "メンバーは自分の設定・ルール・フックで実行し、あなたのものはそのターンに適用されません。メンバーの作業中、Nassaj があなたのサインインを更新することがあります。"
     },
     "received": {
       "title": "あなたと共有中",
-      "ownOption": "自分の認証情報",
-      "grantOption": "{{owner}} の認証情報",
-      "inUse": "{{owner}} の認証情報で実行中です。使用量と上限は共有者のものになり、会話も共有者側に保存されます。ターミナルは引き続きあなた自身の認証情報を使います。",
-      "inUseOwnDir": "{{owner}} の認証情報で実行中です。使用量と上限は共有者のものになり、会話・設定・ルール・フックはあなた自身のものが使われます。ターミナルは引き続きあなた自身の認証情報を使います。"
+      "ownOption": "自分のアカウント",
+      "grantOption": "{{owner}} のアカウント",
+      "inUse": "{{owner}} のアカウントで実行中です。使用量と上限は共有者のものになり、会話も共有者側に保存されます。ターミナルは引き続きあなた自身のアカウントを使います。",
+      "inUseOwnDir": "{{owner}} のアカウントで実行中です。使用量と上限は共有者のものになり、会話・設定・ルール・フックはあなた自身のものが使われます。ターミナルは引き続きあなた自身のアカウントを使います。"
     },
     "grantorMode": {
       "subscription": "サブスクリプション",
@@ -1270,8 +1273,11 @@
         "grant_unavailable": "共有が取り消されたため、次のメッセージで使えるサブスクリプションがありません。",
         "grantor_not_linked": "所有者の Claude アカウントの連携が解除されたため、次のメッセージで使えるサブスクリプションがありません。",
         "own_fallback": "自分のサブスクリプションに戻りました。",
-        "own_settings_credential": "あなたの Claude 設定にキー、トークン、または apiKeyHelper があります。Claude Code は共有サブスクリプションよりこれを優先するため、メッセージはあなた自身の認証情報で実行されます。"
+        "own_settings_credential": "あなたの Claude 設定にキー、トークン、または apiKeyHelper があります。Claude Code は共有サブスクリプションよりこれを優先するため、メッセージはあなた自身のアカウントで実行されます。"
       },
+      "confirmOwn": "自分のサブスクリプションを使い続ける",
+      "confirmingOwn": "保存中…",
+      "confirmOwnFailed": "選択を確定できませんでした。もう一度お試しください。",
       "chooseGrant": "別のサブスクリプションを選ぶ",
       "titleOwnSettings": "あなた自身の Claude 設定が優先されます"
     },
@@ -1288,6 +1294,89 @@
     "usageSource": {
       "own": "あなたのサブスクリプションの使用量",
       "grant": "{{owner}} のサブスクリプションの使用量"
+    },
+    "named": {
+      "heading": "{{agent}} アカウント",
+      "loading": "アカウントを読み込んでいます…",
+      "loadFailed": "アカウントを読み込めませんでした。",
+      "intro": "新しい会話は、選択したアカウントで実行されます。",
+      "ownTitle": "あなたのアカウント",
+      "kind": {
+        "subscription": "サブスクリプション",
+        "api_key": "API キー"
+      },
+      "notLinked": "未連携",
+      "noKey": "キー未登録",
+      "ownerNotLinked": "所有者による再連携が必要",
+      "declined": "使用を停止中",
+      "notShared": "共有なし",
+      "sharedWith": "共有先: {{members}}",
+      "from": "共有元: {{owner}}",
+      "manage": "管理",
+      "manageNamed": "{{name}} を管理",
+      "accept": "共有を承諾",
+      "acceptNamed": "共有を承諾: {{name}}",
+      "decline": "使用をやめる",
+      "declineNamed": "使用をやめる: {{name}}",
+      "shareWith": "共有するメンバー",
+      "rename": "名前を変更",
+      "replaceKey": "キーを差し替え",
+      "addKey": "キーを追加",
+      "delete": "削除",
+      "nameLabel": "アカウントの名前",
+      "nameHint": "任意です。共有したメンバーにこの名前が表示されます。",
+      "renameHint": "共有したメンバーにこの名前が表示されます。空にすると自動の名前に戻ります。",
+      "keyLabel": "API キー",
+      "keyHint": "保存後、キーは二度と表示されません。",
+      "add": "API キーを追加",
+      "unavailable": "このエージェントのキー追加は、このサーバーでは無効です。サーバー管理者が有効にできます。",
+      "save": "保存",
+      "cancel": "キャンセル",
+      "notice": {
+        "created": "キーを追加しました。共有するまで、あなただけに表示されます。",
+        "keySaved": "キーを保存しました。"
+      },
+      "deleteTitle": "{{name}} を削除しますか？",
+      "deleteBody": "キーが削除され、共有したメンバーは直ちに使えなくなります。この操作は取り消せません。",
+      "usageTitle": "このアカウントの利用者",
+      "lost": {
+        "title": "別のアカウントを選択してください",
+        "grant_unavailable": "選択していた共有は取り消されました。",
+        "grantor_not_linked": "選択していたアカウントは、所有者側で連携が解除されています。",
+        "selected_credential_unavailable": "選択していたアカウントは削除されたか、キーがありません。",
+        "own_settings_credential": "あなた自身の Claude 設定にキー、トークン、または apiKeyHelper があり、Claude Code は共有サブスクリプションよりもそれを優先します。",
+        "other": "選択していたアカウントは使用できなくなりました。"
+      },
+      "error": {
+        "NETWORK": "サーバーに接続できません。もう一度お試しください。",
+        "CREDENTIAL_RATE_LIMITED": "変更が多すぎます。1 分後にもう一度お試しください。",
+        "CREDENTIAL_NOT_FOUND": "このアカウントは利用できなくなりました。",
+        "CREDENTIAL_NAME_INVALID": "名前は 1～64 文字で、改行や不可視文字は使えません。",
+        "CREDENTIAL_NAME_TAKEN": "同じ名前のアカウントがすでにあります。",
+        "CREDENTIAL_DELIVERY_OFF": "現在、このサーバーではこのエージェントのキーを保存できません。サーバー管理者にお問い合わせください。",
+        "CREDENTIAL_GRANTEE_INVALID": "選択したメンバーはアカウントを受け取れなくなりました。ページを再読み込みして選び直してください。",
+        "CREDENTIAL_HAS_NO_KEY": "先にこのアカウントにキーを追加してください。",
+        "CREDENTIAL_KEY_CHANGED_OUTSIDE": "このキーは Nassaj の外部で変更されたため、そのまま残し、何も削除していません。",
+        "INVALID_API_KEY": "有効な API キーを入力してください（空白なし、1024 文字以内）。",
+        "SUBSCRIPTION_TOKEN_FORBIDDEN_TARGET": "これは Claude サブスクリプションのトークンで、API キーではありません。API キーを入力してください。",
+        "PROVIDER_SECRETS_STORE_UNREADABLE": "サーバーがキーの保管場所を読み取れませんでした。サーバー管理者にお問い合わせください。",
+        "CREDENTIAL_LIMIT_REACHED": "追加キーの上限に達しました。別のキーを追加するには 1 つ削除してください。",
+        "NAME_HIDDEN_CHARACTERS": "この名前には不可視文字が含まれています。コピー時に混入することがよくあります。手で入力し直してください。",
+        "GENERIC": "変更は保存されませんでした。もう一度お試しください。"
+      },
+      "vendorHeading": "ベンダー別の追加キー",
+      "vendorIntro": "選択したキーが、そのベンダーでの作業に使われます。共有されたキーは、ベンダーに委任したタスクにのみ使われ、そのモデルでの会話にはあなた自身のキーが使われます。",
+      "vendorInUse": "このベンダーに委任したタスクは {{owner}} のキーで実行されます。使用量と上限は共有者のものになります。",
+      "extraInUse": "新しい会話は {{name}} で実行されます。このキーの使用量はここには表示されません。",
+      "deleteAnywayTitle": "それでも {{name}} を削除しますか？",
+      "deleteAnywayBody": "このアカウントのキーが、保存したものと同じか Nassaj では確認できません。Nassaj の外部で変更された可能性があります。続行するとそのキーも削除され、取り消せません。",
+      "deleteAnyway": "それでも削除",
+      "deleteNamed": "{{name}} を削除",
+      "leftover": {
+        "title": "以前に保存した追加キー",
+        "intro": "このサーバーでは追加キーが無効なため、これらのキーは使われていません。削除できます。",
+        "none": "保存済みのキーは残っていません。"
+      }
     }
   },
   "harnessAvailability": {

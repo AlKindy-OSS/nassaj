@@ -4,6 +4,7 @@ import { lstatSync } from 'node:fs';
 import path from 'node:path';
 
 import { McpProvider } from '@/modules/providers/shared/mcp/mcp.provider.js';
+import { parseJsonc } from '@/modules/providers/list/opencode/opencode-jsonc.js';
 import {
   resolveOpenCodeConfigHomeForUser,
   resolveOpenCodeLocalConfigHomeForUser,
@@ -55,69 +56,10 @@ const fileEntryExists = async (filePath: string): Promise<boolean> => {
   }
 };
 
-/**
- * Removes JSONC comments without touching comment-like text inside strings.
- */
-const stripJsonComments = (content: string): string => {
-  let output = '';
-  let inString = false;
-  let quote = '';
-  let escaped = false;
-
-  for (let index = 0; index < content.length; index += 1) {
-    const char = content[index];
-    const next = content[index + 1];
-
-    if (inString) {
-      output += char;
-      if (escaped) {
-        escaped = false;
-      } else if (char === '\\') {
-        escaped = true;
-      } else if (char === quote) {
-        inString = false;
-        quote = '';
-      }
-      continue;
-    }
-
-    if (char === '"' || char === '\'') {
-      inString = true;
-      quote = char;
-      output += char;
-      continue;
-    }
-
-    if (char === '/' && next === '/') {
-      while (index < content.length && content[index] !== '\n') {
-        index += 1;
-      }
-      output += '\n';
-      continue;
-    }
-
-    if (char === '/' && next === '*') {
-      index += 2;
-      while (index < content.length && !(content[index] === '*' && content[index + 1] === '/')) {
-        index += 1;
-      }
-      index += 1;
-      continue;
-    }
-
-    output += char;
-  }
-
-  return output;
-};
-
-const stripTrailingCommas = (content: string): string =>
-  content.replace(/,\s*([}\]])/g, '$1');
-
 const readOpenCodeConfig = async (filePath: string): Promise<Record<string, unknown>> => {
   try {
     const content = await readFile(filePath, 'utf8');
-    const parsed = JSON.parse(stripTrailingCommas(stripJsonComments(content))) as unknown;
+    const parsed = parseJsonc(content);
     return readObjectRecord(parsed) ?? {};
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
@@ -130,7 +72,7 @@ const readOpenCodeConfig = async (filePath: string): Promise<Record<string, unkn
 };
 
 const parseOpenCodeConfig = (content: string): Record<string, unknown> =>
-  readObjectRecord(JSON.parse(stripTrailingCommas(stripJsonComments(content))) as unknown) ?? {};
+  readObjectRecord(parseJsonc(content)) ?? {};
 
 /**
  * T-1230 — atomic + 0600, matching the claude/codex writers.

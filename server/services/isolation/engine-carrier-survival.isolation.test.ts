@@ -47,10 +47,10 @@ const { resolveSpawnEngine, OFFICIAL_ENGINE } = await import('./engine-pin.js');
 const { resolveProviderEnv } = await import('./resolve-provider-env.js');
 const { KNOWN_PROVIDERS } = await import('./known-providers.js');
 const {
-  credentialPrincipalId,
   resolveCredentialPrincipal,
   GRANTABLE_PROVIDERS,
 } = await import('./credential-principal.js');
+const { credentialOwnerId, resolveCredentialChoice } = await import('./credential-choice.js');
 const {
   VENDOR_SECRET_PROVIDERS,
   setProviderKey,
@@ -167,9 +167,9 @@ describe('hosted key injection: only the key variable reaches the child', () => 
         [],
         `${engine}: no ANTHROPIC_*/CLAUDE_*/*_BASE_URL variable may be set`,
       );
-      // The kimi self-update kill switch belongs to the native CLI, not to the key.
+      // The self-update kill switches belong to the native CLIs, not to the key.
       assert.deepEqual(
-        added.filter((name) => name !== 'KIMI_CODE_NO_AUTO_UPDATE'),
+        added.filter((name) => !['KIMI_CODE_NO_AUTO_UPDATE', 'OPENCODE_DISABLE_AUTOUPDATE', 'AGY_CLI_DISABLE_AUTO_UPDATE'].includes(name)),
         [EXPECTED_KEY_ENV[engine]],
         `${engine}: the key variable is the only injection`,
       );
@@ -198,20 +198,22 @@ describe('credential policy: key slots and grants', () => {
 
   it('resolves a grantee to the owner for a granted engine, and spends the owner key', () => {
     for (const engine of ENGINES) {
-      assert.equal(credentialPrincipalId(grantee.id, engine), grantee.id, 'base state: own credential');
+      assert.equal(credentialOwnerId(grantee.id, engine), grantee.id, 'base state: own credential');
 
       credentialGrantsDb.grant(owner.id, grantee.id, engine);
-      assert.equal(credentialPrincipalId(grantee.id, engine), owner.id);
+      assert.equal(credentialOwnerId(grantee.id, engine), owner.id);
       assert.equal(resolveCredentialPrincipal(grantee.id, engine).grantedBy, owner.id);
       assert.equal(
-        resolveProviderEnv(grantee.id, engine, {})[EXPECTED_KEY_ENV[engine]],
+        resolveProviderEnv(grantee.id, engine, {}, 'chat',
+          { credential: resolveCredentialChoice({ user: grantee.id, unit: engine }) })[EXPECTED_KEY_ENV[engine]],
         `sk-owner-${engine}`,
         `${engine}: the grant decides whose key is spent`,
       );
 
       credentialGrantsDb.revoke(owner.id, grantee.id, engine);
-      assert.equal(credentialPrincipalId(grantee.id, engine), grantee.id, 'revoking ends it');
-      assert.equal(resolveProviderEnv(grantee.id, engine, {})[EXPECTED_KEY_ENV[engine]], undefined);
+      assert.equal(credentialOwnerId(grantee.id, engine), grantee.id, 'revoking ends it');
+      assert.equal(resolveProviderEnv(grantee.id, engine, {}, 'chat',
+        { credential: resolveCredentialChoice({ user: grantee.id, unit: engine }) })[EXPECTED_KEY_ENV[engine]], undefined);
     }
   });
 });

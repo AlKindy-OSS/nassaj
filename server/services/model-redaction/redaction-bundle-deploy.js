@@ -17,7 +17,8 @@
  *     `redaction_bundle_restored`);
  *  4. a source that does not match the pin installs nothing: unverified, `bundle_source_mismatch`.
  * Only a verified result carries the rendered entries; the policy reader adds them only then, so no
- * session is pointed at a directory the server has not just verified.
+ * session is pointed at a directory the server has not just verified. The entries run the Node that
+ * hook-node.js picks (T-2273); no bundle file depends on it.
  *
  * Runs at server start (startRedactionBundleDeploy), before every Claude spawn (through the
  * managed-settings source) and on the known-value service's 60 s sweep (refreshRedactionBundle).
@@ -35,6 +36,7 @@ import { setRedactionBundleSource, syncManagedSettingsFile } from '../isolation/
 import { readRegularFile, readRegularText } from './bounded-read.js';
 import { hashTree, sameFileMap, sha256 } from './bundle-file-set.js';
 import { CLAUDE_HOOK_ENTRIES, REDACTION_BUNDLE_FILES, REDACTION_BUNDLE_ID } from './claude-hook-bundle-pin.js';
+import { chooseHookNode } from './hook-node.js';
 import { bundleIdsInSettings, renderDeployedEntries } from './redaction-entries.js';
 
 const BUNDLE_DIRNAME = 'model-secret-redact';
@@ -153,15 +155,16 @@ let lastResult = null;
 /**
  * Verifies, or deploys, this build's bundle under `root`. Never throws.
  * @param {{root?: string, sourceDir?: string, files?: Record<string, string>, bundleId?: string,
- *   audit?: (action: string, metadata: object) => void, logger?: {warn: (line: string) => void}}} [options]
+ *   systemNode?: string, execPath?: string, audit?: (action: string, metadata: object) => void,
+ *   logger?: {warn: (line: string) => void}}} [options] `systemNode` and `execPath` as chooseHookNode takes them
  * @returns {{verified: boolean, dir: string|null, bundleId: string, entries: object[]|null, restored: boolean,
- *   problem: null|'bundle_source_mismatch', cause?: string}}
+ *   problem: null|'bundle_source_mismatch', cause?: string, node?: string}} `node` is the Node the entries run
  */
 export function ensureRedactionBundle({ root = redactionBundleRoot(), sourceDir = defaultBundleSource(), files = REDACTION_BUNDLE_FILES,
-  bundleId = REDACTION_BUNDLE_ID, audit = () => {}, logger = console } = {}) {
+  bundleId = REDACTION_BUNDLE_ID, systemNode, execPath, audit = () => {}, logger = console } = {}) {
   let result;
   try {
-    result = deploy({ root, sourceDir, files, bundleId, audit });
+    result = deploy({ root, sourceDir, files, bundleId, audit, node: chooseHookNode({ systemNode, execPath }) });
   } catch (error) {
     result = failure('deploy_failed', bundleId);
     result.code = error?.code ?? 'error';
@@ -176,11 +179,12 @@ export function ensureRedactionBundle({ root = redactionBundleRoot(), sourceDir 
 }
 
 /** One ensure pass (may throw; ensureRedactionBundle turns that into a failure). */
-function deploy({ root, sourceDir, files, bundleId, audit }) {
+function deploy({ root, sourceDir, files, bundleId, audit, node }) {
   const dir = path.join(root, bundleId);
-  const entries = renderDeployedEntries(ENTRY_TEMPLATES, dir);
+  const entries = renderDeployedEntries(ENTRY_TEMPLATES, dir, node);
   if (!entries) return failure('path_unsafe', bundleId);
-  if (verifies(dir, files)) return { verified: true, dir, bundleId, entries, restored: false, problem: null };
+  const verified = { verified: true, dir, bundleId, entries, node, restored: false, problem: null };
+  if (verifies(dir, files)) return verified;
   fs.mkdirSync(root, { recursive: true, mode: ROOT_MODE });
   const aside = setAside(root, bundleId, files);
   const cause = install({ root, sourceDir, files, bundleId });
@@ -188,7 +192,7 @@ function deploy({ root, sourceDir, files, bundleId, audit }) {
     removeTree(aside);
     if (!cause) audit('redaction_bundle_restored', { bundleId });
   }
-  return cause ? failure(cause, bundleId) : { verified: true, dir, bundleId, entries, restored: Boolean(aside), problem: null };
+  return cause ? failure(cause, bundleId) : { ...verified, restored: Boolean(aside) };
 }
 
 /** The result of the latest ensure in this process (null before the first one). */
@@ -221,6 +225,7 @@ function settingsFilesFor(operatorHome) {
   const memberFiles = [];
   for (const user of fs.existsSync(usersRoot) ? fs.readdirSync(usersRoot, { withFileTypes: true }) : []) {
     if (!user.isDirectory()) continue;
+    memberFiles.push(path.join(usersRoot, user.name, '.gemini/config/plugins/nassaj-redaction/hooks.json'));
     for (const tier of fs.readdirSync(path.join(usersRoot, user.name), { withFileTypes: true })) {
       if (tier.isDirectory()) memberFiles.push(path.join(usersRoot, user.name, tier.name, 'settings.json'));
     }
@@ -234,7 +239,9 @@ export function referencedBundleIds(operatorHome) {
   for (const file of settingsFilesFor(operatorHome)) {
     const settings = readSettingsForRetention(file);
     if (settings === null) return null;
-    for (const id of bundleIdsInSettings(settings)) ids.add(id);
+    if (file.endsWith('hooks.json')) {
+      for (const match of JSON.stringify(settings).matchAll(/model-secret-redact\/([0-9a-f]{64})/gu)) ids.add(match[1]);
+    } else for (const id of bundleIdsInSettings(settings)) ids.add(id);
   }
   return ids;
 }

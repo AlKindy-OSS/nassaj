@@ -101,7 +101,7 @@ test('digests.txt is sha256sum-compatible and sorted by name', () => {
 
 test('SOURCE names the public repository and exact commit', () => {
     const text = sourceText({ repository: 'o/r', commit: 'a'.repeat(40), version: '2.4.0.1' });
-    assert.match(text, /AGPL-3\.0-only, section 6\(d\)/);
+    assert.match(text, /AGPL-3\.0-or-later, section 6\(d\)/);
     assert.match(text, new RegExp(`https://github\\.com/o/r/tree/${'a'.repeat(40)}`));
 });
 
@@ -123,4 +123,14 @@ test('buildReleaseGeneration refuses a non-empty output and tmpfs work roots bef
         { TMPDIR: '/var/tmp' })), /output_not_empty/);
     await assert.rejects(buildReleaseGeneration(parseArguments(['--export-dir', dir, '--output', path.join(dir, 'o2'),
         '--work-root', '/dev/shm/nassaj-x'], { TMPDIR: '/var/tmp' })), /memory_backed_path_refused/);
+});
+
+test('every license statement written into a release is the one in package.json', () => {
+    const root = new URL('../', import.meta.url);
+    const { license } = JSON.parse(fs.readFileSync(new URL('package.json', root), 'utf8'));
+    for (const file of ['scripts/build-release-generation.mjs', 'scripts/lib/release-generation/generation-build-steps.mjs',
+        'scripts/operator-gate/workflow-static-check.mjs', 'scripts/release-workflow/release-generation.yml']) {
+        const stated = fs.readFileSync(new URL(file, root), 'utf8').match(/AGPL-3\.0-[a-z-]*[a-z]/g);
+        assert.deepEqual([...new Set(stated)], [license], file);
+    }
 });

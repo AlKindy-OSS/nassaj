@@ -41,6 +41,8 @@ import { useOptionalAuth } from '../../../auth/context/AuthContext';
 import type { PendingPermissionRequest, PermissionMode, Provider } from '../../types/types';
 import type { PendingQuestionState } from '../../utils/pendingQuestionState';
 import type { LLMProvider, ProviderModelsDefinition } from '../../../../types/app';
+import { offersOfAccount, type ProviderModelStatus } from '../../hooks/providerModelOffers';
+import { levelsOf } from '../../utils/modelLevels';
 import {
   attachmentHintKey,
   composerTurnSelection,
@@ -52,7 +54,7 @@ import { cn } from '../../../../lib/utils';
 import { isSideChannelCommandForProvider } from '../../utils/btwCommand';
 import { isReservedSteerCommand } from '../../utils/steerCommand';
 import { normalizeArabicSlashCommand } from '../../utils/commandLocalization';
-import { permissionModeDotClass, permissionModeLabelKey } from '../../utils/permissionModeDisplay';
+import { autoAsksLikeDefault, permissionModeDotClass, permissionModeLabelKey } from '../../utils/permissionModeDisplay';
 import { effortModes } from '../../constants/thinkingModes';
 import { useComposerShellMode } from '../../hooks/useComposerShellMode';
 import FileAttachment from './FileAttachment';
@@ -91,13 +93,16 @@ import {
 import AgentStatusCard from './AgentStatusCard';
 import { ExecutionLimitsInfo } from './CodexPostureInfo';
 import ImageAttachment from './ImageAttachment';
+import { accountTraitsOf } from '../../../../../shared/harness-capabilities.contract';
 import InlineModelSwitcher from './InlineModelSwitcher';
 import PermissionRequestsBanner from './PermissionRequestsBanner';
 import ThinkingModeSelector from './ThinkingModeSelector';
+import CredentialChoiceNotice from '../../../credential-switch/CredentialChoiceNotice';
+import type { CredentialChoiceController } from '../../../credential-switch/useCredentialChoice';
 import CredentialNotLinkedNotice from '../../../credential-link/CredentialNotLinkedNotice';
 import CredentialSwitcher from '../../../credential-switch/CredentialSwitcher';
 import { useClaudeCredentialSwitch } from '../../../credential-switch/useClaudeCredentialSwitch';
-import type { CredentialNotLinkedInfo } from '../../../credential-link/credentialNotLinked';
+import { CREDENTIAL_NOT_LINKED, type CredentialNotLinkedInfo } from '../../../credential-link/credentialNotLinked';
 import TokenUsageSummary from './TokenUsageSummary';
 import ComposerSendOptionsMenu from './ComposerSendOptionsMenu';
 import type { SendOptionItem } from './ComposerSendOptionsMenu';
@@ -113,6 +118,7 @@ import {
   ScheduledMessagesPanel,
 } from './ScheduledMessages';
 import ComposerMentionMenu from './ComposerMentionMenu';
+import ProjectReadOnlyNotice from './ProjectReadOnlyNotice';
 import NoteBanner from '../../../chat-notes/NoteBanner';
 
 interface MentionableFile {
@@ -200,6 +206,8 @@ interface ChatComposerProps {
   isConfirmedStarter?: boolean;
   /** T-1956 — `/steer` hint indicator in the running bar (own steerable turn only). */
   showSteerHint?: boolean;
+  /** ADR-282: the viewer was not added to the project; the message box gives way to a notice. */
+  readOnlyProject?: boolean;
   onAbortSession: () => void;
   provider: Provider | string;
   displayProvider: Provider | string;
@@ -303,6 +311,8 @@ interface ChatComposerProps {
    */
   credentialNotice?: CredentialNotLinkedInfo | null;
   onDismissCredentialNotice?: () => void;
+  /** ADR-273: the named credential this chat runs on; it replaces the shared-subscription switcher. */
+  credentialChoice?: CredentialChoiceController;
   /**
    * T-1295 — رسائل هذه الجلسة التي لم تصل: بطاقةٌ لكلٍّ منها فوق المُؤلِّف،
    * بمعاينة النصّ ومصغّرات الصور وسبب الفشل وأفعاله الثلاثة.
@@ -330,12 +340,19 @@ interface ChatComposerProps {
    * T-1028: كتالوج النماذج لعرض قائمة اختيار النموذج في المبدّل المدمج.
    */
   providerModelCatalog?: Partial<Record<LLMProvider, ProviderModelsDefinition>>;
+  /** B-2133: the lists a member may pick from, how each stands, and a new try at one. */
+  offeredModelCatalog?: Partial<Record<LLMProvider, ProviderModelsDefinition>>;
+  providerModelStatus?: Partial<Record<LLMProvider, ProviderModelStatus>>;
+  onRetryProviderModels?: (provider: LLMProvider) => Promise<void>;
+  onRefreshProviderModels?: () => Promise<void>;
   /**
    * T-1028 / B-247: يُستدعى عند اختيار نموذج جديد من المبدّل المدمج.
    * الـcallback في ChatInterface يستعمل displayProvider لضمان الكتابة الصحيحة.
    * B-251: يُعيد النطاق الفعلي (session/default) والنموذج المؤكَّد من الخادم.
    */
   onChangeSessionModel?: (model: string) => Promise<{ scope: 'session' | 'default'; model: string }>;
+  /** T-2274: a model or level change of this chat is being saved; both buttons wait for it. */
+  isModelChangeSaving?: boolean;
   /**
    * B-251: معرّف الجلسة الحالية — يحدّد شارة النطاق في المبدّل قبل الاختيار.
    * null/undefined = لا جلسة → «افتراضي لكل محادثة جديدة».
@@ -1122,6 +1139,7 @@ export default function ChatComposer({
   sessionAgents,
   workflowStatus = null,
   viewerStarterName = null,
+  readOnlyProject = false,
   steerable = false,
   onSteerClick,
   runActiveOverride = false,
@@ -1201,6 +1219,7 @@ export default function ChatComposer({
   onDismissAttachmentAlerts,
   credentialNotice = null,
   onDismissCredentialNotice,
+  credentialChoice,
   outboxEntries = EMPTY_OUTBOX_ENTRIES,
   onOutboxRetry,
   onOutboxEdit,
@@ -1212,7 +1231,12 @@ export default function ChatComposer({
   onDismissContextFitNotice,
   sessionCurrentModel = '',
   providerModelCatalog = {},
+  offeredModelCatalog,
+  providerModelStatus,
+  onRetryProviderModels,
+  onRefreshProviderModels,
   onChangeSessionModel,
+  isModelChangeSaving = false,
   sessionId,
   sessionStartedAt = null,
   sessionActiveModelChanged = false,
@@ -1253,11 +1277,20 @@ export default function ChatComposer({
   const { coordinationLevel, thinkingMode, fixedCoordination } = composerTurnSelection(
     displayProvider, requestedLevel, requestedThinkingMode,
   );
+  // A schedule names no engine, so a vendor key picked for an engine stays with this chat.
+  const schedulesOwnUnit = credentialChoice?.modelsProvider === (accountTraitsOf(displayProvider)?.provider ?? displayProvider);
+  // What the schedule will run on, said also where there was nothing to choose.
+  const scheduleAccountName = schedulesOwnUnit
+    ? credentialChoice?.nameOf(scheduledEdit?.credentialId ?? credentialChoice.usableId) ?? undefined : undefined;
+  const scheduleCredentialId = credentialChoice?.offered && !credentialChoice.mustChoose && schedulesOwnUnit
+    ? credentialChoice.usableId : null;
   const saveScheduledMessage = useCallback(async (
     content: string, scheduledFor: string | undefined, scheduleOptions?: ScheduledMessage['options'],
   ) => {
     if (scheduledEdit) {
-      await scheduled.update(scheduledEdit.id, content, scheduledFor, scheduleOptions);
+      // A schedule moved to a new chat takes the credential on screen; one already there keeps its own.
+      const picked = scheduleOptions?.sessionTarget === 'new' && !scheduledEdit.credentialId ? scheduleCredentialId : null;
+      await scheduled.update(scheduledEdit.id, content, scheduledFor, scheduleOptions, ...(picked ? [picked] : []));
       return;
     }
     if (!scheduledFor) throw new Error('scheduled_for_required');
@@ -1274,11 +1307,12 @@ export default function ChatComposer({
     }
     // ADR-249 §9: the kept sessions are read at fire time under the scheduler's identity.
     if (excerptInclude.length > 0) options.excerptInclude = [...excerptInclude];
-    await scheduled.create(content, scheduledFor, options);
+    const picked = options.sessionTarget === 'new' ? scheduleCredentialId : null;
+    await scheduled.create(content, scheduledFor, options, ...(picked ? [picked] : []));
     onClearInput();
   }, [
     composerMode, coordinationLevel, excerptInclude, onClearInput, permissionMode, scheduled, scheduledEdit,
-    sessionCurrentModel, thinkingMode,
+    sessionCurrentModel, thinkingMode, scheduleCredentialId,
   ]);
   // T-904: كل قدرات المُؤلِّف (منتقي التفكير، عدّاد التوكنز، تلميح الإرفاق)
   // تُشتق من مزوّد الجلسة المفتوحة (displayProvider) لا الاختيار العام
@@ -1300,6 +1334,11 @@ export default function ChatComposer({
     const allowedIds = new Set(capabilities.effort.modes);
     return effortModes.filter((mode) => allowedIds.has(mode.id));
   }, [capabilities.effort.modes]);
+  // T-2274: a harness whose level is part of the model id: each level is another id of the model.
+  const levelIsInModel = capabilities.effort.fromModel === true;
+  const modelLevels = levelIsInModel && onChangeSessionModel
+    ? levelsOf(offersOfAccount(offeredModelCatalog ?? providerModelCatalog, credentialChoice)[displayProvider as LLMProvider]?.OPTIONS ?? [], sessionCurrentModel)
+    : [];
   // T-849: «/btw <سؤال>» قناة جانبية «دائمة التمكين» يُسمح بإرسالها حتى أثناء
   // البث (isLoading) — لجلسات Claude وCodex التي تعلن قدرة sideChannel. هنا
   // نُرخي بوابة تعطيل الإرسال فقط؛ الاعتراض والـWS/overlay في وحدات منفصلة
@@ -1361,11 +1400,13 @@ export default function ChatComposer({
 
   // T-2159 m3: whose Claude subscription runs the next message. Pinned to the
   // session's provider through the capability, so a Codex session never shows it.
+  // ADR-273: where the server names credentials, the model picker holds the choice instead.
+  const namesNoCredentials = !credentialChoice || credentialChoice.view === null;
   const credentialSwitch = useClaudeCredentialSwitch(
-    capabilities.credentialSwitch?.supported === true && auth?.user != null,
+    capabilities.credentialSwitch?.supported === true && auth?.user != null && namesNoCredentials,
   );
   const refreshCredentialSwitch = credentialSwitch.refresh;
-  const credentialSwitchEnabled = capabilities.credentialSwitch?.supported === true;
+  const credentialSwitchEnabled = capabilities.credentialSwitch?.supported === true && namesNoCredentials;
   // A finished turn or a fresh refusal may have changed the quota or the selection.
   const wasLoadingRef = useRef(isLoading);
   useEffect(() => {
@@ -1373,7 +1414,12 @@ export default function ChatComposer({
     wasLoadingRef.current = isLoading;
     if (credentialSwitchEnabled && (turnEnded || credentialNotice)) void refreshCredentialSwitch();
   }, [isLoading, credentialNotice, credentialSwitchEnabled, refreshCredentialSwitch]);
-  const chooseGrant = credentialSwitch.hasGrants ? () => credentialSwitch.setOpen(true) : undefined;
+  const namedAccounts = credentialChoice?.view ? credentialChoice : undefined;
+  const openNamedChoice = credentialChoice?.offered ? credentialChoice.requestOpen : undefined;
+  // A refused message's card already says what happened to the account: one notice, not two.
+  const cardExplainsAccount = outboxEntries.some((entry) => entry.status === 'failed'
+    && (entry.credentialChoice || entry.reasonCode === CREDENTIAL_NOT_LINKED));
+  const chooseGrant = openNamedChoice ?? (credentialSwitch.hasGrants ? () => credentialSwitch.setOpen(true) : undefined);
   // One notice at a time: a 409 refusal already names the lost grant.
   const selectionLostNotice = credentialNotice ? null : credentialSwitch.lostNotice;
   const voice = useVoiceDictation(onVoiceInsert, { storageScope: voiceStorageScope });
@@ -1797,7 +1843,9 @@ export default function ChatComposer({
   );
 
   const permissionModeLabel = t(permissionModeLabelKey(permissionMode));
-  const modeAriaLabel = `${t('input.clickToChangeMode')}: ${permissionModeLabel}`;
+  // ADR-275 S12: a harness without a classifier says that its auto mode asks like the default one.
+  const modeNote = autoAsksLikeDefault(permissionMode, displayProvider) ? t('codex.autoAsksLikeDefault') : null;
+  const modeAriaLabel = [`${t('input.clickToChangeMode')}: ${permissionModeLabel}`, modeNote].filter(Boolean).join('. ');
   const permissionDotClass = permissionModeDotClass(permissionMode);
   const scheduleDisabled = shellMode.active || !sessionId || !input.trim() || attachedImages.length > 0
     || attachedFiles.length > 0 || isSubmitSealed || Boolean(executingCommand);
@@ -1806,7 +1854,7 @@ export default function ChatComposer({
     {
       key: 'permission-mode',
       label: permissionModeLabel,
-      description: t('input.sendOptions.permissionMode'),
+      description: modeNote ?? t('input.sendOptions.permissionMode'),
       leading: <span className={`h-2 w-2 rounded-full ${permissionDotClass}`} />,
       onSelect: onModeSwitch,
       keepOpen: true,
@@ -1937,13 +1985,19 @@ export default function ChatComposer({
           info={credentialNotice}
           onDismiss={onDismissCredentialNotice}
           onChooseGrant={chooseGrant}
+          onChooseAccount={namedAccounts?.anyUsable ? openNamedChoice : undefined}
           className="mx-auto mb-2 max-w-4xl"
         />
+      )}
+
+      {credentialChoice && !credentialNotice && !cardExplainsAccount && (
+        <CredentialChoiceNotice choice={credentialChoice} className="mx-auto mb-2 max-w-4xl" />
       )}
 
       {selectionLostNotice && (
         <CredentialNotLinkedNotice
           info={selectionLostNotice}
+          ownConfirmation={credentialSwitch.ownConfirmation}
           onChooseGrant={chooseGrant}
           onDismiss={credentialSwitch.dismissLost}
           className="mx-auto mb-2 max-w-4xl"
@@ -1982,13 +2036,16 @@ export default function ChatComposer({
           onVerify={onOutboxVerify ?? noopOutboxAction}
           onContextGuardSwitchBack={onContextGuardSwitchBack}
           onContextGuardCompact={onContextGuardCompact}
+          accounts={namedAccounts}
         />
       ))}
 
       {/* B-1044: زرّ scroll-to-bottom انتقل إلى ChatMessagesPane (sticky داخل
             منطقة التمرير) كي لا يتموضع فوق شريط الحالة (AgentStatusCard)
             باستخدام إزاحة سالبة هشّة تتوقّف على ما يسبقه في DOM. */}
-      {!hasQuestionPanel && <div className="relative mx-auto max-w-4xl">
+      {readOnlyProject && <ProjectReadOnlyNotice />}
+
+      {!readOnlyProject && !hasQuestionPanel && <div className="relative mx-auto max-w-4xl">
 
         {!shellMode.active && showFileDropdown
           && (filteredFiles.length > 0 || filteredPeople.length > 0) && (
@@ -2232,6 +2289,7 @@ export default function ChatComposer({
               وعليها بُنيت شدّة التوهّج في index.css (لا تزد أحدهما وحده). */}
           <PromptInputTools
             ref={toolsRowRef}
+            data-level-picker={modelLevels.length > 0 || undefined}
             data-fade-start={toolsEdges.start || undefined}
             data-fade-end={toolsEdges.end || undefined}
             className="composer-tools-fade scrollbar-hide -my-1.5 flex-nowrap gap-2 overflow-x-auto py-1.5"
@@ -2383,13 +2441,34 @@ export default function ChatComposer({
                 provider={displayProvider}
                 currentModel={sessionCurrentModel}
                 catalog={providerModelCatalog}
+                offeredCatalog={offeredModelCatalog}
+                modelStatus={providerModelStatus}
+                onRetryModels={onRetryProviderModels}
+                onRefreshModels={onRefreshProviderModels}
                 onSelect={onChangeSessionModel}
-                disabled={isLoading || isSubmitSealed}
-                className="shrink-0"
+                disabled={isLoading || isSubmitSealed || isModelChangeSaving}
+                className="composer-model shrink-0"
                 sessionId={sessionId}
                 sessionModelChanged={sessionActiveModelChanged}
-                onClearSessionModel={onClearSessionModel}
+                // T-2274: such a list has a default row of its own, which does this job.
+                onClearSessionModel={levelIsInModel ? undefined : onClearSessionModel}
                 engineProvider={sessionEngineProvider}
+                credentialChoice={credentialChoice}
+              />
+            )}
+
+            {/* T-2274: beside the model it belongs to; at the end of the row a phone would hide it. */}
+            {modelLevels.length > 0 && (
+              <ThinkingModeSelector
+                selectedMode={modelLevels.find(({ model }) => model === sessionCurrentModel)?.level ?? ''}
+                onModeChange={(picked) => {
+                  const next = modelLevels.find(({ level }) => level === picked)?.model;
+                  // A failed save is said above the composer, by the owner of the change.
+                  if (next && next !== sessionCurrentModel) onChangeSessionModel?.(next).catch(() => {});
+                }}
+                disabled={isLoading || isSubmitSealed || isModelChangeSaving}
+                className="shrink-0"
+                modes={effortModes.filter(({ id }) => modelLevels.some(({ level }) => level === id))}
               />
             )}
 
@@ -2416,7 +2495,7 @@ export default function ChatComposer({
               onClick={onModeSwitch}
               // T-2203: below sm the mode lives in the send-options menu.
               className="hidden h-8 shrink-0 items-center rounded-lg px-2 text-xs font-medium text-muted-foreground transition-all duration-200 hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:flex sm:px-2.5"
-              title={t('input.clickToChangeMode')}
+              title={[modeNote, t('input.clickToChangeMode')].filter(Boolean).join('\n')}
               aria-label={modeAriaLabel}
             >
               <div className="flex items-center gap-1.5">
@@ -2552,7 +2631,9 @@ export default function ChatComposer({
         open={scheduleOpen}
         message={scheduledEdit}
         initialContent={input}
+        provider={displayProvider}
         permissionMode={permissionMode}
+        credentialName={scheduleAccountName}
         busy={scheduled.busyId !== null}
         onOpenChange={setScheduleOpen}
         onSave={saveScheduledMessage}

@@ -308,6 +308,7 @@ test('create-folder refuses to create inside a hidden home entry', async () => {
     fs,
     coerceUserId: () => null,
     isWorkspaceDirBrowsable: () => true,
+    isFolderOpenForProject: () => true,
   });
   const target = path.join(fakeHome, '.ssh', 'planted');
   const refused = makeResponseDouble();
@@ -339,6 +340,7 @@ test('B-1691 (qa F5): create-folder refuses a .git segment, lexically or through
     fs,
     coerceUserId: () => null,
     isWorkspaceDirBrowsable: () => true,
+    isFolderOpenForProject: () => true,
   });
   const repo = path.join(fakeHome, 'Project', 'repo');
   fs.mkdirSync(path.join(repo, '.git', 'hooks'), { recursive: true });

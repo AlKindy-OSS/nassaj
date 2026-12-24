@@ -30,6 +30,8 @@ export interface SharedWritingRefusal {
   provider: string | null;
   creatorName: string | null;
   canFork: boolean;
+  /** B-2139: the account or the record cannot be used now; not "only the creator can continue". */
+  unavailable?: boolean;
 }
 
 /** The UI notice shown above the composer, scoped to the session it is about. */
@@ -66,11 +68,16 @@ export function readSessionBusy(msg: Frame): SessionBusyInfo | null {
 
 /** The pre-start refusal of a member continuing another member's conversation. */
 export function readSharedWritingRefusal(msg: Frame): SharedWritingRefusal | null {
-  if (msg.kind !== 'complete' || readServerErrorCode(msg) !== 'shared_writing_unsupported') return null;
+  if (msg.kind !== 'complete') return null;
+  const code = readServerErrorCode(msg);
+  // Without a fork to offer (Claude), this code keeps its outbox card.
+  const unavailable = code === 'shared_write_transcript_unavailable' && msg.canFork === true;
+  if (code !== 'shared_writing_unsupported' && !unavailable) return null;
   return {
     provider: nonEmptyString(msg.provider),
     creatorName: nonEmptyString(msg.creatorName),
     canFork: msg.canFork === true,
+    ...(unavailable ? { unavailable } : {}),
   };
 }
 

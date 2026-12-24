@@ -31,6 +31,7 @@
     "exited": "Exited (code {{code}})",
     "exitedSignal": "Exited (signal {{signal}})",
     "truncated": "Older output was trimmed...",
+    "secretsNotHidden": "On Windows, Nassaj does not hide secrets from an agent you start yourself in this terminal, such as Claude, Codex or OpenCode. Use the chat instead.",
     "openedElsewhere": "This terminal was opened in another tab.",
     "openedElsewhereAction": "Reopen here",
     "serverRestart": "Ended by a server restart.",
@@ -42,6 +43,7 @@
     "invalidTitle": "Invalid terminal name.",
     "invalidCwd": "Invalid working directory.",
     "invalidInitialCommand": "Invalid initial command.",
+    "sandboxRefused": "The terminal was not opened because the sandbox could not hide the server's database. If this folder holds the database, open another folder. Otherwise ask the administrator to check the database folder and restart the server.",
     "createFailed": "Couldn't create the terminal. Please try again.",
     "renameFailed": "Couldn't rename the terminal. Please try again.",
     "deleteFailed": "Couldn't delete the terminal. Please try again.",
@@ -83,6 +85,10 @@
     "shell_claude_binary_missing": "Claude executable not found. The managed terminal launcher could not find the claude CLI where its official installer puts it on this node. Install it, or set CLAUDE_CLI_PATH on the server to the absolute path of the claude binary, then reopen this terminal.",
     "shell_harness_cli_missing": "This provider's CLI is not installed on this node. Install it with the vendor's official method (or set its server path override), then reopen this terminal.",
     "shell_session_binding_missing": "This terminal was opened as a session-bound Claude terminal without a session. Reopen it from the session you want to resume.",
+    "shell_sandbox_refused_missing": "The sandbox did not open this terminal: the server's database or its folder is missing, so it cannot be hidden. Put it back. If you did not do this yourself, find out what moved it first. If you did, restart the server.",
+    "shell_sandbox_refused_replaced": "The sandbox did not open this terminal: the server's database is not where it was when the server started. If you did not do this yourself, find out what moved it first. If you did, restart the server.",
+    "shell_sandbox_refused_working_folder": "The sandbox did not open this terminal: this folder belongs to the server's database. Open another folder, or move the database to a folder of its own and set DATABASE_PATH.",
+    "shell_sandbox_refused_shared_store": "The sandbox did not open this terminal: a folder every chat writes to (.cache, .npm, the transcripts or the member folders) lies in the server's database folder. Separate them, then restart the server.",
     "shell_error_unclassified": "Terminal error: the request could not be completed."
   }
 }

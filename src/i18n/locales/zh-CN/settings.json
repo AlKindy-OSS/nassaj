@@ -117,6 +117,7 @@
     "hideSchedulingTools": "隐藏定时发送工具",
     "autoScrollToBottom": "自动滚动到底部",
     "showHardwareUsage": "显示硬件使用情况",
+    "showSidebarSearch": "显示搜索和归档切换",
     "dragHandle": {
       "dragging": "正在拖拽手柄",
       "closePanel": "关闭设置面板",
@@ -698,7 +699,7 @@
     "apiDocsLink": "API 文档",
     "documentation": {
       "title": "外部 API 文档",
-      "description": "了解如何使用外部 API 从您的应用程序触发 Claude/Cursor 会话。",
+      "description": "了解如何使用外部 API 从您的应用程序触发 Claude 会话。",
       "viewLink": "查看 API 文档 →"
     },
     "loading": "加载中...",
@@ -828,7 +829,6 @@
     "title": "MCP 服务器",
     "description": {
       "claude": "Model Context Protocol 服务器为 Claude 提供额外的工具和数据源",
-      "cursor": "Model Context Protocol 服务器为 Cursor 提供额外的工具和数据源",
       "codex": "Model Context Protocol 服务器为 Codex 提供额外的工具和数据源",
       "opencode": "Model Context Protocol 服务器为 OpenCode 提供额外的工具和数据源"
     },
@@ -1011,6 +1011,9 @@
         "result": {
           "title": "Execution result",
           "exitCode": "退出代码：{{code}}",
+          "copy": "复制",
+          "copied": "已复制",
+          "copyFailed": "复制失败",
           "stdout": "Output (stdout)",
           "stderrChannel": "Diagnostic output (stderr)",
           "stderrChannelHint": "Many command-line tools write their normal progress and result reports to this channel. Judge the run by the exit code above, not by the presence of text here.",
@@ -1219,9 +1222,9 @@
     "added": "已添加的平台"
   },
   "credentialGrants": {
-    "heading": "凭据共享",
+    "heading": "账号共享",
     "given": {
-      "title": "你的凭据",
+      "title": "你的账号",
       "placeholder": "添加成员…",
       "noMembers": "暂无其他成员",
       "noMatch": "没有匹配的成员",
@@ -1231,10 +1234,10 @@
     },
     "received": {
       "title": "与你共享的",
-      "ownOption": "我自己的凭据",
-      "grantOption": "{{owner}} 的凭据",
-      "inUse": "正在使用 {{owner}} 的凭据：用量和限额归其所有，对话随其保存，终端仍使用你自己的凭据。",
-      "inUseOwnDir": "正在使用 {{owner}} 的凭据：用量和限额归其所有；你的对话、设置、规则和钩子仍归你；终端仍使用你自己的凭据。"
+      "ownOption": "我自己的账号",
+      "grantOption": "{{owner}} 的账号",
+      "inUse": "正在使用 {{owner}} 的账号：用量和限额归其所有，对话随其保存，终端仍使用你自己的账号。",
+      "inUseOwnDir": "正在使用 {{owner}} 的账号：用量和限额归其所有；你的对话、设置、规则和钩子仍归你；终端仍使用你自己的账号。"
     },
     "grantorMode": {
       "subscription": "订阅",
@@ -1270,8 +1273,11 @@
         "grant_unavailable": "共享已被撤回，下一条消息没有可用的订阅。",
         "grantor_not_linked": "所有者的 Claude 账户已不再关联，下一条消息没有可用的订阅。",
         "own_fallback": "已切回你自己的订阅。",
-        "own_settings_credential": "你的 Claude 设置中有密钥、令牌或 apiKeyHelper。Claude Code 会优先于共享订阅使用它，因此你的消息使用你自己的凭据运行。"
+        "own_settings_credential": "你的 Claude 设置中有密钥、令牌或 apiKeyHelper。Claude Code 会优先于共享订阅使用它，因此你的消息使用你自己的账号运行。"
       },
+      "confirmOwn": "继续使用我自己的订阅",
+      "confirmingOwn": "正在保存…",
+      "confirmOwnFailed": "无法确认你的选择。请重试。",
       "chooseGrant": "选择其他订阅",
       "titleOwnSettings": "你自己的 Claude 设置优先"
     },
@@ -1288,6 +1294,89 @@
     "usageSource": {
       "own": "你的订阅额度",
       "grant": "{{owner}} 的订阅额度"
+    },
+    "named": {
+      "heading": "{{agent}} 账号",
+      "loading": "正在加载账号…",
+      "loadFailed": "无法加载你的账号。",
+      "intro": "新对话使用你选择的账号运行。",
+      "ownTitle": "你拥有的账号",
+      "kind": {
+        "subscription": "订阅",
+        "api_key": "API 密钥"
+      },
+      "notLinked": "未关联",
+      "noKey": "尚无密钥",
+      "ownerNotLinked": "需要其所有者重新关联",
+      "declined": "你已停止使用",
+      "notShared": "未共享",
+      "sharedWith": "已共享给 {{members}}",
+      "from": "来自 {{owner}}",
+      "manage": "管理",
+      "manageNamed": "管理 {{name}}",
+      "accept": "接受共享",
+      "acceptNamed": "接受共享：{{name}}",
+      "decline": "停止使用",
+      "declineNamed": "停止使用：{{name}}",
+      "shareWith": "共享给",
+      "rename": "重命名",
+      "replaceKey": "更换密钥",
+      "addKey": "添加密钥",
+      "delete": "删除",
+      "nameLabel": "账号名称",
+      "nameHint": "可选。你共享给的成员会看到此名称。",
+      "renameHint": "你共享给的成员会看到此名称。留空则使用自动名称。",
+      "keyLabel": "API 密钥",
+      "keyHint": "保存后不会再次显示密钥。",
+      "add": "添加 API 密钥",
+      "unavailable": "此服务器已关闭为该智能体添加密钥的功能。服务器管理员可以开启。",
+      "save": "保存",
+      "cancel": "取消",
+      "notice": {
+        "created": "密钥已添加。共享之前只有你能看到。",
+        "keySaved": "密钥已保存。"
+      },
+      "deleteTitle": "删除 {{name}}？",
+      "deleteBody": "其密钥将被移除，所有共享成员会立即失去它。此操作无法撤销。",
+      "usageTitle": "谁使用过此账号",
+      "lost": {
+        "title": "请选择其他账号",
+        "grant_unavailable": "你选择的共享已被撤回。",
+        "grantor_not_linked": "你选择的账号已被其所有者取消关联。",
+        "selected_credential_unavailable": "你选择的账号已被删除或没有密钥。",
+        "own_settings_credential": "你自己的 Claude 设置中有密钥、令牌或 apiKeyHelper，Claude Code 会优先使用它而不是共享订阅。",
+        "other": "你选择的账号已无法使用。"
+      },
+      "error": {
+        "NETWORK": "无法连接服务器。请重试。",
+        "CREDENTIAL_RATE_LIMITED": "更改过于频繁。请一分钟后重试。",
+        "CREDENTIAL_NOT_FOUND": "此账号已不可用。",
+        "CREDENTIAL_NAME_INVALID": "名称为 1 到 64 个字符，不能包含换行或隐藏字符。",
+        "CREDENTIAL_NAME_TAKEN": "你已有同名账号。",
+        "CREDENTIAL_DELIVERY_OFF": "此服务器目前无法保存该智能体的密钥。请联系服务器管理员。",
+        "CREDENTIAL_GRANTEE_INVALID": "所选的某位成员已无法接收账号。请刷新页面后重新选择。",
+        "CREDENTIAL_HAS_NO_KEY": "请先为此账号添加密钥。",
+        "CREDENTIAL_KEY_CHANGED_OUTSIDE": "此密钥已在 Nassaj 之外被更改，因此保持原样，未删除任何内容。",
+        "INVALID_API_KEY": "请输入有效的 API 密钥：不含空格，最多 1024 个字符。",
+        "SUBSCRIPTION_TOKEN_FORBIDDEN_TARGET": "这是 Claude 订阅令牌，不是 API 密钥。请输入 API 密钥。",
+        "PROVIDER_SECRETS_STORE_UNREADABLE": "服务器无法读取其密钥存储。请联系服务器管理员。",
+        "CREDENTIAL_LIMIT_REACHED": "额外密钥已达上限。请先删除一个再添加。",
+        "NAME_HIDDEN_CHARACTERS": "此名称含有隐藏字符，通常是复制时带入的。请手动重新输入。",
+        "GENERIC": "更改未保存。请重试。"
+      },
+      "vendorHeading": "按供应商管理的额外密钥",
+      "vendorIntro": "所选密钥用于你在该供应商的工作。与你共享的密钥仅用于委派给该供应商的任务；你在其模型上的对话使用你自己的密钥。",
+      "vendorInUse": "委派给此供应商的任务使用 {{owner}} 的密钥运行：用量和限额归其所有。",
+      "extraInUse": "新对话使用 {{name}} 运行。此处不显示该密钥的用量。",
+      "deleteAnywayTitle": "仍要删除 {{name}}？",
+      "deleteAnywayBody": "Nassaj 无法确认此账号中的密钥就是它保存的那个，可能已在 Nassaj 之外被更改。如果继续，该密钥也会被删除，且无法撤销。",
+      "deleteAnyway": "仍然删除",
+      "deleteNamed": "删除 {{name}}",
+      "leftover": {
+        "title": "之前保存的额外密钥",
+        "intro": "此服务器已关闭额外密钥，因此这些密钥不会被使用。你可以删除它们。",
+        "none": "此处已没有保存的密钥。"
+      }
     }
   },
   "harnessAvailability": {

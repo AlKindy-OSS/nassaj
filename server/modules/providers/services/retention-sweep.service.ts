@@ -14,7 +14,7 @@
 import os from 'node:os';
 
 import {
-  appConfigDb, auditLogDb, getConnection, getHardDeleteReadiness, nativeSessionPredicateSql, runSchemaGuardedTick, sessionsDb,
+  appConfigDb, auditLogDb, closedSessionsDb, getConnection, getHardDeleteReadiness, nativeSessionPredicateSql, runSchemaGuardedTick, sessionsDb,
   starredSessionsDb, userDb,
 } from '@/modules/database/index.js';
 import {
@@ -28,6 +28,7 @@ import { confirmPhraseMatches, retentionRunPhrases } from '../../../../shared/de
 import { isHiddenHistoryProvider } from '../../../../shared/retiredProviders.js';
 import { listClaudeConfigDirsReadOnly } from '../list/claude/claude-home.js';
 import {
+  CLOSED_RETENTION_DAYS_KEY, DAY_MS, parseClosedRetentionDays,
   isFileOlderThan, parseRetentionDays, RETENTION_DAYS_KEY, retentionCutoffMs, retentionRunCap, RetentionSkipError,
   retentionVerdict, sessionClockMs, type RetentionFacts, type RetentionVerdict,
 } from '../shared/retention-policy.js';
@@ -115,9 +116,20 @@ function readPinStatus() {
 
 // ---------------------------------------------------------------- policy and state
 
-/** The stored retention days, or null when invalid (a database failure is null too: fail closed). */
+/** Null inherits the general policy. Invalid values throw. */
+function closedDays(): number | null {
+  return parseClosedRetentionDays(appConfigDb.getStrict(CLOSED_RETENTION_DAYS_KEY));
+}
+
+function closureOf(sessionId: string): string | null {
+  const marker = closedSessionsDb.getClosedSession(sessionId);
+  return marker ? marker.closedAt ?? '' : null;
+}
+
+/** Invalid or unreadable durations hold all deletion. */
 function readDaysOrNull(): number | null {
   try {
+    closedDays(); // Invalid overrides must hold the entire sweep.
     return parseRetentionDays(appConfigDb.getStrict(RETENTION_DAYS_KEY));
   } catch {
     return null;
@@ -136,23 +148,24 @@ function modeOf(state: RetentionSweepState, corrupt: boolean, days: number): { m
   if (corrupt || state.armedForDays === null) {
     return { mode: 'dry_run', holdReason: !corrupt && state.disarmReason === 'retention_lowered' ? 'retention_lowered' : 'first_run' };
   }
-  if (state.armedForDays > days) return { mode: 'dry_run', holdReason: 'retention_lowered' };
+  if (state.armedForDays > days || (state.armedClosedDays ?? null) !== closedDays()) return { mode: 'dry_run', holdReason: 'retention_lowered' };
   if (state.lastRun?.outcome === 'held_cap') return { mode: 'held', holdReason: 'cap_exceeded' };
   return { mode: 'armed', holdReason: null };
 }
 
 /** D4: a shortened period returns the sweep to dry run, persisted so raising it again does not re-arm. */
-function disarmIfLowered(days: number, userId: number | null): void {
+function disarmIfLowered(days: number | null, userId: number | null): void {
   const { state, corrupt } = readSweepState();
-  if (corrupt || state.armedForDays === null || state.armedForDays <= days) return;
-  writeSweepState({ ...state, armedForDays: null, armedBy: null, armedAt: null, disarmReason: 'retention_lowered' });
+  if (corrupt || state.armedForDays === null || (days !== null && state.armedForDays <= days
+      && (state.armedClosedDays ?? null) === closedDays())) return;
+  writeSweepState({ ...state, armedClosedDays: null, armedForDays: null, armedBy: null, armedAt: null, disarmReason: 'retention_lowered' });
   auditLogDb.record('retention_sweep_disarmed', {
     userId, metadata: { reason: 'retention_lowered', fromDays: state.armedForDays, toDays: days },
   });
 }
 
 /** Storage settings saved new retention days (D4): shortening re-arms the dry-run gate. */
-export function onRetentionDaysSaved(days: number, userId: number | null): void {
+export function onRetentionDaysSaved(days: number | null, userId: number | null): void {
   disarmIfLowered(days, userId);
 }
 
@@ -160,9 +173,9 @@ export function onRetentionDaysSaved(days: number, userId: number | null): void 
 
 type CandidateRow = {
   session_id: string; provider: string | null; updated_at: string | null; created_at: string | null;
-  jsonl_path: string | null; scheduled: number; listed: number;
+  closed_at: string | null; jsonl_path: string | null; scheduled: number; listed: number;
 };
-type EligibleRow = { sessionId: string; provider: string; jsonlPath: string | null; clock: number };
+type EligibleRow = { sessionId: string; provider: string; jsonlPath: string | null; clock: number; closedAt: string | null; cutoffMs: number; days: number };
 
 export type RetentionPreview = {
   /** N: conversations a run at this cutoff would delete (rules 1–5 and the recorded path). */
@@ -186,11 +199,12 @@ class StarLookupError extends Error {
 
 function loadCandidates(): CandidateRow[] {
   return getConnection().prepare(`SELECT s.session_id, s.provider, s.updated_at, s.created_at, s.jsonl_path,
+      CASE WHEN c.session_id IS NOT NULL THEN COALESCE(c.closed_at, '') END AS closed_at,
       EXISTS (SELECT 1 FROM scheduled_messages m WHERE m.session_id = s.session_id AND m.status IN ('pending', 'running'))
         AS scheduled,
       (EXISTS (SELECT 1 FROM projects p WHERE p.project_path = s.project_path)
         AND ${nativeSessionPredicateSql('s.session_id')}) AS listed
-    FROM sessions s`).all() as CandidateRow[];
+    FROM sessions s LEFT JOIN closed_sessions c ON c.session_id = s.session_id`).all() as CandidateRow[];
 }
 
 /** Ids among `ids` any member stars; a failed lookup stops the whole run (D6). */
@@ -233,11 +247,17 @@ function tally(preview: RetentionPreview, row: CandidateRow, verdict: RetentionV
 }
 
 /** The eligible set at `cutoffMs` (database rules only) and its counts, oldest first. */
-function computeSweepSet(cutoffMs: number, nowMs: number): { preview: RetentionPreview; eligible: EligibleRow[] } {
-  const rows = loadCandidates();
+function computeSweepSet(cutoffMs: number, nowMs: number, days: number): { preview: RetentionPreview; eligible: EligibleRow[] } {
+  const override = closedDays();
+  const rows = loadCandidates().map((row) => {
+    const custom = override !== null && row.closed_at !== null;
+    const effective = custom ? override : days;
+    return { ...row, retentionClosedAt: custom ? row.closed_at : null, days: effective,
+      cutoffMs: cutoffMs + (days - effective) * DAY_MS };
+  });
   const old = rows.filter((row) => {
     const clock = sessionClockMs(row);
-    return clock === null || clock < cutoffMs;
+    return clock === null || clock < row.cutoffMs;
   });
   const ids = old.map((row) => row.session_id);
   const starred = starredAmong(ids);
@@ -247,11 +267,11 @@ function computeSweepSet(cutoffMs: number, nowMs: number): { preview: RetentionP
   for (const row of old) {
     const verdict = retentionVerdict({
       ...row, starred: starred.has(row.session_id), busy: busy.has(row.session_id), scheduled: row.scheduled === 1,
-    }, cutoffMs);
+    }, row.cutoffMs);
     tally(preview, row, verdict);
     if (verdict === 'eligible') {
       eligible.push({ sessionId: row.session_id, provider: row.provider as string, jsonlPath: row.jsonl_path,
-        clock: sessionClockMs(row) as number });
+        clock: sessionClockMs(row) as number, closedAt: row.closed_at, cutoffMs: row.cutoffMs, days: row.days });
     }
   }
   eligible.sort((a, b) => a.clock - b.clock);
@@ -264,6 +284,7 @@ export type RetentionSweepStatus = {
   mode: SweepMode;
   holdReason: HoldReason | null;
   retentionDays: number | null;
+  closedRetentionDays: number | null;
   cutoff: string | null;
   preview: RetentionPreview | null;
   cap: number | null;
@@ -278,20 +299,20 @@ export function getRetentionSweepStatus(): RetentionSweepStatus {
   const enginePin = readPinStatus();
   const days = readDaysOrNull();
   if (days === null) {
-    return { mode: 'held', holdReason: 'policy_invalid', retentionDays: null, cutoff: null, preview: null, cap: null,
+    return { mode: 'held', holdReason: 'policy_invalid', retentionDays: null, closedRetentionDays: null, cutoff: null, preview: null, cap: null,
       lastRun: state.lastRun, enginePin };
   }
   const cutoffMs = retentionCutoffMs(nowMs, days);
-  const { preview } = computeSweepSet(cutoffMs, nowMs);
+  const { preview } = computeSweepSet(cutoffMs, nowMs, days);
   return {
-    ...modeOf(state, corrupt, days), retentionDays: days, cutoff: new Date(cutoffMs).toISOString(), preview,
+    ...modeOf(state, corrupt, days), retentionDays: days, closedRetentionDays: closedDays(), cutoff: new Date(cutoffMs).toISOString(), preview,
     cap: retentionRunCap(preview.indexed, days), lastRun: state.lastRun, enginePin,
   };
 }
 
 // ---------------------------------------------------------------- one run (D3, D5, D6)
 
-type RunPlan = { days: number; cutoffMs: number; limit: number | null; armedForDays: number; eligible: EligibleRow[] };
+type RunPlan = { days: number; closedDays: number | null; limit: number | null; armedForDays: number; eligible: EligibleRow[] };
 type ItemOutcome = { kind: 'deleted' } | { kind: 'skipped'; reason: string } | { kind: 'failed' } | { kind: 'stop'; reason: string };
 
 function newRun(nowMs: number, outcome: LastRun['outcome'], days: number | null, eligible: number): LastRun {
@@ -331,8 +352,12 @@ function currentFacts(session: NonNullable<ReturnType<typeof sessionsDb.getSessi
 }
 
 /** D3 `check()`: D2 on the stored row now, plus rule 6 on the admitted file's times. */
-function policyCheck(row: EligibleRow, cutoffMs: number): PolicyDeleteCheck {
+function policyCheck(row: EligibleRow, plan: RunPlan): PolicyDeleteCheck {
   return (file) => {
+    const { cutoffMs } = row;
+    if (stopReasonNow(plan)) throw new RetentionSkipError('changed');
+    const closure = closureOf(row.sessionId);
+    if (closure !== row.closedAt) throw new RetentionSkipError('changed');
     const session = sessionsDb.getSessionById(row.sessionId);
     if (!session) throw new RetentionSkipError('gone');
     if (session.provider !== row.provider || (session.jsonl_path ?? null) !== (row.jsonlPath ?? null)) {
@@ -349,10 +374,10 @@ function stopReasonNow(plan: RunPlan): string | null {
   if (!getHardDeleteReadiness().ready) return 'deletion_unavailable';
   const days = readDaysOrNull();
   if (days === null) return 'policy_invalid';
-  if (days !== plan.days) return 'policy_changed';
+  if (days !== plan.days || closedDays() !== plan.closedDays) return 'policy_changed';
   try {
     const { state, corrupt } = readSweepState();
-    if (corrupt || state.armedForDays !== plan.armedForDays) return 'disarmed';
+    if (corrupt || state.armedForDays !== plan.armedForDays || (state.armedClosedDays ?? null) !== plan.closedDays) return 'disarmed';
   } catch {
     return 'state_unreadable';
   }
@@ -375,7 +400,7 @@ function classifyItemError(error: unknown, row: EligibleRow): ItemOutcome {
 
 async function deleteOne(row: EligibleRow, plan: RunPlan): Promise<ItemOutcome> {
   try {
-    await sessionsService.deleteSessionByPolicy(row.sessionId, policyCheck(row, plan.cutoffMs), { retentionDays: plan.days });
+    await sessionsService.deleteSessionByPolicy(row.sessionId, policyCheck(row, plan), { retentionDays: row.days });
     return { kind: 'deleted' };
   } catch (error) {
     return classifyItemError(error, row);
@@ -456,7 +481,7 @@ async function tickOnce(): Promise<LastRun | null> {
   const cutoffMs = retentionCutoffMs(nowMs, days);
   let set: ReturnType<typeof computeSweepSet>;
   try {
-    set = computeSweepSet(cutoffMs, nowMs);
+    set = computeSweepSet(cutoffMs, nowMs, days);
   } catch (error) {
     const reason = error instanceof StarLookupError ? 'star_lookup_failed' : 'preview_failed';
     return finishRun({ ...newRun(nowMs, 'stopped', days, 0), stopReason: reason });
@@ -471,7 +496,7 @@ async function tickOnce(): Promise<LastRun | null> {
     maybeNotify(set.eligible.length, days, 'cap_exceeded');
     return finishRun(newRun(nowMs, 'held_cap', days, set.eligible.length));
   }
-  return executeRun({ days, cutoffMs, limit: null, armedForDays: state.armedForDays as number, eligible: set.eligible }, nowMs);
+  return executeRun({ days, closedDays: closedDays(), limit: null, armedForDays: state.armedForDays as number, eligible: set.eligible }, nowMs);
 }
 
 /** One sweep tick under the lock (D6). Returns null when the last run is younger than 23 h. */
@@ -503,22 +528,24 @@ function readCutoff(value: unknown, nowMs: number, days: number): number {
 
 /** F3: every input is validated before anything is read or changed. */
 function readConfirmInput(body: unknown, nowMs: number) {
-  const input = (body ?? {}) as { count?: unknown; olderThanDays?: unknown; cutoff?: unknown; confirm?: unknown };
+  const input = (body ?? {}) as { count?: unknown; olderThanDays?: unknown; closedRetentionDays?: unknown; cutoff?: unknown; confirm?: unknown };
   const count = readInt(input.count, 0, RETENTION_MAX_COUNT, 'count');
   const olderThanDays = readInt(input.olderThanDays, 1, RETENTION_MAX_DAYS, 'olderThanDays');
   const cutoffMs = readCutoff(input.cutoff, nowMs, olderThanDays);
-  return { count, olderThanDays, cutoffMs, confirm: typeof input.confirm === 'string' ? input.confirm : null };
+  const closedRetentionDays = input.closedRetentionDays == null ? null
+    : readInt(input.closedRetentionDays, 1, 365, 'closedRetentionDays');
+  return { count, olderThanDays, closedRetentionDays, cutoffMs, confirm: typeof input.confirm === 'string' ? input.confirm : null };
 }
 
 type RequestMeta = { ipAddress?: string | null; userAgent?: string | null };
 
 function armSweep(userId: number | null, days: number, preview: RetentionPreview, count: number, request: RequestMeta): void {
   updateState((state) => ({
-    ...state, armedForDays: days, armedBy: userId, armedAt: new Date(deps.now()).toISOString(), disarmReason: null, notified: [],
+    ...state, armedClosedDays: closedDays(), armedForDays: days, armedBy: userId, armedAt: new Date(deps.now()).toISOString(), disarmReason: null, notified: [],
   }));
   auditLogDb.record('retention_sweep_armed', {
     userId, ipAddress: request.ipAddress ?? null, userAgent: request.userAgent ?? null,
-    metadata: { count, retentionDays: days, byProvider: preview.byProvider },
+    metadata: { count, retentionDays: days, closedRetentionDays: closedDays(), byProvider: preview.byProvider },
   });
 }
 
@@ -543,25 +570,25 @@ export function confirmRetentionSweep(userId: number | null, body: unknown, requ
   const input = readConfirmInput(body, nowMs);
   const days = readDaysOrNull();
   if (days === null) throw conflict('RETENTION_POLICY_UNAVAILABLE', 'The stored retention period is invalid. Save it again.');
-  if (input.olderThanDays !== days) throw conflict('RETENTION_PREVIEW_CHANGED', 'The retention period changed. Review it again.');
-  const phrases = retentionRunPhrases(input.count, input.olderThanDays);
+  if (input.olderThanDays !== days || input.closedRetentionDays !== closedDays()) throw conflict('RETENTION_PREVIEW_CHANGED', 'The retention period changed. Review it again.');
+  const phrases = retentionRunPhrases(input.count, input.olderThanDays, input.closedRetentionDays);
   if (!confirmPhraseMatches(input.confirm, phrases.en) && !confirmPhraseMatches(input.confirm, phrases.ar)) {
     throw conflict('DELETE_CONFIRM_MISMATCH', 'The confirmation does not match. Nothing was deleted.');
   }
-  const set = computeSweepSet(input.cutoffMs, nowMs);
+  const set = computeSweepSet(input.cutoffMs, nowMs, days);
   if (set.preview.total > input.count) {
     throw conflict('RETENTION_PREVIEW_CHANGED', 'More conversations are past retention than you confirmed. Review it again.');
   }
   armSweep(userId, days, set.preview, input.count, request);
-  const plan = { days, cutoffMs: input.cutoffMs, limit: input.count, armedForDays: days };
-  const run = exclusive(() => safely(() => executeRun({ ...plan, eligible: computeSweepSet(plan.cutoffMs, deps.now()).eligible },
+  const plan = { days, closedDays: input.closedRetentionDays, limit: input.count, armedForDays: days };
+  const run = exclusive(() => safely(() => executeRun({ ...plan, eligible: set.eligible },
     deps.now())));
   return { mode: 'armed' as const, runStarted: true as const, run };
 }
 
 /** POST /api/system/retention-sweep/disarm: the stop switch (D4). */
 export function disarmRetentionSweep(userId: number | null, request: RequestMeta = {}) {
-  updateState((state) => ({ ...state, armedForDays: null, armedBy: null, armedAt: null, disarmReason: 'owner' }));
+  updateState((state) => ({ ...state, armedClosedDays: null, armedForDays: null, armedBy: null, armedAt: null, disarmReason: 'owner' }));
   auditLogDb.record('retention_sweep_disarmed', {
     userId, ipAddress: request.ipAddress ?? null, userAgent: request.userAgent ?? null, metadata: { reason: 'owner' },
   });
@@ -570,10 +597,14 @@ export function disarmRetentionSweep(userId: number | null, request: RequestMeta
 
 // ---------------------------------------------------------------- stars (D8)
 
-/** True when the stored row is past `days` by D2 rule 1 at the sweep's clock. */
-function isPastRetention(row: { updated_at?: string | null; created_at?: string | null }, days: number): boolean {
-  const clock = sessionClockMs(row);
-  return clock !== null && clock < retentionCutoffMs(deps.now(), days);
+/** The same effective clock and period for unstar warnings as for the sweep. */
+function expiredStar(row: { updated_at?: string | null; created_at?: string | null }, days: number,
+  override: number | null, closure: string | null | undefined) {
+  const retentionClosedAt = override === null ? null : closure;
+  const clock = sessionClockMs({ ...row, retentionClosedAt });
+  const duration = retentionClosedAt != null && override !== null ? override : days;
+  if (clock === null || clock >= retentionCutoffMs(deps.now(), duration)) return null;
+  return { retentionDays: duration, lastActivity: new Date(clock).toISOString() };
 }
 
 /**
@@ -587,10 +618,11 @@ export function assertUnstarAllowed(sessionId: string, userId: number, acknowled
   if (!session || !isSessionAccessibleByUser(sessionId, session.project_path, userId, 'read')) return;
   if (!starredSessionsDb.isStarred(userId, sessionId) || starredSessionsDb.isStarredByOtherUser(sessionId, userId)) return;
   const days = readDaysOrNull();
-  if (days === null || !isPastRetention(session, days)) return;
+  const details = days === null ? null : expiredStar(session, days, closedDays(), closureOf(sessionId));
+  if (!details) return;
   throw new AppError('This conversation is older than the retention period; without the star automatic cleanup deletes it.', {
     code: 'UNSTAR_WOULD_EXPIRE', statusCode: 409,
-    details: { retentionDays: days, lastActivity: new Date(sessionClockMs(session) as number).toISOString() },
+    details,
   });
 }
 
@@ -598,7 +630,8 @@ export function assertUnstarAllowed(sessionId: string, userId: number, acknowled
 export function countStarsThatWouldExpire(userId: number): number {
   const days = readDaysOrNull();
   if (days === null) return 0;
-  return starredSessionsDb.listSessionsStarredOnlyBy(userId).filter((row) => isPastRetention(row, days)).length;
+  const override = closedDays();
+  return starredSessionsDb.listSessionsStarredOnlyBy(userId).filter((row) => expiredStar(row, days, override, row.closed_at)).length;
 }
 
 // ---------------------------------------------------------------- scheduler (D6)

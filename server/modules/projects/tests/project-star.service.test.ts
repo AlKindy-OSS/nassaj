@@ -131,9 +131,11 @@ test('applyLegacyStarredProjectIds stars only valid, unstarred projects', () => 
   const originalGetProjectById = projectsDb.getProjectById;
   const originalUpdateProjectIsStarredById = projectsDb.updateProjectIsStarredById;
 
+  const originalIsProjectWritableByUser = projectsDb.isProjectWritableByUser;
   const updatedProjectIds: string[] = [];
 
   try {
+    projectsDb.isProjectWritableByUser = (_projectId, userId) => userId === 7;
     projectsDb.getProjectById = (projectId: string) => {
       if (projectId === 'project-a') {
         return {
@@ -168,12 +170,14 @@ test('applyLegacyStarredProjectIds stars only valid, unstarred projects', () => 
       'project-a',
       '',
       '   ',
-    ]);
+    ], 7);
 
     assert.equal(result.updated, 1);
+    assert.equal(applyLegacyStarredProjectIds(['project-a'], 8).updated, 0, 'not for someone who may not write');
     assert.deepEqual(updatedProjectIds, ['project-a']);
   } finally {
     projectsDb.getProjectById = originalGetProjectById;
     projectsDb.updateProjectIsStarredById = originalUpdateProjectIsStarredById;
+    projectsDb.isProjectWritableByUser = originalIsProjectWritableByUser;
   }
 });

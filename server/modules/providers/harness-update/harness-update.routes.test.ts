@@ -26,15 +26,20 @@ import type { Server } from 'node:http';
 import express from 'express';
 
 import { appConfigDb, closeConnection, initializeDatabase, userDb } from '@/modules/database/index.js';
+import { OPENCODE_GEN2_RELEASE } from '@/modules/providers/list/opencode/adapter/install-layout.js';
 import { AppError } from '@/shared/utils.js';
 
+import { historicalOpenCodeSnapshot } from './__tests__/historical-opencode.js';
 import { installSingleFile, makeWorld } from './__tests__/harness-world.js';
 import { acquireHarnessLease, _resetHarnessLeases } from './lease.js';
 import { snapshotError } from './snapshot/errors.js';
-import { removeFixture } from './snapshot/__tests__/fixtures.js';
+import { loadManifest, writeManifest } from './snapshot/manifest.js';
+import { removeFixture, writeFixtureFile } from './snapshot/__tests__/fixtures.js';
 import { _setSnapshotRuntimeOverrides } from './snapshot-runtime.js';
+import { _setCrossingDepsOverrides } from './opencode-crossing/crossing-deps.js';
 import { isSchedulerRunning, stopHarnessSnapshotPruneScheduler } from './scheduler.js';
 import router from './harness-update.routes.js';
+import { _awaitHarnessJob } from './update.service.js';
 import { _setVersionStatusTestDeps } from './version-status.service.js';
 
 type TestUser = { id: number; role: string };
@@ -60,6 +65,7 @@ before(async () => {
   _setVersionStatusTestDeps({
     runVersion: async () => null,
     fetchNpmLatest: async () => null,
+    fetchManifestVersion: async () => null,
   });
   closeConnection();
   dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-routes-db-'));
@@ -77,12 +83,14 @@ before(async () => {
     next();
   });
   app.use('/api/providers', router);
+  // The body of the global error middleware in server/index.js: `code` is nested, where the client does not look.
   app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (err instanceof AppError) {
-      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      const details = err.details && typeof err.details === 'object' ? err.details : {};
+      res.status(err.statusCode).json({ success: false, error: { ...details, code: err.code, message: err.message, details: err.details } });
       return;
     }
-    res.status(500).json({ error: 'internal' });
+    res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Internal server error' } });
   });
   server = app.listen(0);
   await new Promise<void>((resolve) => server.once('listening', () => resolve()));
@@ -98,26 +106,88 @@ after(async () => {
 });
 
 // First owner POST of the file: the owner action limiter (10/min) is still fresh.
-test('B-1468: a 423 STORE_ACCESS_UNPROVABLE body names unchecked processes as { pid, comm, reason } only', async () => {
+test('ADR-275 C1: a 423 STORE_IN_USE body names its holders as { pid, comm } only', async () => {
   const savedHome = process.env.HOME;
   const w = makeWorld();
   try {
     installSingleFile(w, '.opencode/bin/opencode', 'opencode 1.18.32');
-    const leaked = { pid: 21, comm: 'node', reason: 'fd_unreadable', cmdline: 'node --secret=x', cwd: '/home/user' };
+    const leaked = { pid: 21, comm: 'opencode', cmdline: 'opencode --secret=x', cwd: '/home/user' };
     _setSnapshotRuntimeOverrides({
       ...w.rt,
-      assertNoHolders: () => { throw snapshotError('STORE_ACCESS_UNPROVABLE', { uncheckedProcesses: [leaked, { pid: 'x' }] }); },
+      assertNoHolders: () => { throw snapshotError('STORE_IN_USE', { storeHolders: [leaked] }); },
     });
-    const res = await call('POST', '/api/providers/opencode/restore-compatible', { id: 1, role: 'owner' }, {});
+    _setCrossingDepsOverrides({
+      newestAsset: async () => OPENCODE_GEN2_RELEASE,
+      bridgeReady: () => true, platformRefusal: () => null, dataHomeOverridden: () => false, releaseSupportsGen2: () => true,
+    });
+    const url = '/api/providers/opencode/cross';
+    const asked = await call('POST', url, { id: 1, role: 'owner' }, {});
+    const acks = (asked.json as { required: { kind: string; token: string }[] }).required.map(({ kind, token }) => ({ kind, token }));
+    const res = await call('POST', url, { id: 1, role: 'owner' }, { acks });
     assert.equal(res.status, 423);
     assert.deepEqual(res.json, {
-      code: 'STORE_ACCESS_UNPROVABLE',
-      message: 'Harness action refused (STORE_ACCESS_UNPROVABLE).',
-      uncheckedProcesses: [{ pid: 21, comm: 'node', reason: 'fd_unreadable' }],
-      uncheckedProcessCount: 1,
+      code: 'STORE_IN_USE',
+      message: 'Harness action refused (STORE_IN_USE).',
+      storeHolders: [{ pid: 21, comm: 'opencode' }],
     });
   } finally {
     _setSnapshotRuntimeOverrides(null);
+    _setCrossingDepsOverrides(null);
+    _resetHarnessLeases();
+    process.env.HOME = savedHome;
+    removeFixture(w.root);
+  }
+});
+
+test('ADR-275 I3: a rollback to the other OpenCode generation answers its code on the wire', async () => {
+  const savedHome = process.env.HOME;
+  const w = makeWorld();
+  try {
+    const binary = installSingleFile(w, '.opencode/bin/opencode', 'opencode 1.18.32');
+    _setSnapshotRuntimeOverrides(w.rt);
+    const { jobId } = await historicalOpenCodeSnapshot();
+    await _awaitHarnessJob(jobId);
+    fs.writeFileSync(binary, 'opencode v2.6.4');
+    const res = await call('POST', '/api/providers/opencode/rollback', { id: 77, role: 'owner' }, { jobId, scope: 'binary' });
+    assert.equal(res.status, 409);
+    assert.deepEqual(res.json, {
+      code: 'ROLLBACK_GENERATION_CHANGED', message: 'Harness action refused (ROLLBACK_GENERATION_CHANGED).',
+    });
+  } finally {
+    _setSnapshotRuntimeOverrides(null);
+    _resetHarnessLeases();
+    process.env.HOME = savedHome;
+    removeFixture(w.root);
+  }
+});
+
+test('B-2104: every OpenCode generation refusal answers a top-level code, not the nested one', async () => {
+  const savedHome = process.env.HOME;
+  const w = makeWorld();
+  const owner = { id: 78, role: 'owner' };
+  const refused = async (action: string, body: unknown, code: string) => {
+    const res = await call('POST', `/api/providers/opencode/${action}`, owner, body, '192.0.2.78');
+    assert.equal(res.status, 409, code);
+    assert.deepEqual(res.json, { code, message: `Harness action refused (${code}).` });
+  };
+  try {
+    const binary = installSingleFile(w, '.opencode/bin/opencode', 'opencode v2.6.4');
+    _setSnapshotRuntimeOverrides(w.rt);
+    await refused('restore-compatible', {}, 'RESTORE_COMPATIBLE_CROSSED');
+    _setCrossingDepsOverrides({ bridgeReady: () => false });
+    fs.writeFileSync(binary, 'opencode 1.18.32');
+    await refused('cross', {}, 'CROSSING_UNAVAILABLE');
+    // A finished crossing whose member store was converted: the program alone cannot go back.
+    const { jobId } = await historicalOpenCodeSnapshot();
+    await _awaitHarnessJob(jobId);
+    const dir = path.join(w.snapshotRoot, 'opencode', jobId);
+    writeManifest(dir, { ...loadManifest(dir), kind: 'crossing' });
+    const db = path.join(w.home, '.local', 'share', 'opencode', 'opencode.db');
+    writeFixtureFile(db, 'unreadable counts as converted');
+    await refused('rollback', { jobId, scope: 'binary' }, 'CROSSING_ROLLBACK_NEEDS_DATA');
+  } finally {
+    _setSnapshotRuntimeOverrides(null);
+    _setCrossingDepsOverrides(null);
     _resetHarnessLeases();
     process.env.HOME = savedHome;
     removeFixture(w.root);
@@ -150,7 +220,7 @@ test('owner and admin have equal maintenance rights, members and anonymous are r
       assert.equal(result.status, user === member ? 403 : expected, user.role + ' ' + url);
     }
   }
-  const anonymous = await call('POST', '/api/providers/cursor/update', null);
+  const anonymous = await call('POST', '/api/providers/antigravity/update', null);
   assert.equal(anonymous.status, 401);
 });
 
@@ -158,7 +228,7 @@ test('authenticated owner/admin/member may read status without host details', as
   for (const user of [
     { id: 1, role: 'owner' }, { id: 2, role: 'admin' }, { id: 3, role: 'user' },
   ]) {
-    const res = await call('GET', '/api/providers/cursor/version-status', user);
+    const res = await call('GET', '/api/providers/antigravity/version-status', user);
     assert.equal(res.status, 200);
     const keys = Object.keys(res.json).sort();
     const required = [
@@ -166,7 +236,7 @@ test('authenticated owner/admin/member may read status without host details', as
       'reason', 'state', 'upToDate', 'updatable', 'updating',
     ];
     // T-1871 optional fields carry versions/verdicts only (no paths); their
-    // presence depends on whether this host has a readable cursor binary.
+    // presence depends on whether this host has a readable agy binary.
     const optional = ['drift', 'manualOnly', 'notices', 'restoreCompatible'];
     for (const key of required) assert.ok(keys.includes(key), `missing ${key}`);
     for (const key of keys) {
@@ -176,9 +246,9 @@ test('authenticated owner/admin/member may read status without host details', as
 });
 
 test('GET reflects a durable recovery fence after in-memory state is absent', async () => {
-  appConfigDb.set('harness_update_recovery_failed:cursor', '1');
+  appConfigDb.set('harness_update_recovery_failed:antigravity', '1');
   try {
-    const res = await call('GET', '/api/providers/cursor/version-status', { id: 1, role: 'owner' });
+    const res = await call('GET', '/api/providers/antigravity/version-status', { id: 1, role: 'owner' });
     assert.equal(res.status, 200);
     assert.equal(res.json.reason, 'recovery_failed');
     assert.equal(res.json.updatable, false);
@@ -186,7 +256,7 @@ test('GET reflects a durable recovery fence after in-memory state is absent', as
     assert.equal(res.json.activeJobId, null);
     assert.equal(res.json.installedVersion, null);
   } finally {
-    appConfigDb.set('harness_update_recovery_failed:cursor', '');
+    appConfigDb.set('harness_update_recovery_failed:antigravity', '');
   }
 });
 
@@ -209,6 +279,7 @@ test('a harness already updating answers 409 with { activeJobId }', async () => 
     });
   } finally {
     _setSnapshotRuntimeOverrides(null);
+    _setCrossingDepsOverrides(null);
     _resetHarnessLeases();
     process.env.HOME = savedHome;
     removeFixture(w.root);

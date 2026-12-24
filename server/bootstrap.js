@@ -5,11 +5,14 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { establishStartupAdmission, admitSecurityStartup } from './bootstrap-startup-context.js';
+import * as startupContext from './bootstrap-startup-context.js';
 import { applyEnvContent } from './utils/env-file.js';
 
 const OWNERSHIP_SYMBOL = Symbol.for('nassaj.sourceUpdate.bootstrapOwnership.v1');
 const MAINTENANCE_POLL_MS = 5_000;
+// ADR-283 §3.5: how long a claimed release may load before its migrations begin.
+// The same limit as safe-restart.sh's activation ceiling; a healthy start takes seconds.
+const START_HANG_MS = 900_000;
 
 /** One structured line on stderr: bootstrap runs before any application logger exists. */
 function logBootstrap(event, fields = {}) {
@@ -39,11 +42,14 @@ async function attemptRecovery(gate) {
  * /health the public degraded reason (never the exit path, م-9), so an outside
  * probe learns WHY. This replaced exiting with `update_bootstrap_recovery_required`,
  * which pm2 turned into a crash-loop with nothing listening (qa-critic C1).
+ * A browser opening a page after a failed update gets a readable page (ADR-283 §3.6).
  */
-export async function serveMaintenance({ readPublicStatus, port = process.env.SERVER_PORT || 3001,
+export async function serveMaintenance({ readPublicStatus, readFailedUpdate = null, port = process.env.SERVER_PORT || 3001,
     host = process.env.HOST || '0.0.0.0' }) {
     const { resolveDegraded } = await import('./services/health-degraded.js');
+    const { sendFailedUpdatePage } = await import('./services/failed-update-page.js');
     const server = http.createServer((req, res) => {
+        if (sendFailedUpdatePage(req, res, readFailedUpdate)) return;
         const health = (req.url || '').split('?')[0] === '/health';
         const { degradedReason, degradedPhase } = resolveDegraded(readPublicStatus);
         const body = health
@@ -65,12 +71,14 @@ export async function serveMaintenance({ readPublicStatus, port = process.env.SE
 /**
  * Hold the process in maintenance until the gate opens — by a later automatic
  * recovery (the owner died meanwhile) or by `doctor --reopen-gate` — then return
- * so the caller imports the application in this same process. MANUAL is never
- * re-recovered here: re-running it only bumps the journal.
+ * to the caller, which ends the process (see endAfterRecovery). MANUAL is never
+ * re-recovered here: a return is attempted once per process start (ADR-283 §3.3).
  */
 async function holdInMaintenance(gate, options) {
     const pollMs = options.maintenancePollMs ?? MAINTENANCE_POLL_MS;
-    const handle = await (options.serveMaintenance || serveMaintenance)({ readPublicStatus: () => gate.readPublicStatus() });
+    const handle = await (options.serveMaintenance || serveMaintenance)({
+        readPublicStatus: () => gate.readPublicStatus(), readFailedUpdate: () => gate.readFailedUpdate?.() ?? null,
+    });
     logBootstrap('maintenance_serving', { pollMs });
     try {
         for (;;) {
@@ -84,6 +92,66 @@ async function holdInMaintenance(gate, options) {
         await handle.close();
         logBootstrap('maintenance_released');
     }
+}
+
+/**
+ * ADR-283 §3.3: recovery opened the gate, and it may have put another release on
+ * disk than the one this process was started from. Importing the application now
+ * would run one version's server under the other's bootstrap, so this process
+ * ends and the next start loads one release whole. OID pairs and the release
+ * layout never move generations here and keep importing in the same process.
+ */
+function endAfterRecovery(gate, status) {
+    if (status.kind === 'oid-pair' || gate.paths?.artifact) return;
+    logBootstrap('restart_after_recovery');
+    throw new Error('update_recovery_restart_required');
+}
+
+/**
+ * ADR-283 §3.5: end a claimed release that hangs before its migrations begin; the
+ * next start then returns to the previous one. It stops at the migrations mark:
+ * killing a slow migration would turn a good update into a manual one (B3). A
+ * blocked event loop is not covered.
+ */
+function startHangTimer() {
+    const timer = setTimeout(() => {
+        logBootstrap('start_hang', { limitMs: START_HANG_MS });
+        process.exit(1);
+    }, START_HANG_MS);
+    timer.unref();
+    return { stop: () => clearTimeout(timer) };
+}
+
+/**
+ * Claim the handoff, or null when the descriptor on disk is one an earlier update
+ * left behind (this handoff's own never landed): the journal then still waits at
+ * RESTARTING_HANDOFF. Rethrowing that ended every start the same way, forever;
+ * recovery settles it instead. A claim another process already took still throws.
+ */
+async function claimHandoff(gate, handoff, applicationPath) {
+    const { transactionId, epoch, tokenFilePath } = handoff;
+    const startedAt = performance.now();
+    try {
+        const claim = await gate.claimBootstrapOwnership({ transactionId, epoch, tokenFilePath, applicationPath });
+        logBootstrap('ownership_claimed', { durationMs: Math.round(performance.now() - startedAt) });
+        return claim;
+    } catch (error) {
+        if (error?.message !== 'update_bootstrap_claim_rejected'
+            || gate.readPublicStatus().phase !== 'RESTARTING_HANDOFF') throw error;
+        logBootstrap('handoff_not_for_this_update');
+        return null;
+    }
+}
+
+/** Hand the claim to the application (server/index.js), whose migrations mark ends the start timer. */
+function publishOwnership(claim, transactionId, hang) {
+    globalThis[OWNERSHIP_SYMBOL] = Object.freeze({
+        transactionId, artifact: claim.artifact || null,
+        ownershipContext: claim.ownershipContext,
+        markMigrationsStarted: () => { claim.markMigrationsStarted(); hang.stop(); },
+        complete: (patch) => claim.complete(patch),
+        release: () => claim.release(),
+    });
 }
 
 function applicationRoot(moduleFile = fileURLToPath(import.meta.url)) {
@@ -119,10 +187,24 @@ export function loadBootstrapConfiguration(projectPath, env = process.env) {
     applyEnvContent(content, env);
 }
 
+/**
+ * ADR-276 C1: only the build-time profile selects the desktop edition. In every other build the
+ * launcher variable is inert and leaves one log line. Runs before `.env` can supply the variable.
+ */
+async function beginDesktopLaunch(projectPath) {
+    if (startupContext.PROFILE_ID !== 'desktop') {
+        if (process.env.NASSAJ_DESKTOP !== undefined) logBootstrap('desktop_variable_ignored');
+        return null;
+    }
+    const launch = await import('./platform/desktop-launch.js');
+    return launch.beginDesktopLaunch({ projectPath });
+}
+
 /** Dynamic ordering is intentional: gate claim completes before index imports. */
 export async function bootstrapServer(options = {}) {
     const projectPath = path.resolve(options.projectPath || applicationRoot());
-    const startup = await establishStartupAdmission();
+    const desktop = await beginDesktopLaunch(projectPath);
+    const startup = await startupContext.establishStartupAdmission();
     if (startup) {
         // Import the application's exact environment loader once before its first database inspector.
         // The later application import shares this ESM instance and cannot reread a changed .env.
@@ -130,11 +212,12 @@ export async function bootstrapServer(options = {}) {
         // The connection performs actual-handle identity and existing-security inspections before app imports.
         const { getConnection } = await import('./modules/database/connection.js');
         getConnection();
-        await admitSecurityStartup();
+        await startupContext.admitSecurityStartup();
         // eslint-disable-next-line import-x/no-unresolved
         return import('./application.js');
     }
     loadBootstrapConfiguration(projectPath);
+    desktop?.activate();
     const moduleDirectory = path.dirname(fileURLToPath(import.meta.url));
     const hasReleaseApplication = fs.existsSync(path.join(moduleDirectory, 'application.js'));
     const applicationPath = path.join(moduleDirectory, hasReleaseApplication ? 'application.js' : 'index.js');
@@ -147,6 +230,7 @@ export async function bootstrapServer(options = {}) {
     }
     const status = gate.readPublicStatus();
     let claim = null;
+    let hang = null;
     let pairStartup = null;
     if (status.kind === 'oid-pair' && status.gateClosed) {
         try { pairStartup = gate.inspectOidBootstrapAdmission(applicationPath); }
@@ -164,7 +248,7 @@ export async function bootstrapServer(options = {}) {
         // B-1125: a journal can reach RESTARTING_HANDOFF without its descriptor
         // (a crash or write error between the two). Reading it outside recovery
         // exited with ENOENT on every pm2 restart; an unreadable descriptor is
-        // now a recovery case — past the handoff that means MANUAL and 503.
+        // now a recovery case, which returns to the previous release (ADR-283).
         try { handoff = readBootstrapHandoff(gate); } catch (error) {
             logBootstrap('handoff_unreadable', { code: String(error?.code || error?.message || 'unknown').slice(0, 200) });
         }
@@ -172,24 +256,16 @@ export async function bootstrapServer(options = {}) {
     if (handoff) {
         // B-1954: from here until listen, safe-restart reads this pid's marker as "still activating".
         await markBootstrapProgress('claim_bootstrap_ownership');
-        const claimStartedAt = performance.now();
-        claim = await gate.claimBootstrapOwnership({
-            transactionId: handoff.transactionId,
-            epoch: handoff.epoch,
-            tokenFilePath: handoff.tokenFilePath,
-            applicationPath,
-        });
-        logBootstrap('ownership_claimed', { durationMs: Math.round(performance.now() - claimStartedAt) });
+        claim = await claimHandoff(gate, handoff, applicationPath);
+    }
+    if (claim) {
         await markBootstrapProgress('load_application');
-        globalThis[OWNERSHIP_SYMBOL] = Object.freeze({
-            transactionId: handoff.transactionId, artifact: claim.artifact || null,
-            ownershipContext: claim.ownershipContext,
-            complete: (patch) => claim.complete(patch),
-            release: () => claim.release(),
-        });
+        hang = startHangTimer();
+        publishOwnership(claim, handoff.transactionId, hang);
     } else if (status.gateClosed && !pairStartup) {
         const recovery = await attemptRecovery(gate);
         if (recovery?.state !== 'OPEN') await holdInMaintenance(gate, options);
+        endAfterRecovery(gate, status);
     }
     try {
         // Release candidates retain the compiled application as application.js
@@ -202,6 +278,7 @@ export async function bootstrapServer(options = {}) {
             : import('./index.js'));
         return await loadServer();
     } catch (error) {
+        hang?.stop();
         claim?.release();
         delete globalThis[OWNERSHIP_SYMBOL];
         delete globalThis[Symbol.for('nassaj.oidPair.bootstrapAdmission.v1')];
@@ -227,8 +304,14 @@ export function isBootstrapProcessEntrypoint(moduleFile = fileURLToPath(import.m
 }
 
 if (isBootstrapProcessEntrypoint()) {
-    bootstrapServer().catch((error) => {
-        console.error(`[BOOTSTRAP] ${error.message}`);
-        process.exitCode = 1;
+    bootstrapServer().catch(async (error) => {
+        // ADR-283 §3.4: exit, not `exitCode`. A half-loaded application leaves handles
+        // open, and the process then stayed "online" with no port bound (B-2134).
+        try {
+            console.error(`[BOOTSTRAP] ${error?.message ?? error}`);
+            if (startupContext.PROFILE_ID !== 'desktop') return;
+            const { reportDesktopRefusal } = await import('./platform/desktop-launcher-channel.js');
+            await reportDesktopRefusal(error);
+        } finally { process.exit(1); }
     });
 }

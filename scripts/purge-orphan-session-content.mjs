@@ -48,6 +48,8 @@ export const ORPHAN_TABLES = Object.freeze([
   ['session_agents_cache__new', 'session_id', null, null],
   ['session_agents_meta', 'session_id', 'parsed_at', 'sqlite'],
   ['session_agents_meta__new', 'session_id', null, null],
+  // ADR-273: which credential each writer's turns in the chat run on (ids only).
+  ['session_credential_pins', 'session_id', 'pinned_at', 'sqlite'],
   // ADR-249: excerpt audit rows (ids and counts) naming a session on either side.
   ['session_excerpt_audit', 'requester_session_id', 'created_at', 'iso'],
   ['session_excerpt_audit', 'source_session_id', 'created_at', 'iso'],

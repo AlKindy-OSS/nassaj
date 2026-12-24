@@ -2,7 +2,7 @@
  * T-2214 (ADR-219 ح-1): owner-only read/write of the USD cap for one turn woken
  * by a message from another session, at `/api/peer-relay/settings`.
  *
- * Mirrors `usePrestageSettings`: the component stays presentational, and
+ * The component stays presentational, and
  * responses arriving after an identity switch or a newer request are dropped
  * through the same epoch + identity-barrier guard.
  */

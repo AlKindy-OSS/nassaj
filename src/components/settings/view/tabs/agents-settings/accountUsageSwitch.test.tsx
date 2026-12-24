@@ -10,7 +10,8 @@ const calls = vi.hoisted(() => ({
 }));
 vi.mock('../../../../../utils/api', () => ({
   authenticatedFetch: calls.auth,
-  api: { credentialGrants: calls, providers: { providerQuota: calls.usage, claudeUsage: calls.usage } },
+  // A server without named credentials (ADR-273): the one-credential screen.
+  api: { credentials: { overview: async () => new Response('', { status: 404 }) }, credentialGrants: calls, providers: { providerQuota: calls.usage, claudeUsage: calls.usage } },
 }));
 vi.mock('../../../../auth', () => ({ useAuth: () => ({ user: { id: 1 } }) }));
 vi.mock('../../../../auth/context/AuthContext', () => ({

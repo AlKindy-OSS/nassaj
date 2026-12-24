@@ -51,13 +51,15 @@ type AgentUsageSectionProps = {
   grant?: ReceivedGrant;
   resolving?: boolean;
   unavailable?: boolean;
+  /** ADR-273: an extra key is the default. The limits read here are the subscription's, never its own. */
+  extraKeyName?: string;
 };
 
 /**
  * يعرض نوافذ استخدام الهارنس المحدَّد.
  * يُدمج مباشرةً في تبويب الحساب (account) في AgentCategoryContentSection.
  */
-export default function AgentUsageSection({ agent, grant, resolving, unavailable }: AgentUsageSectionProps) {
+export default function AgentUsageSection({ agent, grant, resolving, unavailable, extraKeyName }: AgentUsageSectionProps) {
   const { t, i18n } = useTranslation('settings');
   const { user } = useAuth();
 
@@ -65,7 +67,7 @@ export default function AgentUsageSection({ agent, grant, resolving, unavailable
   const isQuotaProvider = QUOTA_WINDOW_PROVIDERS.has(agent);
 
   /* كلا الـhook يُستدعيان غير مشروطَين — الـenabled يوقف الجلب فقط */
-  const ready = !resolving && !unavailable;
+  const ready = !resolving && !unavailable && extraKeyName === undefined;
   const claudeUsage = useClaudeUsage(isClaudeAgent && ready, user?.id);
   const providerQuota = useProviderQuota(agent, null, isQuotaProvider && ready);
   const source = isClaudeAgent
@@ -83,6 +85,16 @@ export default function AgentUsageSection({ agent, grant, resolving, unavailable
   const hasCodexCredits = codexCreditDisplay.kind !== 'hidden';
   const hasProviderUsageData =
     providerQuota.status === 'success' && (providerQuota.windows.length > 0 || hasCodexCredits);
+
+  if (extraKeyName !== undefined) {
+    return (
+      <SettingsSection title={t('agentUsage.title')} icon={Gauge}>
+        <p role="status" className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
+          {t('credentialGrants.named.extraInUse', { name: isolateBidi(extraKeyName) })}
+        </p>
+      </SettingsSection>
+    );
+  }
 
   return (
     <SettingsSection

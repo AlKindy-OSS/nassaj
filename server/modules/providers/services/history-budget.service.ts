@@ -7,7 +7,9 @@ import { Readable } from 'node:stream';
 import { types as utilTypes } from 'node:util';
 import type Database from 'better-sqlite3';
 
-import { descriptorNamed, openPinned, PinnedOpenError } from '../shared/pinned-fd.js';
+import { platformSupports } from '../../../platform/capabilities.js';
+import { assertPathChecked } from '../../../platform/path-checked-open.js';
+import { everydayDescriptorNamed, openPinned, PinnedOpenError } from '../shared/pinned-fd.js';
 
 const MiB = 1024 * 1024;
 // B-1025 (2026-09-10, owner decision): the interim envelope (4MiB / 10000
@@ -312,7 +314,7 @@ export class HistoryReadLease {
       const previous = this.sources.get(resolved); if (previous) return previous;
       if (this.opening.has(resolved)) this.fail('HISTORY_BUSY');
       this.opening.add(resolved);
-      const { handle: fd, stat } = await openPinned(resolved, 'file', this.pinning());
+      const { handle: fd, stat } = await openPinned(resolved, 'file', { ...this.pinning(), pathCheckedFallback: true });
       this.charge('files', 1); this.charge('sourceBytes', Number(stat.size));
       const source = { file: resolved, fd, stat, consumed: false };
       this.sources.set(resolved, source); return source;
@@ -335,18 +337,14 @@ export class HistoryReadLease {
     this.check();
     try {
       const resolved = await this.scoped(directory);
+      if (!platformSupports('pinned-file-read')) {
+        assertPathChecked(resolved, 'directory');
+        return await this.listNames(resolved);
+      }
       const { handle: fd } = await openPinned(resolved, 'directory', this.pinning());
       try {
         this.check();
-        const dir = await fsp.opendir(`/proc/self/fd/${fd.fd}`); this.handles.add(dir);
-        try {
-          const names: string[] = [];
-          while (true) {
-            this.check(); const entry = await dir.read(); this.check();
-            if (!entry) return names;
-            this.charge('directoryEntries', 1); names.push(entry.name);
-          }
-        } finally { await this.closeHandle(dir); }
+        return await this.listNames(`/proc/self/fd/${fd.fd}`);
       } finally { await this.closeHandle(fd); }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
@@ -354,6 +352,17 @@ export class HistoryReadLease {
       if (error instanceof HistoryBudgetError) throw error;
       return this.fail('HISTORY_SOURCE_UNAVAILABLE');
     }
+  }
+  private async listNames(directory: string): Promise<string[]> {
+    const dir = await fsp.opendir(directory); this.handles.add(dir);
+    try {
+      const names: string[] = [];
+      while (true) {
+        this.check(); const entry = await dir.read(); this.check();
+        if (!entry) return names;
+        this.charge('directoryEntries', 1); names.push(entry.name);
+      }
+    } finally { await this.closeHandle(dir); }
   }
   /** Pin a discovered sidecar before allocating its content. */
   async admit(file: string): Promise<void> { await this.open(file); }
@@ -372,7 +381,7 @@ export class HistoryReadLease {
     this.check(); const current = await source.fd.stat({ bigint: true }); this.check();
     const named = await fsp.lstat(source.file, { bigint: true }); this.check();
     // B-1611: the source's kernel name, compared verbatim (B-1609).
-    if (!await descriptorNamed(source.fd.fd, source.file)
+    if (!await everydayDescriptorNamed(source.fd.fd, source.file, source.stat)
       || !named.isFile() || named.ino !== source.stat.ino || named.dev !== source.stat.dev
       || current.size < source.stat.size) this.fail('HISTORY_REVISION_CHANGED');
     } catch { this.fail('HISTORY_REVISION_CHANGED'); }

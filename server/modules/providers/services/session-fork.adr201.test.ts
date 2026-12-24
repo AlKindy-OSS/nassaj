@@ -35,7 +35,7 @@ mock.module('@/modules/providers/services/session-synchronizer.service.js', {
   },
 });
 
-const { getConnection, initializeDatabase, participantsDb, projectsDb, userDb } = await import('@/modules/database/index.js');
+const { credentialRegistryDb, getConnection, initializeDatabase, participantsDb, projectsDb, userDb } = await import('@/modules/database/index.js');
 const { forkSessionAtMessage, forkSessionFromSideQuery, SessionForkError } = await import('./session-fork.service.js');
 
 process.env.CLAUDE_CONFIG_DIR = path.join(SANDBOX_HOME, '.claude');
@@ -105,6 +105,20 @@ test('a member forks a side question (fresh) from their own tree', async () => {
     sessionId: id, question: 'why?', answer: 'because', userId: ownerId, mode: 'fresh',
   });
   assert.equal(fs.existsSync(path.join(path.dirname(source), `${result.sessionId}.jsonl`)), true);
+});
+
+test('ADR-273 P3: both forks of a pinned chat start on its credential', async () => {
+  const id = nextId();
+  recordSession(id, write(memberClaude('1', id), claudeText(id)));
+  credentialRegistryDb.pinSession(id, ownerId, 'claude', 'p9-claude');
+  const fork = () => forkSessionAtMessage({ sessionId: id, upToMessageId: ASSISTANT_UUID, userId: ownerId });
+  assert.equal(credentialRegistryDb.getPin((await fork()).sessionId, ownerId, 'claude'), null, 'flag off');
+  process.env.NASSAJ_MULTI_CREDENTIALS = '1';
+  try {
+    assert.equal(credentialRegistryDb.getPin((await fork()).sessionId, ownerId, 'claude'), 'p9-claude');
+    const side = await forkSessionFromSideQuery({ sessionId: id, question: 'why?', answer: 'because', userId: ownerId, mode: 'fresh' });
+    assert.equal(credentialRegistryDb.getPin(side.sessionId, ownerId, 'claude'), 'p9-claude');
+  } finally { delete process.env.NASSAJ_MULTI_CREDENTIALS; }
 });
 
 test('a forged path to member 10\'s transcript is refused and nothing is written', async () => {

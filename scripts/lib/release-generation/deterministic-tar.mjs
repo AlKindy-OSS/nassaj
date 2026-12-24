@@ -149,6 +149,16 @@ async function* tarStream(entries, mtime) {
 }
 
 /**
+ * The same archive uncompressed, for a caller that compresses it another way.
+ * @param {string} root directory to archive
+ * @param {number} [mtime] fixed mtime in seconds
+ * @returns {Readable}
+ */
+export function deterministicTarStream(root, mtime = 0) {
+    return Readable.from(tarStream(collectTreeEntries(root), mtime));
+}
+
+/**
  * Write `root` as a deterministic tar.gz at `outputFile`.
  * @param {object} input
  * @param {string} input.root directory to archive (its contents become the archive root)

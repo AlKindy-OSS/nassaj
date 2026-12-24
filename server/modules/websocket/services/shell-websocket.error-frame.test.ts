@@ -209,6 +209,14 @@ test('a diagnostic is matched by prefix, so its interpolated tail is dropped', (
 
 // --- 3. ANSI/OSC sanitising --------------------------------------------------
 
+test('B-2161: a refusal of the provider sandbox reaches the pane with its remedy', async () => {
+  const { CageDatabaseRefusal } = await import('@/services/isolation/provider-cage-refusal.js');
+  const frame = buildShellErrorFrame(new CageDatabaseRefusal('replaced', '/server/only').message);
+  assert.equal(frame.code, 'shell_sandbox_refused_replaced');
+  assert.match(frame.data, /restart the server/);
+  assert.doesNotMatch(frame.data, /server\/only/);
+});
+
 test('control bytes are stripped, so a crafted message cannot drive the terminal', () => {
   // OSC 0 (window title), CSI 2J (clear screen), a bare BEL and a C1 CSI.
   const hostile = '\u001b]0;pwned\u0007\u001b[2Jgone\u009b31m\u007f';

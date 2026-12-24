@@ -13,7 +13,10 @@ import {
   type HistoryTranscript, type SessionTranscriptHandle,
 } from '../../shared/session-transcript-reader.js';
 
-import { codexBootstrapKind, isCodexBootstrapContext, isCodexGoalContext } from './codex-receipt-proof.js';
+// eslint-disable-next-line boundaries/dependencies -- ADR-280: the pure wrapper reader leaf (no service graph in history parsing).
+import { readPeerWrapperRef } from '../../../peer-relay/peer-wire.js';
+
+import { codexBootstrapKind, isCodexBootstrapContext, isCodexGoalContext, isCodexHookPrompt } from './codex-receipt-proof.js';
 import { createCodexFinalResponseTracker } from './codex-fork-cutoff.js';
 import { extractCodexBranchCommand } from './codex-branch-context.js';
 import { extractCodexTokenBudget } from './codex-token-budget.js';
@@ -625,7 +628,7 @@ async function getCodexSessionMessages(
           && entry.payload.role === 'user'
         ) {
           // Provider provenance, not text: do this before display and receipt association.
-          if (isCodexGoalContext(entry.payload)) continue;
+          if (isCodexGoalContext(entry.payload) || isCodexHookPrompt(entry.payload)) continue;
           const content = entry.payload.content;
           const attestedBootstrap = isCodexBootstrapContext(entry.payload);
           const legacyBootstrap = !seenUserRecord
@@ -1135,6 +1138,7 @@ export class CodexSessionsProvider implements IProviderSessions {
       if (!content.trim() && sanitizedImages.images.length === 0 && imagesOmitted === 0) {
         return [];
       }
+      const peerProofRef = readPeerWrapperRef(content);
       return [createNormalizedMessage({
         id: baseId,
         sessionId,
@@ -1145,6 +1149,8 @@ export class CodexSessionsProvider implements IProviderSessions {
         content,
         ...(sanitizedImages.images.length > 0 ? { images: sanitizedImages.images } : {}),
         ...(imagesOmitted > 0 ? { imagesOmitted } : {}),
+        // ADR-280: a relayed message's ref (internal; the history projection checks and strips it).
+        ...(peerProofRef ? { peerProofRef } : {}),
       })];
     }
 

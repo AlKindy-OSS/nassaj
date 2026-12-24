@@ -4,7 +4,7 @@
  *
  * Run: NODE_ENV=test npx vitest run src/components/chat/drafts/draftStore.test.ts
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DraftBlobStore } from './draftBlobStore';
 import {
@@ -166,5 +166,51 @@ describe('account identity change', () => {
     saveDraft('s', { text: '', images: [file('a.png', 26 * MB)], files: [] });
     window.dispatchEvent(new Event('auth:identity-changing'));
     expect(readDraft('s').images).toEqual([]);
+  });
+});
+
+describe('full browser storage (B-2179)', () => {
+  const only = (text: string) => ({ text, images: [], files: [] });
+  const fillStorage = () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it('keeps the drafts of the other conversations when a write fails', () => {
+    saveDraft('other', only('unsent'));
+    fillStorage();
+    saveDraft('s', only('new text'));
+    expect(stored('other')).toMatchObject({ text: 'unsent' });
+  });
+
+  it('keeps the text it could not store for as long as the page is open, then stores it', () => {
+    saveDraft('s', only('old'));
+    fillStorage();
+    saveDraft('s', only('old and new'));
+    expect(readDraft('s').text).toBe('old and new');
+    vi.restoreAllMocks();
+    saveDraft('s', only('old and new'));
+    expect(stored('s')).toMatchObject({ text: 'old and new' });
+  });
+
+  it('frees the first draft before storing the moved one', () => {
+    saveDraft('from', only('moved'));
+    const write = Storage.prototype.setItem;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function full(this: Storage, key, value) {
+      if (this.length > 0) throw new DOMException('full', 'QuotaExceededError');
+      write.call(this, key, value);
+    });
+    moveDraft('from', 'to', only('moved'));
+    expect(stored('to')).toMatchObject({ text: 'moved' });
+    expect(stored('from')).toBeNull();
+  });
+
+  it('does not delete an old-format draft it could not convert', async () => {
+    localStorage.setItem('draft_input_p1', 'legacy');
+    fillStorage();
+    await pruneDrafts();
+    expect(localStorage.getItem('draft_input_p1')).toBe('legacy');
   });
 });

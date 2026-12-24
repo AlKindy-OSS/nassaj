@@ -13,6 +13,10 @@ import { userConfigDir } from '@/services/isolation/provision-user-dirs.js';
 import { isReplaceableStoredTitle, promptTitleText } from '../../shared/session-title-source.js';
 import { isTranscriptHandle, openRunTranscript } from '../../shared/session-transcript-reader.js';
 
+import { completeAgyRecords } from './agy-full-transcript.js';
+import { opensAsSubagent } from './agy-progress.js';
+import { readAgyUserRequest } from './agy-user-request.js';
+
 const ANTIGRAVITY_PLACEHOLDER_PROJECT_PATH = '/__antigravity__';
 
 /** Where agy files its brain store under one HOME. */
@@ -51,7 +55,8 @@ type ParsedAgyMetadata = {
  * with the live transcript at `.system_generated/logs/transcript.jsonl`. This
  * synchronizer scans the operator's brain root (member brains: see INDEX_MEMBER_BRAINS), derives session metadata from the first
  * transcript line, and upserts rows so the rest of the app can browse agy
- * conversations like any other provider.
+ * conversations like any other provider. A sub-agent's conversation, which agy
+ * files in the same folder, is not added (B-2183).
  *
  * Note on `project_path`: agy does not record the workspace inside the transcript.
  * We use a stable placeholder so the FK to `projects` resolves; resolving the
@@ -304,8 +309,14 @@ export class AntigravitySessionSynchronizer implements IProviderSessionSynchroni
       await opened.fd.close().catch(() => undefined);
     }
     const firstLine = leadingRecords[0] ?? null;
+    // B-2183: agy files a sub-agent beside the chats; it is part of its parent's. A row that exists is kept.
+    if (firstLine && opensAsSubagent(firstLine) && !sessionsDb.getSessionById(uuid)) {
+      return null;
+    }
 
-    const title = this.extractTitleFromLeadingRecords(leadingRecords);
+    const title = await this.titleFor(uuid, leadingRecords, {
+      root: opened.root ?? canonicalDir(brainDir), cutPath: opened.realpath,
+    });
     const createdAtFromTranscript = typeof firstLine?.created_at === 'string'
       ? firstLine.created_at
       : undefined;
@@ -364,25 +375,36 @@ export class AntigravitySessionSynchronizer implements IProviderSessionSynchroni
     return records;
   }
 
+  /** Title for a session that still needs one; a kept name spares reading the full transcript on every sync. */
+  private async titleFor(
+    uuid: string, records: AnyRecord[], source: { root: string; cutPath: string },
+  ): Promise<string | undefined> {
+    if (!isReplaceableStoredTitle(sessionsDb.getSessionById(uuid)?.custom_name)) return undefined;
+    const prompts = records.filter((record) => record.type === 'USER_INPUT');
+    return this.extractTitleFromLeadingRecords(await completeAgyRecords(prompts, source));
+  }
+
   /**
    * Pulls the user prompt out of the first USER_INPUT record with user text,
    * for use as the title.
    *
    * agy can emit system records (e.g. CONVERSATION_HISTORY) before the human's
    * first turn, so we scan the leading records for USER_INPUT instead of
-   * assuming line 0. The `<USER_REQUEST>` body is cleaned of every injected
+   * assuming line 0. The request is read like the history bubble, then cleaned of every injected
    * block (`<instructions>`, `<nassaj_document_sharing>`, image lists …) —
    * machine directives must not become the conversation name. When nothing
    * user-authored remains we return undefined and no title is written; the
-   * client shows its own localized "new session" label (B-1668).
+   * client shows its own localized "new session" label (B-1668). The same goes
+   * for a prompt whose beginning agy cut away: its middle is no title (B-2131).
    */
   private extractTitleFromLeadingRecords(records: AnyRecord[]): string | undefined {
     for (const record of records) {
       if (record.type !== 'USER_INPUT' || typeof record.content !== 'string') continue;
-      const request = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(record.content)?.[1];
       // B-1668: the shared title cleaning also removes `<nassaj_document_sharing>`
       // and every other injected block, not `<instructions>` alone.
-      const title = promptTitleText(request ?? record.content);
+      const { text, startLost } = readAgyUserRequest(record);
+      if (startLost) return undefined;
+      const title = promptTitleText(text);
       if (title) return title;
     }
     return undefined;

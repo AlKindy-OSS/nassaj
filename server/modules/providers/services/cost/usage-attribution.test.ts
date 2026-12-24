@@ -5,11 +5,11 @@
  * أدناه **منقولة من قاعدة الإنتاج ومن السجلّ الفعلي** لا مؤلَّفة:
  *
  *   المحادثة  155a0ecd…  على مفتاح كيمي واحد يتقاسمه مستخدمان.
- *   ‏Nawras ‏(user 1، مالك) — خمس مطالبات، 23:09:45 … 23:40:15.
- *   ‏Jazari ‏(user 2، مشارك) — مطالبتان،  23:46:33 و23:50:37.
- *   وآخر طلب كيمي في المحادثة كان 23:41:57 — أي **قبل دخول Jazari بخمس دقائق**.
+ *   ‏Nader ‏(user 1، مالك) — خمس مطالبات، 23:09:45 … 23:40:15.
+ *   ‏Jamil ‏(user 2، مشارك) — مطالبتان،  23:46:33 و23:50:37.
+ *   وآخر طلب كيمي في المحادثة كان 23:41:57 — أي **قبل دخول Jamil بخمس دقائق**.
  *
- * كان نسّاج يعرض لـJazari ‏$2.49 من كيمي واستهلاكه الحقيقي **صفر**، لأن النطاق
+ * كان نسّاج يعرض لـJamil ‏$2.49 من كيمي واستهلاكه الحقيقي **صفر**، لأن النطاق
  * كان على مستوى المحادثة: من يشارك يُحمَّل مجموعها كاملاً. والاختبار الأول
  * أدناه هو هذه الحادثة حرفياً، فلا يمكن أن تعود دون أن يحمرّ.
  *
@@ -92,14 +92,14 @@ const outputFor = (accumulator: ClaudeUsageAccumulator): number =>
 
 test('الحادثة: مشارك دخل بعد انتهاء الإنفاق لا يُحمَّل منه شيئاً', async () => {
   await withIsolatedDatabase(() => {
-    const nawras = userDb.createUser('Nawras', 'hash', 'user');
-    const jazari = userDb.createUser('Jazari', 'hash', 'user');
+    const nader = userDb.createUser('Nader', 'hash', 'user');
+    const jamil = userDb.createUser('Jamil', 'hash', 'user');
 
     seedSession(SESSION);
-    addParticipant(SESSION, nawras.id, 'owner');
-    addParticipant(SESSION, jazari.id, 'participant');
+    addParticipant(SESSION, nader.id, 'owner');
+    addParticipant(SESSION, jamil.id, 'participant');
 
-    // مطالبات Nawras الخمس، ثم مطالبتا Jazari بعد آخر طلب كيمي.
+    // مطالبات Nader الخمس، ثم مطالبتا Jamil بعد آخر طلب كيمي.
     for (const at of [
       '2026-07-30T23:09:45.785Z',
       '2026-07-30T23:10:46.630Z',
@@ -107,35 +107,35 @@ test('الحادثة: مشارك دخل بعد انتهاء الإنفاق لا 
       '2026-07-30T23:13:33.075Z',
       '2026-07-30T23:40:15.491Z',
     ]) {
-      addPrompt(SESSION, nawras.id, at);
+      addPrompt(SESSION, nader.id, at);
     }
-    addPrompt(SESSION, jazari.id, '2026-07-30T23:46:33.423Z');
-    addPrompt(SESSION, jazari.id, '2026-07-30T23:50:37.252Z');
+    addPrompt(SESSION, jamil.id, '2026-07-30T23:46:33.423Z');
+    addPrompt(SESSION, jamil.id, '2026-07-30T23:50:37.252Z');
 
-    // كل الاستهلاك وقع بين 23:09:53 و23:41:57 — قبل دخول Jazari.
+    // كل الاستهلاك وقع بين 23:09:53 و23:41:57 — قبل دخول Jamil.
     const usage = [
       assistantLine('2026-07-30T23:09:53.417Z', 'm1', 720),
       assistantLine('2026-07-30T23:13:56.743Z', 'm2', 449),
       assistantLine('2026-07-30T23:41:57.208Z', 'm3', 313),
     ];
 
-    const forNawras = new ClaudeUsageAccumulator(
+    const forNader = new ClaudeUsageAccumulator(
       undefined,
-      buildSessionAttribution(SESSION, nawras.id) ?? undefined,
+      buildSessionAttribution(SESSION, nader.id) ?? undefined,
     );
-    const forJazari = new ClaudeUsageAccumulator(
+    const forJamil = new ClaudeUsageAccumulator(
       undefined,
-      buildSessionAttribution(SESSION, jazari.id) ?? undefined,
+      buildSessionAttribution(SESSION, jamil.id) ?? undefined,
     );
     for (const line of usage) {
-      forNawras.addEntry(line);
-      forJazari.addEntry(line);
+      forNader.addEntry(line);
+      forJamil.addEntry(line);
     }
 
-    assert.equal(outputFor(forNawras), 720 + 449 + 313);
+    assert.equal(outputFor(forNader), 720 + 449 + 313);
     // الرقم الذي كان يُعرض $2.49 وحقيقته صفر.
-    assert.equal(outputFor(forJazari), 0);
-    assert.deepEqual(forJazari.result('kimi').perModel, []);
+    assert.equal(outputFor(forJamil), 0);
+    assert.deepEqual(forJamil.result('kimi').perModel, []);
   });
 });
 

@@ -37,7 +37,6 @@ const {
     createServerQuiescenceReader, createSingleFlightCache, createSourceAttachRestartIssuer, createSourceAttachService,
 } = await import('../../services/source-attach-operation.js');
 const { SOURCE_UPDATE_ACTIVE_STATES } = await import('../../modules/database/repositories/source-update-jobs.db.js');
-const { PRESTAGE_SETTINGS_KEY } = await import('../../services/update-prestage-settings.js');
 const cliAttach = await import('../../../scripts/lib/doctor-release-attach.mjs');
 const { createSourceAttachRouter } = await import('../update-source-attach.js');
 const { createAttachGit } = await import('../../../scripts/lib/release-branch-attach.mjs');
@@ -259,9 +258,8 @@ test('a poll after a process restart is answered from the receipt and the live p
     assert.ok(fs.existsSync(controlRoot));
 });
 
-test('M8 parity: the CLI unfinished-job states and settings key equal the server definitions', () => {
+test('M8 parity: the CLI unfinished-job states equal the server definitions', () => {
     assert.deepEqual([...cliAttach.UNFINISHED_JOB_STATES].sort(), [...SOURCE_UPDATE_ACTIVE_STATES].sort());
-    assert.equal(cliAttach.PRESTAGE_SETTINGS_KEY, PRESTAGE_SETTINGS_KEY);
 });
 
 test('M7 single flight: concurrent readers share one in-flight read; clear() discards a stale result', async () => {

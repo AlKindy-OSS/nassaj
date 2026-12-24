@@ -155,6 +155,7 @@ CREATE TABLE IF NOT EXISTS scheduled_messages (
     sent_at TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    credential_id TEXT,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
 )
@@ -271,7 +272,7 @@ CREATE TABLE IF NOT EXISTS session_workspace_modes (
  * granting consent. Collapsing them is what let a display-only backfill hand out
  * `restamp` rights on 93 sessions — see B-476.
  *
- * Consent readers (isParticipant, isProjectWritableByUser, getSessionIdsForUser)
+ * Consent readers (isParticipant, hasSpawnConsent, getSessionIdsForUser)
  * MUST filter to 'spawn'. Attribution readers (the native-session predicate, the
  * cost owner lookup, the participants bar) MUST NOT — they need the row counted.
  *

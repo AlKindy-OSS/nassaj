@@ -3,14 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { extractAgyTextToolCalls } from './agyTextToolCall';
 
 // Shape copied from a real agy transcript (Recipient/RecipientName/message keyword args).
-const REAL = 'send_message(Recipient="ibrahim", RecipientName="parent", message="The core issue stems from '
+const REAL = 'send_message(Recipient="idris", RecipientName="parent", message="The core issue stems from '
   + 'insufficient permissions. The \'EACCES: permission denied\' error confirms this.")';
 
 describe('extractAgyTextToolCalls (B-1665)', () => {
   it('lifts a single whole-line call out of the reply', () => {
     const result = extractAgyTextToolCalls(`Checked the logs.\n\n${REAL}\n\nDone.`);
     expect(result.calls).toEqual([{
-      recipient: 'ibrahim',
+      recipient: 'idris',
       recipientName: 'parent',
       message: "The core issue stems from insufficient permissions. The 'EACCES: permission denied' error confirms this.",
     }]);

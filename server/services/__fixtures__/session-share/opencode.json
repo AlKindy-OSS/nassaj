@@ -168,7 +168,7 @@
    "time_created": 1786405864433,
    "data": {
     "type": "text",
-    "text": "\"لو طلبت منك تصميم موقع ايش حتسوي؟\""
+    "text": "\"ما خطوات إعداد صفحة تجريبية؟\""
    }
   },
   {
@@ -186,7 +186,7 @@
    "time_created": 1786405866432,
    "data": {
     "type": "reasoning",
-    "text": "The user is asking in Arabic: \"If I asked you to design a website, what would you do?\"\n\nThis is a conversational question about my approach to designing a website. I should answer in Arabic (per the A …[fixture-truncated]… ign tokens, RTL, etc.\n\nLet me answer concisely in Arabic describing my workflow.",
+    "text": "Synthetic reasoning, first step.",
     "time": {
      "start": 1786405866432,
      "end": 1786405867396
@@ -199,7 +199,7 @@
    "time_created": 1786405867398,
    "data": {
     "type": "text",
-    "text": "حسب نوع الموقع، لكن المسار العام:\n\n1. **توضيح الهدف** — ما المشكلة؟ من الجمهور؟ ما مقياس النجاح؟ (هذا يقود @product-strategist و@ux-designer)\n2. **تجربة المستخدم قبل البصر** — رحلات المستخدم، تدفّق الشاشات، معمارية المعلومات: @ux-designer\n3. **التصميم البصري** — Design Brief + design tokens (ألوان، خطوط، مسافات): @ui-designer\n4. **التنفيذ** — واجهة متجاوبة RTL بأصناف منطقية، خطوط عربية أصيلة لا افتراضية، التزام هوية العلامة: @frontend-dev\n5. **التحقق** — لقطة شاشة حقيقية مقابل المطلوب قبل التسليم (لا قراءة كود تُغني عنها)، فحص إتاحة WCAG، واختبار كمستخدم فعلي\n6. **النجاح** — كل مرحلة تُقفل بتوافقك، لا أكمل التالي قبل اعتماد السابق\n\nأين نبدأ؟ أخبرني بالفكرة، وسأبدأ جلسة توضيح الهدف والنطاق.",
+    "text": "إجابة اصطناعية:\n\n1. **حدّد الهدف**\n2. **اكتب المحتوى**\n3. **راجع النتيجة**",
     "time": {
      "start": 1786405867398,
      "end": 1786405869744
@@ -233,7 +233,7 @@
    "time_created": 1786405921754,
    "data": {
     "type": "text",
-    "text": "\"لو طلبت منك تصميم موقع ايش حتسوي؟\""
+    "text": "\"ما خطوات إعداد صفحة تجريبية؟\""
    }
   },
   {
@@ -251,7 +251,7 @@
    "time_created": 1786405925763,
    "data": {
     "type": "reasoning",
-    "text": "The user asked again the same question. Maybe they want a more detailed answer, or simpler. Let me give a concrete, straightforward answer. Perhaps they want it simpler or more practical. Let me keep  …[fixture-truncated]… swer, or they want a different style. Let me give a clearer, more direct answer.",
+    "text": "Synthetic reasoning, second step.",
     "time": {
      "start": 1786405925763,
      "end": 1786405926747
@@ -264,7 +264,7 @@
    "time_created": 1786405926749,
    "data": {
     "type": "text",
-    "text": "نفس الخطوات السابقة، لكن أنفّذها بهذا الترتيب العملي:\n\n1. **أسألك 3-4 أسئلة**: ما الغرض؟ لمن؟ ما الجوهر المميز؟ هل لديك محتوى/شعار/ألوان؟\n2. **أكتب مواصفة مختصرة** تعتمدها قبل أي كود.\n3. **أبني نسخة مقربة** بأسلوب حقيقي للعلامة — أعرّف نظام التصميم (ألوان، خط، مسافات) في البداية، لا أعشّق ألواناً في المنتصف.\n4. **أعرضها عليك مطبوعة** (لقطة شاشة) وأعدّل حتى ترضى.\n5. **أسلّم الكود نظيفاً** متجاوباً وRTL، وأنشر لك رابطاً حقيقياً لتعاينه.\n\nابدأ بسطر واحد يصف الفكرة، وسأكمل من هناك.",
+    "text": "إجابة اصطناعية ثانية:\n\n1. **اكتب المواصفة**\n2. **جرّب الصفحة**",
     "time": {
      "start": 1786405926749,
      "end": 1786405928721
@@ -298,7 +298,7 @@
    "time_created": 1786405951140,
    "data": {
     "type": "text",
-    "text": "\"ردود ديب سيك ما تظهر\""
+    "text": "\"المثال التجريبي لا يعرض النتيجة\""
    }
   },
   {
@@ -316,7 +316,7 @@
    "time_created": 1786405953696,
    "data": {
     "type": "reasoning",
-    "text": "The user says \"ردود ديب سيك ما تظهر\" - \"DeepSeek responses don't appear\". This seems to be about the opencode tool they're using. The model is opencode/big-pickle. They're saying DeepSeek responses do …[fixture-truncated]… h the web too for opencode DeepSeek issues. Let me do webfetch of opencode docs.",
+    "text": "Synthetic reasoning about the sample.",
     "time": {
      "start": 1786405953696,
      "end": 1786405956460
@@ -404,7 +404,7 @@
    "time_created": 1786405961484,
    "data": {
     "type": "reasoning",
-    "text": "The user is asking about DeepSeek responses not appearing. I found relevant info. The most relevant issue is #40483: \"Bug: DeepSeek v4 Flash Free (New) returns blank response\" — thinking animation pla …[fixture-truncated]… the issue details to give concrete advice. Let me fetch the GitHub issue #40483.",
+    "text": "Synthetic reasoning about the sample.",
     "time": {
      "start": 1786405961484,
      "end": 1786405962905
@@ -470,7 +470,7 @@
    "time_created": 1786405965960,
    "data": {
     "type": "reasoning",
-    "text": "The user says \"ردود ديب سيك ما تظهر\" (DeepSeek responses don't appear). This matches a known opencode bug: blank response after streaming. The relevant issue is #40483 (open) and #34345 (closed as dup …[fixture-truncated]… hich interface. Let me be concise but helpful.\n\nI'll respond in Arabic, concise.",
+    "text": "Synthetic reasoning about the sample.",
     "time": {
      "start": 1786405965960,
      "end": 1786405968720
@@ -483,7 +483,7 @@
    "time_created": 1786405968722,
    "data": {
     "type": "text",
-    "text": "مشكلة معروفة في opencode، مو فيك. أهم شيء أعرفه من أي واجهة تواجهها (Terminal TUI أم Desktop؟) وأي موديل ديب سيك بالضبط.\n\nالأرجح عندك أحد سلوكين موثّقين:\n\n1. **الرد يُكتب أثناء البث ثم يختفي عند اكتماله** — باغ معروف (Issue #34345، تأثر به 1.16.0 حتى 1.17.11 مع كل الموديلات وحتى مع تعطيل الـ plugins بـ`--pure`).\n2. **فارغ نهائياً مع أصوات/حركة تفكير فقط** — يخص DeepSeek v4 Flash Free تحديداً (#40483، ما زال مفتوحاً).\n\nجرّب بالترتيب:\n\n- `opencode --version` وحدّث للإصدار الأحدث\n- شغّله بـ`--pure` لتأكيد عدم تورّط plugin\n- جرّب موديل DeepSeek آخر (مثل `deepseek-v4-pro`) للعزل\n- إن كنت في Desktop: أعد تشغيله كاملاً، وعلى macOS `Reload Webview`\n\nقل لي التفاصيل وسأضيّق لك الحل (وإن كان باغاً مفتوحاً، لا حلّ جذريّ له سوى الانتظار أو تبديل الموديل).",
+    "text": "مشكلة معروفة في المثال التجريبي.\n\n1. **أعد التشغيل**\n2. **راجع السجل**",
     "time": {
      "start": 1786405968722,
      "end": 1786405972373

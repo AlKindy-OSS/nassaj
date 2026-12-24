@@ -89,6 +89,9 @@ test('the pure rule: creator, no creator, and unaffected providers are never ref
   assert.equal(refuse('claude', MEMBER), null, 'plain Claude is the supported shared path');
   assert.equal(refuse('kimi', MEMBER), null, 'shared-store HTTP models are not refused by this rule');
   assert.equal(refuse('codex', null), null);
+  assert.equal(refuse('codex', MEMBER)?.code, 'shared_writing_unsupported');
+  assert.equal(service.sharedWritingUnsupportedRefusal({ provider: 'codex', resumeSessionId: SID, userId: MEMBER,
+    supervisedClaude: false, codexRecordMissing: true })?.code, 'shared_write_transcript_unavailable', 'B-2147: the record, not the creator');
   assert.equal(service.sharedWritingUnsupportedRefusal({ provider: 'codex', resumeSessionId: null,
     userId: MEMBER, supervisedClaude: false }), null, 'a new conversation');
   owners = [];

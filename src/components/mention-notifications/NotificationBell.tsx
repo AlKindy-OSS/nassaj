@@ -23,18 +23,18 @@ const VARIANT_CLASS: Record<Props['variant'], string> = {
 
 /**
  * ADR-238 §7: a view of the NotificationsProvider. It neither fetches nor
- * subscribes; without the capability it renders nothing at all.
+ * subscribes. Reminders (ADR-281) need no capability, so the bell always shows.
  */
 export default function NotificationBell({ variant }: Props) {
-  const { t } = useTranslation('chat');
+  const { t } = useTranslation('common');
   const notifications = useNotifications();
   const buttonRef = useRef<HTMLButtonElement>(null);
-  if (!notifications?.available) return null;
+  if (!notifications) return null;
   const { unreadCount, opener, panelId, toggle } = notifications;
   const expanded = opener !== null && opener === buttonRef.current;
   const label = unreadCount > 0
-    ? t('mentionNotifications.bellLabel', { count: unreadCount })
-    : t('mentionNotifications.bellLabelNone');
+    ? t('notificationCenter.bellLabel', { count: unreadCount })
+    : t('notificationCenter.title');
 
   const button = (
     <button
@@ -66,7 +66,7 @@ export default function NotificationBell({ variant }: Props) {
   );
 
   if (variant === 'sidebar') {
-    return <Tooltip content={t('mentionNotifications.title')} position="bottom">{button}</Tooltip>;
+    return <Tooltip content={t('notificationCenter.title')} position="bottom">{button}</Tooltip>;
   }
   return button;
 }

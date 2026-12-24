@@ -39,6 +39,7 @@ const baseDeps = (over: Partial<VersionStatusDeps> = {}): VersionStatusDeps => (
   pinEnabled: () => false,
   runVersion: async () => null,
   fetchNpmLatest: async () => null,
+  fetchManifestVersion: async () => null,
   versionLedger: memoryLedger(),
   driftAudit: () => {},
   compatVerified: () => false,
@@ -139,25 +140,24 @@ test('stale-on-network-failure: an expired cache is served, marked latest-stale'
 
 test('T-1871: a snapshot-backed native self-updater is updatable, manual only', async () => {
   _resetLatestCache();
-  const s = await getHarnessVersionStatus('cursor', baseDeps({
-    runVersion: async () => '2026.07.23-e383d2b',
+  const s = await getHarnessVersionStatus('antigravity', baseDeps({
+    runVersion: async () => '1.2.12',
   }));
   assert.equal(s!.state, 'updatable');
-  assert.equal(s!.installedVersion, '2026.07.23-e383d2b');
+  assert.equal(s!.installedVersion, '1.2.12');
   assert.equal(s!.latestVersion, null);
   assert.equal(s!.upToDate, null);
   assert.equal(s!.updatable, true);
   assert.equal(s!.manualOnly, true);
-  assert.equal(s!.reason, 'no-latest-probe');
-  // No store in its snapshot and no verified auto-updater off-switch.
-  assert.deepEqual(s!.notices, { dataNotBackedUp: true, selfUpdating: true });
+  assert.equal(s!.reason, 'probe-failed');
+  assert.deepEqual(s!.notices, { dataNotBackedUp: true, selfUpdating: false });
 });
 
-test('T-1871 qa 8: agy rows say its data is not backed up and it may self-update', async () => {
+test('T-1871 qa 8: agy rows say its data is not backed up', async () => {
   _resetLatestCache();
   const s = await getHarnessVersionStatus('agy', baseDeps({ runVersion: async () => '1.2.12' }));
   assert.equal(s!.provider, 'antigravity');
-  assert.deepEqual(s!.notices, { dataNotBackedUp: true, selfUpdating: true });
+  assert.deepEqual(s!.notices, { dataNotBackedUp: true, selfUpdating: false });
   assert.equal(s!.manualOnly, true);
 });
 
@@ -174,7 +174,7 @@ test('every status row carries exactly the derived notices (none when nothing is
 test('only opencode carries the OpenCode 2 crossing offer, for every installed harness', async () => {
   for (const id of HARNESS_IDS) {
     _resetLatestCache();
-    const row = await getHarnessVersionStatus(id, baseDeps({ runVersion: async () => '1.19.6' }));
+    const row = await getHarnessVersionStatus(id, baseDeps({ runVersion: async () => '1.19.6', fetchNpmLatest: async () => '2.6.4' }));
     const hasOffer = row !== null && 'crossing' in row;
     assert.equal(hasOffer, id === 'opencode', id);
     if (id === 'opencode') assert.equal(row?.crossing?.toVersion, '2.6.4');
@@ -191,12 +191,12 @@ test('binary missing → no-cli/not-installed, never a crash', async () => {
 
 test('a running job surfaces updating + activeJobId', async () => {
   _resetLatestCache();
-  const s = await getHarnessVersionStatus('cursor', baseDeps({
-    runVersion: async () => '2026.07.23-e383d2b',
+  const s = await getHarnessVersionStatus('antigravity', baseDeps({
+    runVersion: async () => '1.2.12',
     isLeased: () => true,
     activeJobId: () => 'job-xyz',
     getJob: () => ({
-      jobId: 'job-xyz', provider: 'cursor', status: 'running', phase: 'updating',
+      jobId: 'job-xyz', provider: 'antigravity', status: 'running', phase: 'updating',
       percent: 50, log: [], fromVersion: null, toVersion: null, error: null,
     }),
   }));
@@ -290,49 +290,36 @@ test('getAll returns one row per harness in the contract shape', async () => {
 // Fixtures are the measured 2026-09-27 values (docs/ops/t1871-measurements.md).
 // ---------------------------------------------------------------------------
 
-test('opencode on its pinned 1.18.32 is offered a newer release (flag off, no compat gate)', async () => {
-  _resetLatestCache();
-  const s = await getHarnessVersionStatus('opencode', baseDeps({
-    runVersion: async () => '1.18.32',
-    fetchNpmLatest: async () => '1.18.40',
-  }));
-  assert.equal(s!.state, 'updatable');
-  assert.equal(s!.updatable, true, 'T-1871 stage 3: snapshot-backed, manual only');
-  assert.equal(s!.upToDate, false);
-  assert.equal(s!.reason, 'update-available');
-  assert.deepEqual(s!.restoreCompatible, { version: '1.18.32', verified: false });
-  assert.equal('compatibility' in s!, false);
-  assert.equal('targetCompatibility' in s!, false);
-});
-
-// B-2076 (owner 2026-12-19): GitHub releases/latest moved to OpenCode 2 (2.6.4), which
-// `opencode upgrade` never installs (it stays on major 1, package opencode-ai). "Available"
-// must come from that same channel, so 1.19.6 installed reads as up to date.
-test('opencode available comes from the OpenCode 1 channel its updater installs, not GitHub latest', async () => {
+test('an older OpenCode installation shows only the latest supported migration in the update center', async () => {
   _resetLatestCache();
   const pkgs: string[] = [];
-  const s = await getHarnessVersionStatus('opencode', baseDeps({
+  const row = await getHarnessVersionStatus('opencode', baseDeps({
     runVersion: async () => '1.19.6',
-    fetchNpmLatest: async (pkg) => { pkgs.push(pkg); return '1.19.6'; },
+    fetchNpmLatest: async pkg => { pkgs.push(pkg); return '2.6.7'; },
+    compatVerified: () => true,
   }));
-  assert.deepEqual(pkgs, ['opencode-ai']);
-  assert.equal(s!.latestVersion, '1.19.6');
-  assert.equal(s!.upToDate, true);
+  assert.deepEqual(pkgs, ['@opencode/cli-linux-x64']);
+  assert.equal(row?.latestVersion, '2.6.7');
+  assert.equal(row?.crossing?.toVersion, row?.latestVersion);
+  assert.equal(row?.upToDate, false);
+  assert.equal(row?.reason, 'new-generation');
+  assert.equal(row?.updatable, false, 'only the migration action takes a full store backup');
+  assert.equal(row?.restoreCompatible, undefined);
 });
 
-test('restore-compatible offer turns verified only from the durable flag', async () => {
+test('a missing migration target cannot offer an obsolete update or restore', async () => {
   _resetLatestCache();
-  const s = await getHarnessVersionStatus('opencode', baseDeps({
-    runVersion: async () => '1.18.32',
-    compatVerified: (id) => id === 'opencode',
-  }));
-  assert.deepEqual(s!.restoreCompatible, { version: '1.18.32', verified: true });
+  const row = await getHarnessVersionStatus('opencode', baseDeps({ runVersion: async () => '1.19.6' }));
+  assert.equal(row?.latestVersion, null);
+  assert.equal(row?.updatable, false);
+  assert.equal(row?.restoreCompatible, undefined);
+  assert.equal(row?.crossing, undefined);
 });
 
 test('armed pin: a snapshot-backed pinned harness stays updatable (pinBreak ack instead)', async () => {
   _resetLatestCache();
   const s = await getHarnessVersionStatus('opencode', baseDeps({
-    runVersion: async () => '1.18.33',
+    runVersion: async () => '2.6.4',
     pinEnabled: () => true,
   }));
   assert.equal(s!.updatable, true);
@@ -396,10 +383,10 @@ test('drift: first sighting seeds the ledger with no drift and no audit', async 
 
 test('drift: unchanged version → no drift, no audit', async () => {
   _resetLatestCache();
-  const ledger = memoryLedger({ cursor: { version: '2026.09.18-9a7762b', at: 'x', drift: null } });
+  const ledger = memoryLedger({ antigravity: { version: '1.2.12', at: 'x', drift: null } });
   const audits: unknown[] = [];
-  const s = await getHarnessVersionStatus('cursor', baseDeps({
-    runVersion: async () => '2026.09.18-9a7762b',
+  const s = await getHarnessVersionStatus('antigravity', baseDeps({
+    runVersion: async () => '1.2.12',
     versionLedger: ledger,
     driftAudit: (m) => audits.push(m),
   }));
@@ -451,8 +438,8 @@ test('drift: external change → drift reported on every read, ONE audit row', a
 
 test('drift: a failing ledger omits the field and never fails the read', async () => {
   _resetLatestCache();
-  const s = await getHarnessVersionStatus('cursor', baseDeps({
-    runVersion: async () => '2026.09.18-9a7762b',
+  const s = await getHarnessVersionStatus('antigravity', baseDeps({
+    runVersion: async () => '1.2.12',
     versionLedger: { read: () => { throw new Error('db down'); }, write: () => {} },
   }));
   assert.equal(s!.drift, undefined);

@@ -2,29 +2,34 @@
  * ADR-268 §6: the OpenCode 1 → 2 crossing, the owner's individual button only.
  *
  * It runs the shared snapshot state machine (snapshot-update.ts) with its own descriptor view:
- *   1. preflight: a pinned build for this platform, this release runs gen 2, nassaj-core has the
+ *   1. preflight: a supported build for this platform, this release runs gen 2, nassaj-core has the
  *      bridge marker, still on gen 1 (crossing-deps.ts); the disk guard counts the install root
  *      and every member's store;
  *   2. lease and drain: no live OpenCode or GLM turn (the shared live-session gate);
  *   3. snapshot: the whole `~/.opencode` and, for the host and every member home, `opencode.db`
  *      through the SQLite backup API and `auth.json`; kept outside the age and count caps;
- *   4. install the pinned gen 2 over `~/.opencode/bin/opencode` (verified asset, as gen 1 is);
- *   5. verify: `--version` and digest equal the pin, then the parity self-test in a throwaway
+ *   4. install the latest gen 2 over `~/.opencode/bin/opencode` (verified asset, as gen 1 is);
+ *   5. verify: `--version` and digest match the verified release, then the parity self-test in a throwaway
  *      XDG tree, so no member store is migrated by the check;
- *   6. any failure in 4 or 5 restores the install root automatically; no store has changed.
+ *   6. any failure in 4 or 5 restores the install root automatically and never touches a store. If
+ *      a store was converted meanwhile, the snapshot is kept and the owner is offered its copy back
+ *      (ADR-275 I2: the ordinary rollback with data, with its own acknowledgement).
  * Never part of "update all": the batch only runs the ordinary update, and this action needs
  * a single-use `crossing` acknowledgement the batch never carries.
  */
 import { parseVersionOutput, getHarnessDescriptor, type HarnessDescriptor } from '../descriptors.js';
 import { pinBreakFacts, verifyActionAcks } from '../acks.js';
+import type { ReleaseAssetSpec } from '../opencode-asset.js';
+import { hashFile } from '../snapshot/durable-fs.js';
 import { snapshotError } from '../snapshot/errors.js';
 import type { VersionFacts } from '../snapshot/manifest.js';
-import { resolveDescriptorBinary, resolveSnapshotRuntime, type SnapshotRuntime } from '../snapshot-runtime.js';
+import { readInstalledVersion, resolveSnapshotRuntime, type SnapshotRuntime } from '../snapshot-runtime.js';
 import { startSnapshotJob, type SnapshotMutation, type SnapshotVerdict } from '../snapshot-update.js';
 import type { RunResult } from '../update-jobs.js';
 import type { HarnessUpdateJob } from '../../../../../shared/harness-update.contract.js';
 
 import { crossingRefusal, resolveCrossingDeps, type CrossingDeps } from './crossing-deps.js';
+import { mayHoldMigratedStore } from './crossing-rollback.js';
 import { crossingSnapshotView } from './install-root.js';
 
 export { _setCrossingDepsOverrides, type CrossingDeps } from './crossing-deps.js';
@@ -36,35 +41,35 @@ function result(code: number): RunResult {
   return { code, stdout: '', stderr: '', timedOut: false, quiesced: true };
 }
 
-/** The installed version through the launch resolver, or null when none answers. */
-async function installedVersion(rt: SnapshotRuntime, d: HarnessDescriptor): Promise<string | null> {
-  try {
-    return parseVersionOutput(await rt.runVersion(resolveDescriptorBinary(d), d.versionArgs));
-  } catch {
-    return null;
-  }
-}
-
-/** Steps 4 and 5: the pinned install, then the parity self-test on the installed binary. */
-function crossingMutation(rt: SnapshotRuntime, d: HarnessDescriptor, deps: CrossingDeps): SnapshotMutation {
+/** Steps 4 and 5: the verified install, then the parity self-test on the installed binary. */
+function crossingMutation(rt: SnapshotRuntime, d: HarnessDescriptor, deps: CrossingDeps, asset: ReleaseAssetSpec): SnapshotMutation {
+  let expectedDigest: string | undefined;
   return {
     kind: 'crossing',
     keepForMs: KEEP_UNTIL_GEN1_RETIRED_MS,
     mutate: async (ctx) => {
       try {
         await deps.installAsset({
-          jobId: ctx.job.jobId, spec: deps.asset, destPath: ctx.layout.binaryPath,
-          readVersion: async (bin) => parseVersionOutput(await rt.runVersion(bin, d.versionArgs)),
+          jobId: ctx.job.jobId, spec: asset, destPath: ctx.layout.binaryPath,
+          readVersion: async (bin) => {
+            expectedDigest = hashFile(bin).sha256;
+            return parseVersionOutput(await rt.runVersion(bin, d.versionArgs));
+          },
         });
+        if (asset.binarySha256) expectedDigest = asset.binarySha256;
       } catch {
         return result(1);
       }
-      const passed = await deps.selfTest(ctx.layout.binaryPath).catch(() => false);
-      return result(passed ? 0 : 1);
+      const tested = await deps.selfTest(ctx.layout.binaryPath).catch(() => null);
+      return result(tested?.verdict === 'passed' ? 0 : 1);
     },
+    afterRollback: (ctx) => (mayHoldMigratedStore(ctx.manifest, rt.home) ? {
+      code: 'CROSSING_DATA_RESTORE_OFFERED',
+      message: 'OpenCode 1 is back, but a member store was already converted; roll back with data to return its copy.',
+    } : null),
     judge: (_from: VersionFacts, to: VersionFacts | null, run: RunResult): SnapshotVerdict => {
-      const pinned = to?.version === deps.asset.version && to.binarySha256 === deps.asset.binarySha256;
-      return run.code === 0 && pinned ? 'succeeded' : 'rollback';
+      const verified = expectedDigest && to?.version === asset.version && to.binarySha256 === expectedDigest;
+      return run.code === 0 && verified ? 'succeeded' : 'rollback';
     },
   };
 }
@@ -82,15 +87,17 @@ export async function startOpenCodeCrossing(
   if (!base?.snapshot) throw snapshotError('NOT_RESTORE_COMPATIBLE');
   const rt = resolveSnapshotRuntime(perCall);
   const deps = resolveCrossingDeps();
-  const from = await installedVersion(rt, base);
+  const from = await readInstalledVersion(rt, base);
   const reason = crossingRefusal(from, deps);
   if (reason || from === null) throw snapshotError('CROSSING_UNAVAILABLE', { reason: reason ?? 'not_installed' });
+  const asset = await deps.newestAsset().catch(() => { throw snapshotError('ASSET_HTTP_STATUS'); });
+  if (!asset) throw snapshotError('CROSSING_UNAVAILABLE', { reason: 'release_unsupported' });
   verifyActionAcks(rt, base, {
     action: 'cross', userId: opts.userId, acks: opts.acks, dataLoss: null,
-    pinBreak: pinBreakFacts(rt, base, deps.asset.version),
-    crossing: { from, to: deps.asset.version },
+    pinBreak: pinBreakFacts(rt, base, asset.version),
+    crossing: { from, to: asset.version },
   });
   return startSnapshotJob(crossingSnapshotView(base), {
-    rt, userId: opts.userId, trigger: 'manual', mutation: crossingMutation(rt, base, deps),
+    rt, userId: opts.userId, trigger: 'manual', mutation: crossingMutation(rt, base, deps, asset),
   });
 }

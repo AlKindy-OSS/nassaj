@@ -56,6 +56,7 @@ import {
 } from '@/modules/providers/shared/session-transcript-reader.js';
 import { normalizeProjectPath } from '@/shared/utils.js';
 
+import { isHiddenHistoryProvider } from '../../../../../shared/retiredProviders.js';
 import { runLocalUpdateBackground } from '../../../../services/update-writer-lease.js';
 
 import { calculateSessionCost, type SessionCost } from './cost-calculator.js';
@@ -185,8 +186,8 @@ export type ProjectLedgerStats = {
  * تبقى مقروءةً بلا سجلّ استهلاك يقرؤه نسّاج، فلا شيء لنسبته إلى مشروع أو يوم.
  * نصّ السبب هو نفسه في session-cost.service (‏UNMEASURABLE_REASONS.hermes).
  *
- * والمزوّدات التي لا تكتب عدّاداً أصلاً (‏agy/antigravity، cursor) لا شيء
- * لنسبته من الأساس.
+ * و‏Cursor مثله (‏ADR-229). أمّا agy/antigravity فجسمٌ حيّ لا يكتب عدّاداً أصلاً، فلا
+ * شيء لنسبته من الأساس.
  */
 const KNOWN_GAPS: readonly LedgerGap[] = Object.freeze([
   Object.freeze({
@@ -200,9 +201,18 @@ const KNOWN_GAPS: readonly LedgerGap[] = Object.freeze([
   }),
   Object.freeze({
     harness: 'cursor',
-    reason: 'Cursor does not expose token usage in its CLI transcripts.',
+    reason: 'Cursor was removed as an agent body; its past conversations carry no usage record nassaj can read.',
   }),
 ]) as readonly LedgerGap[];
+
+/**
+ * فجوات مشروعٍ بعينه: الجسم المُزال لا يُذكر إلا حيث له محادثات قديمة فعلاً (ولو
+ * مخفيّة أو مؤرشفة)، فلا يُعلَن نقصٌ في مشروعٍ لم يستعمله قط.
+ */
+function gapsForProject(scope: ProjectScope): LedgerGap[] {
+  const used = new Set(scope.projectPath ? sessionsDb.listProvidersByProjectPath(scope.projectPath) : []);
+  return KNOWN_GAPS.filter((gap) => !isHiddenHistoryProvider(gap.harness) || used.has(gap.harness));
+}
 
 const DEFAULT_HARNESSES: LedgerHarness[] = ['claude', 'codex', 'opencode'];
 
@@ -1138,7 +1148,7 @@ export const costLedgerService = {
       conversations: totals.conversations,
       byVendor: decorate(projectCostLedgerDb.getVendorTotals(scope), true),
       byModel: decorate(projectCostLedgerDb.getModelTotals(scope), false),
-      gaps: [...KNOWN_GAPS],
+      gaps: gapsForProject(scope),
     };
   },
 

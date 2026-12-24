@@ -1,7 +1,12 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { isScheduledUpdate, isTerminalUpdateState, type UpdateJobSnapshot } from '../updateJobClient';
+import {
+  automaticReturnI18nArgs,
+  isScheduledUpdate,
+  isTerminalUpdateState,
+  type UpdateJobSnapshot,
+} from '../updateJobClient';
 import { completedStepsDuration, failureStatusKey, stepLabelKey, type UpdateSteps } from '../updateSteps';
 import { formatElapsed, stageDuration } from '../updateTimings';
 import { useTickingNow } from '../useTickingNow';
@@ -57,8 +62,16 @@ export function UpdateJobView({ job, steps, jobId, clockOffsetMs, stillOn, suppr
   // A quiet frame (scheduled, done, cancelled) keeps the console behind the opened step list.
   const logVisible = Boolean(job.statusUrl) && !steps.isFailed && ((running && !scheduled) || stepsOpen);
 
+  // A degraded return (ADR-283 §3.6) has no failed step yet, so the sentence stands on its own.
+  const returned = job.automaticReturn && !steps.isFailed ? automaticReturnI18nArgs(job.automaticReturn) : null;
+
   return (
     <>
+      {returned && (
+        <div className="px-6 pb-3">
+          <UpdateNotice tone="warning" role="status">{t(returned.key, returned.params)}</UpdateNotice>
+        </div>
+      )}
       {running && !scheduled && steps.percent !== null && steps.stepNumber !== null && (
         <UpdateProgressLine
           current={steps.stepNumber}

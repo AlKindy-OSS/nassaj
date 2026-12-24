@@ -2,6 +2,9 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { resolveCredentialChoice, type CredentialHandle } from '@/services/isolation/credential-choice.js';
+import { credentialUnit } from '@/services/isolation/credential-principal.js';
+import { multiCredentialsEnabled } from '@/services/isolation/multi-credentials-flag.js';
 import { authorizedLocalModelServers, hasRunnableLocalServers, isLocalModel } from '@/services/isolation/local-model-config.js';
 import { isOpencodeSpawnVendorsEnabled } from '@/services/isolation/opencode-spawn-vendor.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
@@ -14,6 +17,7 @@ import { setCodexCatalogInvalidator } from '@/modules/providers/list/codex/codex
 import type { IProvider } from '@/shared/interfaces.js';
 import type {
   LLMProvider,
+  ProviderCatalogReadOptions,
   ProviderChangeActiveModelInput,
   ProviderCurrentActiveModel,
   ProviderModelsCacheInfo,
@@ -119,7 +123,21 @@ type ProviderModelsServiceDependencies = {
 
 type ProviderModelsOptions = {
   bypassCache?: boolean;
+  /** The credential the catalog is for (ADR-273 §4); default: the member's current choice. */
+  credential?: CredentialHandle | null;
 };
+
+// The registry uses the CLI key for this provider and Gemini as its storage unit.
+const CATALOG_PROVIDER_KEYS: Partial<Record<LLMProvider, string>> = { antigravity: 'agy' };
+
+/** The credential a catalog is read with. Null with the feature off: the adapters decide, as before it. */
+function catalogCredential(
+  provider: LLMProvider, userId: string | number | null | undefined, given: CredentialHandle | null | undefined,
+): CredentialHandle | null {
+  if (!multiCredentialsEnabled()) return null;
+  const unit = CATALOG_PROVIDER_KEYS[provider] ?? provider;
+  return given && given.unit === credentialUnit(unit) ? given : resolveCredentialChoice({ user: userId, unit });
+}
 
 /**
  * Composite in-memory/persisted cache key: the provider, optionally scoped to a
@@ -136,6 +154,7 @@ type CacheKey = string & { readonly __brand?: 'ProviderModelsCacheKey' };
 const buildCacheKey = (
   provider: LLMProvider,
   userId?: string | number | null,
+  credentialId?: string,
 ): CacheKey => (
   userId === null || userId === undefined || userId === ''
     // B-342: an identity-less lookup gets its OWN bucket, never the bare
@@ -145,7 +164,7 @@ const buildCacheKey = (
     // other in one entry — and the loser is served to whoever asks next, for
     // 24 hours, from a file on disk.
     ? `${provider}::system`
-    : `${provider}::user:${String(userId)}`
+    : `${provider}::user:${String(userId)}${credentialId ? `::credential:${credentialId}` : ''}`
 );
 
 type ProviderModelsCacheEntry = {
@@ -263,6 +282,11 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
   // resolve to the bare-provider key and are unaffected.
   const memoryCache = new Map<CacheKey, ProviderModelsCacheEntry>();
   const pendingRequests = new Map<CacheKey, Promise<ProviderModelsResult>>();
+  // B-2133: raised when a member moves to another account of a provider, so a probe
+  // begun on the old one is recognised when it lands. Keyed by the member's bare key;
+  // one number per (provider, member) that ever switched.
+  const accountGenerations = new Map<CacheKey, number>();
+  let lastPersist: Promise<void> = Promise.resolve();
   let persistedCacheLoaded = false;
   let persistedCacheLoadPromise: Promise<void> | null = null;
 
@@ -312,11 +336,12 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     cacheKey: CacheKey,
     userId?: string | number | null,
     authenticatedPrincipal?: unknown,
+    credential: CredentialHandle | null = null,
   ): void => {
     if (pendingRequests.has(cacheKey)) {
       return;
     }
-    void loadAndCacheModels(provider, cacheKey, userId, authenticatedPrincipal).catch(() => {
+    void loadAndCacheModels(provider, cacheKey, userId, authenticatedPrincipal, credential).catch(() => {
       // Background refresh failure is non-fatal: the stale entry stays served and
       // the next request retries. The adapter already degrades on its own errors.
     });
@@ -350,33 +375,33 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     await persistedCacheLoadPromise;
   };
 
-  const persistCache = async (): Promise<void> => {
-    try {
-      await writeProviderModelsCacheFile(cachePath, memoryCache, now());
-    } catch (error) {
-      console.warn('Unable to persist provider models cache:', error);
-    }
+  /** One write at a time, each of the entries as they are then: a dropped list never lands last. */
+  const persistCache = (): Promise<void> => {
+    lastPersist = lastPersist.then(async () => {
+      try {
+        await writeProviderModelsCacheFile(cachePath, memoryCache, now());
+      } catch (error) {
+        console.warn('Unable to persist provider models cache:', error);
+      }
+    });
+    return lastPersist;
   };
 
-  const setCacheEntry = async (
-    cacheKey: CacheKey,
-    models: ProviderModelsDefinition,
-  ): Promise<ProviderModelsCacheEntry> => {
+  /** Drops one member's entries of a provider, of every credential, from `entries`. */
+  const dropMemberEntries = (entries: Map<CacheKey, unknown>, memberKey: CacheKey): boolean => {
+    const stale = [...entries.keys()].filter((key) => key === memberKey || key.startsWith(`${memberKey}::credential:`));
+    stale.forEach((key) => entries.delete(key));
+    return stale.length > 0;
+  };
+
+  const createCacheEntry = (models: ProviderModelsDefinition): ProviderModelsCacheEntry => {
     const currentTime = now();
     // A degraded/fallback catalog is cached only briefly so the live fetch is
     // re-attempted soon; an authoritative live catalog keeps the long TTL.
     const ttl = models.degraded === true
       ? PROVIDER_MODELS_DEGRADED_CACHE_TTL_MS
       : PROVIDER_MODELS_CACHE_TTL_MS;
-    const entry: ProviderModelsCacheEntry = {
-      updatedAt: currentTime,
-      expiresAt: currentTime + ttl,
-      models,
-    };
-
-    memoryCache.set(cacheKey, entry);
-    await persistCache();
-    return entry;
+    return { updatedAt: currentTime, expiresAt: currentTime + ttl, models };
   };
 
   const loadAndCacheModels = (
@@ -384,20 +409,30 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     cacheKey: CacheKey,
     userId?: string | number | null,
     authenticatedPrincipal?: unknown,
+    credential: CredentialHandle | null = null,
+    options: ProviderCatalogReadOptions = {},
   ): Promise<ProviderModelsResult> => {
     // `userId` reaches the adapter so credential-isolating providers (Claude)
     // probe under the right subscription; non-isolated adapters ignore it.
-    const loadCatalog = () => resolveProvider(provider).models.getSupportedModels(userId ?? null);
-    const request = runCatalogProbe(provider, userId, authenticatedPrincipal, loadCatalog)
+    const { models: adapter } = resolveProvider(provider);
+    const loadCatalog = () => adapter.getSupportedModels(userId ?? null, credential, options);
+    const memberKey = buildCacheKey(provider, userId);
+    const generation = accountGenerations.get(memberKey);
+    const request: Promise<ProviderModelsResult> = runCatalogProbe(provider, userId, authenticatedPrincipal, loadCatalog)
       .then(async (models) => {
-        const entry = await setCacheEntry(cacheKey, models);
+        const entry = createCacheEntry(models);
+        // Whoever was already waiting gets this answer; after a switch it is kept for nobody else.
+        if (accountGenerations.get(memberKey) === generation) {
+          memoryCache.set(cacheKey, entry);
+          await persistCache();
+        }
         return {
           models,
           cache: toProviderModelsCacheInfo(entry, 'fresh'),
         };
       })
       .finally(() => {
-        pendingRequests.delete(cacheKey);
+        if (pendingRequests.get(cacheKey) === request) pendingRequests.delete(cacheKey);
       });
 
     pendingRequests.set(cacheKey, request);
@@ -413,7 +448,8 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     // Scope the whole cache lookup to (provider, user). Callers that pass no
     // userId (e.g. the send hot path) use the shared bare-provider key, so their
     // behaviour is unchanged.
-    const cacheKey = buildCacheKey(provider, userId);
+    const credential = catalogCredential(provider, userId, options.credential);
+    const cacheKey = buildCacheKey(provider, userId, credential?.credentialId);
 
     if (options.bypassCache) {
       const pendingRequest = pendingRequests.get(cacheKey);
@@ -421,7 +457,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
         return pendingRequest;
       }
 
-      return loadAndCacheModels(provider, cacheKey, userId, authenticatedPrincipal);
+      return loadAndCacheModels(provider, cacheKey, userId, authenticatedPrincipal, credential, { explicitRefresh: true });
     }
 
     const cachedModels = pruneExpiredMemoryEntry(cacheKey, now(), 'memory');
@@ -452,7 +488,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     // UI always gets an instant answer and the catalog updates for next time.
     const staleEntry = peekMemoryEntry(cacheKey);
     if (staleEntry) {
-      triggerBackgroundRefresh(provider, cacheKey, userId, authenticatedPrincipal);
+      triggerBackgroundRefresh(provider, cacheKey, userId, authenticatedPrincipal, credential);
       // `revalidating: true` tells the caller this is a stale snapshot served
       // while a fresh fetch runs in the background, so the list it renders may be
       // replaced on the next read. Every other return path leaves the flag unset.
@@ -466,7 +502,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     // No cache at all (cold start) — there is nothing to serve, so await the
     // fetch this once. The adapter degrades to its fallback on failure, so this
     // still resolves quickly under normal conditions.
-    return loadAndCacheModels(provider, cacheKey, userId, authenticatedPrincipal);
+    return loadAndCacheModels(provider, cacheKey, userId, authenticatedPrincipal, credential);
   };
 
   const getCurrentActiveModel = async (
@@ -577,9 +613,10 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
    * seeded value is returned on the next resume instead of the catalog default.
    *
    * Providers that DO carry their own per-session model (claude transcript,
-   * opencode.db, cursor store, the agy brain) must NOT be seeded — their own
+   * opencode.db, cursor store, the agy transcript) must NOT be seeded — their own
    * store is already authoritative — so callers only invoke this for the
-   * memoryless providers.
+   * memoryless providers. One exception (T-2274): a new agy chat started on "agy
+   * default" is seeded with `auto`, a choice its transcript cannot tell.
    *
    * Idempotent and best-effort:
    *   * an empty/whitespace model (no explicit selection) seeds nothing, so the
@@ -623,7 +660,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
   };
 
   /**
-   * Drops one (provider, user) catalog entry from memory and disk so the next
+   * Drops one (provider, user) catalog, of every credential, from memory and disk so the next
    * picker read reloads it (used after a user's Codex models cache refresh).
    */
   const invalidateProviderModels = async (
@@ -631,9 +668,29 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     userId?: string | number | null,
   ): Promise<void> => {
     await loadPersistedCache();
-    if (memoryCache.delete(buildCacheKey(provider, userId))) {
-      await persistCache();
+    if (dropMemberEntries(memoryCache, buildCacheKey(provider, userId))) await persistCache();
+  };
+
+  /**
+   * B-2133: the member now runs on another account of this provider. Forgets the old account's
+   * catalogs (memory and disk, every credential), its breaker, and its reads still running: their
+   * late result is not cached and no later read joins them. Everything a new read depends on is
+   * done before the first await.
+   *
+   * Not {@link invalidateProviderModels}: Codex calls that one from INSIDE its own probe, whose
+   * fresh result must be kept.
+   */
+  const providerAccountChanged = async (provider: LLMProvider, userId: string | number): Promise<void> => {
+    const memberKey = buildCacheKey(provider, userId);
+    accountGenerations.set(memberKey, (accountGenerations.get(memberKey) ?? 0) + 1);
+    dropMemberEntries(pendingRequests, memberKey);
+    dropMemberEntries(memoryCache, memberKey);
+    resolveProvider(provider).models.forgetAccount?.(userId);
+    if (!persistedCacheLoaded) {
+      await loadPersistedCache();
+      dropMemberEntries(memoryCache, memberKey);
     }
+    await persistCache();
   };
 
   const clearCache = (): void => {
@@ -675,6 +732,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     resolveResumeModel,
     seedSessionModel,
     invalidateProviderModels,
+    providerAccountChanged,
     clearCache,
   };
 };

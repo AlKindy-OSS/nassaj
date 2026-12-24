@@ -33,7 +33,6 @@ test('every tool the 2.6.4 binary lists is either mapped or refused', () => {
     'webfetch', 'websearch', 'write']);
   assert.deepEqual(catalog, OPENCODE2_TOOL_MAP.catalog, 'L1 denies exactly the catalog the binary lists');
   for (const id of catalog) assert.match(denialOf(id) ?? '', /not reviewed for Claude parity/u, id);
-  assert.match(denialOf('question', { questions: [] }) ?? '', /question tool is not available/u);
 });
 
 test('Code Mode `execute` is refused whatever its arguments', () => {

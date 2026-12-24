@@ -126,6 +126,17 @@ describe('DSH toolbar model selection', () => {
   });
 });
 
+it('hands the model switcher the read it makes when opened (B-2133)', () => {
+  const onRefreshProviderModels = vi.fn(async () => {});
+  render(<ChatComposer {...props({
+    sessionId: 'open', sessionCurrentModel: 'sonnet', onChangeSessionModel: vi.fn(), onRefreshProviderModels,
+    providerModelCatalog: { claude: { OPTIONS: [{ value: 'sonnet', label: 'Sonnet' }], DEFAULT: 'sonnet' } },
+  })} />);
+  expect(onRefreshProviderModels).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'inlineModelSwitcher.ariaLabel' }));
+  expect(onRefreshProviderModels).toHaveBeenCalledOnce();
+});
+
 describe('execution limits in the composer', () => {
   it.each(['codex', 'claude', 'antigravity', 'dsh', 'opencode'])('opens separately from %s permissions', (displayProvider) => {
     const onModeSwitch = vi.fn();

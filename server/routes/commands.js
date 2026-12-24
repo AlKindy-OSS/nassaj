@@ -10,12 +10,15 @@ import { isSessionId } from "../shared/session-id.js";
 import { providerModelsService } from "../modules/providers/services/provider-models.service.js";
 import { getClaudeBuiltInCommands } from "../claude-sdk.js";
 import { resolveProviderEnv } from "../services/isolation/resolve-provider-env.js";
+import { resolveCredentialChoice } from "../services/isolation/credential-choice.js";
 import { isMemberActor } from "../services/isolation/credential-actor.js";
 import { parseFrontMatter } from "../shared/frontmatter.js";
 import { findAppRoot, getModuleDir } from "../utils/runtime-paths.js";
 import { projectsDb, sessionsDb } from "../modules/database/index.js";
 import { isSessionAccessibleByUser } from "../modules/providers/services/session-access.js";
 import { descriptorNamed, descriptorPath } from "../modules/providers/shared/pinned-fd.js";
+import { platformSupports } from "../platform/capabilities.js";
+import { openPathChecked, PathCheckError } from "../platform/path-checked-open.js";
 import {
   callCodexAppServer,
   startCodexCompaction,
@@ -80,7 +83,35 @@ async function readOpenedFileAtMost(handle, size) {
   return bytes.subarray(0, offset).toString("utf8");
 }
 
+/** The canonical path of `commandPath` and its root; a link as the file itself is left for the open to refuse. */
+async function resolveCommandInRoots(commandPath, allowedRoots) {
+  const roots = await Promise.all(allowedRoots.filter(Boolean).map((root) => fs.realpath(root).catch(() => null)));
+  const target = path.join(await fs.realpath(path.dirname(commandPath)), path.basename(commandPath));
+  const root = roots.find((candidate) => candidate && isDescendantPath(candidate, target));
+  if (!root) throw commandFileError("COMMAND_ACCESS_DENIED", "Command file is outside an allowed root");
+  return { root, target };
+}
+
+/** The same contract where descriptors have no kernel name (Windows, ADR-276 D3): path checks around the open. */
+async function readPathCheckedCommandFile(commandPath, allowedRoots) {
+  const { root, target } = await resolveCommandInRoots(commandPath, allowedRoots);
+  const { handle, stat } = await openPathChecked(target, { root, singleLink: true }).catch((error) => {
+    if (!(error instanceof PathCheckError)) throw error;
+    if (error.reason === "missing") throw commandFileError("ENOENT", "Command file does not exist");
+    throw commandFileError("COMMAND_ACCESS_DENIED", `Command file is not safe to open: ${error.reason}`);
+  });
+  try {
+    if (stat.size > MAX_COMMAND_FILE_BYTES) {
+      throw commandFileError("COMMAND_FILE_TOO_LARGE", "Command file is too large");
+    }
+    return await readOpenedFileAtMost(handle, Number(stat.size));
+  } finally {
+    await handle.close();
+  }
+}
+
 async function readContainedCommandFile(commandPath, allowedRoots) {
+  if (!platformSupports("pinned-file-read")) return readPathCheckedCommandFile(commandPath, allowedRoots);
   const roots = (await Promise.all(allowedRoots.filter(Boolean).map(openPinnedCommandRoot)))
     .filter(Boolean);
   let commandHandle;
@@ -131,13 +162,12 @@ async function readContainedCommandFile(commandPath, allowedRoots) {
 // excluded: it has no model state in useChatComposerState/useChatProviderState
 // yet, so context.provider never carries it.
 const MODEL_PROVIDERS = [
-  "claude", "cursor", "codex", "antigravity", "opencode",
+  "claude", "codex", "antigravity", "opencode",
   "kimi", "deepseek", "glm",
 ];
 
 const MODEL_PROVIDER_LABELS = {
   claude: "Claude",
-  cursor: "Cursor",
   codex: "Codex",
   antigravity: "Antigravity",
   opencode: "OpenCode",
@@ -596,7 +626,7 @@ const CODEX_APP_SERVER_COMMANDS = [
 
 // Providers whose sessions must NOT be shown the Claude-only built-ins above
 // (OC-19). Scoped to opencode per the OpenCode-compat plan; other non-Claude
-// providers (cursor/codex/…) keep the full static list unchanged — their
+// providers (codex/…) keep the full static list unchanged — their
 // command UX is outside this task's scope. Add a provider here to extend the filter.
 const BUILTIN_FILTER_PROVIDERS = new Set(["opencode"]);
 
@@ -1408,7 +1438,8 @@ router.post("/list", async (req, res) => {
     // own (ADR-152 A1 §3.4): null here, and the probe below spawns nothing.
     const probeConfigDir =
       provider === "claude" && isMemberActor(userId)
-        ? resolveProviderEnv(userId, "claude").CLAUDE_CONFIG_DIR ?? null
+        ? resolveProviderEnv(userId, "claude", process.env, "chat",
+          { credential: resolveCredentialChoice({ user: userId, unit: "claude" }) }).CLAUDE_CONFIG_DIR ?? null
         : null;
     const builtInList = await resolveDynamicBuiltIns(provider, {
       userId,

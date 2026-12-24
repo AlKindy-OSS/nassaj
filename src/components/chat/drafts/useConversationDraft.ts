@@ -6,11 +6,13 @@
  * new-session button moves its non-empty draft into the new conversation. A
  * send from a not-yet-born conversation that then receives its session id
  * keeps whatever was typed meanwhile instead of hiding it in the old slot.
+ * A draft placed from outside (`placeDraft`, ADR-281) is shown, never carried over.
  */
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 
 import {
+  consumePlacedDraft,
   deleteDraft,
   isDraftEmpty,
   isNewDraftKey,
@@ -18,6 +20,7 @@ import {
   moveDraft,
   readDraft,
   saveDraft,
+  subscribePlacedDrafts,
   type DraftContent,
 } from './draftStore';
 
@@ -54,7 +57,9 @@ function useApplyDraft(args: UseConversationDraftArgs, refs: DraftRefs) {
   const restoreStoredAttachments = useCallback((key: string) => {
     refs.loadingKeyRef.current = key;
     void loadDraftAttachments(key).then((loaded) => {
-      if (refs.loadingKeyRef.current === key) refs.loadingKeyRef.current = null;
+      // A draft applied since then replaced this one.
+      if (refs.loadingKeyRef.current !== key) return;
+      refs.loadingKeyRef.current = null;
       if (refs.activeKeyRef.current !== key) return;
       if (loaded.images.length + loaded.files.length === 0) saveDraft(key, refs.contentRef.current);
       if (loaded.images.length > 0) setImages(mergeLoaded(loaded.images));
@@ -67,12 +72,20 @@ function useApplyDraft(args: UseConversationDraftArgs, refs: DraftRefs) {
     setInput(draft.text);
     setImages(draft.images);
     setFiles(draft.files);
+    refs.loadingKeyRef.current = null;
     if (key && !draft.complete) restoreStoredAttachments(key);
-  }, [restoreStoredAttachments, setFiles, setImages, setInput]);
+  }, [refs, restoreStoredAttachments, setFiles, setImages, setInput]);
+
+  useEffect(() => subscribePlacedDrafts((key) => {
+    if (refs.activeKeyRef.current !== key) return;
+    consumePlacedDraft(key);
+    applyDraft(key);
+  }), [applyDraft, refs]);
 
   useEffect(() => {
     // Mount: the text came from the initial state; stored attachments are read back.
     const key = refs.activeKeyRef.current;
+    if (key) consumePlacedDraft(key);
     if (key && !readDraft(key).complete) restoreStoredAttachments(key);
   }, [refs, restoreStoredAttachments]);
 
@@ -108,7 +121,8 @@ export function useConversationDraft(args: UseConversationDraftArgs) {
     }
     const previous = activeKeyRef.current;
     if (previous === draftKey) return;
-    const carries = carriesDraft(previous, draftKey, carryPendingRef.current, sentFromNewRef.current);
+    const placed = draftKey !== null && consumePlacedDraft(draftKey);
+    const carries = !placed && carriesDraft(previous, draftKey, carryPendingRef.current, sentFromNewRef.current);
     carryPendingRef.current = false;
     sentFromNewRef.current = null;
     activeKeyRef.current = draftKey;

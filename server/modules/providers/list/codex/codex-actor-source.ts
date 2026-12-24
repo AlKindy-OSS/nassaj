@@ -4,7 +4,7 @@ import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { TextDecoder } from 'node:util';
 
-import { descriptorNamed } from '../../shared/pinned-fd.js';
+import { descriptorNamed, requirePinnedReads } from '../../shared/pinned-fd.js';
 
 import { withTranscriptReadPermit } from './codex-rollout-links.js';
 
@@ -84,6 +84,7 @@ async function openBeneath(root: string, canonical: string): Promise<FileHandle>
 /** Pin one authorized source beneath a server-derived sessions root; caller retains and finally closes it. */
 export async function openActorSource(sessionsRoot: string, filePath: string, signal?: AbortSignal): Promise<ActorSource> {
   return withTranscriptReadPermit(signal, async () => {
+    requirePinnedReads();
     const root = await realpath(sessionsRoot), canonical = await realpath(filePath);
     const rootStat = await lstat(root, { bigint: true });
     const initial = await lstat(filePath, { bigint: true });

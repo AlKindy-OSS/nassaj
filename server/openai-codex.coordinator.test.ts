@@ -341,6 +341,9 @@ describe('delegation block — single Codex construction disables native multi-a
     });
     assert.equal(composed['features.multi_agent'], false);
     assert.deepEqual(composed.mcp_servers, {});
+    // ADR-134 A2: the relay is passed beside that config (thread params), never inside it.
+    assert.match(codexSrc, /createCodexAppServerThread\(\{[\s\S]{0,600}relay: relayRun \?\? undefined,/);
+    assert.doesNotMatch(codexSrc.slice(codexSrc.indexOf('composeCodexLaunchConfig({'), codexSrc.indexOf('codex = new Codex({')), /relay/u);
     // Owner decision 2026-10-13: no thread-cap key by default; Codex decides the count.
     const config = codexMultiAgentConfig(resolveCodexAgentCap({}));
     assert.deepEqual({ ...config }, { 'features.multi_agent': true, 'agents.max_depth': 10 },

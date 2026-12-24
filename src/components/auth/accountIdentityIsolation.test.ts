@@ -8,7 +8,6 @@ it('removes account-scoped drafts, credentials and receipts while retaining devi
   localStorage.setItem('auth-token', 'legacy-token');
   localStorage.setItem('draft_input_project-a', 'private draft');
   localStorage.setItem('theme', 'dark');
-  sessionStorage.setItem('cursorSessionId', 'session-a');
   sessionStorage.setItem('sidebar-width', '300');
   const event = vi.fn();
   window.addEventListener('auth:identity-changing', event);
@@ -17,7 +16,6 @@ it('removes account-scoped drafts, credentials and receipts while retaining devi
 
   expect(localStorage.getItem('auth-token')).toBeNull();
   expect(localStorage.getItem('draft_input_project-a')).toBeNull();
-  expect(sessionStorage.getItem('cursorSessionId')).toBeNull();
   expect(localStorage.getItem('theme')).toBe('dark');
   expect(sessionStorage.getItem('sidebar-width')).toBe('300');
   expect(event).toHaveBeenCalledOnce();

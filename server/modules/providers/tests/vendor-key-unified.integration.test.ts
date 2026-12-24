@@ -3,7 +3,7 @@
  * wiring end to end: the real migration and fan-out runtimes, the real
  * dispatcher gate (`withKeyWriteGate`: backup → link mode → (user, harness)
  * lock), the real Claude and Codex writers, the real AES store and a real
- * database with an isolated sharing policy. Nothing is mocked.
+ * database with an isolated sharing policy. Only the OpenCode executable is simulated.
  *
  *   1. A deleted key never comes back: adopt → delete without confirm → the
  *      migration and the sweep run again (a restart) → the AES record stays
@@ -19,7 +19,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 
 // B-1544: must stay the first app-side import; it sandboxes HOME, CLAUDE_CONFIG_DIR, DATABASE_PATH.
-import { assertInsideSandbox, removeSandbox } from './helpers/hermetic-sandbox.js';
+import { assertInsideSandbox, removeSandbox, sandboxHome } from './helpers/hermetic-sandbox.js';
 
 const ANTHROPIC_KEY = 'sk' + '-ant-api03-INTEGRATION-DO-NOT-LEAK';
 const OPENAI_KEY = 'sk' + '-proj-INTEGRATION-DO-NOT-LEAK';
@@ -39,10 +39,15 @@ const { vendorKeyMigrationService } = await import('../services/vendor-key-migra
 const { vendorKeyFanoutService } = await import('../services/vendor-key-fanout.runtime.js');
 const { listSweepMemberIds } = await import('../services/vendor-key-sweep-members.js');
 
+const { installCredentialCli } = await import('../list/opencode/adapter/gen2/__tests__/credential-cli.js');
+const previousBinary = process.env.OPENCODE_PATH;
+await installCredentialCli(sandboxHome);
 await initializeDatabase();
 store._resetProviderSecretsServerKeyCache();
 
 after(() => {
+  if (previousBinary === undefined) delete process.env.OPENCODE_PATH;
+  else process.env.OPENCODE_PATH = previousBinary;
   closeConnection();
   removeSandbox();
 });

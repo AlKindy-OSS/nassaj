@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Dispatch, RefObject, SetStateAction, TouchEvent, WheelEvent } from 'react';
+import type { Dispatch, ReactNode, RefObject, SetStateAction, TouchEvent, WheelEvent } from 'react';
 import { ArrowDownIcon, RefreshCw } from 'lucide-react';
 
 import { useSessionParticipants } from '../../../participants';
@@ -28,6 +28,7 @@ import PeerMessageCard from '../../../peer-relay/PeerMessageCard';
 import { isPeerTurnStart } from '../../../peer-relay/peerDisplay';
 import { usePeerTimeline } from '../../../peer-relay/usePeerTimeline';
 import type { EngineProvider } from '../../hooks/engineProviderSession';
+import type { ProviderModelStatus } from '../../hooks/providerModelOffers';
 
 import MessageComponent from './MessageComponent';
 import { getHiddenErrorIndexes } from './hideErrors';
@@ -61,6 +62,8 @@ interface ChatMessagesPaneProps {
    * فقط wheel/touchmove، فتبقى حالة السهم مطابقة للموضع الفعلي.
    */
   onScroll?: () => void | Promise<void>;
+  /** One line above the model picker of a new chat. */
+  newChatNotice?: ReactNode;
   historyError?: HistoryError | null;
   // T-1821: retryHistory حُذف من الواجهة — المعالج انتقل إلى ChatComposer (jump-down).
   isLoadingSessionMessages: boolean;
@@ -94,12 +97,15 @@ interface ChatMessagesPaneProps {
   glmModel: string;
   setGlmModel: (model: string) => void;
   providerModelCatalog: Partial<Record<LLMProvider, ProviderModelsDefinition>>;
+  offeredModelCatalog: Partial<Record<LLMProvider, ProviderModelsDefinition>>;
+  providerModelStatus: Partial<Record<LLMProvider, ProviderModelStatus>>;
+  onRetryProviderModels: (provider: LLMProvider) => Promise<void>;
   providerModelsLoading: boolean;
   providerModelsRefreshing: boolean;
   providerAuthStatus: ProviderAuthStatusMap;
   /** إعادة تحميل كتالوج النماذج بدون bypassCache — يُستدعى عند فتح المنتقي. */
   onRefreshProviderModels: () => Promise<void>;
-  onHardRefreshProviderModels: () => void;
+  onHardRefreshProviderModels: () => Promise<void>;
   onRefreshAuthStatus: (force?: boolean) => Promise<void>;
   setInput: Dispatch<SetStateAction<string>>;
   isLoadingMoreMessages: boolean;
@@ -176,6 +182,7 @@ export default function ChatMessagesPane({
   onTouchStart,
   onTouchMove,
   onScroll,
+  newChatNotice,
   historyError,
   isLoadingSessionMessages,
   chatMessages,
@@ -205,6 +212,9 @@ export default function ChatMessagesPane({
   glmModel,
   setGlmModel,
   providerModelCatalog,
+  offeredModelCatalog,
+  providerModelStatus,
+  onRetryProviderModels,
   providerModelsLoading,
   providerModelsRefreshing,
   providerAuthStatus,
@@ -411,7 +421,7 @@ export default function ChatMessagesPane({
       className="relative flex-1 overflow-y-auto overflow-x-hidden px-0 py-1 sm:px-4"
     >
       {/* Empty chat: the wrapper takes the pane height so the provider picker centers. */}
-      <div ref={contentRef} className={chatMessages.length === 0 ? "h-full" : "space-y-2 sm:space-y-3"}>
+      <div ref={contentRef} className={chatMessages.length === 0 ? "flex h-full flex-col" : "space-y-2 sm:space-y-3"}>
         {/* T-1821: حُذف زرّ التحديث من هنا — الزرّ الموحَّد (jump-down) في ChatComposer
               يتولّى دور retryHistory عند وجود historyError. النصّ يبقى للإعلام، إلا «revision»
               فحلّه التحديث وحده، فيكفي ظهور السهم. */}
@@ -429,41 +439,49 @@ export default function ChatMessagesPane({
             </div>
           </div>
         ) : chatMessages.length === 0 && historyError ? null : chatMessages.length === 0 ? (
-          <ProviderSelectionEmptyState
-            selectedSession={selectedSession}
-            currentSessionId={currentSessionId}
-            provider={provider}
-            setProvider={setProvider}
-            engineProvider={engineProvider}
-            setEngineProvider={setEngineProvider}
-            onSelectClaudeEngineProvider={onSelectClaudeEngineProvider}
-            textareaRef={textareaRef}
-            claudeModel={claudeModel}
-            setClaudeModel={setClaudeModel}
-            codexModel={codexModel}
-            setCodexModel={setCodexModel}
-            antigravityModel={antigravityModel}
-            setAntigravityModel={setAntigravityModel}
-            opencodeModel={opencodeModel}
-            setOpenCodeModel={setOpenCodeModel}
-            kimiModel={kimiModel}
-            setKimiModel={setKimiModel}
-            deepseekModel={deepseekModel}
-            setDeepSeekModel={setDeepSeekModel}
-            dshModel={dshModel}
-            setDshModel={setDshModel}
-            glmModel={glmModel}
-            setGlmModel={setGlmModel}
-            providerModelCatalog={providerModelCatalog}
-            providerModelsLoading={providerModelsLoading}
-            providerModelsRefreshing={providerModelsRefreshing}
-            providerAuthStatus={providerAuthStatus}
-            onRefreshProviderModels={onRefreshProviderModels}
-            onHardRefreshProviderModels={onHardRefreshProviderModels}
-            onRefreshAuthStatus={onRefreshAuthStatus}
-            setInput={setInput}
-            onShowSettings={onShowSettings}
-          />
+          <>
+            {newChatNotice}
+            <div className="min-h-0 flex-1">
+              <ProviderSelectionEmptyState
+                selectedSession={selectedSession}
+                currentSessionId={currentSessionId}
+                provider={provider}
+                setProvider={setProvider}
+                engineProvider={engineProvider}
+                setEngineProvider={setEngineProvider}
+                onSelectClaudeEngineProvider={onSelectClaudeEngineProvider}
+                textareaRef={textareaRef}
+                claudeModel={claudeModel}
+                setClaudeModel={setClaudeModel}
+                codexModel={codexModel}
+                setCodexModel={setCodexModel}
+                antigravityModel={antigravityModel}
+                setAntigravityModel={setAntigravityModel}
+                opencodeModel={opencodeModel}
+                setOpenCodeModel={setOpenCodeModel}
+                kimiModel={kimiModel}
+                setKimiModel={setKimiModel}
+                deepseekModel={deepseekModel}
+                setDeepSeekModel={setDeepSeekModel}
+                dshModel={dshModel}
+                setDshModel={setDshModel}
+                glmModel={glmModel}
+                setGlmModel={setGlmModel}
+                providerModelCatalog={providerModelCatalog}
+                offeredModelCatalog={offeredModelCatalog}
+                providerModelStatus={providerModelStatus}
+                onRetryProviderModels={onRetryProviderModels}
+                providerModelsLoading={providerModelsLoading}
+                providerModelsRefreshing={providerModelsRefreshing}
+                providerAuthStatus={providerAuthStatus}
+                onRefreshProviderModels={onRefreshProviderModels}
+                onHardRefreshProviderModels={onHardRefreshProviderModels}
+                onRefreshAuthStatus={onRefreshAuthStatus}
+                setInput={setInput}
+                onShowSettings={onShowSettings}
+              />
+            </div>
+          </>
         ) : (
           <>
             {/* Loading indicator for older messages (hide when load-all is active) */}

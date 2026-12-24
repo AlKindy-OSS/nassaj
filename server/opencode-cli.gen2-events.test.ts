@@ -92,7 +92,8 @@ const fakeNormalize = (_provider: string, raw: Record<string, any>, sessionId: s
 const realGuard = await import(`${url('./services/isolation/opencode-baseurl-guard.js')}?real`);
 mock.module(url('./services/isolation/opencode-baseurl-guard.js'), { namedExports: realGuard });
 const realLocal = await import(`${url('./services/isolation/local-model-config.js')}?real`);
-mock.module('child_process', { namedExports: { spawn: spawnFake } });
+const { default: _default, ...childProcess } = await import('node:child_process');
+mock.module('child_process', { namedExports: { ...childProcess, spawn: spawnFake } });
 mock.module('cross-spawn', { defaultExport: spawnFake });
 mock.module(url('./modules/database/index.js'), {
   namedExports: {
@@ -124,7 +125,7 @@ mock.module(url('./modules/providers/list/opencode/opencode-redaction-secrets.js
   namedExports: { collectOpenCodeTurnSecrets: () => [] },
 });
 mock.module(url('./services/notification-orchestrator.js'), {
-  namedExports: { notifyRunFailed: () => undefined, notifyRunStopped: () => undefined },
+  namedExports: { notifyRunFailed: () => undefined, notifyRunStopped: () => undefined, notifyPermissionRequired: () => undefined },
 });
 const realUtils = await import(`${url('./shared/utils.js')}?real`);
 mock.module(url('./shared/utils.js'), {
@@ -134,6 +135,10 @@ mock.module(url('./shared/utils.js'), {
     stampCoordinatorId: (payload: object) => payload,
     resolveOpenCodeBinaryPath: () => '/fake/opencode',
   },
+});
+// ADR-280: the session relay is not under test here (its own suite: opencode-cli.peer-relay.acceptance.test.ts).
+mock.module(url('./modules/peer-relay/index.js'), {
+  namedExports: { attachRelayToRun: async () => null, readPeerDeliveryTurn: () => null, recordSessionMode: () => undefined },
 });
 mock.module(url('./shared/cwd-check.js'), {
   namedExports: { checkCwdExists: async () => ({ ok: true }), buildCwdMissingPayload: () => ({}) },
@@ -145,7 +150,7 @@ mock.module(url('./services/isolation/resolve-provider-env.js'), {
   namedExports: { resolveProviderEnv: () => ({ PATH: '/usr/bin', XDG_CONFIG_HOME: '/nonexistent-launch-stream', XDG_DATA_HOME: '/nonexistent-launch-stream-data' }) },
 });
 mock.module(url('./services/provider-run-presence.js'), {
-  namedExports: { beginProviderRun: () => ({ end: () => undefined, rekey: () => undefined, setPid: () => undefined }) },
+  namedExports: { beginProviderRun: () => ({ end: () => undefined, rekey: () => undefined, setPid: () => undefined, clearPid: () => undefined }) },
 });
 mock.module(url('./modules/providers/harness-update/spawn-admission.js'), {
   namedExports: { refuseSpawnIfHarnessUpdating: () => false },
@@ -153,12 +158,13 @@ mock.module(url('./modules/providers/harness-update/spawn-admission.js'), {
 // B-2080: the OpenCode version gate's probe; a gen-1 answer keeps the real run-command
 // (and its command-board/database imports) out of this unit's module graph.
 mock.module(url('./modules/providers/harness-update/run-command.js'), {
-  namedExports: { defaultRunVersion: async () => '1.19.6' },
+  namedExports: { defaultRunVersion: async () => 'opencode v2.6.4' },
 });
 mock.module(url('./modules/providers/list/opencode/opencode-home.js'), {
   namedExports: {
     resolveOpenCodeDatabasePathForUser: () => sessionDbPath,
     isOpenCodeSessionOnlyOnGrantTree: () => false,
+    openCodeDataHomeMayHold: () => true,
   },
 });
 mock.module(url('./services/isolation/local-model-config.js'), {
@@ -197,12 +203,9 @@ mock.module(url('./modules/providers/list/opencode/opencode-run-permissions.js')
   namedExports: { ...realPermissions, resolveOpenCodePermissionParity: fakeOpenCodePermissionParity },
 });
 mock.module(url('./modules/providers/list/opencode/opencode-parity-runtime.js'), { namedExports: fakeOpenCodeParityRuntime });
-// ADR-268 S3: gen 2 is not selectable yet (supported set {1}); the launcher gets gen 1's
-// process layout with gen 2's event module, so its stdout and stderr handling is what runs.
-const { OPENCODE_GEN1_ADAPTER } = await import(url('./modules/providers/list/opencode/adapter/gen1/index.js'));
 const { OPENCODE_GEN2_EVENTS } = await import(url('./modules/providers/list/opencode/adapter/gen2/events.js'));
 mock.module(url('./modules/providers/list/opencode/opencode-version-gate.js'), {
-  namedExports: { resolveOpenCodeAdapter: async () => ({ adapter: { ...OPENCODE_GEN1_ADAPTER, events: OPENCODE_GEN2_EVENTS }, refusal: null }) },
+  namedExports: { resolveOpenCodeAdapter: async () => ({ adapter: { ...(await import('./modules/providers/list/opencode/adapter/__tests__/single-child.js')).fixtureAdapter, events: OPENCODE_GEN2_EVENTS }, refusal: null }) },
 });
 const { spawnOpenCode } = await import('./opencode-cli.js');
 

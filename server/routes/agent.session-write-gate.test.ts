@@ -25,7 +25,6 @@ mock.module('@/claude-sdk.js', {
     isClaudeSDKSessionActive: () => false,
   },
 });
-mock.module('@/cursor-cli.js', { namedExports: { spawnCursor: async () => {} } });
 mock.module('@/openai-codex.js', { namedExports: { queryCodex: async () => {} } });
 mock.module('@/opencode-cli.js', { namedExports: { spawnOpenCode: async () => {} } });
 // The credential gate has its own suite (credential-gate.entry-points.test.ts).

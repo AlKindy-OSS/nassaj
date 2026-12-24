@@ -196,3 +196,29 @@ test('a tampered payload cannot cross devices or prevent delivery of another row
   assert.deepEqual(rec.sent.map(item => item.endpoint), ['https://push.example/b']);
   assert.equal(outboxRows().length, 0);
 });
+
+test('ADR-275 S12: each waiting question reaches the phone once', async () => {
+  const userId = await userWithDevices('https://push.example/question');
+  const { sent, sendNotification } = recorder();
+  const orchestrator = createNotificationOrchestrator({ sendNotification, now, autoDrain: false });
+  const question = { userId, provider: 'opencode', sessionId: 's1', toolName: 'AskUserQuestion' };
+  for (const requestId of ['r1', 'r1', 'r2']) orchestrator.notifyPermissionRequired({ ...question, requestId });
+  await orchestrator.drainOutbox();
+  assert.deepEqual(sent.map(({ payload }) => payload.protectedPush.data.code), ['permission.required', 'permission.required']);
+});
+
+test('ADR-281: two reminders due together both reach an important-only phone, with their text and tag', async () => {
+  const userId = await userWithDevices('https://push.example/reminders-phone');
+  pushSubscriptionsDb.setEventLevel(userId, 'https://push.example/reminders-phone', 'important');
+  const { sent, sendNotification } = recorder();
+  const outbox = orchestrator(sendNotification);
+  outbox.notifyReminderDue({ userId, reminderId: 1, text: 'راجع العقد' });
+  outbox.notifyReminderDue({ userId, reminderId: 2, text: '😀'.repeat(1000) });
+  outbox.notifyReminderDue({ userId, reminderId: 1, text: 'راجع العقد' });
+  await outbox.drainOutbox();
+  const [first, second, ...rest] = sent.map(({ payload }) => payload.protectedPush as unknown as { body: string; data: object });
+  assert.equal(rest.length, 0);
+  assert.equal(first!.body, 'راجع العقد', 'no harness label');
+  assert.deepEqual(first!.data, { code: 'reminder.due', reminderId: 1, sessionId: null, tag: 'reminder:1' });
+  assert.ok(Buffer.byteLength(JSON.stringify(second)) < 2000, 'a push service takes it');
+});

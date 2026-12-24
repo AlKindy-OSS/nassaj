@@ -11,6 +11,7 @@ import { hashDependencyTreeV2 } from './lib/dependency-tree-identity-v2.mjs';
 import { computeOidTripleTargetDigest } from './lib/oid-triple-target.mjs';
 import { oidTriplePm2TransportFixture, attachOidTripleSocketFixture } from './oid-triple-test-fixtures.mjs';
 import { retainOidTripleExecutor } from './preview-oid-capsule-launcher.mjs';
+import { exchangePaths } from './lib/atomic-exchange-capability.mjs';
 
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const git=(root,...args)=>execFileSync('/usr/bin/git',args,{cwd:root,encoding:'utf8'}).trim();
@@ -76,7 +77,7 @@ for (const scenario of ['after-start','partial-clone']) test(`resume ${scenario}
     const journalFile=path.join(root,'.git',identity.journalBasename);
     const prepared=prepareOidTripleDependencyExchange(root,journalFile,{...transaction,bootDirection:undefined,pair:{...transaction.pair,databaseState:'PRE_CANDIDATE'}});
     const dependencySlot=oidTripleDependencySlot(root,prepared);
-    assert.equal(spawnSync('/usr/bin/mv',['--exchange','--no-copy','-T',locations[1],dependencySlot]).status,0);
+    assert.equal(exchangePaths(locations[1],dependencySlot).status,0);
     locations[1]=dependencySlot;
     transaction={...transaction,dependencyExchange:prepared.dependencyExchange};
     transaction.supervisor=oidTriplePm2TransportFixture(root,running,transaction);

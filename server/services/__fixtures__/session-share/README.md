@@ -24,7 +24,8 @@ has since been replaced by synthetic values (B-1520).
   `msg_10000000-NNNN` / `req_10000000-NNNN` / `ses_10000000-NNNN`, numbered in the
   original sort order so readers that order by id still see the same sequence.
 - Tool outputs replaced by `[fixture: tool output truncated]`; Codex encrypted
-  reasoning replaced by `fixture-encrypted`; Claude thinking signatures by
+  reasoning replaced by `fixture-encrypted`; every sentence of a prompt or answer
+  is invented (B-2127); Claude thinking signatures by
   `fixture-signature`.
 - Long texts (thinking, injected instructions, agent messages) truncated in the
   middle with `…[fixture-truncated]…`, keeping head and tail so closing tags stay.

@@ -31,7 +31,7 @@ test('actual dispatch persists private native proof, strips public live/replay f
         runWriter.send({ kind: 'session_created', sessionId, provider: 'codex' } as never);
         runWriter.send(attachCodexCompletionProof({ kind: 'complete', sessionId, provider: 'codex', clientMsgId: options.clientMsgId }, proof) as never);
       },
-      queryClaudeSDK: async () => {}, spawnCursor: async () => {}, spawnAntigravity: async () => {},
+      queryClaudeSDK: async () => {}, spawnAntigravity: async () => {},
       spawnKimi: async () => {}, spawnGlm: async () => {}, spawnOpenCode: async () => {},
       getSessionProvider: () => 'codex', getActiveClaudeSDKSessions: () => [],
     } as never;
@@ -109,17 +109,14 @@ test('actual dispatch persists private native proof, strips public live/replay f
       writer, dependencies, owner);
     assert.equal(frames.at(-1)?.code, 'invalid_turn_content');
 
-    let cursorResumes = 0;
     sessionsDb.createSession('cursor-resume-control', 'cursor', TEST_GIT_PROJECT);
     sessionWorkspaceModesDb.markShared('cursor-resume-control', TEST_GIT_PROJECT, 'cursor');
     await dispatch('cursor-resume', { command: '', sessionId: 'cursor-resume-control',
       options: { sessionId: 'cursor-resume-control', resume: true } } as never, writer, {
       ...dependencies, getSessionProvider: () => 'cursor',
-      spawnCursor: async (command: string) => { cursorResumes++; assert.equal(command, ''); },
     } as never, owner);
-    // cursor is retired as a body (T-1953): the empty-command resume control gets
-    // the typed provider_removed refusal and never reaches spawnCursor (B-1426).
-    assert.equal(cursorResumes, 0, 'a retired cursor resume control must never launch');
+    // The Cursor body is deleted: an old client's empty-command resume control
+    // still gets the typed provider_removed refusal (B-1426).
     assert.equal(frames.at(-1)?.notStarted, true);
     assert.equal(frames.at(-1)?.code, 'provider_removed');
     assert.equal(launches, 4, 'blank, malformed, oversized or unsupported attachments must never reach Codex');

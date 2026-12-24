@@ -73,7 +73,10 @@ async function providerRoots(): Promise<Array<{ root: string; member: string | n
     for (const root of await spec.sharedRoots().catch(() => [] as string[])) roots.push({ root, member: null });
     if (!spec.underHome) continue;
     const underHome = spec.underHome;
-    for (const member of members) roots.push({ root: path.join(os.homedir(), '.nassaj-users', member, underHome), member });
+    for (const member of members) {
+      const memberRoot = path.join(os.homedir(), '.nassaj-users', member);
+      for (const root of [path.join(memberRoot, underHome), ...(spec.credentialRoots?.(memberRoot) ?? [])]) roots.push({ root, member });
+    }
   }
   return roots;
 }

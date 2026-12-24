@@ -31,6 +31,8 @@ import fs from 'node:fs';
 
 import type { Database } from 'better-sqlite3';
 
+import { platformSupports } from '../../platform/capabilities.js';
+
 import { liftFence, listScopedFences, readCommittedScopeLifts } from './permission-fence.js';
 import { permissionProcessTag, scanServiceProcessesForTags, type ServiceTagScan } from './process-tag-identity.js';
 
@@ -175,6 +177,8 @@ export const proveSessionFenceContainment = (
   dependencies: ContainmentDependencies,
 ): ContainmentVerdict => {
   if (hasOpenScopeWork(database, fence)) return 'leases_open';
+  // Windows cannot identify the processes a dead server left; only the owner's lift remains.
+  if (!platformSupports('process-identity')) return 'not_provable';
   const set = unresolvedDecisions(database, fence);
   if ('unprovable' in set || set.decisions.length === 0) return 'not_provable';
   const verdicts = set.decisions.map(decision => decisionEvidence(decision, dependencies));

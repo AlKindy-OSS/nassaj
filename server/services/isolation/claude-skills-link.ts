@@ -88,7 +88,7 @@ export function repointSymlink(link: string, desired: string): RepointStatus {
   if (current && !current.isSymbolicLink()) return 'legacy-real-dir';
   if (current && readlinkOrNull(link) === path.resolve(desired)) return 'unchanged';
   const tmp = path.join(path.dirname(link), `.${path.basename(link)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
-  fs.symlinkSync(desired, tmp);
+  fs.symlinkSync(desired, tmp, 'junction'); // the type matters only on Windows
   try {
     fs.renameSync(tmp, link);
   } catch (err) {

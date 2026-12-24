@@ -41,7 +41,7 @@ import { revokeProjectLiveAccess } from '@/modules/websocket/services/project-me
 import { addSessionMirror, WebSocketWriter } from '@/modules/websocket/services/websocket-writer.service.js';
 import {
   __registerShellSessionForTests,
-  terminateShellSessionsForUserInProject,
+  terminateShellSessionsWhere,
 } from '@/modules/websocket/services/shell-websocket.service.js';
 import {
   recoverOrphanByTransfer,
@@ -182,13 +182,13 @@ test('role matrix with enforcement on', () => {
   assert.equal(projectsDb.isProjectVisibleToUser('no-such-project', owner.id), false, 'unknown id');
 });
 
-test('flag off keeps ADR-089 behaviour exactly', () => {
+test('flag off keeps ADR-089 reading; only added people write (ADR-282)', () => {
   enforce(false);
   assert.equal(projectsDb.isProjectVisibleToUser(projectId, stranger.id), true, 'everyone reads');
   assert.equal(projectsDb.getVisibleProjectPaths(stranger.id).includes(projectPath), true);
   assert.equal(projectsDb.isProjectPathVisibleToUser(projectPath, stranger.id), true);
   assert.equal(projectsDb.isProjectWritableByUser(projectId, stranger.id), false, 'stranger cannot write');
-  assert.equal(projectsDb.isProjectWritableByUser(projectId, participant.id), true, 'participant arm kept');
+  assert.equal(projectsDb.isProjectWritableByUser(projectId, participant.id), false, 'ADR-282: having started a chat grants no write');
   assert.equal(projectsDb.isProjectWritableByUser(projectId, admin.id), false, 'admin gains nothing');
   delete process.env.PROJECT_MEMBERSHIP_ENFORCE;
   assert.equal(projectsDb.isProjectVisibleToUser(projectId, stranger.id), true, 'unset = off');
@@ -568,7 +568,7 @@ test('#4: sub-directory, `..` and symlink paths are gated by the owning project'
   assert.equal(wsProjectPathVisible(sub, stranger.id), true, 'flag off: unregistered sub path unchanged');
 });
 
-test('#5: a session participant who is not a member cannot write/resume under enforcement', () => {
+test('#5: a session participant who is not a member cannot write/resume, in either mode (ADR-282)', () => {
   // A launcher of SESSION_ID (spawn row) who never became / is no longer a member.
   const launcher = makeUser('t5_launcher');
   getConnection().prepare("INSERT INTO session_participants (session_id, user_id, attribution) VALUES (?, ?, 'spawn')")
@@ -576,7 +576,7 @@ test('#5: a session participant who is not a member cannot write/resume under en
   assert.equal(isSessionWritableByUser(SESSION_ID, launcher.id), false);
   assert.equal(isSessionWritableByUser(SESSION_ID, member.id), true);
   enforce(false);
-  assert.equal(isSessionWritableByUser(SESSION_ID, launcher.id), true, 'flag off: participant arm kept');
+  assert.equal(isSessionWritableByUser(SESSION_ID, launcher.id), false, 'flag off: the same rule');
 });
 
 test('#6: revocation ends the removed user\'s /shell PTYs; the socket writer is not detached', () => {
@@ -615,9 +615,12 @@ test('#6: revocation ends the removed user\'s /shell PTYs; the socket writer is 
   writer.send({ type: 'probe', sessionId: otherProjectSession });
   assert.equal(own.received.length, 4, 'other projects keep streaming');
 
-  assert.equal(terminateShellSessionsForUserInProject(member.id, projectPath), 1, 'cleanup member entry');
-  assert.equal(terminateShellSessionsForUserInProject(stranger.id, `${projectPath}-sibling`), 1);
+  assert.equal(endShellsOf(member.id), 1, 'cleanup member entry');
+  assert.equal(endShellsOf(stranger.id), 1, 'the sibling folder was left running');
 });
+
+/** Ends every PTY one person holds and counts them. */
+const endShellsOf = (userId: number) => terminateShellSessionsWhere((shell) => shell.userId === userId).length;
 
 test('owner decision 2026-09-23: only managers grant/change/remove the owner role', async () => {
   const base = `/api/projects/${projectId}/members`;
@@ -726,7 +729,8 @@ test('qa م2: /shell revocation matches the owning project id even for a symlink
     timeoutId: null, projectPath: link, projectId: findOwningProject(link)?.project_id ?? null,
     sessionId: null, writerLease: { release: () => calls.push('release') },
   } as any);
-  assert.equal(terminateShellSessionsForUserInProject(stranger.id, projectPath, projectId), 1);
+  revokeProjectLiveAccess({ projectId, projectPath, userId: stranger.id, stillHasAccess: false, stillHasWrite: false },
+    { clients: [], refreshPresence: () => {} });
   assert.deepEqual(calls.sort(), ['close', 'kill', 'release']);
 });
 
@@ -738,13 +742,15 @@ test('owner decision م1: removal stops only the removed member\'s in-flight tur
   presenceRunStarted({ userId: member.id, sessionId: SESSION_ID, provider: 'claude' } as any);
   const aborted: Array<[string, number]> = [];
   const deps = {
-    clients: [], refreshPresence: () => {}, terminateShells: () => 0,
+    clients: [], refreshPresence: () => {}, terminateShells: () => [],
     abortTurn: (sessionId: string, userId: number) => { aborted.push([sessionId, userId]); return true; },
   };
   try {
-    const kept = revokeProjectLiveAccess({ projectId, projectPath, userId: stranger.id, stillHasAccess: true }, deps);
-    assert.equal(kept.turnsStopped, 0, 'still-authorized (flag off / admin): nothing stopped');
-    const outcome = revokeProjectLiveAccess({ projectId, projectPath, userId: stranger.id, stillHasAccess: false }, deps);
+    const base = { projectId, projectPath, userId: stranger.id };
+    const kept = revokeProjectLiveAccess({ ...base, stillHasAccess: true, stillHasWrite: true }, deps);
+    assert.equal(kept.turnsStopped, 0, 'still a writer (platform role): nothing stopped');
+    // ADR-282: in mode 'all' the removed member still reads, and their work stops all the same.
+    const outcome = revokeProjectLiveAccess({ ...base, stillHasAccess: true, stillHasWrite: false }, deps);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(outcome.turnsStopped, 1);
     assert.deepEqual(aborted, [[SESSION_ID, stranger.id]], 'other project and other member untouched');
@@ -794,7 +800,7 @@ test('re-adding a removed member does not revive their old writer identity', asy
   assert.equal(socket.received.length, 3, 'T-1854: after re-add the same connection streams (the gap)');
   assert.deepEqual(socket.closes, [], 'an inert viewer socket is not closed as a writer');
   assert.deepEqual(terminalCalls.sort(), ['close', 'kill', 'release']);
-  assert.equal(terminateShellSessionsForUserInProject(returning.id, projectPath), 0,
+  assert.equal(endShellsOf(returning.id), 0,
     're-add does not revive the removed PTY');
 });
 

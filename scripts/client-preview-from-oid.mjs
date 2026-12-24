@@ -30,6 +30,7 @@ import { previewControlPaths, readPreviewLedger, recordOidClientServed } from '.
 import { assertOidSourceSnapshot } from './server-preview-from-oid.mjs';
 import { assertNoNonterminalOidTransaction } from './oid-control-journal.mjs';
 import * as installedClientPublisher from './client-build-atomic.mjs';
+import { exchangePaths } from './lib/atomic-exchange-capability.mjs';
 import { createClientAssetManifest, clientPublicationDigest } from './lib/client-publication-artifacts.mjs';
 import { clientTypecheckCommand, runIsolatedClientBuild } from './lib/client-publication-isolation.mjs';
 
@@ -129,7 +130,7 @@ function syncClientCandidateParent(directory) {
 }
 
 function exchangeClientCandidates(left, right) {
-    const result = spawnSync('/usr/bin/mv', ['--exchange','--no-copy','-T',left,right], {encoding:'utf8'});
+    const result = exchangePaths(left, right, { mv: '/usr/bin/mv' });
     if (result.status !== 0) throw new Error('client_candidate_exchange_failed');
 }
 

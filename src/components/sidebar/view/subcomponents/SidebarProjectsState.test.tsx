@@ -45,6 +45,15 @@ describe('SidebarProjectsState search empty state', () => {
     expect(screen.queryByText('projects.tryDifferentSearch')).toBeNull();
   });
 
+  it('says conversation search is unavailable instead of "no matches" (T-2255)', () => {
+    renderState({ searchScope: 'all', isMessageSearchUnavailable: true });
+    expect(screen.getByText('projects.conversationSearchUnavailable')).toBeTruthy();
+    expect(screen.queryByText('projects.noMatchingConversations')).toBeNull();
+    cleanup();
+    renderState({ searchScope: 'titles', isMessageSearchUnavailable: true });
+    expect(screen.getByText('projects.noMatchingProjects')).toBeTruthy();
+  });
+
   it('renders nothing while results are on screen', () => {
     const { container } = renderState({ filteredProjectsCount: 2 });
     expect(container.textContent).toBe('');

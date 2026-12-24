@@ -1,5 +1,7 @@
 /**
- * resolveCredentialPrincipal(userId, provider) — WHOSE credential a spawn uses.
+ * resolveCredentialPrincipal(userId, provider) — WHOSE credential a spawn uses,
+ * under the LEGACY grant tables (ADR-273: read only by credential-choice.js, the
+ * pure decision, while NASSAJ_MULTI_CREDENTIALS is off).
  *
  * T-1675 / ADR-152. Isolation is the base: a member's provider spawn runs on
  * that member's own tree (or injected key). A member may, from the provider's
@@ -59,7 +61,6 @@ export const GRANTABLE_PROVIDERS = Object.freeze([
   'claude',
   'codex',
   'agy',
-  'cursor',
   'opencode',
   'kimi',
   'deepseek',
@@ -225,19 +226,6 @@ export function resolveCredentialPrincipal(userId, provider) {
     });
   }
   return own;
-}
-
-/**
- * Convenience for the many read-side helpers that only need the id. A real id
- * in always yields a real id out (own or owner's); only an anonymous caller
- * gets null back.
- * @template {string|number|null|undefined} T
- * @param {T} userId
- * @param {string} provider
- * @returns {T extends null|undefined ? null : string|number}
- */
-export function credentialPrincipalId(userId, provider) {
-  return /** @type {any} */ (resolveCredentialPrincipal(userId, provider).principalId);
 }
 
 /**

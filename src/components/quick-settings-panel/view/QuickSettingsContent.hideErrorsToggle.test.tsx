@@ -32,6 +32,7 @@ const preferences: QuickSettingsPreferences = {
   hideSchedulingTools: false,
   autoScrollToBottom: true,
   showHardwareUsage: true,
+  showSidebarSearch: false,
 };
 
 const renderContent = (prefs: QuickSettingsPreferences, onPreferenceChange = vi.fn()) => {

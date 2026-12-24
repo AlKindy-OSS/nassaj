@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { failingFilesFromReport, readFileReport } from './lib/test-file-report.mjs';
-import { fileConcurrency, serialFileSet } from './lib/test-file-pool.mjs';
+import { fileConcurrency, runFilePool, serialFileSet } from './lib/test-file-pool.mjs';
 
 const RUNNER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'run-script-tests.mjs');
 
@@ -51,7 +51,7 @@ function runScripts(dir, names, env = {}) {
     const scratch = path.join(dir, `.scratch-${Math.random().toString(16).slice(2)}`);
     mkdirSync(scratch);
     const result = spawnSync(process.execPath, [RUNNER, scratch, '--', ...names], { cwd: dir, encoding: 'utf8',
-        env: { ...process.env, ...env } });
+        maxBuffer: 16 << 20, env: { ...process.env, ...env } });
     rmSync(scratch, { recursive: true, force: true });
     return { status: result.status, out: result.stdout, err: result.stderr };
 }
@@ -169,3 +169,41 @@ test('a sharded file does not inherit the file width, so a runner it starts runs
     assert.match(run.out, /^width=undefined$/m);
     assert.doesNotMatch(run.out, /^width=2$/m);
 });
+
+// B-2146: the runner ended with process.exit(), which dropped the part of the report
+// still queued for a pipe: a pooled run came out green without its summary line.
+test('a pooled report larger than the pipe arrives whole, and the exit code is kept', (t) => {
+    const lines = 2000;
+    const loud = `for (let i = 0; i < ${lines}; i += 1) console.log('loud ' + i + 'x'.repeat(1000));\n`;
+    const dir = fixture(t, { 'a.test.mjs': 'process.exit(Number(process.env.FIXTURE_STATUS));\n', 'loud.test.mjs': loud });
+    for (const status of [0, 1]) {
+        const run = runScripts(dir, ['a.test.mjs', 'loud.test.mjs'],
+            { NASSAJ_TEST_FILE_CONCURRENCY: '2', FIXTURE_STATUS: String(status) });
+        assert.equal(run.status, status);
+        assert.equal(run.out.match(/^loud \d+x+$/gm)?.length, lines, `exit ${status}`);
+        assert.deepEqual(readFileReport(run.out).summaries, [{ files: 2, failed: status, other: 0 }]);
+    }
+});
+
+// B-2176: a worker that waited for memory took the next file without checking that one was
+// left, so it ran `undefined` and the runner crashed near the end of a run.
+for (const [name, isHigh] of [['released after a while', polls => polls <= 6], ['never released', () => true]]) {
+    test(`high memory, ${name}: every file runs exactly once with more workers than files`, async (t) => {
+        const files = ['a', 'b', 'c'];
+        const ran = [];
+        const printed = [];
+        let polls = 0;
+        const result = await runFilePool({ files, width: 5, isSerial: () => false, runRoot: fixture(t, {}), pollMs: 5,
+            memoryHigh: () => isHigh(polls += 1),
+            runFile: async (file) => {
+                ran.push(file);
+                await new Promise(resolve => setTimeout(resolve, 20));
+                return { failed: file === 'b', out: file, err: '' };
+            },
+            print: block => printed.push(block.out) });
+        assert.deepEqual(ran.toSorted(), files);
+        assert.deepEqual(printed, files);
+        assert.deepEqual(result, { failed: 1, stray: [] });
+        assert.ok(polls > 0, 'a worker waited for memory');
+    });
+}

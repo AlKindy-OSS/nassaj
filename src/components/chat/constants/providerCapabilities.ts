@@ -55,8 +55,10 @@ export interface ProviderUiCapabilities {
    * منتقي التفكير/الجهد (ThinkingModeSelector + شارة ULTRACODE). `modes`
    * (اختياري) يحصر القائمة على هويّات effortModes بعينها — غيابه يعني القائمة
    * الكاملة (سلوك claude الحالي بلا تغيير). عند supported=false يُتجاهل modes.
+   * `fromModel` (T-2274): the harness has no effort field; its level is part of
+   * the model id, so the picker chooses another id of the same model.
    */
-  effort: { supported: boolean; modes?: string[] };
+  effort: { supported: boolean; modes?: string[]; fromModel?: boolean };
   /** عدّاد التوكنز/تعفّن السياق (TokenUsageSummary). */
   tokenCounter: { supported: boolean };
   /**
@@ -66,7 +68,7 @@ export interface ProviderUiCapabilities {
    */
   command: { supportsImages: boolean; supportsFiles: boolean };
   /** أوضاع الأذونات المتاحة فعلياً لهذا المزوّد (getPermissionModesForProvider سابقاً). */
-  permissions: { modes: PermissionMode[] };
+  permissions: { modes: PermissionMode[]; autoMode?: 'asks_like_default' };
   /**
    * أي سطح حصّة/فوترة يليق بهذا المزوّد في الشريط العلوي والشريط الجانبي المطويّ.
    *
@@ -154,7 +156,7 @@ export interface ProviderUiCapabilities {
    * - antigravity: true — agy يقبل --model فعلاً (مقيس على 1.1.9)، ويحذفه عند
    *   الاستئناف العادي فقط كي لا يتسرّب اختيار محادثة أخرى؛ أما التبديل الصريح
    *   من هذا المبدّل فيُقرأ عبر getChangedActiveModel (agy-cli.js:513-540).
-   * - cursor/sakana: false — لا آلية active-model موثَّقة أو المزوّد يدير النموذج بنفسه.
+   * - sakana: false — لا آلية active-model موثَّقة أو المزوّد يدير النموذج بنفسه.
    * - الباقون: true — نقطة النهاية تكتب المفتاح وresolveResumeModel يقرأه.
    */
   modelSwitch: { supported: boolean };
@@ -196,7 +198,7 @@ function matrixFields(id: DeclaredCapabilityId): Pick<ProviderUiCapabilities, 'c
   const cell = capabilityCell(id);
   return {
     command: { supportsImages: cell.input.images, supportsFiles: cell.input.files },
-    permissions: { modes: [...cell.permissionModes] },
+    permissions: { modes: [...cell.permissionModes], ...(cell.autoMode ? { autoMode: cell.autoMode } : {}) },
     progress: cell.progress,
   };
 }
@@ -297,9 +299,9 @@ export const PROVIDER_UI_CAPABILITIES: Record<ActiveBodyProvider, ProviderUiCapa
   antigravity: {
     id: 'antigravity',
     displayName: 'Antigravity (agy)',
-    effort: { supported: false },
+    effort: { supported: false, fromModel: true },
     tokenCounter: { supported: false },
-    quota: { isClaudeAccount: false, surface: 'cycle' },
+    quota: { isClaudeAccount: false, surface: 'provider-windows' },
     posture: { supported: true },
     sideChannel: { supported: false },
     agentMode: { supported: false },

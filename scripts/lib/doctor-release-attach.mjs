@@ -25,9 +25,6 @@ import {
     revertReleaseAttachment, runReleaseAttachment,
 } from './release-branch-attach.mjs';
 
-/** app_config key of the owner's prestage setting (update-prestage-settings.js PRESTAGE_SETTINGS_KEY). */
-export const PRESTAGE_SETTINGS_KEY = 'update_prestage_settings';
-
 /** The unfinished job states (source-update-jobs.db.ts SOURCE_UPDATE_ACTIVE_STATES). */
 export const UNFINISHED_JOB_STATES = Object.freeze([
     'awaiting_sessions', 'accepted', 'resolving', 'resolved', 'downloading', 'archive_verified',
@@ -64,30 +61,6 @@ function withReadOnlyTable(databasePath, table, read, fallback) {
     } finally {
         try { db?.close(); } catch { /* read-only handle */ }
     }
-}
-
-/**
- * The owner's stored prestage setting, read READ-ONLY (qa M5), parsed as
- * readStoredPrestageSettings parses it (`update-prestage-settings.js`; that
- * module needs the server's database layer, so it is not imported here).
- * `null` when it cannot be read: the server then also falls back to `null`.
- */
-export function readStoredPrestageSettingsReadOnly(databasePath) {
-    const raw = withReadOnlyTable(databasePath, 'app_config',
-        (db) => db.prepare('SELECT value FROM app_config WHERE key = ?').get(PRESTAGE_SETTINGS_KEY)?.value ?? '', '');
-    if (raw === null) return null;
-    let parsed = null;
-    try { parsed = raw ? JSON.parse(raw) : null; } catch { parsed = null; }
-    const hours = parsed?.prestageQuarantineHours;
-    return {
-        prestageEnabled: typeof parsed?.prestageEnabled === 'boolean' ? parsed.prestageEnabled : true,
-        prestageQuarantineHours: Number.isInteger(hours) && hours >= 0 && hours <= 168 ? hours : 0,
-    };
-}
-
-/** The `verified` policy for the CLI paths: env over the owner's stored setting, as the server decides it. */
-export function cliRequiresVerifiedRelease(env, databasePath) {
-    return releasePolicyRequiresVerification(env, readStoredPrestageSettingsReadOnly(databasePath));
 }
 
 /** The raw maintenance journal (null when never created), or an unreadable marker. */
@@ -154,7 +127,7 @@ export async function runDoctorAttach({ appRoot, env = process.env, confirmed = 
         readQuiescence: createCliQuiescenceReader(context),
         deadlineMs: attachFetchDeadlineMs(env),
         verifySignedRelease: verifySignedReleasePort,
-        requireVerified: cliRequiresVerifiedRelease(env, context.databasePath),
+        requireVerified: releasePolicyRequiresVerification(env),
     });
     return { applied: result.ok, inspection, result };
 }

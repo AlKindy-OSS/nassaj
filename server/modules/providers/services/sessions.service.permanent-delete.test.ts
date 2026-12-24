@@ -122,6 +122,8 @@ before(async () => {
   projectPath = fs.mkdtempSync(path.join(workspaceRoot, 'proj-'));
   projectId = projectsDb.createProjectPath(projectPath, 'B1647', projectOwner.id).project?.project_id as string;
   projectMembersDb.add(projectId, creator.id, 'member', projectOwner.id);
+  // ADR-282: a co-writer is someone added to the project.
+  projectMembersDb.add(projectId, coWriter.id, 'member', projectOwner.id);
   // The admin needs 'write' like everyone else; membership supplies it.
   projectMembersDb.add(projectId, admin.id, 'member', projectOwner.id);
 

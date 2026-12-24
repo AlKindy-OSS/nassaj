@@ -6,7 +6,9 @@
  * Each ask becomes a `permission_request` frame (with the harness `provider`) on the turn's
  * socket and stays open until ONE of:
  *   - the turn owner answers through `resolveParityPermission` (once only);
- *   - the owner's socket closes            → 'offline'  (permission_cancelled);
+ *   - the owner's socket closes            → 'offline'  (permission_cancelled); a question
+ *     (requestParityQuestion) waits for Claude's listener grace window first, so a tab that
+ *     reconnects still finds it (pendingParityPermissions);
  *   - Claude's approval timeout passes     → 'timeout'  (permission_cancelled): 55 s for a
  *     tool, 30 min for an interactive question (parityPermissionTimeoutMs, the same values and
  *     env overrides as claude-sdk.js);
@@ -19,6 +21,7 @@
 import crypto from 'node:crypto';
 
 import { createNormalizedMessage } from '../../shared/utils.js';
+import { watchListenerLoss } from './approval-listener-watch.js';
 
 /** Claude's non-interactive tool approval timeout (claude-sdk.js TOOL_APPROVAL_TIMEOUT_MS). */
 export const PARITY_TOOL_APPROVAL_TIMEOUT_MS = 55000;
@@ -39,16 +42,30 @@ export function parityPermissionTimeoutMs(interactive, env = process.env) {
 
 /** @typedef {'allow'|'reject'|'offline'|'timeout'|'cancel'} ParitySettlement */
 
-/** @type {Map<string, { runId: string, ownerUserId: unknown, provider: string, rejectRewrites: boolean, settle: (how: ParitySettlement) => void }>} */
+/**
+ * @type {Map<string, { runId: string, rejectRewrites: boolean, card: { requestId: string, provider: string, toolName: string,
+ *   ownerUserId: unknown, input: unknown, sessionId: string|null, receivedAt: Date }, settle: (how: ParitySettlement, updatedInput?: unknown) => void }>}
+ */
 const pending = new Map();
 
+/** Settles 'offline' as soon as the owner's socket is gone; returns the detach function. */
+function watchSocketClose(raw, settle) {
+  if (raw && typeof raw.readyState === 'number' && raw.readyState !== 1) {
+    settle('offline');
+    return null;
+  }
+  const onClose = () => settle('offline');
+  raw?.once?.('close', onClose);
+  return () => raw?.off?.('close', onClose);
+}
+
 /**
- * Asks the member; resolves with how the question settled ('allow' only on an owner's approval).
- * @param {{ provider: string, runId: string, ownerUserId: unknown, sessionId: string|null, toolName: string,
- *   input: unknown, writer: any, timeoutMs?: number, interactive?: boolean, rejectRewrites?: boolean }} ask
- * @returns {Promise<ParitySettlement>}
+ * Opens one prompt; resolves with how it settled and the answer's `updatedInput`.
+ * @param {object} ask see requestParityPermission
+ * @param {(settle: (how: ParitySettlement) => void) => (() => void) | null} watch starts the listener watch
+ * @returns {Promise<{ how: ParitySettlement, updatedInput?: unknown }>}
  */
-export function requestParityPermission(ask) {
+function openPrompt(ask, watch) {
   const provider = String(ask.provider || 'parity');
   const requestId = `${provider}-perm-${crypto.randomUUID()}`;
   const send = (fields) => {
@@ -59,27 +76,47 @@ export function requestParityPermission(ask) {
     }
   };
   return new Promise((resolve) => {
-    const raw = ask.writer?.ws;
     let timer = null;
-    const onClose = () => settle('offline');
-    const settle = (how) => {
+    let detach = null;
+    const settle = (how, updatedInput) => {
       if (!pending.has(requestId)) return;
       pending.delete(requestId);
       clearTimeout(timer);
-      raw?.off?.('close', onClose);
+      detach?.();
       if (how !== 'allow' && how !== 'reject') send({ kind: 'permission_cancelled', reason: how });
-      resolve(how);
+      resolve(how === 'allow' && updatedInput !== undefined ? { how, updatedInput } : { how });
     };
-    pending.set(requestId, { runId: ask.runId, ownerUserId: ask.ownerUserId, provider, rejectRewrites: ask.rejectRewrites !== false, settle });
-    if (raw && typeof raw.readyState === 'number' && raw.readyState !== 1) {
-      settle('offline');
-      return;
-    }
-    raw?.once?.('close', onClose);
+    pending.set(requestId, { runId: ask.runId, rejectRewrites: ask.rejectRewrites !== false, settle,
+      card: { requestId, provider, toolName: ask.toolName, ownerUserId: ask.ownerUserId, input: ask.input, sessionId: ask.sessionId, receivedAt: new Date() } });
+    detach = watch(settle);
+    if (!pending.has(requestId)) return;
     timer = setTimeout(() => settle('timeout'), ask.timeoutMs ?? parityPermissionTimeoutMs(ask.interactive === true));
     timer.unref?.();
     send({ kind: 'permission_request', toolName: ask.toolName, input: ask.input });
+    ask.onAsked?.(requestId);
   });
+}
+
+/**
+ * Asks the member; resolves with how the question settled ('allow' only on an owner's approval).
+ * @param {{ provider: string, runId: string, ownerUserId: unknown, sessionId: string|null, toolName: string,
+ *   input: unknown, writer: any, timeoutMs?: number, interactive?: boolean, rejectRewrites?: boolean }} ask
+ * @returns {Promise<ParitySettlement>}
+ */
+export async function requestParityPermission(ask) {
+  return (await openPrompt(ask, (settle) => watchSocketClose(ask.writer?.ws, settle))).how;
+}
+
+/**
+ * Asks the member a harness's own question (ADR-275 S12), waiting as Claude waits: the
+ * interactive ceiling, and the listener grace window when the socket drops. `updatedInput`
+ * carries the answers; `onAsked` gets the request id once the card is out.
+ * @param {{ provider: string, runId: string, ownerUserId: unknown, sessionId: string|null, toolName: string,
+ *   input: unknown, writer: any, timeoutMs?: number, graceMs?: number, onAsked?: (requestId: string) => void }} ask
+ */
+export function requestParityQuestion({ graceMs, ...ask }) {
+  return openPrompt({ ...ask, interactive: true, rejectRewrites: false },
+    (settle) => watchListenerLoss(ask.writer, ask.sessionId, () => settle('offline'), graceMs));
 }
 
 /**
@@ -94,18 +131,28 @@ export function resolveParityPermission(requestOrAnswer, decision = {}) {
   const answer = typeof requestOrAnswer === 'object' && requestOrAnswer !== null ? requestOrAnswer : { ...decision, requestId: requestOrAnswer };
   const entry = typeof answer.requestId === 'string' ? pending.get(answer.requestId) : undefined;
   if (!entry) return false;
-  if (answer.requesterUserId !== undefined && String(answer.requesterUserId) !== String(entry.ownerUserId)) {
-    console.warn('[parity] refused a permission answer from a non-owner', { requestId: answer.requestId, provider: entry.provider });
+  if (answer.requesterUserId !== undefined && String(answer.requesterUserId) !== String(entry.card.ownerUserId)) {
+    console.warn('[parity] refused a permission answer from a non-owner', { requestId: answer.requestId, provider: entry.card.provider });
     return false;
   }
   const rewritten = entry.rejectRewrites && answer.updatedInput !== undefined && answer.updatedInput !== null;
-  entry.settle(answer.allow === true && !rewritten ? 'allow' : 'reject');
+  entry.settle(answer.allow === true && !rewritten ? 'allow' : 'reject', answer.updatedInput);
   return true;
 }
 
 /** True while `requestId` waits for an answer. */
 export function isParityPermissionPending(requestId) {
   return pending.has(requestId);
+}
+
+/**
+ * The open prompts of a session, as a reconnecting tab needs them (the shape of claude-sdk.js
+ * getPendingApprovalsForSession); every session's without an id.
+ * @param {string} [sessionId]
+ */
+export function pendingParityPermissions(sessionId) {
+  const cards = [...pending.values()].map((entry) => entry.card);
+  return sessionId === undefined ? cards : cards.filter((card) => card.sessionId === sessionId);
 }
 
 /** Cancels every question of one run (turn ended, cancelled or killed). */

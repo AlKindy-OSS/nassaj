@@ -13,6 +13,7 @@ import { RUN_PROVIDER_TO_HARNESS } from './harness-availability.contract.js';
 import {
   HARNESS_CAPABILITIES,
   RUN_ID_CAPABILITY_OVERLAYS,
+  accountTraitsOf,
   declaredCapabilitiesOf,
   harnessCapabilitiesOf,
   matrixShapeViolations,
@@ -27,9 +28,31 @@ const KNOWN_GAPS: readonly string[] = [
 ];
 
 describe('G1 harness capability matrix', () => {
+  it('binds the pending model to the confirmed session id only for Claude', () => {
+    const providers = [...BODY_AXIS_IDS, ...Object.keys(RUN_ID_CAPABILITY_OVERLAYS), 'agy', 'constructor', null];
+    assert.deepEqual(providers.filter(id => declaredCapabilitiesOf(id)?.pendingModelStamp === 'confirmed_session'), ['claude']);
+  });
+
   it('requires a Codex transcript grant only for the declared Codex provider', () => {
     const providers = [...BODY_AXIS_IDS, ...Object.keys(RUN_ID_CAPABILITY_OVERLAYS), 'agy', 'constructor', null];
     assert.deepEqual(providers.filter(id => declaredCapabilitiesOf(id)?.sharedResumeGrant === 'codex_transcript'), ['codex']);
+  });
+
+  it('only Claude is verified on Windows (ADR-276, T-2255)', () => {
+    const providers = [...BODY_AXIS_IDS, ...Object.keys(RUN_ID_CAPABILITY_OVERLAYS), 'agy', 'constructor', null];
+    assert.deepEqual(providers.filter(id => declaredCapabilitiesOf(id)?.windows === 'verified'), ['claude']);
+  });
+
+  it('account traits (ADR-273): who follows an engine, spends another provider, or offers no choice', () => {
+    const having = (trait: 'provider' | 'followsEngine' | 'startedChatsOnly' | 'usageRoute' | 'ownDirGrants') =>
+      BODY_AXIS_IDS.filter(id => accountTraitsOf(id)?.[trait]);
+    assert.deepEqual(BODY_AXIS_IDS.filter(id => accountTraitsOf(id) === null), ['antigravity']);
+    assert.deepEqual(having('followsEngine'), ['claude']);
+    assert.deepEqual(having('usageRoute'), ['claude']);
+    assert.deepEqual(having('ownDirGrants'), ['claude']);
+    assert.deepEqual(having('startedChatsOnly'), ['dsh']);
+    assert.equal(accountTraitsOf('dsh')?.provider, 'deepseek');
+    for (const id of ['agy', 'vendor:anthropic', ...RETIRED_PROVIDER_IDS, null]) assert.equal(accountTraitsOf(id), null, String(id));
   });
 
   it('has exactly one cell per body-axis harness, in axis order', () => {
@@ -48,10 +71,8 @@ describe('G1 harness capability matrix', () => {
     assert.deepEqual([...matrixShapeViolations()].sort(), [...KNOWN_GAPS].sort());
   });
 
-  it('every retired harness is a body-axis id', () => {
-    for (const id of BODY_AXIS_IDS.filter(id => RETIRED_PROVIDER_IDS.has(id))) {
-      assert.equal(HARNESS_CAPABILITIES[id].steer.midTurn, 'none', id);
-    }
+  it('no retired harness keeps a cell', () => {
+    assert.deepEqual(Object.keys(HARNESS_CAPABILITIES).filter(id => RETIRED_PROVIDER_IDS.has(id)), []);
   });
 
   it('overlays exist only for run ids outside the axis, each with a body ceiling', () => {

@@ -17,7 +17,7 @@ import {
   isClaudeSdkMechanicalEnabled,
 } from './adapters/claude-sdk-adapter.js';
 import { TurnAdapterRegistry } from './adapters/registry.js';
-import type { HostedTurnProvider } from './adapters/types.js';
+import type { HostedTurnProvider, TurnAdapterProbeRequest } from './adapters/types.js';
 import {
   type CoordinationLevel, type OrchestratorConfig, type OrchestratorDependencies,
   type OrchestratorTarget,
@@ -82,6 +82,8 @@ export type HostedSupervisorExecuteInput = {
   readonly model?: string;
   readonly prompt: string;
   readonly userId: number;
+  /** The credential the chat socket admitted this turn on (ADR-273 §3.1). */
+  readonly credential?: TurnAdapterProbeRequest['credential'];
   readonly clientMsgId: string;
   readonly vendorReceiptInvocation?: object;
   readonly sessionId: string | null;
@@ -152,11 +154,11 @@ export class HostedTurnSupervisorRuntime {
   constructor(
     private readonly env: NodeJS.ProcessEnv = process.env,
     adapter = createHostedVendorAdapter({
-      resolveCredential(provider, userId): string | null {
+      resolveCredential(provider, userId, credential): string | null {
         // ADR-152 A1 §3.5: admitted on a present credential (own or granted); a
         // refusal is "no credential" here (probe false, invoke credential_unavailable).
         try {
-          const resolved = resolveModelRunEnv(userId, provider, process.env);
+          const resolved = resolveModelRunEnv(userId, provider, process.env, 'chat', { credential });
           return resolved[VENDOR_RUNTIME[provider].keyEnv] ?? null;
         } catch (error) {
           if (isCredentialNotLinked(error)) return null;
@@ -303,6 +305,7 @@ export class HostedTurnSupervisorRuntime {
   async preflight(input: {
     provider: SupervisedChatProvider; mode: HostedHarnessMode;
     coordinationLevel: CoordinationLevel; model?: string; userId: number;
+    credential?: TurnAdapterProbeRequest['credential'];
   }): Promise<boolean> {
     if (!this.supports(input) || !Number.isSafeInteger(input.userId) || input.userId < 1) return false;
     const model = resolveModel(input.provider, input.model);
@@ -315,7 +318,7 @@ export class HostedTurnSupervisorRuntime {
       providers.add(review.provider as SupervisedChatProvider);
     }
     for (const provider of providers) {
-      const result = await this.#registry.probe({ provider, userId: input.userId });
+      const result = await this.#registry.probe({ provider, userId: input.userId, credential: input.credential });
       if (!result.available || !result.capability) return false;
     }
     return true;
@@ -486,6 +489,7 @@ export class HostedTurnSupervisorRuntime {
         coordinationLevel: input.coordinationLevel,
         prompt: input.prompt,
         userId: input.userId,
+        credential: input.credential,
         turn: adopted.turn,
         run: adopted.run,
         writerEpoch,

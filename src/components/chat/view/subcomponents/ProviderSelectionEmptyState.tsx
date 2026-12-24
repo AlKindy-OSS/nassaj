@@ -5,7 +5,12 @@ import { Trans, useTranslation } from "react-i18next";
 import { useAntigravityActiveModel } from "../../hooks/useAntigravityActiveModel";
 import { useNewChatLocalBlocks } from "../../hooks/useNewChatLocalBlocks";
 import type { EngineProvider } from "../../hooks/engineProviderSession";
+import type { ProviderModelStatus } from "../../hooks/providerModelOffers";
 import { usePaletteOps } from "../../../../contexts/PaletteOpsContext";
+import { useOptionalAuth } from "../../../auth";
+import { disabledOf } from "../../../harness-choice/harnessChoice";
+import { harnessSaveFailureKey } from "../../../harness-choice/harnessSaveFailure";
+import { useHarnessAvailability, type HarnessSaveFailure } from "../../../settings/hooks/useHarnessAvailability";
 import { useUnifiedKeysEnabled } from "../../../provider-auth/hooks/useLinkMode";
 import { useVendorKeyStatuses } from "../../../provider-auth/hooks/useVendorKeyStatuses";
 import {
@@ -13,7 +18,8 @@ import {
 } from "../../../provider-auth/vendorProviders";
 import { isProviderGloballyDisabled } from "../../../../../shared/disabledProviders";
 import { sortByHarnessOrder } from "../../../../../shared/harnessOrder";
-import { engineProviderLabel, isEngineProviderEligible } from "../../../../../shared/engineProviders";
+import { ELIGIBLE_ENGINE_PROVIDERS, engineProviderLabel, isEngineProviderEligible } from "../../../../../shared/engineProviders";
+import { accountTraitsOf } from "../../../../../shared/harness-capabilities.contract";
 import { LOCAL_ENGINE, isLocalModelId } from "../../../../../shared/localEngine";
 import SessionProviderLogo from "../../../llm-logo-provider/SessionProviderLogo";
 import type {
@@ -45,6 +51,9 @@ import {
 } from "../../../../shared/view/ui";
 import { getProviderDisplayName } from "../../constants/providerCapabilities";
 
+import { useAccountsInUse } from "../../../credential-switch/useAccountsInUse";
+import { isolateBidi } from "../../../quick-settings-panel/subscriptionHelpers";
+
 import DshSelectionDisclosure from "./DshSelectionDisclosure";
 
 import {
@@ -61,6 +70,7 @@ import {
 } from "./modelPickerRows";
 import { isFavorite, resolveFavoriteRows } from "./modelFavorites";
 import LocalModelPickerBlocks from "./LocalModelPickerBlocks";
+import ModelListNotice from "./ModelListNotice";
 import {
   isLocalBody,
   localModelLabel,
@@ -72,7 +82,6 @@ import { localServerText } from "./localModelText";
 import { useFavoriteModels } from "../../../../hooks/useFavoriteModels";
 import {
   isHarnessOffered,
-  useHarnessAvailabilitySnapshot,
 } from "../../../../stores/harnessAvailabilityStore";
 
 // Globally disabled providers (T-864, shared/disabledProviders.ts) never make
@@ -172,19 +181,30 @@ type ProviderSelectionEmptyStateProps = {
   /** T-2086/ADR-224: DeepSeek Harness model (static catalog). */
   dshModel?: string;
   setDshModel?: (model: string) => void;
+  /** Complete lists, live or fallback: names the model in use. */
   providerModelCatalog: Partial<Record<LLMProvider, ProviderModelsDefinition>>;
+  /** The lists a member may pick from (B-2133). Without it, `providerModelCatalog`. */
+  offeredModelCatalog?: Partial<Record<LLMProvider, ProviderModelsDefinition>>;
+  providerModelStatus?: Partial<Record<LLMProvider, ProviderModelStatus>>;
+  onRetryProviderModels?: (provider: LLMProvider) => Promise<void>;
   providerModelsLoading: boolean;
   providerModelsRefreshing: boolean;
   providerAuthStatus: ProviderAuthStatusMap;
   /** إعادة تحميل كتالوج النماذج بدون bypassCache — يُستدعى عند فتح المنتقي. */
   onRefreshProviderModels: () => Promise<void>;
-  onHardRefreshProviderModels: () => void;
+  onHardRefreshProviderModels: () => Promise<void> | void;
   /** @param force When true, bypasses the 30-second TTL on the caller side. */
   onRefreshAuthStatus: (force?: boolean) => Promise<void>;
   setInput: React.Dispatch<React.SetStateAction<string>>;
   /** Opens settings, optionally deep-linking to a specific agent/category (B-256). */
   onShowSettings?: (dest?: SettingsDeepLink) => void;
 };
+
+const NO_STATUS: Partial<Record<LLMProvider, ProviderModelStatus>> = {};
+const retryNothing = async () => {};
+
+/** The refresh button frees itself by then even if the server never answers about accounts. */
+const REFRESH_BUSY_LIMIT_MS = 30_000;
 
 type ProviderGroup = {
   id: ActiveBodyProvider;
@@ -221,48 +241,49 @@ function getCurrentModel(
 function CollapsibleGroupHeader({
   expanded,
   onToggle,
-  spaced,
+  action,
   children,
 }: {
   expanded: boolean;
   onToggle: () => void;
-  /** Adds a small top gap so it aligns with the between-groups separator. */
-  spaced: boolean;
+  action?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
-    <button
-      type="button"
-      onClick={onToggle}
-      onKeyDown={(e) => {
-        // cmdk's root keydown also handles Enter (it selects the highlighted
-        // item). Stop it here so activating the header ONLY toggles the group
-        // instead of also picking a model.
-        if (e.key === "Enter" || e.key === " " || e.key === "Spacebar") {
-          e.stopPropagation();
-        }
-      }}
-      aria-expanded={expanded}
-      className={[
-        "flex w-full items-center justify-between gap-1.5 rounded-sm px-2 py-1.5",
-        // design-ok: uppercase/tracking-wider intentionally omitted — Arabic
-        // text (e.g. "المفضّلة") breaks when letter-spacing is applied to
-        // connected script. Latin provider names remain readable without it.
-        "text-xs font-medium text-muted-foreground",
-        "transition-colors hover:bg-accent/40 hover:text-foreground focus:outline-none",
-        "focus-visible:ring-2 focus-visible:ring-ring",
-        spaced ? "mt-1" : "",
-      ].join(" ").trim()}
-    >
-      <span className="flex min-w-0 items-center gap-1.5">{children}</span>
-      <ChevronDown
+    <div className="grid grid-cols-[minmax(0,1fr)_auto_1.75rem] items-center">
+      <button
+        type="button"
+        onClick={onToggle}
+        onKeyDown={(e) => {
+          // cmdk's root keydown also handles Enter (it selects the highlighted
+          // item). Stop it here so activating the header ONLY toggles the group
+          // instead of also picking a model.
+          if (e.key === "Enter" || e.key === " " || e.key === "Spacebar") {
+            e.stopPropagation();
+          }
+        }}
+        aria-expanded={expanded}
         className={[
-          "h-3.5 w-3.5 shrink-0 transition-transform duration-150",
-          expanded ? "" : "-rotate-90 rtl:rotate-90",
+          "col-span-full row-start-1 grid w-full grid-cols-subgrid items-center rounded-sm px-2 py-1.5",
+          // design-ok: uppercase/tracking-wider intentionally omitted — Arabic
+          // text (e.g. "المفضّلة") breaks when letter-spacing is applied to
+          // connected script. Latin provider names remain readable without it.
+          "text-xs font-medium text-muted-foreground",
+          "transition-colors hover:bg-accent/40 hover:text-foreground focus:outline-none",
+          "focus-visible:ring-2 focus-visible:ring-ring",
         ].join(" ").trim()}
-        aria-hidden="true"
-      />
-    </button>
+      >
+        <span className="flex min-w-0 items-center gap-1.5">{children}</span>
+        <ChevronDown
+          className={[
+            "col-start-3 h-3.5 w-3.5 justify-self-end transition-transform duration-150",
+            expanded ? "" : "-rotate-90 rtl:rotate-90",
+          ].join(" ").trim()}
+          aria-hidden="true"
+        />
+      </button>
+      {action}
+    </div>
   );
 }
 
@@ -292,6 +313,9 @@ export default function ProviderSelectionEmptyState({
   dshModel = DSH_FALLBACK_MODELS.DEFAULT,
   setDshModel,
   providerModelCatalog,
+  offeredModelCatalog = providerModelCatalog,
+  providerModelStatus = NO_STATUS,
+  onRetryProviderModels = retryNothing,
   providerModelsLoading,
   providerModelsRefreshing,
   providerAuthStatus,
@@ -304,6 +328,7 @@ export default function ProviderSelectionEmptyState({
   const { t } = useTranslation("chat");
   const { openSettings } = usePaletteOps();
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [failure, setFailure] = useState<HarnessSaveFailure | null>(null);
   // ADR-030: gate the three hosted vendor providers in the picker behind a
   // configured API key. Fetch existence only (never the value).
   // `refresh` is destructured deliberately: the hook only fetches on mount, and
@@ -337,6 +362,8 @@ export default function ProviderSelectionEmptyState({
   const [isLocalRefreshing, setIsLocalRefreshing] = useState(false);
   // Prevents launching a second concurrent refresh (e.g. rapid double-click).
   const refreshInFlightRef = useRef(false);
+  // The refresh of an opened dialog, apart from the button's: a press during it must go through.
+  const openRefreshInFlightRef = useRef(false);
 
   // T-871: per-group collapse state for the picker. `searchQuery` mirrors the
   // cmdk search box (uncontrolled — we only observe it) so an active search can
@@ -366,19 +393,20 @@ export default function ProviderSelectionEmptyState({
   // user sees an up-to-date list without pressing the manual refresh button.
   // The catalog call is ordinary (no bypassCache): if the server cache is warm
   // it returns instantly; if it is stale it serves the old entry and reloads in
-  // the background (stale-while-revalidate). `refreshInFlightRef` blocks
+  // the background (stale-while-revalidate). `openRefreshInFlightRef` blocks
   // concurrent calls — e.g. rapid open/close — without duplicating that guard.
   useEffect(() => {
     if (!dialogOpen) return;
-    if (refreshInFlightRef.current) return;
-    refreshInFlightRef.current = true;
+    setFailure(null);
+    if (openRefreshInFlightRef.current) return;
+    openRefreshInFlightRef.current = true;
     Promise.all([onRefreshProviderModels(), onRefreshAuthStatus(), refreshVendorKeys()])
       .catch(() => {
         // Each individual refresh handles its own errors internally; swallow here
         // to keep the in-flight guard reset even when one function rejects.
       })
       .finally(() => {
-        refreshInFlightRef.current = false;
+        openRefreshInFlightRef.current = false;
       });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dialogOpen]);
@@ -387,17 +415,23 @@ export default function ProviderSelectionEmptyState({
     if (providerModelsRefreshing || refreshInFlightRef.current) return;
     refreshInFlightRef.current = true;
     setIsLocalRefreshing(true);
+    let limit: number | undefined;
     try {
       // force=true bypasses the 30-second TTL on refreshAuthStatus so an
       // explicit button press always fetches a fresh auth status, not just
       // models. Without force the auth part is silently dropped within 30 s of
       // the dialog open, leaving the provider filter on stale data.
-      await Promise.all([
+      const refreshed = Promise.all([
         onHardRefreshProviderModels(),
         onRefreshAuthStatus(true),
         refreshVendorKeys(),
       ]);
+      await Promise.race([
+        refreshed,
+        new Promise<void>((resolve) => { limit = window.setTimeout(resolve, REFRESH_BUSY_LIMIT_MS); }),
+      ]);
     } finally {
+      window.clearTimeout(limit);
       refreshInFlightRef.current = false;
       setIsLocalRefreshing(false);
     }
@@ -417,7 +451,39 @@ export default function ProviderSelectionEmptyState({
 
   // Compute per-provider visibility and disabled state via shared filter helpers.
   // Logic lives in providerAuthFilter.ts — no inline duplication here.
-  const harnessAvailability = useHarnessAvailabilitySnapshot();
+  const owner = useOptionalAuth()?.user?.role === "owner";
+  const { t: settingsText } = useTranslation("settings");
+  const { snapshot: harnessAvailability, save, saving } = useHarnessAvailability(owner && dialogOpen);
+
+  function defaultControl(group: ProviderGroup) {
+    const { enabled, source, error } = harnessAvailability;
+    const id = enabled.find((item) => item === group.id);
+    if (!owner || !id || source !== "live" || error) return null;
+    const current = id === harnessAvailability.default;
+    const label = t(current ? "providerSelection.defaultLabel" : "providerSelection.setDefaultLabel", { name: group.name });
+    return (
+      <button
+        type="button"
+        aria-label={label}
+        title={label}
+        aria-pressed={current}
+        aria-disabled={current || saving}
+        aria-busy={saving}
+        className="col-start-2 row-start-1 z-10 flex min-h-7 items-center gap-1 rounded-sm px-2 text-xs font-medium text-primary hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring aria-pressed:text-muted-foreground aria-disabled:cursor-default aria-busy:opacity-60"
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+        }}
+        onClick={async () => {
+          if (current || saving) return;
+          setFailure(null);
+          setFailure(await save({ disabled: disabledOf(enabled), defaultHarness: id }));
+        }}
+      >
+        {current && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
+        {t(current ? "providerSelection.defaultHarness" : "providerSelection.setDefault")}
+      </button>
+    );
+  }
   const offeredMeta = useMemo(() => pickerProviderMeta(harnessAvailability.enabled), [harnessAvailability.enabled]);
 
   const providerVisibilityMap = useMemo<Record<LLMProvider, boolean>>(() => {
@@ -442,7 +508,7 @@ export default function ProviderSelectionEmptyState({
     return offeredMeta
       .filter((p) => providerVisibilityMap[p.id])
       .map((p) => {
-        const models = providerModelCatalog[p.id]?.OPTIONS ?? [];
+        const models = offeredModelCatalog[p.id]?.OPTIONS ?? [];
         return {
           id: p.id,
           name: p.name,
@@ -461,7 +527,7 @@ export default function ProviderSelectionEmptyState({
         if (providerModelsLoading) return true; // fail-open during load
         return g.models.length > 0;
       });
-  }, [offeredMeta, providerModelCatalog, providerVisibilityMap, providerDisabledMap, providerModelsLoading, hideUnlinked, vendorKeyStatuses]);
+  }, [offeredMeta, offeredModelCatalog, providerVisibilityMap, providerDisabledMap, providerModelsLoading, hideUnlinked, vendorKeyStatuses]);
 
   // Flat list of all rows across all visible groups — used by resolveFavoriteRows
   // to handle stale favourites: a favourite key that is no longer in this flat
@@ -479,11 +545,26 @@ export default function ProviderSelectionEmptyState({
     return result;
   }, [providerAuthStatus]);
 
+  const accounts = useAccountsInUse();
   const allFlatRows = useMemo<PickerRow[]>(() => {
     return visibleProviderGroups.flatMap((group) =>
-      rowsForBody(group.id, providerModelCatalog, vendorKeyStatuses, authModes, { hideUnlinked }),
+      rowsForBody(group.id, offeredModelCatalog, vendorKeyStatuses, authModes, { hideUnlinked, accounts }),
     );
-  }, [visibleProviderGroups, providerModelCatalog, vendorKeyStatuses, authModes, hideUnlinked]);
+  }, [visibleProviderGroups, offeredModelCatalog, vendorKeyStatuses, authModes, hideUnlinked, accounts]);
+
+  /**
+   * B-2133: the lists whose rows show under a group and that did not load. The Claude group also
+   * carries its engines' rows, each from a list of its own; one without a key has no rows to doubt.
+   */
+  const listsOf = useCallback((group: ProviderGroup): { id: LLMProvider; name: string }[] => {
+    if (providerDisabledMap[group.id] || (isVendorProvider(group.id) && !vendorKeyStatuses[group.id])) return [];
+    const engines = accountTraitsOf(group.id)?.followsEngine ? ELIGIBLE_ENGINE_PROVIDERS.filter((engine) => vendorKeyStatuses[engine]) : [];
+    return [{ id: group.id, name: group.name }, ...engines.map((id) => ({ id, name: engineProviderLabel(id) }))];
+  }, [providerDisabledMap, vendorKeyStatuses]);
+  const failedNames = visibleProviderGroups
+    .flatMap(listsOf)
+    .filter(({ id }) => providerModelStatus[id] === "failed")
+    .map(({ name }) => isolateBidi(name));
 
   // Rows to show in the pinned favourites group. Empty while favourites load.
   const favoriteRows = useMemo<PickerRow[]>(
@@ -505,7 +586,7 @@ export default function ProviderSelectionEmptyState({
 
 
   // T-1953: keyed by FallbackCatalogProvider, not the wider LLMProvider — a
-  // retired body (cursor) has no picker model state left to index; `kimi` here
+  // removed harness (ADR-229) has no picker model state left to index; `kimi` here
   // is the Claude ENGINE model slot (ADR-229), not a body.
   // A historical session displaying one of them falls back to `claudeModel`
   // below, same as `getCurrentModel`'s default for any id absent from the map.
@@ -581,9 +662,8 @@ export default function ProviderSelectionEmptyState({
         setDshModel?.(modelValue);
         localStorage.setItem("dsh-model", modelValue);
       }
-      // `kimi` above is the Claude engine slot. A retired body (cursor, T-1953)
-      // or removed harness (ADR-229) is never reachable here:
-      // the picker no longer offers them, so `providerId` never names one on a
+      // `kimi` above is the Claude engine slot. A removed harness (ADR-229)
+      // is never reachable here: the picker no longer offers it, so `providerId` never names one on a
       // live selection. No fallback branch — silently writing to a deleted
       // provider's storage key would be as wrong as picking one at random.
     },
@@ -776,6 +856,17 @@ export default function ProviderSelectionEmptyState({
                   />
                 </button>
               </div>
+              {owner && (failure || harnessAvailability.error) && (
+                <p role="alert" className="px-3 py-2 text-sm text-destructive">
+                  {settingsText(failure ? harnessSaveFailureKey(failure) : "harnessAvailability.errors.readFailed")}
+                </p>
+              )}
+              {/* One announcement for all the lists; each group shows its own notice. */}
+              <p role="status" className="sr-only">
+                {failedNames.length > 0 && t("modelList.failedAnnounce", {
+                  names: failedNames.join(t("modelList.separator", { defaultValue: ", " })),
+                })}
+              </p>
               <Command>
                 <CommandInput
                   placeholder={t("providerSelection.searchModels", {
@@ -830,7 +921,6 @@ export default function ProviderSelectionEmptyState({
                         <CollapsibleGroupHeader
                           expanded={favExpandedNoSearch}
                           onToggle={() => toggleGroup(FAV_GROUP_ID, favExpandedNoSearch)}
-                          spaced={false}
                         >
                           <Star className="h-3.5 w-3.5 shrink-0 fill-current text-amber-400" aria-hidden="true" />
                           <span className="truncate">
@@ -947,10 +1037,10 @@ export default function ProviderSelectionEmptyState({
                     // catalog even though the backend was already serving it.
                     const rows: PickerRow[] = rowsForBody(
                       group.id,
-                      providerModelCatalog,
+                      offeredModelCatalog,
                       vendorKeyStatuses,
                       authModes,
-                      { hideUnlinked },
+                      { hideUnlinked, accounts, foldFor: modelByProvider[group.id as FallbackCatalogProvider] },
                     );
                     // T-871: only a group that actually lists rows is collapsible
                     // (disabled/locked/loading groups show a CTA — nothing to fold).
@@ -960,6 +1050,8 @@ export default function ProviderSelectionEmptyState({
                       storedCollapsed: collapsedMap[group.id],
                     });
                     const expanded = isSearching || expandedNoSearch;
+                    const groupStatus = providerModelStatus[group.id];
+                    const isListLoading = groupStatus ? groupStatus === "loading" : rows.length === 0 && providerModelsLoading;
 
                     /** True when this row is the run the composer will actually make. */
                     const isRowSelected = (row: PickerRow): boolean => (
@@ -991,12 +1083,24 @@ export default function ProviderSelectionEmptyState({
                           <CollapsibleGroupHeader
                             expanded={expanded}
                             onToggle={() => toggleGroup(group.id, expandedNoSearch)}
-                            spaced={idx > 0}
+                            action={defaultControl(group)}
                           >
                             <SessionProviderLogo provider={group.id} className="h-3.5 w-3.5 shrink-0" />
                             <span className="truncate">{group.name}</span>
                           </CollapsibleGroupHeader>
                         )}
+                        {listsOf(group).map((list) => (
+                          <ModelListNotice
+                            key={list.id}
+                            provider={list.id}
+                            name={list.name}
+                            status={providerModelStatus[list.id]}
+                            offered={offeredModelCatalog[list.id]}
+                            onRetry={() => onRetryProviderModels(list.id)}
+                            isLive={false}
+                            className="px-2 pb-2 pt-1"
+                          />
+                        ))}
                         {isProviderDisabled ? (
                           // Provider is installed but not authenticated — show CTA only.
                           <div className="ms-4 border-s border-border/40 py-2 ps-4">
@@ -1044,11 +1148,6 @@ export default function ProviderSelectionEmptyState({
                                 </span>
                               </CommandItem>
                             ) : null}
-                            {!isLockedVendor && rows.length === 0 && providerModelsLoading ? (
-                              <CommandItem disabled className="ms-4 border-s border-border/40 ps-4 text-muted-foreground">
-                                {t("providerSelection.loadingModels", { defaultValue: "Loading models…" })}
-                              </CommandItem>
-                            ) : null}
                             {((isCollapsible && !expanded) ? [] : (isLockedVendor ? [] : rows)).map((row) => {
                               // The engine sentence is part of the searchable text:
                               // typing "z.ai" or "zen" finds the runs on them.
@@ -1059,6 +1158,7 @@ export default function ProviderSelectionEmptyState({
                               return (
                                 <CommandItem
                                   key={row.key}
+                                  keywords={row.levelKeywords}
                                   value={`${group.name} ${row.label} ${row.description || ''} ${engineText}`}
                                   onSelect={() => {
                                     if (row.locked) {
@@ -1165,6 +1265,11 @@ export default function ProviderSelectionEmptyState({
                                 </CommandItem>
                               );
                             })}
+                            {!isLockedVendor && isListLoading && (rows.length === 0 || expanded) ? (
+                              <CommandItem disabled className="ms-4 border-s border-border/40 ps-4 text-muted-foreground">
+                                {t("providerSelection.loadingModels", { defaultValue: "Loading models…" })}
+                              </CommandItem>
+                            ) : null}
                           </>
                         )}
                       </CommandGroup>
@@ -1225,7 +1330,7 @@ export default function ProviderSelectionEmptyState({
                   model: isLocalModelId(dshModel) ? currentModelLabel : dshModel,
                   defaultValue: "Ready to use DeepSeek Harness with {{model}}. Start typing your message below.",
                 }),
-                // A retired body (cursor, T-1953) or a removed harness (ADR-229)
+                // A removed harness (ADR-229)
                 // has no entry: the picker never selects one, and an empty
                 // historical session falls back to the Claude prompt below.
               }[provider as ActiveBodyProvider] ?? t("providerSelection.readyPrompt.claude", {

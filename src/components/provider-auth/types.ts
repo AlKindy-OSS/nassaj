@@ -32,7 +32,14 @@ export type ProviderAuthStatus = {
    * member granted them; `email` is then null. Absent/null = the member's own.
    */
   grantedBy?: ProviderGrantor | null;
+  /**
+   * ADR-273: the member's own first account. The fields above describe the account a new chat runs
+   * on, which may be another one. Absent while named accounts are off.
+   */
+  ownAccount?: OwnAccountStatus | null;
 };
+
+export type OwnAccountStatus = { linked: boolean; kind: 'subscription' | 'api_key' | null };
 
 /** The member whose credential a grantee runs on. Never carries an email. */
 export type ProviderGrantor = { userId: number; username: string };

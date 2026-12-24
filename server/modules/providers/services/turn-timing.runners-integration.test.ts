@@ -67,7 +67,6 @@ test('shared runner timing keeps no-answer unknown and settles a terminal turn o
 
 const RUNNERS = [
   { provider: 'agy', file: '../../../agy-cli.js', outputGate: /const durableTiming = finalTranscriptMessage/ },
-  { provider: 'cursor', file: '../../../cursor-cli.js', outputGate: /assistantMessageId: lastAssistantMessageId/ },
   { provider: 'opencode', file: '../../../opencode-cli.js', outputGate: /assistantMessageId: lastAssistantMessageId/ },
 ] as const;
 
@@ -95,12 +94,6 @@ for (const runner of RUNNERS) {
       'the measured result must be attached to the provider terminal frame');
   });
 }
-
-test('cursor guards competing terminal paths from duplicate persistence', async () => {
-  const cursor = await readFile(new URL('../../../cursor-cli.js', import.meta.url), 'utf8');
-  assert.match(cursor, /if \(timingSettled\) return \{\};\s*timingSettled = true;/,
-    'Cursor can terminate on both result and child close');
-});
 
 test('OpenCode recognizes its live stream_delta as the assistant answer', async () => {
   const opencode = await readFile(new URL('../../../opencode-cli.js', import.meta.url), 'utf8');

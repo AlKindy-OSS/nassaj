@@ -155,13 +155,19 @@ const baseline = [
   {
     "phase": "security_startup_authorized",
     "method": "exec",
-    "sql": "CREATE TABLE IF NOT EXISTS scheduled_messages (\n    id TEXT PRIMARY KEY NOT NULL,\n    user_id INTEGER NOT NULL,\n    session_id TEXT NOT NULL,\n    content TEXT NOT NULL,\n    options_json TEXT NOT NULL DEFAULT '{}',\n    scheduled_for TEXT NOT NULL,\n    available_at TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'pending'\n      CHECK (status IN ('pending', 'running', 'sent', 'failed', 'cancelled')),\n    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),\n    max_attempts INTEGER NOT NULL DEFAULT 3 CHECK (max_attempts BETWEEN 1 AND 10),\n    lease_token TEXT,\n    lease_expires_at TEXT,\n    last_error_code TEXT,\n    sent_at TEXT,\n    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,\n    FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE\n)",
+    "sql": "CREATE TABLE IF NOT EXISTS scheduled_messages (\n    id TEXT PRIMARY KEY NOT NULL,\n    user_id INTEGER NOT NULL,\n    session_id TEXT NOT NULL,\n    content TEXT NOT NULL,\n    options_json TEXT NOT NULL DEFAULT '{}',\n    scheduled_for TEXT NOT NULL,\n    available_at TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'pending'\n      CHECK (status IN ('pending', 'running', 'sent', 'failed', 'cancelled')),\n    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),\n    max_attempts INTEGER NOT NULL DEFAULT 3 CHECK (max_attempts BETWEEN 1 AND 10),\n    lease_token TEXT,\n    lease_expires_at TEXT,\n    last_error_code TEXT,\n    sent_at TEXT,\n    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    credential_id TEXT,\n    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,\n    FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE\n)",
     "shadow": null
   },
   {
     "phase": "security_startup_authorized",
     "method": "all",
     "sql": "PRAGMA table_info(scheduled_messages)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "ALTER TABLE scheduled_messages ADD COLUMN credential_id TEXT",
     "shadow": null
   },
   {
@@ -365,6 +371,18 @@ const baseline = [
   {
     "phase": "security_startup_authorized",
     "method": "exec",
+    "sql": "CREATE TABLE IF NOT EXISTS reminders (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n  origin_project TEXT,\n  body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 1000),\n  due_at INTEGER NOT NULL,\n  created_at INTEGER NOT NULL,\n  fired_at INTEGER,\n  toasted_at INTEGER,\n  push_checked_at INTEGER,\n  read_at INTEGER\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(due_at) WHERE fired_at IS NULL",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
     "sql": "CREATE TABLE IF NOT EXISTS run_liveness (\n  session_id TEXT NOT NULL,\n  provider TEXT NOT NULL,\n  boot_id TEXT NOT NULL,\n  cli_pid INTEGER NOT NULL,\n  cli_start_ticks TEXT NOT NULL,\n  run_tag TEXT,\n  starter_user_id INTEGER,\n  server_pid INTEGER NOT NULL,\n  server_start_ticks TEXT NOT NULL,\n  recorded_at INTEGER NOT NULL,\n  PRIMARY KEY (session_id, boot_id, cli_pid, cli_start_ticks)\n)",
     "shadow": null
   },
@@ -462,6 +480,18 @@ const baseline = [
     "phase": "security_startup_authorized",
     "method": "exec",
     "sql": "ALTER TABLE session_permission_modes ADD COLUMN peer_parked_at INTEGER",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "all",
+    "sql": "PRAGMA table_info(peer_messages)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "ALTER TABLE peer_messages ADD COLUMN run_user_id INTEGER",
     "shadow": null
   },
   {
@@ -720,6 +750,90 @@ const baseline = [
     "phase": "security_startup_authorized",
     "method": "exec",
     "sql": "\nINSERT OR IGNORE INTO provider_credential_selections (grantee_user_id, provider, owner_user_id)\nSELECT k.grantee_user_id, k.provider, COALESCE(\n  (SELECT g.owner_user_id FROM provider_credential_grants g JOIN users u ON u.id = g.owner_user_id\n    WHERE g.grantee_user_id = k.grantee_user_id AND g.provider = k.provider AND g.declined_at IS NULL\n      AND u.is_active = 1 AND u.status = 'active'\n    ORDER BY g.created_at ASC, g.owner_user_id ASC LIMIT 1),\n  (SELECT g.owner_user_id FROM provider_credential_grants g\n    WHERE g.grantee_user_id = k.grantee_user_id AND g.provider = k.provider AND g.declined_at IS NULL\n    ORDER BY g.created_at ASC, g.owner_user_id ASC LIMIT 1))\nFROM (SELECT DISTINCT grantee_user_id, provider FROM provider_credential_grants) k",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "\nCREATE TABLE IF NOT EXISTS credentials (\n    id TEXT PRIMARY KEY,\n    owner_user_id INTEGER NOT NULL,\n    unit TEXT NOT NULL,\n    kind TEXT,\n    seq INTEGER NOT NULL,\n    is_primary INTEGER NOT NULL DEFAULT 0,\n    display_name TEXT,\n    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,\n    removed_at DATETIME,\n    CHECK (is_primary IN (0, 1)),\n    CHECK (is_primary = 1 OR kind IN ('subscription', 'api_key')),\n    CHECK (display_name IS NULL OR length(display_name) BETWEEN 1 AND 64),\n    UNIQUE (owner_user_id, unit, seq),\n    FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE UNIQUE INDEX IF NOT EXISTS idx_credentials_one_primary ON credentials(owner_user_id, unit) WHERE is_primary = 1 AND removed_at IS NULL",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE UNIQUE INDEX IF NOT EXISTS idx_credentials_display_name ON credentials(owner_user_id, unit, display_name) WHERE display_name IS NOT NULL AND removed_at IS NULL",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "\nCREATE TABLE IF NOT EXISTS credential_grants (\n    credential_id TEXT NOT NULL,\n    grantee_user_id INTEGER NOT NULL,\n    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,\n    declined_at DATETIME,\n    PRIMARY KEY (credential_id, grantee_user_id),\n    FOREIGN KEY (credential_id) REFERENCES credentials(id) ON DELETE CASCADE,\n    FOREIGN KEY (grantee_user_id) REFERENCES users(id) ON DELETE CASCADE\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE INDEX IF NOT EXISTS idx_credential_grants_grantee ON credential_grants(grantee_user_id)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "\nCREATE TABLE IF NOT EXISTS credential_defaults (\n    user_id INTEGER NOT NULL,\n    unit TEXT NOT NULL,\n    credential_id TEXT NOT NULL,\n    selected_at DATETIME DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY KEY (user_id, unit),\n    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "\nCREATE TABLE IF NOT EXISTS session_credential_pins (\n    session_id TEXT NOT NULL,\n    user_id INTEGER NOT NULL,\n    unit TEXT NOT NULL,\n    credential_id TEXT NOT NULL,\n    pinned_at DATETIME DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY KEY (session_id, user_id, unit)\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT OR IGNORE INTO credentials\n  (id, owner_user_id, unit, kind, seq, is_primary)\n  SELECT 'p' || u.id || '-' || ?, u.id, ?, NULL, 1, 1 FROM users u",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT OR IGNORE INTO credentials\n  (id, owner_user_id, unit, kind, seq, is_primary)\n  SELECT 'p' || u.id || '-' || ?, u.id, ?, NULL, 1, 1 FROM users u",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT OR IGNORE INTO credentials\n  (id, owner_user_id, unit, kind, seq, is_primary)\n  SELECT 'p' || u.id || '-' || ?, u.id, ?, NULL, 1, 1 FROM users u",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT OR IGNORE INTO credentials\n  (id, owner_user_id, unit, kind, seq, is_primary)\n  SELECT 'p' || u.id || '-' || ?, u.id, ?, NULL, 1, 1 FROM users u",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT OR IGNORE INTO credentials\n  (id, owner_user_id, unit, kind, seq, is_primary)\n  SELECT 'p' || u.id || '-' || ?, u.id, ?, NULL, 1, 1 FROM users u",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT OR IGNORE INTO credentials\n  (id, owner_user_id, unit, kind, seq, is_primary)\n  SELECT 'p' || u.id || '-' || ?, u.id, ?, NULL, 1, 1 FROM users u",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT OR IGNORE INTO credentials\n  (id, owner_user_id, unit, kind, seq, is_primary)\n  SELECT 'p' || u.id || '-' || ?, u.id, ?, NULL, 1, 1 FROM users u",
     "shadow": null
   },
   {
@@ -1169,7 +1283,19 @@ const baseline = [
   {
     "phase": "security_startup_authorized",
     "method": "run",
-    "sql": "UPDATE message_coordination_ingress SET delivery_status = 'unconfirmed'\n       WHERE delivery_kind = 'steer' AND delivery_status = 'queued'",
+    "sql": "INSERT INTO app_config (key, value) VALUES (?, ?)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT INTO audit_log (user_id, action, metadata, ip_address, user_agent) VALUES (?, ?, ?, ?, ?)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "UPDATE message_coordination_ingress SET delivery_status = 'unconfirmed' WHERE delivery_kind = 'steer' AND delivery_status = 'queued'",
     "shadow": null
   },
   {
@@ -1182,6 +1308,18 @@ const baseline = [
     "phase": "security_startup_authorized",
     "method": "run",
     "sql": "DELETE FROM sso_apply_proofs WHERE created_at <= ?",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT INTO audit_log (user_id, action, metadata, ip_address, user_agent) VALUES (?, ?, ?, ?, ?)",
     "shadow": null
   },
   {
@@ -1248,7 +1386,10 @@ test('reviewed startup effects and explicit connection-local/read PRAGMAs pass',
   // B-2005: +1 run effect (the B-2002 boot requeue of deferred_quota peer_messages rows).
   // B-2053 (ADR-259 D1): +1 run effect (the boot engine pin's engine_retention_pin_restored audit).
   // B-2038 P-1: +1 run effect (queued steer rows become unconfirmed at boot).
-  assert.equal(assertStartupSqlTrace(rows).length,16);
+  // ADR-273 (T-2260): +7 run effects (each member's first credential, one statement per unit).
+  // T-2273: +2 run effects (an unused node arms its redaction check: app_config, audit_log).
+  // T-2278: +2 run effects for the one-time project launcher record and its strict audit.
+  assert.equal(assertStartupSqlTrace(rows).length,27);
 });
 // ADR-242 moved the catch-up ahead of the scheduled-messages step; locate its probe by text.
 const probeAt=rows=>rows.findIndex(row=>row.sql==='PRAGMA table_info(scheduled_messages)');
@@ -1258,6 +1399,9 @@ for(const [name,modify] of [
     row.sql+='; DROP TABLE users;';}],
   ['reviewed multi-statement text through a non-exec method',rows=>{
     rows.find(item=>item.sql.startsWith('CREATE TABLE IF NOT EXISTS device_sessions')).method='run';}],
+  ['launcher record without its strict audit',rows=>{
+    const marker=rows.findIndex(row=>row.sql==='INSERT INTO app_config (key, value) VALUES (?, ?)');
+    rows.splice(marker+1,1);}],
   ['broad UPDATE same table',rows=>{rows.find(row=>row.method==='run').sql='UPDATE connector_runtime_anchor SET authority_mac = ?';}],
   ['extra reviewed DML',rows=>rows.push({...rows.find(row=>row.method==='run')})],
   ['WITH write',rows=>rows.push({...rows[0],sql:'WITH x AS (SELECT 1) DELETE FROM connector_runtime_anchor'})],

@@ -138,6 +138,8 @@ type WebSocketContextType = {
    * an arrival (the provider's stale-response guard keys on it).
    */
   notificationsCount: NotificationsCountFrame | null;
+  /** ADR-281 §5: advances on every `reminders.changed` frame; the reminders are then refetched. */
+  remindersSeq: number;
 };
 
 /** One `notifications.count` frame as held by the provider state. */
@@ -237,6 +239,8 @@ export function calcReconnectDelay(attempt: number): number {
 const OPEN_SESSIONS_MESSAGE_TYPE = 'open_sessions_count';
 /** ADR-238 §4: per-user mention count frame (`{ type, unreadCount }`, nothing else). */
 const NOTIFICATIONS_COUNT_MESSAGE_TYPE = 'notifications.count';
+/** ADR-281 §5: per-user signal without content (`{ type }`). */
+const REMINDERS_CHANGED_MESSAGE_TYPE = 'reminders.changed';
 
 /**
  * أنواع إطارات **التحكّم**: إطارات لمرّة-واحدة، غير مُعادة، تحمل `sessionId`،
@@ -406,6 +410,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
   const [openSessionsCount, setOpenSessionsCount] = useState<number | null>(null);
   const [notificationsCount, setNotificationsCount] = useState<NotificationsCountFrame | null>(null);
   const notificationsSeqRef = useRef(0);
+  const [remindersSeq, setRemindersSeq] = useState(0);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   // Callers of `reconnect()` waiting for the next socket to open.
   const openWaitersRef = useRef(new Set<() => void>());
@@ -564,6 +569,10 @@ const useWebSocketProviderState = (): WebSocketContextType => {
             }
             return;
           }
+          if (data && data.type === REMINDERS_CHANGED_MESSAGE_TYPE) {
+            setRemindersSeq((previous) => previous + 1);
+            return;
+          }
           // B-829: `latestMessage` فتحة واحدة، لذا stream_delta ثم stream_end
           // في دفعة React واحدة كانا يختزلان إلى النهاية ويضيع النص كله حتى
           // الجلب اليدوي. اجمع النص تزامنياً هنا قبل المرور بالقناة التوافقية.
@@ -624,7 +633,10 @@ const useWebSocketProviderState = (): WebSocketContextType => {
           // نبأ الفشل كلّه.
           const isKindControlEvent = typeof data?.kind === 'string' && CONTROL_EVENT_KINDS.has(data.kind);
           const isSteerControlEvent = typeof data?.type === 'string' && STEER_CONTROL_EVENT_TYPES.has(data.type);
-          if (data && (isKindControlEvent || isSteerControlEvent)) {
+          // Codex emits the final context reading immediately before completion.
+          // Preserve both events in wire order even when React batches their renders.
+          const isBudget = data?.kind === 'status' && data.text === 'token_budget';
+          if (data && (isKindControlEvent || isSteerControlEvent || isBudget)) {
             if (data.kind === 'session_created') {
               rememberSessionWorkspaceGeneration(
                 data.newSessionId || data.sessionId,
@@ -635,10 +647,11 @@ const useWebSocketProviderState = (): WebSocketContextType => {
             // bounded React log can batch, remount, or trim the terminal event.
             // Steer events carry no outbox-tracked clientMsgId in this map's key
             // space, so calling it is a harmless no-op for them.
-            consumeOutboxIngressVerdict(data);
+            if (!isBudget) consumeOutboxIngressVerdict(data);
             controlSeqRef.current += 1;
             const seq = controlSeqRef.current;
             setControlEvents((previous) => appendControlEvent(previous, data, seq));
+            if (isBudget) return;
           }
           // Update the external process-state store synchronously in the WS
           // callback. `latestMessage` remains a compatibility channel, but a
@@ -815,6 +828,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
     wsStatus,
     openSessionsCount,
     notificationsCount,
+    remindersSeq,
   }), [
     sendMessage,
     reconnect,
@@ -829,6 +843,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
     wsStatus,
     openSessionsCount,
     notificationsCount,
+    remindersSeq,
   ]);
 
   return value;

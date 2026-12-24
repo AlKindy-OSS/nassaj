@@ -39,7 +39,7 @@ const scratchParent = process.env.TMPDIR && fs.existsSync(process.env.TMPDIR) ? 
 const scratch = fs.mkdtempSync(path.join(scratchParent, 't1873-guard-'));
 const FAKE_HOME = path.join(scratch, 'home');
 const OVERRIDE_ENVS = [
-  'CLAUDE_CLI_PATH', 'CODEX_PATH', 'AGY_PATH', 'CURSOR_PATH', 'OPENCODE_PATH',
+  'CLAUDE_CLI_PATH', 'CODEX_PATH', 'AGY_PATH', 'OPENCODE_PATH',
   'DSH_PATH',
 ] as const;
 const savedEnv = Object.fromEntries(
@@ -61,10 +61,6 @@ function linkInto(target: string, link: string): void {
 function buildFakeInstalls(home: string): void {
   const local = path.join(home, '.local');
   linkInto(writeExecutable(path.join(local, 'share', 'claude', 'versions', '9.9.9')), path.join(local, 'bin', 'claude'));
-  linkInto(
-    writeExecutable(path.join(local, 'share', 'cursor-agent', 'versions', 'v1', 'cursor-agent')),
-    path.join(local, 'bin', 'cursor-agent'),
-  );
   writeExecutable(path.join(local, 'bin', 'agy'));
   // codex: a real machine release (T-1872 layout) at the measured standalone
   // install, so the registry's machine-identity resolver accepts it.
@@ -167,7 +163,6 @@ describe('harness registry resolution rule', () => {
       claude: fakePath('.local', 'bin', 'claude'),
       codex: fakePath('.local', 'bin', 'codex'),
       antigravity: fakePath('.local', 'bin', 'agy'),
-      cursor: fakePath('.local', 'bin', 'cursor-agent'),
       opencode: fakePath('.opencode', 'bin', 'opencode'),
       dsh: fakePath('.local', 'bin', 'dsh'),
     };
@@ -184,7 +179,7 @@ describe('harness registry resolution rule', () => {
 
   test('aliases map to canonical ids; unknown ids are a programming error', () => {
     assert.equal(registry.toHarnessBinaryId('agy'), 'antigravity');
-    assert.equal(registry.toHarnessBinaryId(' Cursor-Agent '), 'cursor');
+    assert.equal(registry.toHarnessBinaryId(' OpenCode '), 'opencode');
     assert.equal(registry.toHarnessBinaryId('glm'), null);
     assert.equal(registry.resolveHarnessBinary('agy'), registry.resolveHarnessBinary('antigravity'));
     assert.throws(() => registry.resolveHarnessBinary('deepseek'), /Unknown harness binary id/);
@@ -230,10 +225,10 @@ describe('harness registry resolution rule', () => {
   });
 
   test('a non-executable measured file is not installed', () => {
-    const file = fakePath('.local', 'bin', 'cursor-agent');
+    const file = fakePath('.local', 'bin', 'agy');
     fs.chmodSync(realpath(file), 0o644);
     try {
-      assert.equal(registry.tryResolveHarnessBinary('cursor'), null);
+      assert.equal(registry.tryResolveHarnessBinary('antigravity'), null);
     } finally {
       fs.chmodSync(realpath(file), 0o755);
     }
@@ -324,23 +319,11 @@ describe('harness registry resolution rule', () => {
     );
   });
 
-  test('boot check never warns about a retired body missing its CLI (T-1953)', () => {
+  test('boot check warns once, naming the harness whose CLI is missing', () => {
     const warnings: Array<{ message: string; details: Record<string, unknown> }> = [];
     const warn = (message: string, details: Record<string, unknown>) => warnings.push({ message, details });
-    withHiddenFile(fakePath('.local', 'bin', 'cursor-agent'), () => {
-      const statuses = registry.logUnresolvedHarnessBinaries(warn);
-      assert.equal(statuses.find((status) => status.id === 'cursor')!.resolved, false, 'cursor');
-    });
-    assert.equal(warnings.length, 0);
-  });
-
-  test('boot check names only the non-retired harness when a retired body is also missing', () => {
-    const warnings: Array<{ message: string; details: Record<string, unknown> }> = [];
-    const warn = (message: string, details: Record<string, unknown>) => warnings.push({ message, details });
-    withHiddenFile(fakePath('.local', 'bin', 'cursor-agent'), () => {
-      withHiddenFile(fakePath('.opencode', 'bin', 'opencode'), () => {
-        registry.logUnresolvedHarnessBinaries(warn);
-      });
+    withHiddenFile(fakePath('.opencode', 'bin', 'opencode'), () => {
+      registry.logUnresolvedHarnessBinaries(warn);
     });
     assert.equal(warnings.length, 1);
     assert.deepEqual(
@@ -516,7 +499,7 @@ const SPAWN_NAMES = new Set([
   'spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'spawnFunction', 'spawnRaw',
   'crossSpawn', 'spawnImpl', 'spawnFn', 'execImpl', 'execFileAsync', 'rawSpawn',
 ]);
-const HARNESS_COMMANDS = new Set(['claude', 'codex', 'agy', 'cursor-agent', 'opencode', 'qwen', 'kimi', 'dsh']);
+const HARNESS_COMMANDS = new Set(['claude', 'codex', 'agy', 'opencode', 'qwen', 'kimi', 'dsh']);
 
 /**
  * Named allowlist: `file#sink` → reason. A sink is the source text of the
@@ -524,6 +507,11 @@ const HARNESS_COMMANDS = new Set(['claude', 'codex', 'agy', 'cursor-agent', 'ope
  * trace to the registry.
  */
 const SINK_ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
+  // The Windows callback inherits the executable selected by both Claude SDK option builders.
+  'platform/windows-claude-process.js#command': 'SDK callback for pathToClaudeCodeExecutable from the registry (T-2255)',
+  // ADR-275 permission checks: they run the very binary the launch is about to start.
+  'modules/providers/list/antigravity/agy-policy-probe.ts#command': 'resolveHarnessBinary value of the launch, passed by prepareAgyAcpLaunch or the boot prewarm',
+  'services/permission-parity/codex-policy-probe.js#executable': 'executablePath of the sealed Codex launch identity',
   // Cage: the systemd-run transient unit wraps the adapter spec binary, which
   // extended-cli-adapter pins from the registry at probe() time.
   'modules/turn-supervisor/adapters/isolated-cli-cage.ts#systemdRun': 'systemd-run unit wrapping the spec binary',
@@ -543,6 +531,7 @@ const SINK_ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
   // built by buildShellCommand from quoted registry paths (checked in (4)).
   'modules/websocket/services/shell-websocket.service.ts#ptyLaunch.cmd': 'bash -c <registry-built command> (see (4))',
   'modules/websocket/services/shell-websocket.service.ts#shell': 'bash/powershell host shell',
+  'services/standalone-terminals/standalone-terminal-registry.ts#shell': 'bash/powershell host shell',
   'services/isolation/provider-cage-wiring.js#launch.cmd': 'cage bwrap or the caller-checked cmd',
   // B-1815: resolveCagedLaunch forwards its own `cmd` input (shorthand) to
   // buildCagedLaunch; every caller's `cmd` is itself a checked cage sink.
@@ -819,7 +808,7 @@ describe('(3) every harness launch site resolves through the registry', () => {
   test('the launch set is derived from the inventory and admission users', () => {
     const relative = files.map((file) => path.relative(SERVER_ROOT, file));
     for (const expected of [
-      'claude-sdk.js', 'cursor-cli.js', 'agy-cli.js',
+      'claude-sdk.js', 'agy-cli.js',
       'opencode-cli.js',
       'modules/turn-supervisor/adapters/extended-cli-adapter.ts',
       'modules/workflow-supervisor/resume-turn-runner.ts', 'modules/workflow-supervisor/systemd.ts',
@@ -827,6 +816,14 @@ describe('(3) every harness launch site resolves through the registry', () => {
     ]) {
       assert.ok(relative.includes(expected), `${expected} must be in the checked launch set`);
     }
+  });
+
+  test('Windows Claude runs the SDK callback with the registry executable on the chat and auxiliary paths', () => {
+    const source = fs.readFileSync(path.join(SERVER_ROOT, 'claude-sdk.js'), 'utf8');
+    assert.match(source, /sdkOptions\.pathToClaudeCodeExecutable = resolveHarnessBinary\('claude'\)/u);
+    assert.match(source, /pathToClaudeCodeExecutable: resolveHarnessBinary\('claude'\)/u);
+    assert.match(source, /const claude = windowsClaudeRun\(\);\s+sdkOptions\.spawnClaudeCodeProcess = claude\.spawn;/u);
+    assert.equal(source.match(/useRedactionCallbacks\(sdkOptions, redaction\)/gu)?.length, 2);
   });
 
   test('no sink outside the named allowlist bypasses the registry', () => {
@@ -957,7 +954,6 @@ describe('(4) PTY command lines start with the quoted registry path', async () =
 
   test('provider login commands', () => {
     const cases: Array<[string, string, string]> = [
-      ['cursor', 'cursor-agent login', 'cursor'],
       ['opencode', 'opencode auth login', 'opencode'],
       ['agy', 'agy', 'antigravity'],
     ];
@@ -970,13 +966,13 @@ describe('(4) PTY command lines start with the quoted registry path', async () =
 
   test('interactive and resume commands', () => {
     const cases: Array<[string, string]> = [
-      ['cursor', 'cursor'], ['opencode', 'opencode'], ['agy', 'antigravity'], ['antigravity', 'antigravity'],
+      ['opencode', 'opencode'], ['agy', 'antigravity'], ['antigravity', 'antigravity'],
     ];
     for (const [provider, id] of cases) {
       assert.equal(build({ provider }), q(id), provider);
       const resumed = build({ provider, hasSession: true, sessionId: 'abc-1' });
       assert.ok(resumed.startsWith(q(id)), resumed);
-      assert.ok(!/(^|\|\| )(agy|cursor-agent|opencode)\b/.test(resumed), `bare fallback in: ${resumed}`);
+      assert.ok(!/(^|\|\| )(agy|opencode)\b/.test(resumed), `bare fallback in: ${resumed}`);
     }
   });
 
@@ -1018,7 +1014,7 @@ describe('(4) PTY command lines start with the quoted registry path', async () =
 const MEMBER_ENV: NodeJS.ProcessEnv = Object.freeze({
   PATH: '/usr/bin:/bin',
   CLAUDE_CLI_PATH: '/evil/claude', DSH_PATH: '/evil/dsh',
-  AGY_PATH: '/evil/agy', CURSOR_PATH: '/evil/cursor-agent',
+  AGY_PATH: '/evil/agy',
   OPENCODE_PATH: '/evil/opencode',
 });
 

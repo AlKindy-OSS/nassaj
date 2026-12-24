@@ -30,9 +30,10 @@
  */
 
 import { useEffect, useState } from 'react';
-import { AlertCircle, Monitor } from 'lucide-react';
+import { AlertCircle, Copy, Monitor } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { copyTextToClipboard } from '../../utils/clipboard';
 import { authenticatedFetch } from '../../utils/api';
 import { Button, Dialog, DialogContent, DialogTitle } from '../../shared/view/ui';
 import { cn } from '../../lib/utils';
@@ -63,6 +64,31 @@ type RawExecResult = {
 const RAW_URL = '/api/system/command-board-raw';
 
 // ── Component ────────────────────────────────────────────────────────────────
+
+function CopyOutputButton({ stdout }: { stdout: string }) {
+  const { t } = useTranslation('settings');
+  const [feedback, setFeedback] = useState<'copied' | 'copyFailed' | null>(null);
+
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
+  async function handleCopy() {
+    const copied = await copyTextToClipboard(stdout);
+    setFeedback(copied ? 'copied' : 'copyFailed');
+  }
+
+  return (
+    <Button type="button" variant="ghost" size="sm" className="gap-1 text-xs" onClick={handleCopy}>
+      <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+      <span aria-live="polite">
+        {t(`commandBoardSettings.rawExec.dialog.result.${feedback ?? 'copy'}`)}
+      </span>
+    </Button>
+  );
+}
 
 interface ExecReviewDialogProps {
   target: RawCommand | null;
@@ -531,9 +557,12 @@ export function ExecReviewDialog({ target, onClose, onComplete }: ExecReviewDial
 
               {/* stdout */}
               <div>
-                <p className="mb-1 text-xs font-medium text-muted-foreground">
-                  {t('commandBoardSettings.rawExec.dialog.result.stdout', { defaultValue: 'Output (stdout)' })}
-                </p>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {t('commandBoardSettings.rawExec.dialog.result.stdout', { defaultValue: 'Output (stdout)' })}
+                  </p>
+                  {result.stdout && <CopyOutputButton stdout={result.stdout} />}
+                </div>
                 {result.stdout ? (
                   <pre
                     dir="ltr"

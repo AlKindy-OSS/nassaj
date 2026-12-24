@@ -48,17 +48,17 @@ function makeDeps(provider: Provider, replays: Map<string, ReturnType<typeof mak
   const attach = (sessionId: string, lastSeq: number, send: (p: unknown) => void) =>
     replays.get(sessionId)?.attach(lastSeq, send) ?? lastSeq;
   return {
-    queryClaudeSDK: async () => {}, spawnCursor: async () => {}, queryCodex: async () => {},
+    queryClaudeSDK: async () => {}, queryCodex: async () => {},
     spawnAntigravity: async () => {}, spawnOpenCode: async () => {}, getSessionProvider: () => null,
-    abortClaudeSDKSession: async () => false, abortCursorSession: () => false, abortCodexSession: () => false,
+    abortClaudeSDKSession: async () => false, abortCodexSession: () => false,
     abortAntigravitySession: () => false, abortOpenCodeSession: () => false, resolveToolApproval: () => {},
-    isClaudeSDKSessionActive: () => provider === 'claude', isCursorSessionActive: () => false,
+    isClaudeSDKSessionActive: () => provider === 'claude',
     isCodexSessionActive: () => false, isAntigravitySessionActive: () => provider === 'antigravity',
     isOpenCodeSessionActive: () => false,
     reconnectSessionWriter: () => assert.fail('a live run with a live primary must never be swapped'),
     attachAntigravitySession: attach, attachClaudeSDKSession: attach,
     getPendingApprovalsForSession: () => [], getActiveClaudeSDKSessions: () => [],
-    getActiveCursorSessions: () => [], getActiveCodexSessions: () => [],
+    getActiveCodexSessions: () => [],
     getActiveAntigravitySessions: () => [], getActiveOpenCodeSessions: () => [],
   } as unknown as Parameters<typeof handleChatConnection>[2];
 }

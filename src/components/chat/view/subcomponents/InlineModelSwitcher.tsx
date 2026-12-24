@@ -49,22 +49,31 @@ import {
   useEffect,
   useCallback,
   type CSSProperties,
+  type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Settings } from 'lucide-react';
+import { Check, ChevronDown, Settings, Share2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { engineProviderLabel } from '../../../../../shared/engineProviders';
+import { ELIGIBLE_ENGINE_PROVIDERS, engineProviderLabel } from '../../../../../shared/engineProviders';
 import type { LLMProvider, ProviderModelsDefinition } from '../../../../types/app';
 import { cn } from '../../../../lib/utils';
 import { useUnifiedKeysEnabled } from '../../../provider-auth/hooks/useLinkMode';
 import { useVendorKeyStatuses } from '../../../provider-auth/hooks/useVendorKeyStatuses';
+import { getProviderCapabilities, getProviderDisplayName } from '../../constants/providerCapabilities';
 import type { EngineProvider } from '../../hooks/engineProviderSession';
+import { offersOfAccount, type ProviderModelStatus } from '../../hooks/providerModelOffers';
 import { LOCAL_ENGINE } from '../../../../../shared/localEngine';
 import { usePaletteOps } from '../../../../contexts/PaletteOpsContext';
+import CredentialChoiceSection from '../../../credential-switch/CredentialChoiceSection';
+import { credentialById, credentialName, runningCredential, type PickerCredential } from '../../../credential-switch/pickerCredentials';
+import type { CredentialChoiceController } from '../../../credential-switch/useCredentialChoice';
+import { isolateBidi } from '../../../quick-settings-panel/subscriptionHelpers';
 import { useLocalOverlay } from '../../hooks/useLocalOverlay';
+import { fullModelLabel } from '../../utils/modelLevels';
 
 import { engineModelLabel, resolveEffectiveEngine } from './engineGuard';
+import ModelListNotice from './ModelListNotice';
 import { rowsForBody, type PickerRow } from './modelPickerRows';
 import {
   isLocalBody,
@@ -89,6 +98,12 @@ interface InlineModelSwitcherProps {
   currentModel: string;
   /** كتالوج النماذج الكامل. */
   catalog: Partial<Record<LLMProvider, ProviderModelsDefinition>>;
+  /** B-2133: the lists a member may pick from; without it, `catalog`. */
+  offeredCatalog?: Partial<Record<LLMProvider, ProviderModelsDefinition>>;
+  modelStatus?: Partial<Record<LLMProvider, ProviderModelStatus>>;
+  onRetryModels?: (provider: LLMProvider) => Promise<void>;
+  /** B-2133: an ordinary read of the lists (no cache bypass), once per open. */
+  onRefreshModels?: () => Promise<void>;
   /**
    * يُستدعى عند اختيار نموذج، ومعه **محرّك ذلك الصفّ** (B-352): `null` للمسار
    * الرسمي، معرّف مورّد لصفّ محرّك. المستدعي يثبّت المحورين معاً أو لا يثبّت
@@ -130,6 +145,8 @@ interface InlineModelSwitcherProps {
    * B-352: يُستعمل لتحديد الصفّ المُحدَّد ولعرض المحرّك العامل — لا للتعطيل.
    */
   engineProvider?: string | null | undefined;
+  /** ADR-273: which credential the chat runs on. Shows nothing until the server offers a choice. */
+  credentialChoice?: CredentialChoiceController;
 }
 
 /** يختصر المعرّف لعرض نصيّ مضغوط: يزيل البادئة قبل `/` ويقطع عند 18 حرفاً. */
@@ -140,10 +157,39 @@ function abbreviateModel(model: string): string {
 }
 
 
+/** The choices alone: what is said about them, and its buttons, stay outside (B-2133). */
+function ModelList({ label, children }: { label: string; children: ReactNode }) {
+  return <div role="listbox" aria-label={label} className="p-1">{children}</div>;
+}
+
+/** An email's own part is enough beside the model; the picker and the label read it whole. */
+const shortAccountName = (account: PickerCredential): string => {
+  const name = credentialName(account);
+  return account.labelSource === 'email' ? name.split('@')[0] || name : name;
+};
+
+/** The account in use, in the closed button; a share icon when it is someone else's. */
+function TriggerAccount({ account }: { account: PickerCredential | null }) {
+  const { t } = useTranslation('chat');
+  return (
+    <>
+      <span className="hidden h-3 w-px shrink-0 bg-border sm:block" aria-hidden="true" />
+      {account?.owner && <Share2 className="h-3 w-3 shrink-0" aria-hidden="true" />}
+      {account
+        ? <bdi className="max-w-16 truncate sm:max-w-28">{shortAccountName(account)}</bdi>
+        : <span className="max-w-16 truncate text-warning sm:max-w-28">{t('credentialChoice.choose')}</span>}
+    </>
+  );
+}
+
 export default function InlineModelSwitcher({
   provider,
   currentModel,
   catalog,
+  offeredCatalog = catalog,
+  modelStatus = {},
+  onRetryModels,
+  onRefreshModels,
   onSelect,
   disabled = false,
   className = '',
@@ -152,6 +198,7 @@ export default function InlineModelSwitcher({
   onClearSessionModel,
   favorites,
   engineProvider = null,
+  credentialChoice,
 }: InlineModelSwitcherProps) {
   const { t } = useTranslation('chat');
   const [isOpen, setIsOpen] = useState(false);
@@ -199,12 +246,25 @@ export default function InlineModelSwitcher({
   // مبدّل وسط المحادثة). وصفّ بلا model لا يُرسَل أصلاً. وجود تعريف كتالوج لا
   // يثبت وجود المفتاح: الكتالوج قد يكون مضمّناً أو مستعاداً من cache، لذلك لا
   // تفتح البوابة إلا نتيجة نقطة حالة الاعتماد الصريحة.
+  const choice = credentialChoice?.shown ? credentialChoice : null;
+  const [showCredentials, setShowCredentials] = useState(false);
+  const credentialView = credentialChoice?.view ?? null;
+  // ADR-273: the models of the credential in use, not of the default one.
+  const choiceModels = choice?.models && choice.modelsProvider ? choice.models : null;
+  const effectiveCatalog = offersOfAccount(offeredCatalog, choice);
+  /** What a model spends when it is not the chat's credential; null when it is. */
+  const modelCredentialNote = (model: string): string | null => {
+    const servedBy = credentialView?.modelCredentialIds[model];
+    if (servedBy === undefined || !credentialView) return null;
+    const item = credentialById(credentialView, servedBy);
+    return item ? t('credentialChoice.modelUses', { name: isolateBidi(credentialName(item)) }) : t('credentialChoice.modelNone');
+  };
   const baseRows = rowsForBody(
     provider as LLMProvider,
-    catalog,
+    effectiveCatalog,
     needsVendorKeyStatuses ? vendorKeyStatuses : {},
     undefined,
-    { hideUnlinked },
+    { hideUnlinked, foldFor: currentModel },
   ).filter((row) => !row.locked && row.model);
 
   // إن وُفِّرت قائمة مفضّلة، تُرتَّب صفوفها أولاً (تعديل غير بنيوي — B-Fav).
@@ -224,6 +284,24 @@ export default function InlineModelSwitcher({
     ? LOCAL_ENGINE
     : resolveEffectiveEngine(engineProvider, provider, currentModel, catalog);
 
+  /** B-2133: every list with rows here: the body's own, and on Claude each engine with a key. */
+  const keyedEngines = isClaudeBody ? ELIGIBLE_ENGINE_PROVIDERS.filter((engine) => vendorKeyStatuses[engine]) : [];
+  const shownLists = chatIsLocal ? [] : [provider, ...keyedEngines].map((id) => {
+    const isChoice = choiceModels !== null && choice?.modelsProvider === id;
+    return {
+      id: id as LLMProvider,
+      status: isChoice ? (choiceModels.degraded ? 'failed' as const : 'ready' as const) : modelStatus[id as LLMProvider],
+      retry: isChoice ? choice!.retryModels : async () => { await onRetryModels?.(id as LLMProvider); },
+    };
+  });
+
+  const isListLoading = shownLists.some(({ status }) => status === 'loading');
+  const hasNoRows = rows.length === 0 && localRows.length === 0;
+  /** Nothing to pick and nothing to wait for or retry. */
+  const isEmpty = hasNoRows && !isListLoading && !shownLists.some(({ status }) => status === 'failed');
+  // What the panel holds changes its height, so it is placed again.
+  const listsSignature = `${rows.length}|${shownLists.map(({ status }) => status).join()}`;
+
   // الصفّ الجاري = تطابق النموذج **والمحرّك** معاً. المطابقة على النموذج وحده
   // كانت تكفي حين كان المعروض محوراً واحداً؛ الآن قد يظهر المعرّف نفسه تحت
   // محرّكين، فتختار المطابقة الفضفاضة أوّلهما وتضع علامة الاختيار على صفّ لا
@@ -236,14 +314,21 @@ export default function InlineModelSwitcher({
   const engineRowLabel =
     effectiveEngine === LOCAL_ENGINE
       ? localModelLabel(localOverlay ?? [], currentModel) ?? currentModel.slice(currentModel.indexOf('/') + 1)
-      : effectiveEngine && !currentRow
-        ? engineModelLabel(catalog, effectiveEngine, currentModel)
+      : !currentRow
+        ? engineModelLabel(catalog, effectiveEngine ?? provider, currentModel)
         : undefined;
   const displayLabel = abbreviateModel(currentRow?.label || engineRowLabel || currentModel);
+
+  // T-2274: the button shows the model alone, or a shortened id, so its tooltip and name say it whole.
+  const levelledLabel = getProviderCapabilities(provider).effort.fromModel && currentModel
+    ? fullModelLabel([effectiveCatalog, catalog].flatMap((lists) => lists[provider as LLMProvider]?.OPTIONS ?? []), currentModel)
+    : null;
+  const runsFromNextReply = t('inlineModelSwitcher.tooltip');
 
   // B-252: إظهار خيار المسح فقط حين جلسة قائمة + تثبيت موجود + callback متاح.
   const showClearOption = hasSession && sessionModelChanged && typeof onClearSessionModel === 'function' && !lastResult;
 
+  const dismissChoice = credentialChoice?.dismiss;
   /** يُغلق القائمة ويُعيد ضبط حالة التأكيد. */
   const closeDropdown = useCallback(() => {
     if (confirmTimeoutRef.current !== null) {
@@ -251,9 +336,28 @@ export default function InlineModelSwitcher({
       confirmTimeoutRef.current = null;
     }
     setIsOpen(false);
+    setShowCredentials(false);
     setClearFailed(false);
     setLastResult(null);
-  }, []);
+    dismissChoice?.();
+  }, [dismissChoice]);
+
+  // A notice or a refused message sends the member here to choose a credential.
+  const openRequest = choice?.openRequest ?? 0;
+  const handledRequest = useRef(openRequest);
+  useEffect(() => {
+    if (openRequest === handledRequest.current) return;
+    handledRequest.current = openRequest;
+    setShowCredentials(true);
+    setIsOpen(true);
+  }, [openRequest]);
+
+  // Through a ref: a new callback while the picker is open is not another open.
+  const refreshModels = useRef(onRefreshModels);
+  refreshModels.current = onRefreshModels;
+  useEffect(() => {
+    if (isOpen) void refreshModels.current?.();
+  }, [isOpen]);
 
   const updateDropdownPosition = useCallback(() => {
     const trigger = triggerRef.current;
@@ -273,6 +377,8 @@ export default function InlineModelSwitcher({
     const width = Math.min(window.innerWidth - viewportPadding * 2, window.innerWidth < 640 ? 260 : 288);
 
     const centred = triggerRect.left + triggerRect.width / 2 - width / 2;
+    // A notice wraps by the panel's width, so the width comes before the height is measured.
+    dropdown.style.width = `${width}px`;
     const measuredHeight = dropdown.offsetHeight || 0;
     const spaceBelow = window.innerHeight - triggerRect.bottom - spacing - viewportPadding;
     const spaceAbove = triggerRect.top - spacing - viewportPadding;
@@ -312,7 +418,7 @@ export default function InlineModelSwitcher({
       window.removeEventListener('resize', handleViewportChange);
       window.removeEventListener('scroll', handleViewportChange, true);
     };
-  }, [isOpen, updateDropdownPosition, clearFailed]);
+  }, [isOpen, updateDropdownPosition, clearFailed, listsSignature]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -334,6 +440,12 @@ export default function InlineModelSwitcher({
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen, closeDropdown]);
+
+  const openCredentialSettings = () => {
+    closeDropdown();
+    if (!choice) return;
+    openSettings(choice.settings.tab, choice.settings);
+  };
 
   /**
    * ينتظر ردّ الخادم قبل إغلاق القائمة، ثم يعرض التأكيد 1.4 ثانية. B-251
@@ -394,13 +506,15 @@ export default function InlineModelSwitcher({
 
   // B-352: المحرّك لم يعد سبب تعطيل. يبقى التعطيل لأسبابه الحقيقية وحدها:
   // بثٌّ جارٍ، عملية تبديل/مسح قائمة، أو لا صفوف أصلاً.
-  const isDisabled = disabled || isSwitching || isClearing || (rows.length === 0 && localRows.length === 0);
+  const isDisabled = disabled || isSwitching || isClearing || (isEmpty && !choice);
   // اسم المحرّك العامل — يُعرض في رأس القائمة وفي التلميح ليعرف المستخدم أين هو.
   // المحلي باسم خادمه لا بمعرّف التثبيت الخام (ADR-227).
   const localServer = chatIsLocal && localOverlay !== null ? localChatServer(localOverlay, localCtx) : null;
   const activeEngineName = effectiveEngine === LOCAL_ENGINE
     ? (localServer ? localServerText(t, localServer) : t('localModels.engineShort', { defaultValue: 'Local' }))
     : effectiveEngine ? engineProviderLabel(effectiveEngine) : null;
+
+  const accountInUse = choice?.view ? runningCredential(choice.view) : null;
 
   return (
     <div className={cn('relative', className)} ref={containerRef}>
@@ -413,15 +527,20 @@ export default function InlineModelSwitcher({
           setIsOpen(true);
         }}
         disabled={isDisabled}
-        aria-haspopup="listbox"
+        aria-haspopup={choice ? 'dialog' : 'listbox'}
         aria-expanded={isOpen}
-        aria-label={t('inlineModelSwitcher.ariaLabel', { model: currentModel })}
+        aria-label={[
+          t('inlineModelSwitcher.ariaLabel', { model: levelledLabel ?? currentModel }),
+          accountInUse && t('credentialChoice.activeAria', { name: credentialName(accountInUse) }),
+          accountInUse?.owner && t('credentialChoice.from', { owner: accountInUse.owner.username }),
+          choice && !accountInUse && t('credentialChoice.choose'),
+        ].filter(Boolean).join('. ')}
         title={
           isSwitching
             ? t('inlineModelSwitcher.switching')
             : isClearing
               ? t('inlineModelSwitcher.clearing')
-              : rows.length === 0 && localRows.length === 0
+              : isEmpty
                 ? t('inlineModelSwitcher.noModels')
                 : activeEngineName
                   // ADR-073 §6: الاسم من مصدر واحد — لا يُبنى من معرّف السلك.
@@ -429,11 +548,13 @@ export default function InlineModelSwitcher({
                       engine: activeEngineName,
                       defaultValue: 'Running on {{engine}} — click to switch',
                     })
-                  : t('inlineModelSwitcher.tooltip')
+                  : levelledLabel ? `${isolateBidi(levelledLabel)}\n${runsFromNextReply}` : runsFromNextReply
         }
         className={cn(
           'flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium transition-all duration-200',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
+          // A 44px touch area around the 32px button.
+          choice && 'relative [@media(pointer:coarse)]:before:absolute [@media(pointer:coarse)]:before:-inset-x-1 [@media(pointer:coarse)]:before:-inset-y-1.5 [@media(pointer:coarse)]:before:content-[""]',
           isDisabled
             ? 'cursor-not-allowed text-muted-foreground/40'
             : isOpen
@@ -449,9 +570,12 @@ export default function InlineModelSwitcher({
               ? t('inlineModelSwitcher.clearing')
               : displayLabel}
         </span>
+        {choice && <TriggerAccount account={accountInUse} />}
         <ChevronDown
           className={cn(
             'h-3 w-3 shrink-0 transition-transform duration-200',
+            // The account's name takes its room on a phone, where the toolbar is full.
+            choice && 'hidden sm:block',
             isOpen && 'rotate-180',
           )}
           aria-hidden="true"
@@ -464,8 +588,9 @@ export default function InlineModelSwitcher({
           dir="ltr"
           style={dropdownStyle || { position: 'fixed', top: 0, left: 0, visibility: 'hidden' }}
           className="flex animate-menu-enter flex-col overflow-hidden rounded-xl border border-border bg-popover shadow-xl"
-          role="listbox"
-          aria-label={t('inlineModelSwitcher.label')}
+          data-model-surface
+          role={choice ? 'dialog' : undefined}
+          aria-label={choice ? t('credentialChoice.pickerTitle') : undefined}
         >
           {/* رأس القائمة — يتبدّل بين: شارة النطاق (قبل) وتأكيد النتيجة (بعد) */}
           <div
@@ -503,7 +628,7 @@ export default function InlineModelSwitcher({
                   : 'text-[11px] font-semibold uppercase tracking-widest text-foreground/70'}>
                   {/* B-352: حين تعمل الجلسة على محرّك، الرأس يقول أين هي —
                       المعلومة التي كانت تُقدَّم سابقاً كسببِ تعطيل. */}
-                  {activeEngineName
+                  {choice ? t('credentialChoice.pickerTitle') : activeEngineName
                     ? t('inlineModelSwitcher.engineRunningShort', {
                         engine: activeEngineName,
                         defaultValue: 'On {{engine}}',
@@ -533,8 +658,34 @@ export default function InlineModelSwitcher({
               {t('inlineModelSwitcher.clearFailed')}
             </p>
           )}
-          <div className="min-h-0 overflow-y-auto p-1">
-            {rows.length === 0 && localRows.length === 0 ? (
+          <div className="min-h-0 overflow-y-auto">
+            {choice && (
+              <CredentialChoiceSection
+                choice={choice}
+                startOpen={showCredentials}
+                onResize={updateDropdownPosition}
+                onOpenSettings={openCredentialSettings}
+              />
+            )}
+            {shownLists.map((list) => (
+              <div key={list.id} dir={document.documentElement.dir || undefined}>
+                <ModelListNotice
+                  provider={list.id}
+                  name={getProviderDisplayName(list.id)}
+                  status={list.status}
+                  offered={effectiveCatalog[list.id]}
+                  onRetry={list.retry}
+                  className="px-3.5 pb-1 pt-3"
+                />
+              </div>
+            ))}
+            {isListLoading && (
+              <p role="status" dir={document.documentElement.dir || undefined} className="px-3.5 pb-1 pt-3 text-xs text-muted-foreground">
+                {t('providerSelection.loadingModels', { defaultValue: 'Loading models…' })}
+              </p>
+            )}
+            <ModelList label={t('inlineModelSwitcher.label')}>
+            {hasNoRows ? isEmpty && (
               <p className="px-3 py-2 text-xs text-muted-foreground">
                 {t('inlineModelSwitcher.noModels')}
               </p>
@@ -548,7 +699,7 @@ export default function InlineModelSwitcher({
                 const prevEngine = index > 0
                   ? ((rows[index - 1].engineProvider ?? null) as EngineProvider)
                   : undefined;
-                const startsGroup = index === 0 || prevEngine !== rowEngine;
+                const startsGroup = (isClaudeBody || isDshBody) && (index === 0 || prevEngine !== rowEngine);
                 return (
                   /* Fragment, not a wrapper element: role="option" must stay a
                      direct child of the role="listbox" container. */
@@ -558,7 +709,7 @@ export default function InlineModelSwitcher({
                       role="presentation"
                       className={cn(
                         'px-2.5 pb-1 pt-2 font-semibold',
-                        isDshBody ? 'text-xs text-muted-foreground' : 'text-[10px] uppercase tracking-wider text-muted-foreground/70',
+                        isDshBody ? 'text-xs text-muted-foreground' : cn('text-[10px] uppercase tracking-wider', choice ? 'text-muted-foreground' : 'text-muted-foreground/70'),
                         index === 0 && 'pt-1',
                       )}
                     >
@@ -591,6 +742,9 @@ export default function InlineModelSwitcher({
                           {row.description}
                         </div>
                       )}
+                      {modelCredentialNote(row.model) && (
+                        <div className="mt-0.5 text-xs text-muted-foreground" dir="auto">{modelCredentialNote(row.model)}</div>
+                      )}
                     </div>
                     <Check
                       className={cn(
@@ -610,7 +764,7 @@ export default function InlineModelSwitcher({
                 <div
                   role="presentation"
                   dir="auto"
-                  className="px-2.5 pb-1 pt-2 text-[10px] font-semibold tracking-wider text-muted-foreground/70"
+                  className={cn('px-2.5 pb-1 pt-2 text-[10px] font-semibold tracking-wider', choice ? 'text-muted-foreground' : 'text-muted-foreground/70')}
                 >
                   {localBlockHeading(t, block.serverLabel)}
                 </div>
@@ -696,6 +850,7 @@ export default function InlineModelSwitcher({
                 </button>
               </>
             )}
+            </ModelList>
           </div>
         </div>,
         document.body,

@@ -129,6 +129,19 @@ test('a resolved pid that vanishes is reaped after two consecutive misses', asyn
   assert.equal(presenceStops.length, 1, 'a reaped run is not stopped twice');
 });
 
+test('a run between two children (a Stop hook runs) is not reaped for its last child', async (t) => {
+  presenceStops.length = 0;
+  const sessionId = 'between-children';
+  const writer = fakeWriter();
+  const pid = await spawnThenKill();
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  t.after(() => { monitor.unregisterSessionProcess(sessionId); t.mock.timers.reset(); });
+  monitor.registerSessionProcess(sessionId, { provider: 'opencode', writer, pid });
+  monitor.registerSessionProcess(sessionId, { provider: 'opencode', writer, pid: null, pidGone: true });
+  t.mock.timers.tick(POLL_INTERVAL_MS * 4);
+  assert.deepEqual(presenceStops, []);
+});
+
 test('a live pid is never reaped', (t) => {
   presenceStops.length = 0;
 

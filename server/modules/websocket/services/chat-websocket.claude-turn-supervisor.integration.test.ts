@@ -41,7 +41,7 @@ function harness(options: { enabled: boolean; supported?: boolean }) {
   };
   const legacy = async () => { calls.legacy += 1; };
   const dependencies = {
-    queryClaudeSDK: legacy, queryCodex: legacy, spawnCursor: legacy,
+    queryClaudeSDK: legacy, queryCodex: legacy,
     spawnAntigravity: legacy, spawnOpenCode: legacy,
     spawnKimi: legacy, spawnGlm: legacy,
     getSessionProvider: () => null,

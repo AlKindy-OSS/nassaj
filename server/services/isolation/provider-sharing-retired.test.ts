@@ -96,7 +96,6 @@ const CREDENTIAL_KNOBS: Record<string, { chat: string[]; agent: string[] }> = {
   claude: { chat: ['CLAUDE_CONFIG_DIR'], agent: ['CLAUDE_CONFIG_DIR'] },
   codex: { chat: ['CODEX_HOME'], agent: ['CODEX_HOME'] },
   agy: { chat: ['HOME'], agent: ['HOME'] },
-  cursor: { chat: ['HOME'], agent: ['HOME'] },
   qwen: { chat: ['HOME'], agent: ['HOME'] },
   opencode: { chat: ['XDG_DATA_HOME', 'XDG_CONFIG_HOME'], agent: ['XDG_DATA_HOME', 'XDG_CONFIG_HOME'] },
   kimi: { chat: [], agent: [] },
@@ -110,7 +109,7 @@ const CREDENTIAL_KNOBS: Record<string, { chat: string[]; agent: string[] }> = {
 const OPERATOR_CREDENTIAL_ROOTS = [
   OPERATOR_ENV.CLAUDE_CONFIG_DIR, OPERATOR_ENV.CODEX_HOME, OPERATOR_ENV.KIMI_CODE_HOME,
   OPERATOR_ENV.XDG_DATA_HOME, OPERATOR_ENV.XDG_CONFIG_HOME,
-  path.join(operatorHome, '.gemini'), path.join(operatorHome, '.cursor'), path.join(operatorHome, '.qwen'),
+  path.join(operatorHome, '.gemini'), path.join(operatorHome, '.qwen'),
 ] as string[];
 
 const isInside = (child: string, parent: string) => child === parent || child.startsWith(`${parent}${path.sep}`);
@@ -172,9 +171,9 @@ describe('§3.1 resolver sweep over KNOWN_PROVIDERS', () => {
 describe('AT1 — a member with no credential and no grant is refused', () => {
   before(() => appConfigDb.set('provider_sharing', STALE_SHARED_POLICY));
 
-  it('no environment pointing at the operator tree is built (claude, codex, agy, cursor, opencode, kimi, deepseek, glm)', () => {
+  it('no environment pointing at the operator tree is built (claude, codex, agy, opencode, kimi, deepseek, glm)', () => {
     const ebtehal = userDb.createUser('ebtehal-at1', 'hash', 'user');
-    for (const provider of ['claude', 'codex', 'agy', 'cursor', 'opencode', 'kimi', 'deepseek', 'glm']) {
+    for (const provider of ['claude', 'codex', 'agy', 'opencode', 'kimi', 'deepseek', 'glm']) {
       assertMemberOwnTree(resolveProviderEnv(ebtehal.id, provider, { ...OPERATOR_ENV }), ebtehal.id, provider, 'chat');
     }
   });
@@ -183,7 +182,7 @@ describe('AT1 — a member with no credential and no grant is refused', () => {
     const ebtehal = userDb.createUser('ebtehal-at1-gate', 'hash', 'user');
     const harnesses: Array<[string, string, string]> = [
       ['claude', 'claude', 'agents/claude'], ['codex', 'codex', 'agents/codex'],
-      ['agy', 'antigravity', 'agents/antigravity'], ['cursor', 'cursor', 'agents/cursor'],
+      ['agy', 'antigravity', 'agents/antigravity'],
       ['opencode', 'opencode', 'agents/opencode'], ['kimi', 'kimi', 'agents/kimi'],
       ['deepseek', 'deepseek', 'agents/deepseek'], ['glm', 'glm', 'agents/glm'],
     ];

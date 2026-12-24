@@ -48,7 +48,7 @@ function harness(supported: boolean, enabled = supported) {
     setSessionId() {},
   };
   const dependencies = {
-    queryClaudeSDK: spawn, queryCodex: spawn, spawnCursor: spawn,
+    queryClaudeSDK: spawn, queryCodex: spawn,
     spawnAntigravity: spawn, spawnOpenCode: spawn,
     spawnKimi: spawn, spawnGlm: spawn, spawnQwen: spawn,
     getSessionProvider: () => null,
@@ -231,4 +231,22 @@ test('armed opencode cell: spawn-vendor models dispatch to spawnOpenCode, glm st
   assert.equal(launched, 0, 'glm never reaches spawnOpenCode while the cell is armed');
   assert.equal(ctx.calls.execute, 1);
   assert.equal(ctx.calls.input?.model, 'glm/glm-5.2');
+});
+
+test('ADR-273 P3: a supervised Codex chat runs on and is pinned to the admitted credential, flag on only', async () => {
+  const { ownCredentialHandle } = await import('@/services/isolation/credential-choice.js');
+  const handle = ownCredentialHandle(41, 'codex');
+  await realDatabase.initializeDatabase();
+  const pin = () => realDatabase.credentialRegistryDb.getPin('codex_supervised_1', 41, 'codex');
+  const run = async () => {
+    const ctx = harness(true);
+    await dispatchProviderCommand('codex-command', {
+      command: 'request', options: { clientMsgId: 'cmid-pin', coordinationLevel: 'direct', model: 'gpt-5.3-codex' },
+    } as never, ctx.writer as never, { ...ctx.dependencies, admitCredentialTurn: () => handle } as never, 41);
+    assert.equal(ctx.calls.input?.credential, handle);
+    return pin();
+  };
+  assert.equal(await run(), null, 'flag off');
+  process.env.NASSAJ_MULTI_CREDENTIALS = '1';
+  try { assert.equal(await run(), 'p41-codex'); } finally { delete process.env.NASSAJ_MULTI_CREDENTIALS; }
 });

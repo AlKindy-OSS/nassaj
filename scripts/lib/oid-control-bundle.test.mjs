@@ -11,6 +11,8 @@ test('actual capsule packages only the explicit reviewed builtins-only closure',
     const bundle = bundleOidControlCapsule(root, verifyOidCapsuleModuleClosure);
     assert.ok(bundle.sources.some(item => item.path === 'scripts/lib/dependency-tree-identity-v2.mjs'));
     assert.ok(bundle.sources.some(item => item.path === 'scripts/lib/update-generation-reconciliation.mjs'));
+    // 2.4.0.6 recognizes the generation module, but cannot import a new exchange helper.
+    assert.equal(bundle.sources.some(item => item.path === 'scripts/lib/atomic-exchange-capability.mjs'), false);
     assert.equal(verifyOidCapsuleModuleClosure(bundle.bytes), true);
     assert.deepEqual(bundle.bytes, fs.readFileSync(path.join(root, 'scripts/oid-control-capsule.mjs')));
     assert.throws(() => verifyOidCapsuleModuleClosure(fs.readFileSync(path.join(root, 'scripts/oid-control-capsule.source.mjs'))), /closure/);

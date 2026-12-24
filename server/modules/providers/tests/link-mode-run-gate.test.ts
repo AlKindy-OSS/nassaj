@@ -51,6 +51,7 @@ const { createClaudeSdkTurnAdapter } = await import('@/modules/turn-supervisor/a
 // eslint-disable-next-line boundaries/dependencies -- the real Turn Supervisor run path under test
 const { createCodexCliAdapter } = await import('@/modules/turn-supervisor/adapters/codex-cli-adapter.js');
 const { setCodexRuntimeEvaluatorForTests } = await import('@/shared/codex-runtime-compat.js');
+const { setCodexRunPolicyForTests } = await import('@/modules/providers/list/codex/codex-run-policy.js');
 // eslint-disable-next-line boundaries/no-unknown -- the real App Server spawn path under test
 const { startCodexCompaction } = await import('@/services/codex-app-server.js');
 
@@ -60,6 +61,8 @@ const claudeStub = assertInsideSandbox(path.join(sandboxHome, '.local', 'bin', '
 fs.mkdirSync(path.dirname(claudeStub), { recursive: true });
 fs.writeFileSync(claudeStub, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
 setCodexRuntimeEvaluatorForTests(async () => ({ compatible: true, version: '0.156.0', reason: null, checks: {} }));
+// The stub cannot prove the permission hook (ADR-275 S6); this file tests what comes before it.
+setCodexRunPolicyForTests(async () => null);
 
 const owner = userDb.createUser('rungate-owner', 'hash', 'user') as { id: number };
 const grantor = userDb.createUser('rungate-grantor', 'hash', 'user') as { id: number };
@@ -175,6 +178,7 @@ beforeEach(() => {
 
 after(() => {
   process.env[FLAG] = '0';
+  setCodexRunPolicyForTests(null);
   closeConnection();
   removeSandbox();
 });

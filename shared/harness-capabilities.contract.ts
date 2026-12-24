@@ -38,6 +38,20 @@ export type ProgressSignalTiming = 'live' | 'turn' | 'history' | 'none';
  */
 export type SharedWritingSupport = 'supported' | 'creator_only' | 'unknown';
 
+/** ADR-273: how a harness's turns relate to the accounts a member can choose from. */
+export interface HarnessAccountTraits {
+  /** The provider whose account list the turns spend, when it is not the harness itself. */
+  provider?: string;
+  /** On a vendor engine, the turns spend that engine's accounts instead. */
+  followsEngine?: true;
+  /** The composer offers the choice only once the chat has started. */
+  startedChatsOnly?: true;
+  /** Usage comes from the harness's own `/usage` route; every other one answers at `/quota`. */
+  usageRoute?: 'usage';
+  /** A shared account can run in the grantee's own settings folder, when the server says so. */
+  ownDirGrants?: true;
+}
+
 export interface HarnessCapabilities {
   /**
    * Mid-turn input on the transport Nassaj uses today. `requires` names the
@@ -52,11 +66,25 @@ export interface HarnessCapabilities {
    * too (owner 2026-12-17): there is no separate scheduled set.
    */
   permissionModes: readonly HarnessPermissionMode[];
+  /** ADR-275 S12: this harness has no classifier for `auto`, which then asks like `default`; the picker says so. */
+  autoMode?: 'asks_like_default';
   /** ADR-199: when the adapter emits the neutral `plan` and `subagent` signals. */
   progress: { plan: ProgressSignalTiming; subagents: ProgressSignalTiming };
   sharedWriting: SharedWritingSupport;
+  /**
+   * ADR-280: can a message from another session be delivered into a session of this harness?
+   * `native` = over its own session tools: outside the cross-harness kill switch, and its
+   * runner reports an accepted turn itself (`onTurnAccepted`).
+   */
+  relay: { receive: 'native' | 'cross_harness' | 'none' };
   /** ADR-272: non-creators must present a verified writer grant for this transcript. */
   sharedResumeGrant?: 'codex_transcript';
+  /** A first send's model choice is bound to the id confirmed by session_created. */
+  pendingModelStamp?: 'confirmed_session';
+  /** ADR-276: proven in the Windows desktop edition; a harness without it does not start there. */
+  windows?: 'verified';
+  /** ADR-273; absent = no account of this harness can be chosen. The server still decides each choice. */
+  accounts?: Readonly<HarnessAccountTraits>;
 }
 
 /** B-1707 (owner ruling 2026-10-28): Claude Code's own mode set. */
@@ -72,12 +100,16 @@ function cell(value: HarnessCapabilities): Readonly<HarnessCapabilities> {
 
 export const HARNESS_CAPABILITIES: Readonly<Record<BodyAxisId, Readonly<HarnessCapabilities>>> = Object.freeze({
   claude: cell({
+    pendingModelStamp: 'confirmed_session',
     steer: { midTurn: 'native' },
     input: { images: true, files: true },
     permissionModes: CLAUDE_MODES,
     // claude-progress.ts (ADR-199 P1).
     progress: { plan: 'live', subagents: 'live' },
     sharedWriting: 'supported',
+    relay: { receive: 'native' },
+    windows: 'verified',
+    accounts: { followsEngine: true, usageRoute: 'usage', ownDirGrants: true },
   }),
   opencode: cell({
     steer: { midTurn: 'none' },
@@ -85,10 +117,13 @@ export const HARNESS_CAPABILITIES: Readonly<Record<BodyAxisId, Readonly<HarnessC
     input: { images: true, files: true },
     // B-1707: the composer sends the chosen mode and toolsSettings as a Claude send does.
     permissionModes: CLAUDE_MODES,
+    autoMode: 'asks_like_default',
     // ADR-199 Addendum B: todowrite parts settle at once (plan live), but
     // `run --format json` emits settled parts only, so a delegation shows when it ends.
     progress: { plan: 'live', subagents: 'turn' },
     sharedWriting: 'creator_only',
+    relay: { receive: 'cross_harness' },
+    accounts: {},
   }),
   codex: cell({
     sharedResumeGrant: 'codex_transcript',
@@ -100,6 +135,8 @@ export const HARNESS_CAPABILITIES: Readonly<Record<BodyAxisId, Readonly<HarnessC
     // todo_list is live; subagents are live but anonymous (ADR-199 P4a).
     progress: { plan: 'live', subagents: 'live' },
     sharedWriting: 'supported',
+    relay: { receive: 'cross_harness' },
+    accounts: {},
   }),
   antigravity: cell({
     steer: { midTurn: 'none' },
@@ -108,14 +145,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<BodyAxisId, Readonly<HarnessC
     // task.md is read once per turn (ADR-199 P5).
     progress: { plan: 'turn', subagents: 'turn' },
     sharedWriting: 'creator_only',
-  }),
-  // Retired: refused at launch and at schedule; it advertises nothing.
-  cursor: cell({
-    steer: { midTurn: 'none' },
-    input: { images: false, files: false },
-    permissionModes: [],
-    progress: NO_PROGRESS,
-    sharedWriting: 'unknown',
+    relay: { receive: 'cross_harness' },
   }),
   dsh: cell({
     steer: { midTurn: 'none' },
@@ -123,9 +153,13 @@ export const HARNESS_CAPABILITIES: Readonly<Record<BodyAxisId, Readonly<HarnessC
     // Owner decision 2026-11-07: Claude's set; the server refuses, with a named
     // code, a mode dsh cannot enforce (dsh-permission-parity.js).
     permissionModes: CLAUDE_MODES,
+    autoMode: 'asks_like_default',
     // No adapter has been proven to emit progress yet.
     progress: NO_PROGRESS,
     sharedWriting: 'creator_only',
+    relay: { receive: 'none' },
+    // dsh runs on the member's DeepSeek key.
+    accounts: { provider: 'deepseek', startedChatsOnly: true },
   }),
 });
 
@@ -147,6 +181,8 @@ export const RUN_ID_CAPABILITY_OVERLAYS: Readonly<Record<RunIdOverlayId, { narro
       permissionModes: LEGACY_MODES,
       progress: NO_PROGRESS,
       sharedWriting: 'unknown',
+      relay: { receive: 'none' },
+      accounts: {},
     }),
   }),
   deepseek: Object.freeze({ narrows: 'claude', cell: legacyApiCell() }),
@@ -161,6 +197,8 @@ function legacyApiCell(): Readonly<HarnessCapabilities> {
     permissionModes: LEGACY_MODES,
     progress: NO_PROGRESS,
     sharedWriting: 'unknown',
+    relay: { receive: 'none' },
+    accounts: {},
   });
 }
 
@@ -205,6 +243,11 @@ export function harnessCapabilitiesOf(id: unknown): Readonly<HarnessCapabilities
   return body && own(HARNESS_CAPABILITIES, body) ? HARNESS_CAPABILITIES[body as BodyAxisId] : null;
 }
 
+/** The account traits of a body or run id (ADR-273), or null when none can be chosen. */
+export function accountTraitsOf(id: unknown): Readonly<HarnessAccountTraits> | null {
+  return harnessCapabilitiesOf(id)?.accounts ?? null;
+}
+
 /** Shared-writing support of a provider id as declared; `unknown` without a cell of its own. */
 export function sharedWritingOf(id: unknown): SharedWritingSupport {
   return declaredCapabilitiesOf(id)?.sharedWriting ?? 'unknown';
@@ -225,6 +268,7 @@ function widenedFields(narrow: HarnessCapabilities, base: HarnessCapabilities): 
   const wider: string[] = [];
   if (narrow.steer.midTurn === 'native' && base.steer.midTurn !== 'native') wider.push('steer');
   if ((narrow.input.images && !base.input.images) || (narrow.input.files && !base.input.files)) wider.push('input');
+  if (narrow.relay.receive !== 'none' && narrow.relay.receive !== base.relay.receive) wider.push('relay');
   if (subset(narrow.permissionModes, base.permissionModes).length) wider.push('permissionModes');
   if (TIMING_RANK[narrow.progress.plan] > TIMING_RANK[base.progress.plan]
     || TIMING_RANK[narrow.progress.subagents] > TIMING_RANK[base.progress.subagents]) wider.push('progress');

@@ -33,7 +33,7 @@ import { assertNoNonterminalOidTransaction } from './oid-control-journal.mjs';
 import {
     installUpdateRuntimeBundle, verifyUpdateRuntimeBundle, UPDATE_RUNTIME_BUNDLE_ENTRIES,
 } from './lib/update-runtime-bundle.mjs';
-import { supportsAtomicExchange } from './lib/atomic-exchange-capability.mjs';
+import { ATOMIC_EXCHANGE_REQUIREMENT, exchangePaths, supportsAtomicExchange } from './lib/atomic-exchange-capability.mjs';
 
 export { supportsAtomicExchange };
 
@@ -82,6 +82,9 @@ function runtimeImportTarget(artifactRoot, relative) {
     return target;
 }
 
+/** Its compiled copy names the profile this build selected; the bundle carries the default source. */
+const BUILD_SELECTED_PROFILE = 'server/bootstrap-release-profile.js';
+
 export function materializeUpdateRuntimeImports(artifactRoot, installed) {
     for (const file of installed.manifest.files) {
         const source = path.join(installed.bundleRoot, file.path);
@@ -91,7 +94,7 @@ export function materializeUpdateRuntimeImports(artifactRoot, installed) {
             if (!metadata.isFile() || metadata.isSymbolicLink()) {
                 throw new Error(`Server artefact runtime import target is unsafe: ${file.path}`);
             }
-            if (!readFileSync(target).equals(readFileSync(source))) copyFileSync(source, target);
+            if (file.path !== BUILD_SELECTED_PROFILE && !readFileSync(target).equals(readFileSync(source))) copyFileSync(source, target);
         }
         else copyFileSync(source, target);
         chmodSync(target, file.mode);
@@ -142,6 +145,8 @@ export const SERVER_BUILD_INPUTS = [...new Set([
     // B-1583: the activation-action schema the server writes and reads.
     'scripts/lib/source-update-action-schema.mjs',
     'scripts/lib/dependency-tree-identity-v2.mjs',
+    // Publishers use the exchange entry point. The sealed capsule uses the generation module below.
+    'scripts/lib/atomic-exchange-capability.mjs',
     'scripts/lib/node-update-mode.mjs',
     'scripts/lib/node-update-publication-guard.mjs',
     'scripts/lib/oid-triple-target.mjs',
@@ -483,7 +488,7 @@ export function assertPublishPreconditions(paths, capabilities = {}) {
     }
     const liveExists = existsSync(paths.liveDir);
     if (liveExists && !capabilities.candidateOnly && !exchangeSupported) {
-        throw new Error('GNU mv with --exchange and --no-copy is required.');
+        throw new Error(ATOMIC_EXCHANGE_REQUIREMENT);
     }
     if (liveExists) assertDirectory(paths.liveDir, 'Live server');
     if (existsSync(paths.stagingDir)) throw new Error(`Server staging path already exists: ${paths.stagingDir}`);
@@ -716,7 +721,7 @@ export function verifyServerArtefact(directory, options = {}) {
 
 /** Exchange two existing directories atomically, with no copy fallback. */
 export function exchangeDirectories(left, right) {
-    const result = spawnSync('mv', ['--exchange', '--no-copy', '-T', left, right], { encoding: 'utf8' });
+    const result = exchangePaths(left, right);
     if (result.status !== 0) throw new Error(`Atomic server exchange failed: ${(result.stderr || result.stdout).trim()}`);
 }
 

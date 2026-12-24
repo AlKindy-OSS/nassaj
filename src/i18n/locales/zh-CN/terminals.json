@@ -40,6 +40,7 @@
     "invalidTitle": "终端名称无效。",
     "invalidCwd": "工作目录无效。",
     "invalidInitialCommand": "初始命令无效。",
+    "sandboxRefused": "沙盒无法隐藏服务器的数据库，因此未打开终端。如果数据库就在此文件夹中，请打开其他文件夹；否则请让管理员检查数据库文件夹并重启服务器。",
     "createFailed": "无法创建终端，请重试。",
     "renameFailed": "无法重命名终端，请重试。",
     "deleteFailed": "无法删除终端，请重试。",

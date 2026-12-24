@@ -1,0 +1,66 @@
+name: Bug report
+description: Something in Nassaj does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue will be public. Remove passwords, keys, tokens and private addresses.
+        You can write in English or Arabic. يمكنك الكتابة بالعربية أو الإنجليزية.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Also say what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Press ...
+        3. See ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Nassaj version
+      description: Shown in Settings → About.
+      placeholder: 2.4.0.6
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      options:
+        - Not related to an agent
+        - Claude Code
+        - Codex
+        - OpenCode
+        - Antigravity
+        - DeepSeek Harness
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Server system and Node.js version
+      placeholder: Debian 13, Node.js 24
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and device
+      placeholder: Chrome on Android
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error message or server log
+      render: text
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or other details

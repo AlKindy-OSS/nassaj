@@ -92,7 +92,6 @@ const LINK: Record<string, (id: number) => void> = {
   claude: (id) => writeTree(id, '.claude/.credentials.json', { claudeAiOauth: { accessToken: 'sk-ant-oat01-x' } }),
   codex: (id) => writeTree(id, '.codex/auth.json', { tokens: { refresh_token: 'rt' } }),
   agy: (id) => writeTree(id, '.gemini/antigravity-cli/antigravity-oauth-token', { token: { access_token: 'ya29' } }),
-  cursor: (id) => writeTree(id, '.config/cursor/auth.json', { accessToken: 'cur' }),
   opencode: (id) => writeTree(id, '.local/share/opencode/auth.json', { anthropic: { type: 'api', key: 'sk' } }),
   kimi: (id) => setProviderKey(id, 'kimi', 'sk-kimi'),
   deepseek: (id) => setProviderKey(id, 'deepseek', 'sk-ds'),
@@ -108,6 +107,7 @@ describe('predicates — every KNOWN_PROVIDER, fail closed', () => {
     assert.deepEqual(Object.keys(CREDENTIAL_PREDICATES).sort(), [...KNOWN_PROVIDERS].sort());
     for (const provider of KNOWN_PROVIDERS as string[]) assert.ok(hasCredentialPredicate(provider), provider);
     assert.equal(hasCredentialPredicate('hermes'), false);
+    assert.equal(hasCredentialPredicate('cursor'), false);
   });
 
   for (const provider of KNOWN_PROVIDERS as string[]) {
@@ -320,7 +320,7 @@ describe('AT3 — revocation reaches a warm session before the next turn', () =>
 
     const killed: string[] = [];
     registerWarmCredentialProcess({
-      userId: ebtehal.id, unit: 'claude', principalId: admitted.principalId,
+      userId: ebtehal.id, unit: 'claude', credentialId: admitted.credentialId,
       terminate: (reason) => { killed.push(reason); },
     });
     // While the grant stands, the next admission leaves the warm process alone.
@@ -356,8 +356,8 @@ describe('AT3 — revocation reaches a warm session before the next turn', () =>
     const owner = member('owner');
     const a = member();
     const killed: string[] = [];
-    registerWarmCredentialProcess({ userId: owner.id, unit: 'claude', principalId: owner.id, terminate: () => killed.push('owner') });
-    registerWarmCredentialProcess({ userId: a.id, unit: 'codex', principalId: owner.id, terminate: () => killed.push('codex') });
+    registerWarmCredentialProcess({ userId: owner.id, unit: 'claude', credentialId: `p${owner.id}-claude`, terminate: () => killed.push('owner') });
+    registerWarmCredentialProcess({ userId: a.id, unit: 'codex', credentialId: `p${owner.id}-codex`, terminate: () => killed.push('codex') });
     refusal(() => assertCredentialLinked({ actor: a.id, provider: 'claude' }));
     assert.deepEqual(killed, []);
     assert.equal(countWarmCredentialProcessesForTests(), 2);

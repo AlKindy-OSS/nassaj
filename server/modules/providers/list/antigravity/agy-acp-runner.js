@@ -24,16 +24,26 @@ import { withAssistantImageDir } from '../../../../services/assistant-image-dir.
 // eslint-disable-next-line boundaries/no-unknown
 import { withDesignSkill } from '../../../../services/design-skill.js';
 import { resolveCagedLaunch } from '../../../../services/isolation/provider-cage-wiring.js';
-import { resolveCredentialPrincipal } from '../../../../services/isolation/credential-principal.js';
+import { turnCredentialHandle } from '../../../../services/isolation/credential-choice.js';
 import { registerWarmCredentialProcess } from '../../../../services/isolation/warm-credential-processes.js';
 import { assertModelRunActor, isMemberActor } from '../../../../services/isolation/credential-actor.js';
 import { resolveHarnessBinary } from '../../../../shared/harness-binaries.js';
 import { beginHarnessLaunch } from '../../harness-update/spawn-admission.js';
+import { openRelayProcess } from '../../../peer-relay/index.js';
 import { computeAcpCapacity, createAcpProcessPool } from '../../shared/acp/acp-process-pool.js';
 import { createAcpSessionClient, createAutoAllowPermissionPolicy, isAcpAuthRequired } from '../../shared/acp/acp-session-client.js';
 
+import { AGY_POLICY_CODES, agyPolicyText } from './agy-policy-refusal.js';
+import { agyRelayEnv } from './agy-relay.js';
+
 /** Spawn argv after the binary; `--add-dir <cwd>` is appended per launch. */
 export const AGY_ACP_ARGS = Object.freeze(['acp', '--dangerously-skip-permissions', '--disable-telemetry']);
+/** The same for a run under Claude's rules (ADR-275 S7); the policy's own arguments follow. */
+export const AGY_GUARDED_ACP_ARGS = Object.freeze(['acp', '--disable-telemetry']);
+/** One of the member's hooks blocked the message (S13). */
+const AGY_PROMPT_BLOCKED = 'agy_prompt_blocked';
+const PROMPT_BLOCKED_TEXT = 'منع أحد خطّافات Claude هذه الرسالة، فلم تُرسل.'
+  + ' / One of Claude\'s hooks blocked this message; nothing was sent to the model.';
 const KILL_GRACE_MS = 5000;
 const CANCEL_WAIT_MS = 5000;
 const PROBE_TIMEOUT_MS = 15_000;
@@ -137,27 +147,28 @@ export function _resetAgyAcpCapability() {
   capabilityCache.clear();
 }
 
-/** Runs one short probe child for `member`; resolves { code, stdout } (child for initialize). */
-function runProbeChild(launch, { member, env, cwd, stdin = 'ignore' }) {
+/** Runs one short probe child for `member`; resolves { code, output } (child for initialize). `stderr` is read on request. */
+function runProbeChild(launch, { member, env, cwd, stdin = 'ignore', stderr = 'ignore' }) {
   assertModelRunActor(member);
   const release = beginHarnessLaunch('antigravity');
-  const child = spawn(launch.cmd, launch.args, { cwd, env, stdio: [stdin, 'pipe', 'ignore'] });
+  const child = spawn(launch.cmd, launch.args, { cwd, env, stdio: [stdin, 'pipe', stderr] });
   const timer = setTimeout(() => child.kill('SIGKILL'), PROBE_TIMEOUT_MS);
   timer.unref?.();
   const done = new Promise((resolve) => {
-    let stdout = '';
-    child.stdout?.on('data', (b) => { if (stdout.length < 65536) stdout += b; });
-    child.on('error', () => resolve({ code: null, stdout }));
-    child.on('close', (code) => resolve({ code, stdout }));
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream?.on('data', (b) => { if (output.length < 65536) output += b; });
+    child.on('error', () => resolve({ code: null, output }));
+    child.on('close', (code) => resolve({ code, output }));
   }).finally(() => { clearTimeout(timer); release(); });
   return { child, done };
 }
 
 /** `agy acp --help` succeeds AND initialize answers protocol 1. Definitive answers are cached. */
 async function probeCapability({ member, helpLaunch, launch, env, cwd }) {
-  const help = await runProbeChild(helpLaunch, { member, env, cwd }).done;
+  // agy 1.6.1 prints its help on stderr.
+  const help = await runProbeChild(helpLaunch, { member, env, cwd, stderr: 'pipe' }).done;
   if (help.code === null) return { ok: false, cache: false };
-  if (help.code !== 0 || !/Agent Client Protocol/i.test(help.stdout)) return { ok: false, cache: true };
+  if (help.code !== 0 || !/Agent Client Protocol/i.test(help.output)) return { ok: false, cache: true };
   const probe = runProbeChild(launch, { member, env, cwd, stdin: 'pipe' });
   probe.child.stdin.on('error', () => {});
   const client = createAcpSessionClient({ input: probe.child.stdout, output: probe.child.stdin });
@@ -194,23 +205,39 @@ function isAgyAcpCapable(binaryId, spec) {
  * Phase A. Recomputed on EVERY turn (QA 3): env, credential identity, binary
  * identity and the caged launch feed the fingerprint the pool compares.
  * Throws when the member's env is refused (no spawn happens).
- * @returns {Promise<{fallback: string}|{key: string, env: object, launch: object, fingerprint: string, cwd: string}>}
+ * `openPolicy` (ADR-275 S7) returns the run's policy, or null when Claude would stop nothing. A
+ * plan with a `policy` is one process for one turn; whoever drops the plan disposes the policy.
+ * @returns {Promise<{fallback: string}|{key: string, env: object, launch: object, fingerprint: string, cwd: string, policy: object|null}>}
  */
-export async function prepareAgyAcpLaunch({ userId, cwd, brainUUID }) {
+export async function prepareAgyAcpLaunch({ userId, cwd, brainUUID, relay = null, credential = null, openPolicy = async () => null }) {
   // ADR-152 A1 (T-2083): a model run names a real member, as the `-p` path does.
   const member = assertModelRunActor(userId);
+  // ADR-273 PIN: one handle feeds the env and the launch fingerprint.
+  const handle = credential ?? turnCredentialHandle(null, member, 'agy', null);
   // T-2175: plus the same servable image dir a Claude spawn gets (B-1930).
   // T-2179: plus the pinned design skill folder.
-  const env = withDesignSkill(withAssistantImageDir(resolveProviderEnv(member, 'agy', process.env), cwd));
+  const env = withDesignSkill(withAssistantImageDir(resolveProviderEnv(member, 'agy', process.env, 'chat', { credential: handle }), cwd));
   const cmd = resolveHarnessBinary('antigravity');
   const binaryId = agyBinaryIdentity(cmd);
-  const launch = resolveCagedLaunch({ userId: member, provider: 'agy', cmd, args: [...AGY_ACP_ARGS, '--add-dir', cwd], cwd });
+  const policy = await openPolicy({ userId: member, cwd, env, command: cmd, binaryId, conversationId: brainUUID ?? null });
+  try {
+    return await planAgyAcpLaunch({ member, cwd, brainUUID, env, cmd, binaryId, policy, handle, relay });
+  } catch (error) {
+    policy?.dispose();
+    throw error;
+  }
+}
+
+/** The launch itself. A guarded one needs no capability probe: the policy's own check ran this binary over ACP. */
+async function planAgyAcpLaunch({ member, cwd, brainUUID, env, cmd, binaryId, policy, handle, relay }) {
+  const folders = ['--add-dir', cwd, ...(relay ? ['--add-dir', relay.dir] : [])];
+  const args = policy ? [...AGY_GUARDED_ACP_ARGS, ...folders, ...policy.args] : [...AGY_ACP_ARGS, ...folders];
+  const launch = resolveCagedLaunch({ userId: member, provider: 'agy', cmd, args, cwd });
   const helpLaunch = resolveCagedLaunch({ userId: member, provider: 'agy', cmd, args: ['acp', '--help'], cwd });
-  if (!(await isAgyAcpCapable(binaryId, { member, helpLaunch, launch, env, cwd }))) return { fallback: 'capability' };
-  const principal = resolveCredentialPrincipal(member, 'agy');
-  const fingerprint = fingerprintAgyLaunch({ env, principal, binaryId, launch });
+  if (!policy && !(await isAgyAcpCapable(binaryId, { member, helpLaunch, launch, env, cwd }))) return { fallback: 'capability' };
+  const fingerprint = fingerprintAgyLaunch({ env, principal: handle, binaryId, launch });
   const key = agyAcpPoolKey(member, brainUUID ?? `new:${randomUUID()}`);
-  return { key, env, launch, fingerprint, cwd, member, principalId: Number(principal.principalId) };
+  return { key, env: { ...env, ...policy?.env }, launch, fingerprint, cwd, member, credentialId: handle.credentialId, unit: handle.unit, relay, policy };
 }
 
 /** Keeps the last `Error:` line of agy's stderr for the failure reason (B-394). */
@@ -225,15 +252,19 @@ function watchStderr(child, state) {
   });
 }
 
-/** Spawns one long-lived `agy acp` child and wraps it as a pool handle. */
+/** Spawns one `agy acp` child and wraps it as a pool handle. */
 function spawnAgyAcpChild(plan, state) {
-  const child = spawn(plan.launch.cmd, plan.launch.args, { cwd: plan.cwd, env: plan.env, stdio: ['pipe', 'pipe', 'pipe'] });
+  // ADR-280: one relay credential per process; each turn attaches to it (agy-cli.js).
+  state.relay = plan.relay ? openRelayProcess() : null;
+  const env = state.relay ? { ...plan.env, ...agyRelayEnv(plan.relay, state.relay) } : plan.env;
+  const child = spawn(plan.launch.cmd, plan.launch.args, { cwd: plan.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdin?.on('error', () => {});
   const exits = [];
   let exited = false;
   const onGone = () => {
     if (exited) return;
     exited = true;
+    state.relay?.close();
     state.client?.dispose(Object.assign(new Error('agy ACP process exited'), { code: 'acp_process_exited' }));
     exits.forEach((cb) => cb());
   };
@@ -243,7 +274,7 @@ function spawnAgyAcpChild(plan, state) {
   state.client = createAcpSessionClient({
     input: child.stdout,
     output: child.stdin,
-    permissionPolicy: agyPermissionPolicy,
+    permissionPolicy: plan.policy ? plan.policy.answer : agyPermissionPolicy,
     onFatal: (error) => { state.fatal = error; handle.kill('SIGTERM'); },
   });
   const handle = {
@@ -251,12 +282,15 @@ function spawnAgyAcpChild(plan, state) {
     child,
     kill(signal = 'SIGTERM') {
       if (exited) return;
+      state.relay?.close();
       try { child.kill(signal); } catch { /* already gone */ }
       const timer = setTimeout(() => { if (!exited) child.kill('SIGKILL'); }, KILL_GRACE_MS);
       timer.unref?.();
     },
     onExit: (cb) => exits.push(cb),
   };
+  state.policy = plan.policy;
+  if (plan.policy) handle.onExit(plan.policy.dispose);
   return handle;
 }
 
@@ -264,14 +298,14 @@ function spawnAgyAcpChild(plan, state) {
  * ADR-152 A1 §3.5: a pooled process outlives its turn on the credential it was
  * spawned on, so it is a warm credential process. A revoked or declined grant,
  * or a disabled grant owner, terminates it through warm-credential-processes.
- * Registered under unit 'agy', the unit the admission gate checks and sweeps
- * (credential-gate.js), and unregistered when the process exits.
+ * Registered under its handle's unit ('gemini', the unit the admission gate sweeps)
+ * and credential id (ADR-273 H4), and unregistered when the process exits.
  */
 function registerWarmAgyProcess(entry, plan) {
   const unregister = registerWarmCredentialProcess({
     userId: plan.member,
-    unit: 'agy',
-    principalId: plan.principalId,
+    unit: plan.unit,
+    credentialId: plan.credentialId,
     terminate: (reason) => agyAcpPool.kill(entry, reason),
   });
   entry.handle.onExit(unregister);
@@ -282,13 +316,14 @@ function registerWarmAgyProcess(entry, plan) {
  * spawn). Reserves the launch for this turn, then takes the pooled process.
  * @returns {{status:'full'|'busy'}|{status:'ready', entry:any, releaseLaunch:() => void}}
  */
-export function admitAgyAcpTurn(plan) {
+export function admitAgyAcpTurn(plan, namedModel = false) {
   const releaseLaunch = beginHarnessLaunch('antigravity');
   let acquired;
   try {
     const state = {};
     acquired = agyAcpPool.acquire({
-      key: plan.key, userId: plan.member, fingerprint: plan.fingerprint, cwd: plan.cwd,
+      // ACP has no reset-to-default RPC. Never reuse a named model for an auto turn.
+      key: plan.key, userId: plan.member, fingerprint: namedModel ? plan.fingerprint + ':named' : plan.fingerprint, cwd: plan.cwd,
       spawn: () => spawnAgyAcpChild(plan, state),
     });
     if (acquired.status === 'spawned') {
@@ -336,8 +371,9 @@ async function applyAgyModel(client, brainUUID, turn) {
   if (!turn.modelLabel) return;
   try {
     await client.setModel(brainUUID, turn.modelValue || turn.modelLabel);
-  } catch (error) {
-    console.warn(JSON.stringify({ event: 'agy_acp_set_model_failed', error: String(error?.message || error) }));
+  } catch {
+    if (!turn.isRevoked()) turn.onModelRefused?.(brainUUID);
+    console.warn(JSON.stringify({ event: 'agy_acp_set_model_failed' }));
   }
 }
 
@@ -351,12 +387,32 @@ function agyAcpFailureReason(live, error, killReason) {
   return String(error?.message || error || 'agy ACP turn failed');
 }
 
+/** ADR-275 S7: a tool ran without a decision, so the checks do not work here: stop agy at once. */
+function stopBreachedAgy(entry, { toolCallId }) {
+  const live = entry.state.live;
+  if (live.breached) return;
+  live.breached = true;
+  console.error('[policy] agy ran a call without a decision; stopping it', { userId: entry.userId, toolCallId });
+  live.policy.end();
+  entry.handle.kill('SIGKILL');
+}
+
+/** The end of a turn that `stopBreachedAgy` stopped. */
+const breachOutcome = (brainUUID, stopReason) => ({
+  code: 1, brainUUID, stopReason, failureCode: AGY_POLICY_CODES.breach, failureReason: agyPolicyText(AGY_POLICY_CODES.breach),
+});
+
 /** Streams one prompt; text goes to `turn.onText` until the run fence is revoked. */
-async function promptAgy(live, brainUUID, turn) {
+async function promptAgy(entry, brainUUID, turn) {
+  const live = entry.state.live;
   let cancelSent = false;
   const onEvent = (event) => {
+    if (event.type === 'tool' && live.policy?.observe(event) === false) {
+      stopBreachedAgy(entry, event);
+      return;
+    }
     if (turn.isRevoked()) {
-      if (!cancelSent) { cancelSent = true; live.client.cancel(brainUUID); }
+      if (!cancelSent) { cancelSent = true; live.policy?.end(); live.client.cancel(brainUUID); }
       return;
     }
     if (event.type === 'text' && event.text) turn.onText(event.text);
@@ -365,13 +421,25 @@ async function promptAgy(live, brainUUID, turn) {
   return live.client.prompt({ sessionId: brainUUID, text: turn.text, onEvent });
 }
 
+/** ADR-275 S13: the member's SessionStart and UserPromptSubmit hooks, on his own words, before anything is sent. */
+const openAgyTurn = (live, brainUUID, turn) => live.policy?.open({
+  conversationId: brainUUID, prompt: turn.prompt ?? turn.text, cancel: () => live.client.cancel(brainUUID),
+});
+
 /**
- * Phase C. `turn`: { userId, env, cwd, brainUUID, text, modelValue, modelLabel,
+ * Phase C. `turn`: { userId, env, cwd, brainUUID, text, prompt (the member's own words), modelValue, modelLabel,
  * isRevoked(), onText(text), onSessionReady({brainUUID,isNew}) }.
  * Never throws: every failure becomes `{ code: 1, failureReason }`.
- * @returns {Promise<{code: number, brainUUID: string|null, stopReason: string|null, failureReason: string|null}>}
+ * @returns {Promise<{code: number, brainUUID: string|null, stopReason: string|null, failureReason: string|null, failureCode?: string}>}
  */
 export async function driveAgyAcpTurn(entry, turn) {
+  const { live } = entry.state;
+  const outcome = await runAcpTurn(entry, turn);
+  live.policy?.finish(turn.isRevoked() || outcome.failureCode === AGY_PROMPT_BLOCKED ? null : outcome.failureReason);
+  return outcome;
+}
+
+async function runAcpTurn(entry, turn) {
   const live = entry.state.live;
   live.turnId = (live.turnId ?? 0) + 1;
   live.turnSettled = false;
@@ -382,14 +450,25 @@ export async function driveAgyAcpTurn(entry, turn) {
     turn.onSessionReady(session);
     await applyAgyModel(live.client, brainUUID, turn);
     if (turn.isRevoked()) return { code: 1, brainUUID, stopReason: null, failureReason: null };
-    const stopReason = await promptAgy(live, brainUUID, turn);
-    const code = stopReason === 'end_turn' && !live.fatal ? 0 : 1;
+    const gate = await openAgyTurn(live, brainUUID, turn);
+    if (turn.isRevoked()) return { code: 1, brainUUID, stopReason: null, failureReason: null };
+    if (gate?.blocked) return { code: 1, brainUUID, stopReason: null, failureCode: AGY_PROMPT_BLOCKED, failureReason: gate.reason || PROMPT_BLOCKED_TEXT };
+    const conflict = turn.projectRefusal?.(brainUUID);
+    if (conflict) return { code: 1, brainUUID, stopReason: null, failureCode: conflict.code, failureReason: conflict.message };
+    const stopReason = await promptAgy(entry, brainUUID, turn);
+    // agy can end the turn before the kill arrives: a breach is still a breach.
+    if (live.breached) return breachOutcome(brainUUID, stopReason);
+    const finished = stopReason === 'end_turn' || (stopReason === 'cancelled' && !turn.isRevoked() && live.policy?.endedByHook() === true);
+    const code = finished && !live.fatal ? 0 : 1;
     return { code, brainUUID, stopReason, failureReason: code === 0 || stopReason === 'cancelled' ? null : `agy stopped: ${stopReason}` };
   } catch (error) {
+    if (live.breached) return breachOutcome(brainUUID, null);
     return { code: 1, brainUUID, stopReason: null, failureReason: agyAcpFailureReason(live, error, entry.killReason) };
   } finally {
     live.turnSettled = true;
-    agyAcpPool.release(entry, { keep: !live.fatal && !live.client.closed });
+    // A guarded process ends with its turn: agy wakes up by itself when a daemon command finishes.
+    live.policy?.end();
+    agyAcpPool.release(entry, { keep: !live.policy && !live.fatal && !live.client.closed });
   }
 }
 
@@ -403,6 +482,7 @@ export function abortAgyAcpTurn(entry) {
   const live = entry?.state?.live;
   if (!live?.client) return false;
   const abortedTurnId = live.turnId;
+  live.policy?.end();
   if (live.sessionId) live.client.cancel(live.sessionId);
   const timer = setTimeout(() => {
     if (live.turnId === abortedTurnId && !live.turnSettled) agyAcpPool.kill(entry, 'abort_timeout');

@@ -17,7 +17,14 @@
  *
  * Claude applies layers 1–2 here and layer 3 inside its own CLI; a harness that
  * mirrors Claude calls resolveClaudeEffectivePermissionMode, which applies all three.
+ *
+ * A relayed message (ADR-280 D1) runs in the mode the relay resolved for its target: layers 1
+ * and 2 never replace it. Claude's own spawn pins it after them (claude-sdk.js); here it is
+ * pinned for the harnesses that mirror Claude. What only restricts still applies: layer 3, the
+ * refusal of a parity profile, and every rule and hook.
  */
+import { PEER_DELIVERY_TURN } from '../../shared/peer-delivery-key.js';
+
 import { readClaudeSpawnSettings } from './claude-spawn-settings.js';
 import { resolveSettingsDefaultMode } from './claude-settings-default-mode.js';
 
@@ -67,7 +74,10 @@ export function isClaudeBypassDisabledBySettings(env, cwd, ctx = {}) {
  * @throws {Error} PERMISSION_EFFECTIVE_POLICY_REQUIRED (layer 1)
  */
 export function resolveClaudeEffectivePermissionMode(options, spawn) {
-  const { mode, implicit } = resolveClaudeRequestedPermissionMode(options);
+  const asked = resolveClaudeRequestedPermissionMode(options);
+  const relayed = Boolean(options?.[PEER_DELIVERY_TURN]);
+  const mode = relayed ? String(options.permissionMode || 'default') : asked.mode;
+  const implicit = !relayed && asked.implicit;
   const { env, cwd = null } = spawn;
   if (!env) return mode === 'plan' ? 'plan' : 'default';
   const ctx = { managedSettingsDir: spawn.managedSettingsDir };

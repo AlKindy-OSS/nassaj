@@ -149,11 +149,27 @@ for (const stopAt of ['SOURCE_APPLIED', 'VERIFIED']) {
     }
 }
 
-for (const stopAt of ['HANDOFF', 'HANDOFF_TORN']) {
+/*
+ * Row 21 changed on purpose (ADR-283, amending ADR-143). The boundary used to be the
+ * handoff; it is now the migrations mark. Until the mark the database is untouched, so
+ * the same rollback runs; after it nothing is rolled back, exactly as this row pinned.
+ */
+for (const stopAt of ['HANDOFF', 'HANDOFF_TORN', 'CLAIMED']) {
+    test(`ب.2 row 21: a real crash at ${stopAt}, before the migrations, is rolled back for real`, async (t) => {
+        const { fixture, status, fired } = await crashThenRecover(t, stopAt, 'none', 'before', 'must_not_run');
+        assert.deepEqual(status, { state: 'OPEN', recovered: true, phase: 'ROLLED_BACK' });
+        assert.equal(fired, 0);
+        assertNoOwnerOnClosedGate(readJournal(fixture));
+        assert.notEqual(generationsAt(fixture), 'target');
+        assert.equal(sourceState(fixture).atOriginal, true);
+    });
+}
+
+for (const stopAt of ['MIGRATIONS_STARTED']) {
     test(`ب.2 row 21: a real crash at ${stopAt} is the ADR-143 boundary, MANUAL without running any rollback`, async (t) => {
         const { fixture, gate, status, fired } = await crashThenRecover(t, stopAt, 'validateCandidate', 'before', 'must_not_run');
-        assert.deepEqual(status, { state: 'MANUAL', recovered: false, phase: 'RESTARTING_HANDOFF' });
-        assert.equal(fired, 0, 'no rollback is attempted past the handoff');
+        assert.deepEqual(status, { state: 'MANUAL', recovered: false, phase: 'BOOTSTRAP_CLAIMED' });
+        assert.equal(fired, 0, 'no rollback is attempted once the migrations began');
         const journal = readJournal(fixture);
         assertNoOwnerOnClosedGate(journal);
         assert.equal(journal.recoveryError, 'update_database_state_unknown');

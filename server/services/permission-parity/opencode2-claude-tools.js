@@ -10,7 +10,9 @@
  *  - `read` and `glob` EXPAND `~` and `~/x` from the process HOME (OpenCode 1 kept `~` as a
  *    literal segment). Any other leading `~` (`~user`) is denied, never guessed;
  *  - `execute` (Code Mode) runs model-written code whose inner calls never reach the hook: it is
- *    always denied, as is `question` (`run` cannot answer it);
+ *    always denied;
+ *  - `run` cancels OpenCode's own question form, so the plugin replaces the body of `question`
+ *    and asks through Nassaj: here it is Claude's AskUserQuestion (ADR-275 S12);
  *  - the catalog tools (`automation_*`, `opencode_*`, `classify`, `generate_*`) are not in the
  *    reviewed map, so they are denied as unreviewed.
  */
@@ -18,9 +20,10 @@ import path from 'node:path';
 
 import shippedToolMap from './opencode2-tool-map.json' with { type: 'json' };
 import {
-  OPENCODE_CONFIG_PATHS, OPENCODE_TOOL_CODES, OpencodeToolDenied, applyPatchClaudeInputs, opencodeShellPath,
-  sanitizeMcpName, splitMcpToolName, validateArgsAgainst,
+  OPENCODE_CONFIG_PATHS, OPENCODE_TOOL_CODES, OpencodeToolDenied, applyPatchClaudeInputs, assertPlainPaths,
+  claudeCallsOf, opencodeShellPath, pathArguments, powerShellInput, sanitizeMcpName, splitMcpToolName, validateArgsAgainst,
 } from './opencode-claude-tools.js';
+import { askUserQuestionInput } from './opencode-question.js';
 
 export const OPENCODE2_TOOL_MAP = Object.freeze(structuredClone(shippedToolMap));
 const TOOLS = OPENCODE2_TOOL_MAP.tools;
@@ -52,13 +55,20 @@ function shellInput(args) {
   return { command: `cd ${dir} && ${command}` };
 }
 
+/** The AskUserQuestion input of a `question` call; a malformed one is denied. */
+function questionInput(args) {
+  const input = askUserQuestionInput(args);
+  if (!input) throw new OpencodeToolDenied(OPENCODE_TOOL_CODES.field, 'Nassaj: question needs at least one question with its text and options.');
+  return input;
+}
+
 /** Claude inputs of one reviewed built-in call, paths absolute in OpenCode 2's resolution. */
 function builtinInputs(tool, args, ctx) {
   const resolvePath = (value) => opencode2AbsolutePath(value, ctx);
   switch (tool) {
-    case 'shell': return [{ ...shellInput(args), ...(args.workdir ? { bashCwd: resolvePath(args.workdir) } : {}) }];
+    case 'shell': return [{ ...(process.platform === 'win32' ? powerShellInput(args) : shellInput(args)), ...(args.workdir ? { bashCwd: resolvePath(args.workdir) } : {}) }];
     case 'read': return [{ file_path: resolvePath(args.path) }];
-    case 'glob': return [{ pattern: args.pattern, path: resolvePath(args.path) }];
+    case 'glob': assertPlainPaths([args.pattern]); return [{ pattern: args.pattern, path: resolvePath(args.path) }];
     case 'grep': return [{ pattern: args.pattern, path: resolvePath(args.path), ...(args.include === undefined ? {} : { glob: args.include }) }];
     case 'edit': return [{ file_path: resolvePath(args.path), old_string: args.oldString, new_string: args.newString,
       ...(args.replaceAll === undefined ? {} : { replace_all: args.replaceAll }) }];
@@ -68,6 +78,7 @@ function builtinInputs(tool, args, ctx) {
       ...(args.model === undefined ? {} : { model: args.model }) }];
     case 'webfetch': return [{ url: args.url }];
     case 'websearch': return [{ query: args.query }];
+    case 'question': return [questionInput(args)];
     default: return [{ skill: args.id }];
   }
 }
@@ -80,8 +91,8 @@ function builtinClaudeCalls(tool, args, ctx, splits) {
     throw new OpencodeToolDenied(OPENCODE_TOOL_CODES.unreviewed, `Nassaj: tool "${tool}" is ambiguous with an MCP tool.`);
   }
   validateArgsAgainst(TOOLS, tool, args);
-  return builtinInputs(tool, args, ctx).map(({ bashCwd, toolName, ...input }) => ({ tool_name: toolName ?? entry.claude,
-    tool_input: input, cls: entry.cls, ...(bashCwd ? { bashCwd } : {}) }));
+  assertPlainPaths(pathArguments(args));
+  return claudeCallsOf(entry, builtinInputs(tool, args, ctx));
 }
 
 /**

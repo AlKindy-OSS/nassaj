@@ -14,6 +14,8 @@
 //   node scripts/release-upgrade-path-gate.mjs --only candidate-leaves --candidate-ref v2.3.1.0
 // Every leg but candidate-leaves (no pm2, no port), e.g. the receipt legs (ADR-252 M3):
 //   node scripts/release-upgrade-path-gate.mjs --only activation-receipt --previous-tag <tag> --candidate-ref HEAD
+// The return legs (ADR-283, B-2134), all or one by id; they run here even before they are enforced:
+//   node scripts/release-upgrade-path-gate.mjs --only automatic-return --previous-tag <tag> --candidate-ref HEAD
 // Owner escape for a RECORDED known-incompatible baseline only (never candidate-leaves):
 //   --acknowledge-upgrade-incompatible <tag>   (repeatable; see the policy file)
 //
@@ -26,8 +28,8 @@ import { fileURLToPath } from 'node:url';
 
 import { LEAVES_LEG } from './lib/upgrade-path-candidate-leaves.mjs';
 import {
-    RECEIPT_ONLY, assertDiskBacked, decideUpgradePath, formatUpgradePathReport, git, loadKnownIncompatible,
-    runCandidateLeavesOnly, runUpgradePathLegs,
+    RECEIPT_ONLY, RETURN_SELECTIONS, assertDiskBacked, decideUpgradePath, formatUpgradePathReport, git, loadKnownIncompatible,
+    runCandidateLeavesOnly, runReturnLegsOnly, runUpgradePathLegs,
 } from './lib/upgrade-path-gate.mjs';
 import { ensurePrivateDirectory, installedTree } from './lib/upgrade-path-trees.mjs';
 
@@ -53,8 +55,9 @@ export function parseArgs(argv) {
         if (key === 'acknowledged') options.acknowledged.push(value);
         else options[key] = value;
     }
-    if (options.only !== undefined && ![LEAVES_LEG, RECEIPT_ONLY].includes(options.only)) {
-        throw new Error(`--only accepts ${LEAVES_LEG} or ${RECEIPT_ONLY}`);
+    const selections = [LEAVES_LEG, RECEIPT_ONLY, ...RETURN_SELECTIONS];
+    if (options.only !== undefined && !selections.includes(options.only)) {
+        throw new Error(`--only accepts ${selections.join(', ')}`);
     }
     if (options.only !== LEAVES_LEG && !/^v\d+\.\d+\.\d+\.\d+$/.test(options.previousTag || '')) {
         throw new Error('--previous-tag vN.N.N.N is required');
@@ -89,6 +92,12 @@ function resolveTrees(options) {
     };
 }
 
+/** Run what `--only` selects, or the whole gate. */
+function runSelected(options) {
+    if (options.only === LEAVES_LEG) return runCandidateLeavesOnly(options);
+    return RETURN_SELECTIONS.includes(options.only) ? runReturnLegsOnly(options) : runUpgradePathLegs(options);
+}
+
 async function main() {
     let options;
     try {
@@ -98,7 +107,7 @@ async function main() {
         return 2;
     }
     const started = Date.now();
-    const report = options.only === LEAVES_LEG ? await runCandidateLeavesOnly(options) : await runUpgradePathLegs(options);
+    const report = await runSelected(options);
     const decision = decideUpgradePath(report, {
         knownIncompatible: loadKnownIncompatible(), acknowledged: options.acknowledged,
     });

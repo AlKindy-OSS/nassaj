@@ -5,6 +5,7 @@ import {
   Eye,
   EyeOff,
   Maximize2,
+  Search,
 } from 'lucide-react';
 import type { PreferenceToggleItem } from './types';
 
@@ -78,6 +79,11 @@ export const VIEW_OPTION_TOGGLES: PreferenceToggleItem[] = [
     key: 'showHardwareUsage',
     labelKey: 'quickSettings.showHardwareUsage',
     icon: Cpu,
+  },
+  {
+    key: 'showSidebarSearch',
+    labelKey: 'quickSettings.showSidebarSearch',
+    icon: Search,
   },
 ];
 

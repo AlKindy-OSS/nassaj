@@ -4,6 +4,7 @@ import path from 'node:path';
 import TOML from '@iarna/toml';
 
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
+import { resolveCredentialChoice, type CredentialHandle } from '@/services/isolation/credential-choice.js';
 import { resolvedKnob } from '@/services/isolation/resolved-knob.js';
 import type { IProviderModels } from '@/shared/interfaces.js';
 import type {
@@ -60,7 +61,7 @@ const CODEX_CONFIG_FILE = 'config.toml';
  * and configured default instead of the operator's.
  */
 const resolveCodexHome = (userId?: string | number | null): string => {
-  const env = resolveProviderEnv(userId, 'codex', process.env);
+  const env = resolveProviderEnv(userId, 'codex', process.env, 'chat', { credential: resolveCredentialChoice({ user: userId, unit: 'codex' }) });
   return resolvedKnob(env, 'CODEX_HOME');
 };
 
@@ -122,9 +123,13 @@ export class CodexProviderModels implements IProviderModels {
    * (B-152). With no member the resolver refuses (ADR-152 A1 §3.4) and the static
    * fallback catalog is served — never the operator's ~/.codex.
    */
-  async getSupportedModels(userId?: string | number | null): Promise<ProviderModelsDefinition> {
+  async getSupportedModels(
+    userId?: string | number | null,
+    named: CredentialHandle | null = null,
+  ): Promise<ProviderModelsDefinition> {
     try {
-      const env = resolveProviderEnv(userId, 'codex', process.env);
+      const credential = named ?? resolveCredentialChoice({ user: userId, unit: 'codex' });
+      const env = resolveProviderEnv(userId, 'codex', process.env, 'chat', { credential });
       const codexHome = resolvedKnob(env, 'CODEX_HOME');
       // Only a real user whose resolved home is their OWN isolated CODEX_HOME
       // triggers a refresh (same env for spawn); granted/shared/anonymous reads stay read-only.

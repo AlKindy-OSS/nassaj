@@ -13,16 +13,21 @@
  *   2. a deny rule → deny;
  *   3. Nassaj host rules (nassaj-host-rules.js, the public-page cage) unless an allow rule
  *      covers the call → deny (Claude's canUseTool terms, B-171);
- *   4. plan mode: any non-read tool → deny;
+ *   4. plan mode (measured on 2.1.355): a file tool that writes → deny, whatever the rules; a shell
+ *      command, WebFetch or WebSearch runs when a rule for it allows it (not one for all of Bash);
+ *      the rest asks, where Claude uses its auto-mode safety check;
  *   5. an ask rule → ask (also in bypassPermissions: measured);
  *   6. a write into the harness-config sensitive set (`.claude` for every harness; plus
  *      `.opencode`, `opencode.json(c)` and the OpenCode config home on OpenCode) → ask unless
  *      bypassPermissions (measured: Claude asks "sensitive file" even over an allow rule,
- *      and writes it in bypass);
+ *      and writes it in bypass); a write to a name Claude protects (claude-protected-names.js:
+ *      `.git`, `.bashrc`, `.npmrc`, …) asks the same way, from a file tool or the shell;
  *   7. bypassPermissions → allow;
  *   8. an allow rule (bash: every compound part) → allow;
  *   9. a tool Claude runs without a prompt → allow;
- *  10. reads inside cwd / additionalDirectories → allow; acceptEdits: edits there → allow;
+ *  10. reads inside cwd / additionalDirectories → allow, and so does a shell command made only of
+ *      reviewed read-only commands on paths there (read-only-command.js, measured on 2.1.355);
+ *      acceptEdits: edits there → allow, and a plain `touch` or `mkdir` there;
  *  11. otherwise → ask. An ambiguous MCP name (several server splits) is denied after the
  *      rules of every split were matched.
  * Modes: `auto` is decided as `default` (no equivalent of Claude's classifier: stricter);
@@ -34,6 +39,9 @@
  * Before all of these (Nassaj-stricter, T-1801 M6, ADR-236 §6): the model-redaction write guard
  * denies a redaction marker in written content and any change to the deployed redaction copies,
  * in every mode; on Claude the same rule is the tagged PreToolUse hook, skipped here (R5).
+ * On Windows (T-2255) its Windows half runs after it, and a file tool gets no device, network or stream name.
+ * The shell there is PowerShell, which the Bash rules cannot read: only bypassPermissions runs it unasked,
+ * and not even that while a deny or ask rule names files or PowerShell commands (`cannotJudge`).
  * Claude's env comes from claudeSpawnEnvFor (grants honoured, ADR-226 H3); no env → the
  * engine refuses (PERMISSION_EFFECTIVE_POLICY_REQUIRED).
  */
@@ -41,18 +49,24 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { claudeSpawnEnvFor } from '../isolation/claude-spawn-env.js';
+import { resolveCredentialChoice } from '../isolation/credential-choice.js';
 import { readClaudeSpawnSettings } from '../isolation/claude-spawn-settings.js';
 // The write guard's single source, shared with the Claude hook bundle (ADR-236 §3c).
 // eslint-disable-next-line boundaries/no-unknown
 import { judgeModelWrite, writeGuardMessage } from '../model-redaction/model-write-guard.js';
+import { isUnsafeWindowsPath } from '../../platform/windows-paths.js';
+// eslint-disable-next-line boundaries/no-unknown
+import { judgeWindowsWrite } from '../../platform/windows-write-check.js';
 
 import { splitBashCommand } from './bash-command-split.js';
 import { collectClaudeHooks, createClaudeHookRunner } from './claude-hook-runner.js';
+import { asksBeforeCreating, isClaudeProtectedName } from './claude-protected-names.js';
 import { bashAllowCovers, ruleCovers } from './claude-rule-match.js';
 import { collectParityRules } from './claude-rules.js';
 import { DSH_REVIEWED_TOOLS, dshParityAdapter } from './dsh-claude-tools.js';
 import { nassajHostRuleDenial } from './nassaj-host-rules.js';
 import { insideDirs, pathForms } from './path-rule-match.js';
+import { reviewedCommandPaths } from './read-only-command.js';
 
 export { DSH_REVIEWED_TOOLS } from './dsh-claude-tools.js';
 
@@ -85,13 +99,16 @@ export function assertReviewedTools(names, reviewed = DSH_REVIEWED_TOOLS) {
   }
 }
 
-/** Claude's spawn env for the member (claudeSpawnEnvFor: grants honoured); throws as Claude's spawn does. */
+/**
+ * Claude's spawn env for the member on their current Claude choice (ADR-273 READ: the
+ * tree their Claude turn runs on, never a bearer); throws as Claude's spawn does.
+ */
 export function defaultClaudeEnv(userId) {
-  return claudeSpawnEnvFor(userId, process.env);
+  return claudeSpawnEnvFor(userId, process.env, { credential: resolveCredentialChoice({ user: userId, unit: 'claude' }) });
 }
 
 /** Claude's class of a Claude tool, when the adapter did not name one. */
-const CLAUDE_CLASS = Object.freeze({ Bash: 'bash', Read: 'read', Glob: 'read', Grep: 'read', Edit: 'edit', Write: 'edit',
+const CLAUDE_CLASS = Object.freeze({ Bash: 'bash', PowerShell: 'powershell', Read: 'read', Glob: 'read', Grep: 'read', Edit: 'edit', Write: 'edit',
   MultiEdit: 'edit', NotebookEdit: 'edit', WebFetch: 'fetch', TodoWrite: 'free', BashOutput: 'free' });
 const STRENGTH = Object.freeze({ allow: 0, ask: 1, deny: 2 });
 
@@ -103,7 +120,7 @@ function callPaths(cls, input) {
   if (cls === 'edit' || (cls === 'read' && input.file_path)) return [input.file_path];
   if (cls !== 'read') return [];
   const paths = [input.path];
-  if (typeof input.pattern === 'string' && input.pattern.startsWith('/')) {
+  if (typeof input.pattern === 'string' && path.isAbsolute(input.pattern)) {
     paths.push(input.pattern.split(/[*?[{]/)[0] || '/');
   }
   return paths;
@@ -121,8 +138,10 @@ function engineCall(claudeCall, ctx, shellPath) {
     // A relative path after a `cd` is taken from every dir of the chain (stricter than tracking order).
     const bases = [cwd, ...call.split.cdTargets.map((dir) => shellPath(dir, { ...ctx, cwd }))];
     const resolve = (file) => bases.map((dir) => shellPath(file, { ...ctx, cwd: dir }));
-    call.bashWrites = call.split.fileWrites.flatMap(resolve);
-    call.bashReads = call.split.fileReads.flatMap(resolve);
+    call.reviewed = call.split.parseable ? reviewedCommandPaths(input.command, { cwd: ctx.cwd, bashCwd: call.bashCwd }) : null;
+    const reviewedFiles = (kind) => (call.reviewed?.[kind] ?? []).flatMap(({ normal, real }) => [normal, real]);
+    call.bashWrites = [...call.split.fileWrites.flatMap(resolve), ...reviewedFiles('writes')];
+    call.bashReads = [...call.split.fileReads.flatMap(resolve), ...reviewedFiles('reads')];
   }
   return call;
 }
@@ -134,15 +153,22 @@ function ruleEffect(rules, call, anchors) {
     if (rule) return { effect, rule };
   }
   const allows = rules.filter((r) => r.effect === 'allow');
+  if (call.cls === 'powershell') return { effect: null, rule: null };
   const allowed = call.cls === 'bash' ? bashAllowCovers(allows, call) : allows.some((r) => ruleCovers(r, call, anchors));
   return allowed ? { effect: 'allow', rule: null } : { effect: null, rule: null };
 }
 
+/** Whether the rules forbid or question something that a PowerShell command could do without naming it. */
+const cannotJudge = (call, rules) => call.cls === 'powershell'
+  && rules.some((rule) => rule.effect !== 'allow' && ['path', 'powershell'].includes(rule.kind));
+
+/** One spelling of a path for comparing: Windows ignores letter case. */
+const folded = (value) => (path.sep === '\\' ? value.toLowerCase() : value);
+
 /** Whether a path is in the adapter's harness-config sensitive set. */
 function inConfigSet(file, configPaths, ctx) {
-  const roots = configPaths.roots(ctx).flatMap((root) => Object.values(pathForms(root)));
-  const { normal, real } = pathForms(file);
-  return [normal, real].some((value) => value.split(path.sep).some((part) => configPaths.segments.includes(part))
+  const roots = configPaths.roots(ctx).flatMap((root) => Object.values(pathForms(root))).map(folded);
+  return Object.values(pathForms(file)).map(folded).some((value) => value.split(path.sep).some((part) => configPaths.segments.includes(part))
     || configPaths.basenames.includes(path.basename(value))
     || roots.some((root) => value === root || value.startsWith(`${root}${path.sep}`)));
 }
@@ -150,14 +176,43 @@ function inConfigSet(file, configPaths, ctx) {
 const sensitiveWrite = (call, configPaths, ctx) => (call.cls === 'edit' && call.paths.some((file) => inConfigSet(file, configPaths, ctx)))
   || (configPaths.bashWrites === true && call.cls === 'bash' && call.bashWrites.some((file) => inConfigSet(file, configPaths, ctx)));
 
+/** `file` relative to the innermost working dir that holds it, or null. */
+function relativeToWorkingDir(file, workingDirs) {
+  const held = workingDirs.flatMap((dir) => Object.values(pathForms(dir)))
+    .map((dir) => path.relative(dir, file)).filter((relative) => relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+  return held.length ? held.reduce((best, relative) => (relative.length < best.length ? relative : best)) : null;
+}
+
+/** A write to a name Claude protects, by a file tool or a shell command. */
+const protectedWrite = (call, workingDirs) => (call.cls === 'edit' ? call.paths : call.bashWrites ?? [])
+  .some((file) => Object.values(pathForms(file)).some((form) => isClaudeProtectedName(relativeToWorkingDir(form, workingDirs) ?? form)));
+
+/** Whether a shell command is only reviewed readers on paths inside the working dirs (acceptEdits: also touch and mkdir). */
+function runsUnprompted(call, mode, { workingDirs, configPaths, ctx }) {
+  if (!call.reviewed || call.reviewed.asks) return false;
+  const { reads, writes } = call.reviewed;
+  if (![...reads, ...writes].every((forms) => insideDirs(forms, workingDirs))) return false;
+  if (writes.length === 0) return true;
+  return mode === 'acceptEdits' && writes.every(({ normal, real }) => [normal, real].every((file) => !inConfigSet(file, configPaths, ctx)
+    && !asksBeforeCreating(relativeToWorkingDir(file, workingDirs) ?? file)));
+}
+
+/** What an allow rule still lets run in plan mode. */
+const allowedInPlan = (call, rules) => ['WebFetch', 'WebSearch'].includes(call.claude)
+  || (call.cls === 'bash' && bashAllowCovers(rules.filter((rule) => rule.effect === 'allow' && rule.kind === 'bash'), call));
+
 /** Steps 4–11 of the header for a call no deny rule or host rule covers. */
-function modeDecision(mode, call, matched, { workingDirs, configPaths, ctx }) {
-  if (mode === 'plan' && call.cls !== 'read' && call.cls !== 'free') {
-    return ['deny', `Plan mode: ${call.claude} is not a read-only tool.`];
-  }
+function modeDecision(mode, call, matched, policy) {
+  const { workingDirs, configPaths, ctx, rules } = policy;
+  const unprompted = call.cls === 'bash' && runsUnprompted(call, mode, policy);
+  if (mode === 'plan' && call.cls === 'edit') return ['deny', `Plan mode: ${call.claude} is not a read-only tool.`];
   if (matched.effect === 'ask') return ['ask', `Claude asks before ${call.claude} (${matched.rule.source}: ${matched.rule.raw}).`];
-  if (sensitiveWrite(call, configPaths, ctx) && mode !== 'bypassPermissions') return ['ask', `Claude asks before editing a sensitive file.`];
-  if (mode === 'bypassPermissions' || matched.effect === 'allow' || call.cls === 'free') return ['allow'];
+  if (mode !== 'bypassPermissions' && (sensitiveWrite(call, configPaths, ctx) || protectedWrite(call, workingDirs))) return ['ask', `Claude asks before editing a sensitive file.`];
+  if (mode === 'plan' && !['read', 'free'].includes(call.cls) && !unprompted) {
+    return matched.effect === 'allow' && allowedInPlan(call, rules) ? ['allow'] : ['ask', `Claude asks before ${call.claude}.`];
+  }
+  if (cannotJudge(call, rules)) return ['ask', 'A Claude rule names files or commands that Nassaj cannot find in a PowerShell command.'];
+  if (mode === 'bypassPermissions' || matched.effect === 'allow' || call.cls === 'free' || unprompted) return ['allow'];
   const inside = call.paths.length > 0 && call.paths.every((file) => insideDirs(pathForms(file), workingDirs));
   if (inside && (call.cls === 'read' || (call.cls === 'edit' && mode === 'acceptEdits'))) return ['allow'];
   return ['ask', `Claude asks before ${call.claude}.`];
@@ -194,6 +249,8 @@ function loadPolicy(input) {
   return { ...policy, claudeHome: hookEnvBase.HOME, hooks: collectClaudeHooks(loaded, hookEnvBase), hookEnvBase };
 }
 
+/** @typedef {{ unasked: boolean, reason: 'asks'|'denied'|'hook'|null }} UnaskedVerdict */
+
 /** The strongest of several [decision, reason, call] entries (first one wins a tie). */
 const strongest = (entries) => entries.reduce((best, entry) => (STRENGTH[entry[0]] > STRENGTH[best[0]] ? entry : best));
 
@@ -204,9 +261,10 @@ const strongest = (entries) => entries.reduce((best, entry) => (STRENGTH[entry[0
  *   mcpServers?: string[], harnessEnv?: NodeJS.ProcessEnv }} input `home` is the harness HOME;
  *   `permissionMode` Claude's effective mode; `mcpServers` the MCP servers configured for the spawn;
  *   `harnessEnv` the harness child env (XDG_CONFIG_HOME for the sensitive set)
- * @returns {{ mode: string, adapter: object, decideTool: (call: { callId: string, sessionID?: string, tool: string,
+ * @returns {{ mode: string, adapter: object, hooks: ReturnType<typeof createClaudeHookRunner>, unrestricted: boolean, hasRestrictingRules: boolean, decideTool: (call: { callId: string, sessionID?: string, tool: string,
  *   args: unknown, agent?: unknown, mcpServers?: string[], env?: NodeJS.ProcessEnv })
- *   => Promise<{ decision: 'allow'|'deny'|'ask', reason?: string, claude: object|null, claudeCalls?: object[] }> }}
+ *   => Promise<{ decision: 'allow'|'deny'|'ask', reason?: string, claude: object|null, claudeCalls?: object[], stopTurn?: string, hookDenied?: boolean }>,
+ *   runsUnasked: (...tools: string[]) => UnaskedVerdict }}
  */
 export function createClaudeParityEngine(input) {
   const { cwd, home, permissionMode: mode } = input;
@@ -217,7 +275,7 @@ export function createClaudeParityEngine(input) {
   const ruleMode = mode === 'auto' || mode === 'dontAsk' ? 'default' : mode;
   const policy = loadPolicy(input);
   const hooks = createClaudeHookRunner({ hooks: policy.hooks, env: policy.hookEnvBase, cwd, sessionId: input.sessionId,
-    transcriptPath: input.transcriptPath, permissionMode: mode });
+    transcriptPath: input.transcriptPath, permissionMode: mode, owner: input.userId });
   const anchors = { cwd, claudeHome: policy.claudeHome, dshHome: adapter.harnessHome({ cwd, home }) };
   const workingDirs = [cwd, ...policy.additionalDirectories.map((dir) => (dir.startsWith('~/')
     ? path.join(policy.claudeHome, dir.slice(2)) : path.resolve(cwd, dir)))];
@@ -233,7 +291,7 @@ export function createClaudeParityEngine(input) {
       if (host) return ['deny', host.reason];
     }
     if (call.ambiguous) return ['deny', `Nassaj: the MCP tool name of ${call.claude} matches more than one configured server.`];
-    const [decision, reason] = modeDecision(ruleMode, call, matched, { workingDirs, configPaths: adapter.configPaths, ctx });
+    const [decision, reason] = modeDecision(ruleMode, call, matched, { workingDirs, configPaths: adapter.configPaths, ctx, rules: policy.rules });
     if (decision !== 'deny' && pre.decision === 'ask') return ['ask', pre.reason || reason];
     return [decision, reason];
   }
@@ -241,13 +299,22 @@ export function createClaudeParityEngine(input) {
   // The harness HOME first: `~` in a harness command is the harness's own HOME (qa T1).
   const guardHomes = [...new Set([home, policy.claudeHome, os.homedir()].filter(Boolean))];
 
+  /** The write guard's objection to one Claude call, or null. It knows PowerShell under the name Bash. */
+  function guardWrite(claudeCall, commandCwd) {
+    const isPowerShell = claudeCall.tool_name === 'PowerShell';
+    const guard = judgeModelWrite({ ...claudeCall, ...(isPowerShell ? { tool_name: 'Bash' } : {}), cwd: commandCwd }, { homes: guardHomes });
+    return guard ?? (process.platform === 'win32' ? judgeWindowsWrite({ ...claudeCall, cwd: commandCwd }) : null);
+  }
+
   /** PreToolUse hooks and policy for one Claude call: [decision, reason, claude, extra]. */
   async function decideOne(claudeCall, call, hookCall, ctx) {
-    const guard = judgeModelWrite({ ...claudeCall, cwd: call.bashCwd ?? ctx.cwd }, { homes: guardHomes });
+    const guard = guardWrite(claudeCall, call.bashCwd ?? ctx.cwd);
+    if (path.sep === '\\' && call.paths.some((file) => isUnsafeWindowsPath(file))) return ['deny', 'Nassaj: use the plain path of the file.', claudeCall, {}];
     if (guard) return ['deny', writeGuardMessage(guard), claudeCall, {}];
     const pre = await hooks.preToolUse(hookCall);
     const extra = { additionalContext: pre.additionalContext, notices: pre.notices };
-    if (pre.decision === 'deny') return ['deny', pre.reason, claudeCall, extra];
+    if (typeof pre.stopTurn === 'string') Object.assign(extra, { stopTurn: pre.stopTurn });
+    if (pre.decision === 'deny') return ['deny', pre.reason, claudeCall, { ...extra, hookDenied: true }];
     return [...policyDecision(call, pre, ctx), claudeCall, extra];
   }
 
@@ -282,6 +349,9 @@ export function createClaudeParityEngine(input) {
     const results = await Promise.all(claudeCalls.map((claudeCall, index) => decideOne(claudes[index],
       engineCall(claudeCall, ctx, adapter.shellPath), hookCalls[index], ctx)));
     const extra = { additionalContext: results.flatMap((r) => r[3].additionalContext ?? []), notices: results.flatMap((r) => r[3].notices ?? []) };
+    // `continue: false`: the caller ends the turn after this call, or at once when a hook denied it.
+    const stopping = results.find((r) => typeof r[3].stopTurn === 'string');
+    if (stopping) Object.assign(extra, { stopTurn: stopping[3].stopTurn, hookDenied: results.some((r) => r[3].hookDenied === true) });
     let [decision, reason, claude] = strongest(results);
     if (decision === 'ask') {
       const asking = results.map((r, index) => (r[0] === 'ask' ? index : -1)).filter((index) => index >= 0);
@@ -291,7 +361,29 @@ export function createClaudeParityEngine(input) {
     }
     return { ...verdict(decision, reason, claude), ...(claudes.length > 1 ? { claudeCalls: claudes } : {}), ...extra };
   }
-  return { mode, adapter, decideTool, userPromptSubmit: (prompt) => hooks.userPromptSubmit(prompt), hooks,
+  /**
+   * Whether Claude runs every one of `tools`, whatever its input, in this run without asking, for a
+   * harness's built-in tool that fires no hook (Codex's web search): a rule (one for a single domain
+   * included), the mode or a member hook on any of them is a no.
+   * @param {...string} tools Claude tools that take no path or command @returns {UnaskedVerdict}
+   */
+  function runsUnasked(...tools) {
+    return tools.map(oneUnasked).find((answer) => !answer.unasked) ?? { unasked: true, reason: null };
+  }
+  function oneUnasked(tool) {
+    const ctx = { cwd, home, mcpServers: [], env: { ...input.harnessEnv } };
+    const call = engineCall({ tool_name: tool, tool_input: {} }, ctx, adapter.shellPath);
+    const [mode] = policyDecision(call, { decision: null }, ctx);
+    const partial = ['deny', 'ask'].find((effect) => policy.rules.some((rule) => rule.tool === tool && rule.effect === effect));
+    const decision = mode === 'deny' ? mode : partial ?? mode;
+    if (decision !== 'allow') return { unasked: false, reason: decision === 'deny' ? 'denied' : 'asks' };
+    return hooks.watchesTool(tool) ? { unasked: false, reason: 'hook' } : { unasked: true, reason: null };
+  }
+  /** Nothing of Claude's would stop or ask for a call: bypass with no deny or ask rule and no PreToolUse hook. */
+  const unrestricted = mode === 'bypassPermissions' && hooks.preToolUseCount === 0 && policy.rules.every((rule) => rule.effect === 'allow');
+  /** The member has a deny or ask rule. */
+  const hasRestrictingRules = policy.rules.some((rule) => rule.effect !== 'allow');
+  return { mode, adapter, unrestricted, hasRestrictingRules, decideTool, runsUnasked, userPromptSubmit: (prompt) => hooks.userPromptSubmit(prompt), hooks,
     setSession: (session) => hooks.setSession(session),
     resolvePath: (value) => adapter.absolutePath(value, { cwd, home }) };
 }

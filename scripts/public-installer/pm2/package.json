@@ -1,0 +1,14 @@
+{
+  "name": "nassaj-process-manager",
+  "version": "1.0.0",
+  "private": true,
+  "//": "The semver override replaces 7.7.2, which PM2 7.1.4 pins and which has a denial-of-service flaw (GHSA-rfgr-cjwv-66j6). Remove it when PM2 pins a fixed version.",
+  "description": "PM2 for the public one-line installer (T-2267)",
+  "license": "AGPL-3.0-or-later",
+  "dependencies": {
+    "pm2": "7.1.4"
+  },
+  "overrides": {
+    "semver": "7.8.6"
+  }
+}

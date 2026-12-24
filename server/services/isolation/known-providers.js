@@ -8,17 +8,16 @@
  * member's credential is reachable only through a grant its owner made
  * (credential-principal.js).
  *
- * A deleted body (hermes, T-1953) is absent on purpose. Qwen stays listed while
+ * A deleted body (hermes, T-1953; cursor, ADR-229 amendment) is absent on purpose. Qwen stays listed while
  * its body is globally disabled (ADR-101): an omitted provider would reach the
  * operator environment on first wiring.
  */
 
-/** @type {ReadonlyArray<'claude'|'codex'|'agy'|'cursor'|'opencode'|'kimi'|'deepseek'|'glm'|'qwen'|'dsh'>} */
+/** @type {ReadonlyArray<'claude'|'codex'|'agy'|'opencode'|'kimi'|'deepseek'|'glm'|'qwen'|'dsh'>} */
 export const KNOWN_PROVIDERS = Object.freeze([
   'claude',
   'codex',
   'agy',
-  'cursor',
   'opencode',
   'kimi',
   'deepseek',

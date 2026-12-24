@@ -3,6 +3,7 @@ import { Bot } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import type { ActiveBodyProvider } from '../../../../../types/app';
+import { useLocalModelsFeature } from '../../../hooks/useLocalModelsFeature';
 import type { AgentCategory, AgentProvider } from '../../../types/types';
 import SettingsSection from '../../SettingsSection';
 import LocalModelsSettingsTab from '../local-models/LocalModelsSettingsTab';
@@ -161,6 +162,8 @@ export default function AgentsSettingsTab({
     setSelectedCategory(category);
     onDestinationChange?.(agent, category, { replace: true });
   }, [availability.enabled, localModelsSelected, onDestinationChange, selectedAgent]);
+  // Only a known "off" hides the tile; an explicit link still opens the panel.
+  const localModelsOff = useLocalModelsFeature().feature?.enabled === false;
   // Re-read when leaving the update tab so a finished update clears its dot.
   const updateAvailableIds = useHarnessUpdateAvailability(selectedCategory === 'update');
 
@@ -248,7 +251,7 @@ export default function AgentsSettingsTab({
             agentContextById={agentContextById}
             updateAvailableIds={updateAvailableIds}
             localModelsSelected={localModelsSelected}
-            localModelsLabel={t('mainTabs.localModels')}
+            localModelsLabel={localModelsOff ? undefined : t('mainTabs.localModels')}
             onSelectLocalModels={selectLocalModels}
             defaultAgent={defaultAgent}
             defaultLabel={t('harnessAvailability.isDefault')}

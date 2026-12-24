@@ -62,11 +62,12 @@ export interface CrossingFacts {
 
 /** memberDataRestore facts (ADR-268 rollback): member stores returned to the crossing snapshot. */
 export interface MemberDataRestoreFacts {
-  /** Snapshot store groups returned to the pre-OpenCode-2 copy. */
+  /** Converted stores replaced by their pre-OpenCode-2 copy. */
   storeCount: number;
-  /** Live stores absent from the snapshot (made after the crossing): moved aside, not deleted. */
+  /** Converted stores the snapshot has no copy of: moved aside, not deleted. */
   newStores: number;
-  migratedStores: number;
+  /** Converted stores whose copy is converted too: left as they are. */
+  alreadyMigrated: number;
   backupAt: number;
 }
 
@@ -140,6 +141,11 @@ function iso(ms: number): string {
   return new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
+/** The UTC day, kept on one line (word joiners) and left-to-right inside Arabic (isolates). */
+function plainDay(ms: number): string {
+  return `\u2066${iso(ms).slice(0, 10).replaceAll('-', '-\u2060')}\u2069`;
+}
+
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
   if (value && typeof value === 'object') {
@@ -210,20 +216,44 @@ export function crossingTexts(f: CrossingFacts): { en: string; ar: string } {
   };
 }
 
-/** Server-built memberDataRestore texts (ADR-268 rollback): one permission per restore. */
+/** "محادثات ..." of `n` members (n ≥ 1), with the noun in the form its number takes. */
+function membersAr(n: number): string {
+  if (n === 1) return 'عضو واحد';
+  if (n === 2) return 'عضوين';
+  const rest = n % 100;
+  if (rest >= 3 && rest <= 10) return `${n} أعضاء`;
+  return rest >= 11 ? `${n} عضواً` : `${n} عضو`;
+}
+
+const membersEn = (n: number): string => `${n} ${n === 1 ? 'member' : 'members'}`;
+
+/**
+ * Server-built memberDataRestore texts (ADR-268 rollback), one fact per line. Each home holds one
+ * OpenCode store, so the store counts are member counts.
+ */
 export function memberDataRestoreTexts(f: MemberDataRestoreFacts): { en: string; ar: string } {
-  const at = iso(f.backupAt);
-  return {
-    en: `${f.storeCount} OpenCode store(s) return to the copy taken before OpenCode 2 at ${at} `
-      + `(${f.migratedStores} already migrated). ${f.newStores} store(s) created after it are moved aside, `
-      + 'kept on disk, not deleted. API keys stay as they are now. '
-      + 'Conversations made on OpenCode 2 cannot be opened after this. '
-      + 'This is a separate permission, asked for every restore.',
-    ar: `يعيد ${f.storeCount} من مخازن OpenCode إلى النسخة المأخوذة قبل OpenCode 2 في ${at} `
-      + `(رُحِّل منها ${f.migratedStores}). و${f.newStores} من المخازن المنشأة بعدها تُنقل جانباً `
-      + 'وتبقى على القرص ولا تُحذف. مفاتيح API تبقى كما هي الآن. '
-      + 'لن تُفتح بعدها محادثات OpenCode 2. هذا إذن مستقل يُطلب عند كل استعادة.',
-  };
+  const day = plainDay(f.backupAt);
+  const lines: [en: string, ar: string][] = [
+    f.storeCount > 0
+      ? [`Conversations of ${membersEn(f.storeCount)} go back to the copy of ${day}, because OpenCode 2 converted them or they are damaged.`,
+        `تعود محادثات ${membersAr(f.storeCount)} إلى نسخة ${day}، لأن OpenCode 2 حوّلها أو لأنها تالفة.`]
+      : [`No member’s conversations go back to the copy of ${day}.`, `لا تعود محادثات أي عضو إلى نسخة ${day}.`],
+  ];
+  if (f.newStores > 0) {
+    lines.push([`Conversations of ${membersEn(f.newStores)} are set aside, because they have no earlier copy.`,
+      `تُنقل جانباً محادثات ${membersAr(f.newStores)}، إذ لا توجد لها نسخة سابقة.`]);
+  }
+  if (f.alreadyMigrated > 0) {
+    lines.push([`Conversations of ${membersEn(f.alreadyMigrated)} stay in the OpenCode 2 format, because they were already converted when the copy was taken.`,
+      `تبقى محادثات ${membersAr(f.alreadyMigrated)} بصيغة OpenCode 2، لأنها كانت محوّلة عند أخذ النسخة.`]);
+  }
+  lines.push(
+    ['Nothing changes for other members, and everyone’s API keys stay as they are.',
+      'لا يتغيّر شيء لبقية الأعضاء، وتبقى مفاتيح API كما هي للجميع.'],
+    ['The current files are kept aside for 7 days, and OpenCode 2 conversations will not open after the restore. This permission is asked for every restore.',
+      'تُحفظ الملفات الحالية جانباً 7 أيام، ولن تُفتح محادثات OpenCode 2 بعد الاستعادة. ويُطلب هذا الإذن عند كل استعادة.'],
+  );
+  return { en: lines.map(([en]) => en).join('\n'), ar: lines.map(([, ar]) => ar).join('\n') };
 }
 
 function textsOf(ctx: AckContext, kind: AckKind, facts: AckFacts): { en: string; ar: string } {

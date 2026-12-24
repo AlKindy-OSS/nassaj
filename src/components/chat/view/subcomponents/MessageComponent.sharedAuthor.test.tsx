@@ -48,7 +48,7 @@ function renderUser(
   input: Record<string, unknown>,
   participantsById?: Map<string, SessionParticipant>,
 ) {
-  const { isMultiAuthor, owner = { userId: 1, username: 'ibrahim' }, ...message } = input;
+  const { isMultiAuthor, owner = { userId: 1, username: 'idris' }, ...message } = input;
   return render(
     <MessageComponent
       {...({

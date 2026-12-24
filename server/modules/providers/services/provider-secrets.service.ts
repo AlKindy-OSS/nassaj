@@ -8,6 +8,7 @@ import {
 } from '@/services/isolation/provider-secrets-store.js';
 import { withProviderSecretsStore } from '@/services/isolation/provider-secrets-store.errors.js';
 import { assertNotClaudeSubscriptionToken } from '@/modules/providers/shared/credentials/subscription-token-guard.js';
+import { listExtraCredentialKeys } from '@/services/isolation/credential-extras.js';
 import { resolveSlotKey } from '@/services/isolation/provider-slot-key.js';
 // Namespace import on purpose (same reason as credential-principal.js): many
 // test files mock the database barrel with a partial export set.
@@ -155,7 +156,7 @@ function readVendorRedactionSecrets(userId: string | number | null | undefined):
       // An unreadable slot cannot be redacted against; it holds nothing usable.
     }
   }
-  return secrets;
+  return [...secrets, ...listExtraCredentialKeys(userId)];
 }
 
 export type ProviderSecretStatus = {

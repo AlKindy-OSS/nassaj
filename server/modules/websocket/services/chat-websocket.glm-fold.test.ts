@@ -85,7 +85,6 @@ function makeDeps() {
 
   const dependencies = {
     queryClaudeSDK: spawn('claude'),
-    spawnCursor: spawn('cursor'),
     queryCodex: spawn('codex'),
     spawnAntigravity: spawn('antigravity'),
     spawnOpenCode: spawn('opencode'),

@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import { useAuth } from '../../../auth';
 import SettingsSection from '../SettingsSection';
 
-import PrestageSettingsSection from './PrestageSettingsSection';
 import HarnessUpdatesSection from './HarnessUpdatesSection';
 import CodexTransportSection from './CodexTransportSection';
 import PeerRelayBudgetSection from './PeerRelayBudgetSection';
@@ -42,7 +41,6 @@ export default function SystemSettingsTab({ fenceFilter, updateTarget }: SystemS
       })}
     >
       <div className="space-y-8">
-        <PrestageSettingsSection viewerRole={user?.role} />
         <HarnessUpdatesSection initialAgent={updateTarget} />
         {/* B-2038: the Codex transport switch sits next to the harness switch. */}
         <CodexTransportSection />

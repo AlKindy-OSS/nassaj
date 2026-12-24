@@ -1,5 +1,6 @@
 import { sessionsDb } from '@/modules/database/index.js';
 
+import { recoverCodexTranscriptPath } from '../list/codex/codex-transcript-recovery.js';
 import { isSessionAccessibleByUser } from '../services/session-access.js';
 
 import { openRecordedTranscript, type SessionTranscriptResult, type TranscriptPurpose } from './session-transcript-reader.js';
@@ -38,5 +39,6 @@ export async function openSessionTranscript(
     row = null;
   }
   if (!row) return { reason: 'not_found' };
+  if (!row.jsonl_path && await recoverCodexTranscriptPath(sessionId)) row = sessionsDb.getHistorySource(sessionId) ?? row;
   return openRecordedTranscript(row, purpose);
 }

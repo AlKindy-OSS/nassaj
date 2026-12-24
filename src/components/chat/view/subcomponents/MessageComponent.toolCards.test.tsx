@@ -134,7 +134,7 @@ describe('Agent delegations and launch acks', () => {
 });
 
 describe('agy send_message reply text', () => {
-  const text = 'Here is my answer.\n\nsend_message(Recipient="ibrahim", RecipientName="parent", message="Build is green")';
+  const text = 'Here is my answer.\n\nsend_message(Recipient="idris", RecipientName="parent", message="Build is green")';
   const reply = (provider: string) => ({
     id: 'r1', sessionId: 's', timestamp: ts, provider, kind: 'text', role: 'assistant', content: text,
   } as NormalizedMessage);

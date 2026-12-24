@@ -26,9 +26,8 @@
  *     يحمل `userId`، والصندوق يُمسح عند الخروج وعند تغيّر المستخدم — ولا يُترك
  *     صندوقُ عضوٍ سابق قابعاً في متصفّح عضوٍ لاحق. والمدة بالساعات لا بالأيام.
  *
- *  3. **لا base64 في `localStorage`.** `safeLocalStorage.setItem` عند امتلاء
- *     الحصة يمسح **كل** مفاتيح `draft_input_*` بلا نطاق، فحفظ صورةٍ نصّاً هنا
- *     كان سيجعل ميزةَ «لا تضيع رسالة» تُتلف مسوّدات كل المشاريع. الصور تعيش في
+ *  3. **لا base64 في `localStorage`.** حصته صغيرة ومشتركة مع المسوّدات، فحفظ
+ *     صورةٍ نصّاً هنا يملؤها ويمنع حفظ ما يكتبه المستخدم بعدها. الصور تعيش في
  *     IndexedDB ككائنات `File` أصلية، والبيانات الوصفية وحدها في
  *     `localStorage`، **والتقليم يقع قبل الكتابة لا بعد الامتلاء**.
  *
@@ -53,6 +52,7 @@ import {
   readCredentialNotLinked,
   type CredentialNotLinkedInfo,
 } from '../../credential-link/credentialNotLinked';
+import { readCredentialChoiceRefusal, type CredentialChoiceRefusal } from '../../credential-switch/credentialChoiceRefusal';
 
 import { readContextGuardRefusal, type ContextGuardInfo } from './contextGuard';
 import { isLocalizedDshRefusal } from './dshRefusal';
@@ -139,6 +139,8 @@ export type OutboxEntry = {
    * account" / "ask a member to share". Absent for every other reason.
    */
   credential?: CredentialNotLinkedInfo | null;
+  /** ADR-273: the turn was refused over WHICH credential it runs on. Absent for every other reason. */
+  credentialChoice?: CredentialChoiceRefusal | null;
   /**
    * T-2087 (ADR-223): the pinned model could not hold the conversation — the
    * fill, the model's budget and the model to switch back to. Absent otherwise.
@@ -1028,6 +1030,8 @@ export type OutboxVerdict =
     retryable?: boolean | null;
     /** T-2083 — the CREDENTIAL_NOT_LINKED payload, when that is the refusal. */
     credential?: CredentialNotLinkedInfo | null;
+    /** ADR-273 — the credential-choice refusal, when that is the refusal. */
+    credentialChoice?: CredentialChoiceRefusal | null;
     /** T-2087 — the context guard payload, when that is the refusal. */
     contextGuard?: ContextGuardInfo | null;
   };
@@ -1065,7 +1069,11 @@ export function resolveOutboxVerdict(
   // T-2083: the card renders this refusal from its fields, in the UI language;
   // the server's sentence is not kept as the detail.
   const credential = readCredentialNotLinked(msg);
-  const credentialFields = credential ? { credential, detail: null } : {};
+  const credentialChoice = readCredentialChoiceRefusal(msg);
+  const credentialFields = {
+    ...(credential ? { credential, detail: null } : {}),
+    ...(credentialChoice ? { credentialChoice, detail: null } : {}),
+  };
   // T-2087: likewise for the context guard refusal (built from its payload).
   const contextGuard = readContextGuardRefusal(msg);
   const guardFields = contextGuard ? { contextGuard, detail: null } : {};
@@ -1199,6 +1207,7 @@ export function consumeOutboxIngressVerdict(msg: Record<string, unknown>): Outbo
       fence: verdict.fence,
       retryable: verdict.retryable,
       credential: verdict.credential,
+      credentialChoice: verdict.credentialChoice,
       contextGuard: verdict.contextGuard,
     });
   }
@@ -1295,6 +1304,7 @@ export function markOutboxFailed(
     fence?: OutboxFenceInfo | null;
     retryable?: boolean | null;
     credential?: CredentialNotLinkedInfo | null;
+    credentialChoice?: CredentialChoiceRefusal | null;
     contextGuard?: ContextGuardInfo | null;
   } = {},
 ): boolean {
@@ -1312,6 +1322,7 @@ export function markOutboxFailed(
     fence: reason.fence ?? null,
     permanentlyBlocked,
     credential: reason.credential ?? null,
+    credentialChoice: reason.credentialChoice ?? null,
     contextGuard: reason.contextGuard ?? null,
   });
   if (v2ManagedIds.has(id)) {

@@ -100,7 +100,6 @@
     "error": "エラー",
     "tool": "ツール",
     "claude": "Claude",
-    "cursor": "Cursor",
     "codex": "Codex",
     "antigravity": "Antigravity",
     "opencode": "OpenCode",
@@ -640,11 +639,13 @@
     "abortFailed": "停止できませんでした — 接続が切断されています。もう一度お試しください。"
   },
   "serverError": {
+    "project_write_required": "送信されませんでした。このプロジェクトに書き込めるのは追加された人だけです。メンバーまたはプラットフォームの所有者に追加を依頼してください",
     "project_dir_missing": "プロジェクトフォルダがディスク上に見つかりません",
     "cli_not_installed": "CLIがインストールされていません — 必要なCLIツールをインストールしてください",
     "spawn_failed": "プロセスの起動に失敗しました — サーバーログを確認してください",
     "session_create_failed": "新しいセッションを開始できませんでした — もう一度お試しください",
-    "unknown": "予期しないサーバーエラーが発生しました"
+    "unknown": "予期しないサーバーエラーが発生しました",
+    "credential_rejected": "プロバイダーがこの会話のアカウントを拒否しました。別のアカウントを選択するか、設定で修正してください。"
   },
   "refreshChat": {
     "refreshing": "更新中…"
@@ -764,6 +765,112 @@
   },
   "harnessDisabled": {
     "notice": "オーナーがこのサーバーで {{provider}} をオフにしました。この会話は読めますが、新しいメッセージは送れません。",
+    "windowsNotice": "Windows 版 Nassaj では、機密情報をプロバイダーに送らないようにする機能がまだないため、{{provider}} は利用できません。この会話は読めますが、新しいメッセージは送れません。",
     "next": "続けるには、別のエージェントで新しい会話を始めてください。"
+  },
+  "projectReadOnly": {
+    "notice": "このプロジェクトは読めますが、書き込めるのは追加された人だけです。",
+    "next": "プロジェクトのメンバーまたはプラットフォームの所有者に追加を依頼してください。"
+  },
+  "credentialChoice": {
+    "title": "使用中のアカウント",
+    "label": "アカウント",
+    "pickerTitle": "アカウントとモデル",
+    "manage": "アカウントを管理",
+    "choose": "アカウントを選択",
+    "chooseOther": "別のアカウントを選択",
+    "applied": "次のメッセージは {{name}} で実行されます。",
+    "from": "{{owner}} から共有",
+    "modelUses": "{{name}} で実行",
+    "modelNone": "あなたのアカウントは使用しません",
+    "sendBlocked": "先にアカウントを選択してから送信してください。メッセージは保持されています。",
+    "activeAria": "アカウント: {{name}}",
+    "pay": {
+      "own": "あなたのアカウント",
+      "shared": "{{owner}} のアカウント · 使用量は {{owner}} の負担"
+    },
+    "group": {
+      "own": "あなたのアカウント",
+      "shared": "あなたに共有"
+    },
+    "kind": {
+      "subscription": "サブスクリプション",
+      "api_key": "API キー"
+    },
+    "source": {
+      "request": "この新しい会話用に選択",
+      "session": "この会話に設定済み",
+      "default": "新しい会話の既定",
+      "own_primary": "別のものを選ぶまで使用",
+      "lost": "利用できなくなりました"
+    },
+    "reason": {
+      "delivery_unavailable": "現在このサーバーでは実行できません。",
+      "grantor_not_linked": "所有者による再連携が必要です。",
+      "own_not_linked": "連携されていません。",
+      "grant_unavailable": "所有者が共有を停止しました。",
+      "selected_credential_unavailable": "削除されたか、キーがありません。",
+      "own_settings_credential": "あなた自身の Claude 設定が優先されます。",
+      "other": "現在は使用できません。"
+    },
+    "error": {
+      "generic": "アカウントは変更されませんでした。",
+      "notFound": "そのアカウントは利用できなくなりました。一覧を更新しました。"
+    },
+    "newChat": {
+      "body": "この会話は {{current}} のままです。{{name}} を使うには新しい会話を始めてください。",
+      "start": "{{name}} で新しい会話",
+      "stay": "このまま続ける"
+    },
+    "notice": {
+      "lost": "{{lost}} は利用できなくなったため、次のメッセージは {{name}} で実行されます。",
+      "next": "次のメッセージもこのアカウントで実行されます。",
+      "ranOn": {
+        "grant_unavailable": "{{lost}} の所有者が共有を停止したため、直前の返信は {{name}} で実行されました。",
+        "grantor_not_linked": "{{lost}} の再連携が必要なため、直前の返信は {{name}} で実行されました。",
+        "own_settings_credential": "あなた自身の Claude 設定が {{lost}} より優先されるため、直前の返信は {{name}} で実行されました。",
+        "choice_changed": "メッセージの待機中に選択したアカウントが変更されたため、直前の返信は {{name}} で実行されました。",
+        "other": "{{lost}} を利用できなかったため、直前の返信は {{name}} で実行されました。"
+      },
+      "choose": "{{lost}} は利用できなくなりました。メッセージを送信するには別のアカウントを選択してください。入力内容は保持されています。",
+      "noneUsable": "この会話で使えるアカウントがありません。設定でアカウントを連携するか、キーを追加してください。入力内容は保持されています。",
+      "dismiss": "閉じる",
+      "unusable": "{{name}} は現在使用できません。メッセージを送信するには別のアカウントを選択してください。入力内容は保持されています。",
+      "rejected": {
+        "api_key": "プロバイダーが {{name}} を拒否しました。キーが間違っているか、使えなくなっています。設定で修正するか、別のアカウントを選択してください。",
+        "subscription": "プロバイダーが {{name}} を拒否しました。サインインが無効になっています。設定で再連携するか、別のアカウントを選択してください。"
+      },
+      "providerWords": "プロバイダーの応答"
+    },
+    "refused": {
+      "pinMismatch": "この会話は、メッセージの送信時とは別のアカウントで実行されています。",
+      "named": "この会話は {{name}} で実行されていますが、メッセージは {{other}} で送信されました。",
+      "needsNewChat": "この会話は、開始時のアカウントのままです。",
+      "unavailable": "選択したアカウントは使用できません。",
+      "undeliverable": "このメッセージは、選択したアカウントでは実行できません。",
+      "thenSend": "別のアカウントを選択してから送信してください。",
+      "sendHere": "この会話のアカウントで送信",
+      "sendOn": "{{name}} で送信",
+      "sendNewChat": "新しい会話で送信",
+      "sendNewChatOn": "{{name}} の新しい会話で送信",
+      "changed": "この会話のアカウントは {{name}} に変更されましたが、メッセージは {{other}} で送信されました。",
+      "mustChoose": "既定のアカウントは現在使用できません。",
+      "shareEnded": "{{name}} の所有者が共有を停止しました。",
+      "addOne": "設定でアカウントを連携するかキーを追加してから、送信してください。"
+    },
+    "noKeyUsage": "この会話は API キーで実行されており、プランの上限はありません。",
+    "formerShare": {
+      "api_key": "{{owner}} さんが共有していたキー",
+      "subscription": "{{owner}} さんが共有していたサブスクリプション",
+      "other": "{{owner}} さんが共有していたアカウント"
+    }
+  },
+  "peerRelay": {
+    "cause": {
+      "sender_not_in_project": "未配信: 送信者が対象セッションのプロジェクトに追加されていません。追加を依頼してから、もう一度送信してください。",
+      "sender_inactive": "未配信: 送信者の nassaj アカウントが有効ではありません。",
+      "CREDENTIAL_NOT_LINKED": "未配信: メッセージは送信者のアカウントで実行されますが、送信者はこのエージェントのアカウントを連携していません。",
+      "shared_writing_unsupported": "未配信: この会話は現在、他のメンバーのアカウントでは続行できません。"
+    }
   }
 }

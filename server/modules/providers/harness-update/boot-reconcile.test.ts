@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { after, before, beforeEach, test } from 'node:test';
 
 import { initializeDatabase } from '@/modules/database/index.js';
@@ -27,8 +27,8 @@ import {
   type ManifestState,
 } from './snapshot/manifest.js';
 import { jobSnapshotDir } from './snapshot/paths.js';
-import { backupStores, CODEX_STORE, enumerateStoreCoverage, restoreStores } from './snapshot/store-backup.js';
-import { removeFixture } from './snapshot/__tests__/fixtures.js';
+import { CODEX_STORE, enumerateStoreCoverage, restoreStores } from './snapshot/store-backup.js';
+import { legacyStoreBackup, removeFixture } from './snapshot/__tests__/fixtures.js';
 import { codexLayout, singleFileLayout } from './snapshot-layouts.js';
 import { _setSnapshotRuntimeOverrides } from './snapshot-runtime.js';
 import {
@@ -52,7 +52,7 @@ before(async () => {
 
 beforeEach(() => {
   _resetHarnessLaunches();
-  for (const id of ['claude', 'codex', 'antigravity', 'cursor', 'opencode']) clearHarnessRecoveryBlocked(id);
+  for (const id of ['claude', 'codex', 'antigravity', 'opencode']) clearHarnessRecoveryBlocked(id);
   w = makeWorld();
   worlds.push(w);
   _setSnapshotRuntimeOverrides(w.rt);
@@ -74,7 +74,10 @@ interface Seeded {
   manifest: HarnessSnapshotManifest;
 }
 
-/** A codex job snapshotted for real, persisted in `state`; `updated` = the updater already ran. */
+/**
+ * A codex job of a version before ADR-275 (its snapshot carries the stores), persisted in `state`;
+ * `updated` = the updater already ran and the member kept writing.
+ */
 function seed(state: ManifestState, updated: boolean): Seeded {
   const { codexHome } = installCodex(w, '1.0.0');
   const store = path.join(codexHome, 'state_5.sqlite');
@@ -82,7 +85,7 @@ function seed(state: ManifestState, updated: boolean): Seeded {
   const launcher = path.join(w.home, '.local', 'bin', 'codex');
   const dir = jobSnapshotDir(w.snapshotRoot, 'codex', JOB);
   const binary = takeBinarySnapshot(codexLayout(launcher), dir);
-  const stores = backupStores(enumerateStoreCoverage([CODEX_STORE], w.home), dir, () => {});
+  const stores = legacyStoreBackup(enumerateStoreCoverage([CODEX_STORE], w.home), dir);
   const manifest: HarnessSnapshotManifest = {
     schema: 1, jobId: JOB, harness: 'codex', kind: 'update', trigger: 'manual', userId: 1,
     createdAt: w.clock.now, expiresAt: w.clock.now + 7 * 24 * 3600 * 1000, state,
@@ -123,18 +126,19 @@ test('crash in mutating with live == from → abandoned, nothing restored', asyn
 });
 
 for (const state of ['mutating', 'verifying'] as const) {
-  test(`crash in ${state} after the updater ran → autoRollback (binary + changed stores)`, async () => {
+  test(`crash in ${state} after the updater ran → autoRollback of the program; newer conversations stay`, async () => {
     const s = seed(state, true);
     const report = await reconcileHarnessSnapshots();
     assert.equal(report.rolledBack, 1);
-    assert.equal(loadManifest(s.dir).state, 'rolled_back');
+    // rolled_back is terminal and moved nothing aside: boot retention then drops the job dir.
+    assert.equal(fs.existsSync(s.dir), false);
     assert.equal(liveVersion(s.launcher), '1.0.0');
-    assert.equal(fs.readFileSync(s.store, 'utf8'), 'v1');
+    assert.equal(fs.readFileSync(s.store, 'utf8'), 'v2-migrated');
     assert.equal(isHarnessRecoveryBlocked('codex'), false);
   });
 }
 
-test('crash in recovering during store swapping → rolled forward, then binary restored', async () => {
+test('F7: an old automatic restore cut while swapping is undone at boot: newer conversations stay live', async () => {
   const s = seed('recovering', true);
   assert.throws(() => restoreStores(s.dir, s.manifest, 'auto', {
     now: w.clock.now,
@@ -146,12 +150,12 @@ test('crash in recovering during store swapping → rolled forward, then binary 
   assert.equal(report.rolledBack, 1);
   const m = loadManifest(s.dir);
   assert.equal(m.state, 'rolled_back');
-  assert.equal(m.restore?.phase, 'committed');
-  assert.equal(fs.readFileSync(s.store, 'utf8'), 'v1');
+  assert.equal(m.restore?.phase, 'reverted');
+  assert.equal(fs.readFileSync(s.store, 'utf8'), 'v2-migrated');
   assert.equal(liveVersion(s.launcher), '1.0.0');
 });
 
-test('crash in recovering after a reverted store journal → restore redone', async () => {
+test('crash in recovering after a reverted store journal → the data restore is not redone', async () => {
   const s = seed('recovering', true);
   assert.throws(() => restoreStores(s.dir, s.manifest, 'auto', {
     now: w.clock.now,
@@ -162,7 +166,56 @@ test('crash in recovering after a reverted store journal → restore redone', as
   assert.equal(fs.readFileSync(s.store, 'utf8'), 'v2-migrated');
   await reconcileHarnessSnapshots();
   assert.equal(loadManifest(s.dir).state, 'rolled_back');
+  assert.equal(liveVersion(s.launcher), '1.0.0');
+  assert.equal(fs.readFileSync(s.store, 'utf8'), 'v2-migrated');
+});
+
+const CRASH_CHILD = fileURLToPath(new URL('./snapshot/__tests__/crash-restore-child.ts', import.meta.url));
+
+// ADR-275 I1: a server of an older version died inside its automatic data restore. Boot leaves
+// no half-moved store, and F7 (decided 2026-12-22): the live files come back in every phase.
+for (const [phase, index] of [['staging', 0], ['asiding', 1], ['swapping', 0]] as const) {
+  test(`an old journal cut in ${phase}#${index} → settled at boot, program restored`, async () => {
+    w.clock.now = Date.now(); // the crashed child stamps its journal with the real clock
+    const s = seed('recovering', true);
+    const host = path.join(w.home, '.codex', 'state_5.sqlite');
+    writeStore(host, 'host-new');
+    const crash = spawnSync(process.execPath, ['--import', 'tsx', CRASH_CHILD, s.dir, phase, String(index)], { env: process.env, encoding: 'utf8' });
+    assert.equal(crash.status, 137, crash.stderr);
+    assert.equal(loadManifest(s.dir).restore?.phase, phase);
+    if (phase === 'asiding') assert.equal(fs.existsSync(host) && fs.existsSync(s.store), false, 'precondition: one store is aside');
+    const report = await reconcileHarnessSnapshots();
+    assert.equal(report.rolledBack, 1);
+    assert.equal(loadManifest(s.dir).state, 'rolled_back');
+    assert.equal(loadManifest(s.dir).restore?.phase, 'reverted');
+    assert.equal(liveVersion(s.launcher), '1.0.0');
+    assert.equal(fs.readFileSync(s.store, 'utf8'), 'v2-migrated');
+    assert.equal(fs.readFileSync(host, 'utf8'), 'host-new');
+    assert.equal(isHarnessRecoveryBlocked('codex'), false);
+  });
+}
+
+test('an old manual data restore interrupted before swapping is completed as the owner asked', async () => {
+  const s = seed('manual_restoring', true);
+  persistRestore(s.dir, loadManifest(s.dir), {
+    kind: 'manual', scope: 'binary+data', startedAt: w.clock.now, phase: 'staging', files: [], dataLossAck: true,
+  });
+  const report = await reconcileHarnessSnapshots();
+  assert.equal(report.rolledBack, 1);
+  assert.equal(liveVersion(s.launcher), '1.0.0');
   assert.equal(fs.readFileSync(s.store, 'utf8'), 'v1');
+  assert.equal(fs.readFileSync(`${s.store}.nassaj-pre-restore-${JOB}`, 'utf8'), 'v2-migrated', 'kept aside');
+});
+
+test('F7: the data restore the owner acknowledged is still completed when cut while swapping', async () => {
+  w.clock.now = Date.now();
+  const s = seed('manual_restoring', true);
+  const crash = spawnSync(process.execPath, ['--import', 'tsx', CRASH_CHILD, s.dir, 'swapping', '0', 'manual'], { env: process.env, encoding: 'utf8' });
+  assert.equal(crash.status, 137, crash.stderr);
+  await reconcileHarnessSnapshots();
+  assert.equal(loadManifest(s.dir).restore?.phase, 'committed');
+  assert.equal(fs.readFileSync(s.store, 'utf8'), 'v1');
+  assert.equal(fs.readFileSync(`${s.store}.nassaj-pre-restore-${JOB}`, 'utf8'), 'v2-migrated');
 });
 
 test('crash in manual_restoring (binary scope) → the owner-requested restore completes', async () => {
@@ -197,13 +250,13 @@ test('a failed boot restore leaves the harness blocked', async () => {
 });
 
 test('an unreadable manifest fails closed for that harness only', async () => {
-  const dir = jobSnapshotDir(w.snapshotRoot, 'cursor', 'job-bad');
+  const dir = jobSnapshotDir(w.snapshotRoot, 'antigravity', 'job-bad');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'manifest.json'), '{not json');
   const report = await reconcileHarnessSnapshots();
   assert.equal(report.invalid, 1);
-  assert.deepEqual(report.blocked, ['cursor']);
-  assert.equal(isHarnessRecoveryBlocked('cursor'), true);
+  assert.deepEqual(report.blocked, ['antigravity']);
+  assert.equal(isHarnessRecoveryBlocked('antigravity'), true);
   assert.equal(isHarnessRecoveryBlocked('codex'), false);
 });
 
@@ -221,13 +274,13 @@ test('spawns stay blocked while reconcile runs, and open afterwards', async () =
   seed('mutating', true);
   const seen: boolean[] = [];
   w.versionOverride = (bin) => {
-    seen.push(isSpawnBlockedForRunProvider('codex'), isSpawnBlockedForRunProvider('cursor'));
+    seen.push(isSpawnBlockedForRunProvider('codex'), isSpawnBlockedForRunProvider('antigravity'));
     return fs.readFileSync(fs.realpathSync(bin), 'utf8');
   };
   await reconcileHarnessSnapshots();
   assert.ok(seen.length > 0 && seen.every(Boolean), 'every snapshot-backed harness blocked during reconcile');
   assert.equal(isSpawnBlockedForRunProvider('codex'), false);
-  assert.equal(isSpawnBlockedForRunProvider('cursor'), false);
+  assert.equal(isSpawnBlockedForRunProvider('antigravity'), false);
 });
 
 test('succeeded run without a ledger entry reads unknown; boot prune drops expired snapshots', async () => {
@@ -313,9 +366,9 @@ test('M-2: an orphaned fence stays when live does not match the newest end state
 });
 
 test('M-2: a fence with no manifest at all is left for the owner (unknown origin)', async () => {
-  markHarnessRecoveryBlocked('cursor');
+  markHarnessRecoveryBlocked('antigravity');
   await reconcileHarnessSnapshots();
-  assert.equal(isHarnessRecoveryBlocked('cursor'), true);
+  assert.equal(isHarnessRecoveryBlocked('antigravity'), true);
 });
 
 test('a live group leader with another start token is a reused pid, not our updater', async () => {
@@ -357,9 +410,8 @@ test('ADR-267: two parallel jobs that crashed mid-update recover independently a
   const report = await reconcileHarnessSnapshots();
   assert.equal(report.rolledBack, 1);
   assert.equal(report.rollbackFailed, 1);
-  assert.equal(loadManifest(codex.dir).state, 'rolled_back');
   assert.equal(liveVersion(codex.launcher), '1.0.0');
-  assert.equal(fs.readFileSync(codex.store, 'utf8'), 'v1');
+  assert.equal(fs.readFileSync(codex.store, 'utf8'), 'v2-migrated');
   assert.equal(isHarnessRecoveryBlocked('codex'), false);
   assert.equal(isSpawnBlockedForRunProvider('codex'), false);
   assert.equal(loadManifest(agy.dir).state, 'rollback_failed');

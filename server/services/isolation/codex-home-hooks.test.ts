@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 
 import { codexCoreGuardsMissing } from './codex-core-guard-status.js';
 import { materializeCodexHomeHooks } from './codex-home-hooks.js';
-import { CODEX_HOOK_TRUST_CODE, ensureCodexHomeHookTrust, NASSAJ_CODEX_HOOK_MATCHERS } from './codex-hook-trust.js';
+import { CODEX_HOOK_TRUST_CODE, codexGuardCommand, ensureCodexHomeHookTrust, NASSAJ_CODEX_HOOK_MATCHERS } from './codex-hook-trust.js';
 
 const roots: string[] = [];
 after(() => { for (const root of roots) fs.rmSync(root, { recursive: true, force: true }); });
@@ -135,7 +135,7 @@ test('an old member home is upgraded to every guard of the server\'s core, and i
   const result = materializeCodexHomeHooks(codexHome, { home, coreRoot: CORE });
   assert.deepEqual({ ok: result.ok, written: result.written }, { ok: true, written: true });
   const got = commands(readHooks(codexHome));
-  assert.deepEqual(got, ENGINES.map(([engine, tag]) => wrapper(CORE, engine, tag)), 'the old gate is replaced, not kept');
+  assert.deepEqual(got, ENGINES.map(([engine]) => codexGuardCommand(CORE, engine, { strict: true })), 'the old gate is replaced, not kept');
   const entries = await launch(codexHome);
   assert.equal(entries.length, ENGINES.length);
 });
@@ -303,11 +303,23 @@ function releasedCore(fixture: string | null, { harnessLib = true } = {}): strin
 const releasedCommands = (fixture: string, core: string) => commands(JSON.parse(
   fs.readFileSync(path.join(RELEASED_DIR, fixture), 'utf8').replaceAll('@NASSAJ_CORE@', core)));
 
+test('B-2114: today\'s dist and the blocking one that follows it leave the same bytes in a member home', async () => {
+  for (const fixture of ['owner-patch-m7.json', 'blocking-b2114.json']) {
+    const core = releasedCore(fixture);
+    const { codexHome, home } = memberHome();
+    assert.equal(materializeCodexHomeHooks(codexHome, { home, coreRoot: core }).written, true, fixture);
+    assert.equal(fs.readFileSync(path.join(codexHome, 'hooks.json'), 'utf8'),
+      fs.readFileSync(path.join(RELEASED_DIR, 'blocking-b2114.json'), 'utf8').replaceAll('@NASSAJ_CORE@', core), fixture);
+    assert.deepEqual(codexCoreGuardsMissing(core), [], fixture);
+    await launchWith(codexHome, core);
+  }
+});
+
 test('fleet lag: the released 5-of-7 core (2c53fed) installs those 5, launches, and reports the rest as missing', async () => {
   const core = releasedCore('core-2c53fed.json');
   const { codexHome, home } = memberHome({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: OLD_GATE }] }] } });
   assert.equal(materializeCodexHomeHooks(codexHome, { home, coreRoot: core }).written, true);
-  assert.deepEqual(commands(readHooks(codexHome)), releasedCommands('core-2c53fed.json', core), 'only what the core has');
+  assert.deepEqual(commands(readHooks(codexHome)), RELEASED_FIVE.map(([engine]) => codexGuardCommand(core, engine, { strict: true })), 'only what the core has');
   assert.equal((await launchWith(codexHome, core)).length, 5, 'the launch is allowed');
   assert.deepEqual(codexCoreGuardsMissing(core).sort(), ['config-protection', 'harness-catalog-guard', 'key-path-guard']);
 });

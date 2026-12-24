@@ -23,7 +23,7 @@ import { resolvePublicPagePublisher } from './public-page-agent-guidance.js';
 /** المُشعِلات، بمسارها من جذر المستودع. */
 const LAUNCHERS = [
   'server/claude-sdk.js', 'server/openai-codex.js', 'server/agy-cli.js',
-  'server/opencode-cli.js', 'server/cursor-cli.js',
+  'server/opencode-cli.js',
   'server/modules/providers/shared/vendor/vendor-runtime.js',
 ];
 
@@ -85,7 +85,6 @@ const CHANNEL_SOURCES: Array<[string, RegExp]> = [
   ['server/openai-codex.js', /codexTurnDeveloperInstructions\(\s*options\?\.coordinationLevel, helpersDecision, getRuntimeInstructions,/],
   ['server/modules/providers/shared/vendor/vendor-runtime.js', /system: coordinationDirective/],
   ['server/agy-cli.js', /commandToSend = withCoordinationDirective\(commandToSend, opts\.coordinationLevel\)/],
-  ['server/cursor-cli.js', /'-p', withCoordinationDirective\(command, options\.coordinationLevel\)/],
   ['server/opencode-cli.js', /promptToSend = withCoordinationDirective\(/],
 ];
 

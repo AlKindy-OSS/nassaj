@@ -5,6 +5,7 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 
 import { readContainedCommandFile } from '../commands.js';
+import { onSimulatedWindows } from '../../platform/__tests__/simulated-windows.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'commands-fd-root-'));
 const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'commands-fd-outside-'));
@@ -90,4 +91,21 @@ test('adversarial final-entry swaps can return only safe content or a refusal', 
   });
 
   await Promise.all([swapper(), ...readers]);
+});
+
+test('on Windows the same contract holds through path checks (ADR-276 D3)', async () => {
+  // A member's commands folder is a junction to the shared one there.
+  const junction = path.join(outside, 'member-commands');
+  fs.symlinkSync(root, junction);
+  fs.writeFileSync(path.join(root, 'large.md'), 'x'.repeat(1024 * 1024 + 1));
+  await onSimulatedWindows(async () => {
+    assert.equal(await readContainedCommandFile(safePath, [root]), 'synthetic safe command');
+    assert.equal(await readContainedCommandFile(path.join(junction, 'safe.md'), [junction]), 'synthetic safe command');
+    await expectDenied(outsidePath);
+    await expectDenied(path.join(root, 'outside-link.md'));
+    await expectDenied(path.join(root, 'outside-hard-link.md'));
+    await expectDenied(root);
+    await assert.rejects(readContainedCommandFile(path.join(root, 'large.md'), [root]), { code: 'COMMAND_FILE_TOO_LARGE' });
+    await assert.rejects(readContainedCommandFile(path.join(root, 'absent.md'), [root]), { code: 'ENOENT' });
+  });
 });

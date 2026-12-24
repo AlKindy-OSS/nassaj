@@ -6,6 +6,7 @@ import type { WebSocketWriter } from '@/modules/websocket/services/websocket-wri
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 import { chatImageStoreDatabaseLinkStubs } from '../../../../tests/helpers/chat-image-store-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
 import { createPermissionTestWorkspaceModule, dispatchAuthorizedProviderCommand } from './chat-websocket.permission-test-helper.js';
 
 const claims: unknown[] = [];
@@ -17,6 +18,7 @@ let claimResult:
   | { action: 'fingerprint_mismatch' }
   | { action: 'ambiguous_started' }
   | { action: 'replay_verdict'; verdict: Record<string, unknown> } = { action: 'dispatch' };
+await mockProjectFolders(() => ({ project_id: 'test-project' }));
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
@@ -66,7 +68,7 @@ test('live frames carry immutable coordination and resumed turn is persisted onc
       launcherOptions = options as Record<string, unknown>;
       runWriter.send({ kind: 'text', role: 'user', content: 'hello', sessionId: 's1' } as never);
     },
-    spawnCursor: async () => {}, queryCodex: async () => {},
+    queryCodex: async () => {},
     spawnAntigravity: async () => {}, spawnKimi: async () => {},
     spawnGlm: async () => {}, spawnOpenCode: async () => {},
     getSessionProvider: () => 'claude', getActiveClaudeSDKSessions: () => [],
@@ -91,7 +93,7 @@ test('ambiguous started and fingerprint mismatch are rejected before launcher', 
   const writer = { send: (payload: Record<string, unknown>) => sent.push(payload) } as unknown as WebSocketWriter;
   const dependencies = {
     queryClaudeSDK: async () => { launches += 1; },
-    spawnCursor: async () => {}, queryCodex: async () => {},
+    queryCodex: async () => {},
     spawnAntigravity: async () => {}, spawnKimi: async () => {},
     spawnGlm: async () => {}, spawnOpenCode: async () => {},
     getSessionProvider: () => 'claude', getActiveClaudeSDKSessions: () => [],
@@ -122,7 +124,7 @@ test('B-726/B-727: legacy coordination sidecar failure cannot swallow terminal f
       runWriter.send({ kind: 'text', role: 'assistant', content: 'done', sessionId: 's1' } as never);
       runWriter.send({ kind: 'complete', success: true, exitCode: 0, sessionId: 's1' } as never);
     },
-    spawnCursor: async () => {}, queryCodex: async () => {},
+    queryCodex: async () => {},
     spawnAntigravity: async () => {}, spawnKimi: async () => {},
     spawnGlm: async () => {}, spawnOpenCode: async () => {},
     getSessionProvider: () => 'claude', getActiveClaudeSDKSessions: () => [],
@@ -153,7 +155,7 @@ test('a conflicting explicit turn identity cannot overwrite another ingress rece
       runWriter.send({ kind: 'text', role: 'assistant', content: 'done', sessionId: 's1', clientMsgId: 'another-turn' } as never);
       runWriter.send({ kind: 'complete', success: true, exitCode: 0, sessionId: 's1', clientMsgId: 'another-turn' } as never);
     },
-    spawnCursor: async () => {}, queryCodex: async () => {},
+    queryCodex: async () => {},
     spawnAntigravity: async () => {}, spawnKimi: async () => {},
     spawnGlm: async () => {}, spawnOpenCode: async () => {},
     getSessionProvider: () => 'claude', getActiveClaudeSDKSessions: () => [],
@@ -191,7 +193,7 @@ test('normalized Claude frames cannot grant acceptance, including synthetic auth
     const sent: unknown[] = [];
     const dependencies = {
       queryClaudeSDK: async (_command: string, _options: unknown, runWriter: WebSocketWriter) => { runWriter.send(frame as never); },
-      spawnCursor: async () => {}, queryCodex: async () => {},
+      queryCodex: async () => {},
       spawnAntigravity: async () => {}, spawnKimi: async () => {},
       spawnGlm: async () => {}, spawnOpenCode: async () => {},
       getSessionProvider: () => 'claude', getActiveClaudeSDKSessions: () => [],

@@ -36,7 +36,7 @@ test('B-1323: an unregistered provider is skipped instead of failing the whole l
   const warnings: unknown[][] = [];
   console.warn = (...args: unknown[]) => { warnings.push(args); };
   providerSkillsService.listProviderSkills = (async (provider: string) => {
-    if (provider === 'cursor') {
+    if (provider === 'antigravity') {
       throw new AppError(`Unsupported provider "${provider}".`, {
         code: 'UNSUPPORTED_PROVIDER',
         statusCode: 400,
@@ -47,7 +47,7 @@ test('B-1323: an unregistered provider is skipped instead of failing the whole l
 
   const entries = await listSkills();
   assert.ok(entries.length > 0, 'registered providers must still be listed');
-  assert.equal(entries.some((entry) => entry.provider === 'cursor'), false);
+  assert.equal(entries.some((entry) => entry.provider === 'antigravity'), false);
   assert.ok(entries.some((entry) => entry.provider === 'claude'));
 
   await listSkills();
@@ -55,7 +55,7 @@ test('B-1323: an unregistered provider is skipped instead of failing the whole l
     String(args[0]).includes('skipping unregistered skills provider')
   ));
   assert.equal(skipWarnings.length, 1, 'the skip is logged once per provider');
-  assert.deepEqual(skipWarnings[0][1], { provider: 'cursor', code: 'UNSUPPORTED_PROVIDER' });
+  assert.deepEqual(skipWarnings[0][1], { provider: 'antigravity', code: 'UNSUPPORTED_PROVIDER' });
 });
 
 test('any other provider failure still fails the list with 503', async () => {

@@ -39,6 +39,7 @@ import {
 } from './utils/secret-file-access.js';
 import { roleSatisfies } from './middleware/auth.js';
 import { buildPendingAction } from './services/server-actions.js';
+import { deriveAutomaticReturn } from './services/update-job-snapshot.js';
 import { toActiveUpdateJobPayload } from './routes/update-job-abandon.js';
 import { isShareableDocument, saveSharedDocumentAtomically } from './services/document-share-files.js';
 import { rebaseRequestedPath } from './services/session-file-root.js';
@@ -159,7 +160,7 @@ function buildSaveFileHandler(projectRoot) {
     'isShareableDocument', 'saveSharedDocumentAtomically',
     'classifySecretPath', 'isSecretFileConfirmed', 'sendSecretFileConfirmationRequired', 'auditSecretFileAccess',
     'resolveFileRootOrRespond', 'rebaseRequestedPath',
-    'isProjectSecretFileAt', 'roleSatisfies', 'sendSecretFileAdminOnly', 'auditSecretFileDenied',
+    'isProjectSecretFileAt', 'roleSatisfies', 'sendSecretFileAdminOnly', 'auditSecretFileDenied', 'refuseTargetWrite',
     `function validatePathInProject(${validateSrc.params}) ${validateSrc.body}
      return ${handlerSrc};`,
   );
@@ -190,6 +191,7 @@ function buildSaveFileHandler(projectRoot) {
     roleSatisfies,
     sendSecretFileAdminOnly,
     () => {},
+    () => false, // ADR-282: no project lies inside this one.
   );
 }
 
@@ -272,6 +274,28 @@ function shareableProjectParent() {
   const checkout = process.cwd();
   return checkout.split(path.sep).some((part) => part.startsWith('.')) ? '/var/tmp' : checkout;
 }
+
+test('save-file endpoint — Windows saves an existing document like any other file', async (t) => {
+  const projectRoot = await realpath(await mkdtemp(path.join(shareableProjectParent(), 'idx-doc-proj-')));
+  t.after(() => rm(projectRoot, { recursive: true, force: true }));
+  await mkdir(path.join(projectRoot, 'docs'));
+  const document = path.join(projectRoot, 'docs', 'notes.md');
+  await writeFile(document, 'old version');
+  const handler = buildSaveFileHandler(projectRoot);
+  const { res, sent } = makeResponseDouble();
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  try {
+    await handler(
+      { params: { projectId: '1' }, body: { filePath: 'docs/notes.md', content: 'new version' }, user: { id: 1 } },
+      res,
+    );
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+  }
+  assert.strictEqual(sent[0].status, 200);
+  assert.strictEqual(await readFile(document, 'utf8'), 'new version');
+});
 
 test('save-file endpoint — a shareable document is replaced atomically', async () => {
   const projectRoot = await realpath(await mkdtemp(path.join(shareableProjectParent(), 'idx-doc-proj-')));
@@ -462,10 +486,12 @@ test('system update — active discovery is guarded, read-only and handles a mis
   for (const ownerId of [1, 2, undefined, -1]) {
     const calls = [];
     const handler = new Function('sourceUpdateJobsDb', 'toActiveUpdateJobPayload', 'updateJobAbandoner',
-      'updateJobReplacer', 'updateLatestRelease', `return (req, res) => ${body};`)({
+      'updateJobReplacer', 'updateLatestRelease', 'deriveAutomaticReturn', 'readAutomaticReturnEvidence',
+      'SERVER_RUNTIME_IDENTITY', `return (req, res) => ${body};`)({
       getActiveForOwner(id) { calls.push(id); return id === 1 ? job : null; },
     }, toActiveUpdateJobPayload, { evaluate: () => ({ abandonable: false, abandonBlockedReason: 'gate_closed' }) },
-    { evaluate: (_job, latest) => ({ ok: latest === '2.2.0.2', latestVersion: latest }) }, { peek: () => '2.2.0.2' });
+    { evaluate: (_job, latest) => ({ ok: latest === '2.2.0.2', latestVersion: latest }) }, { peek: () => '2.2.0.2' },
+    deriveAutomaticReturn, () => ({ version: '2.2.0.1' }), { runtimeVersion: '2.2.0.0' });
     const { res, sent } = makeResponseDouble();
     res.set = (key, value) => { assert.equal(key, 'Cache-Control'); assert.equal(value, 'no-store'); };
     handler({ user: { id: ownerId } }, res);
@@ -474,6 +500,7 @@ test('system update — active discovery is guarded, read-only and handles a mis
       assert.deepEqual(calls, []);
     } else {
       assert.deepEqual(calls, [ownerId]);
+      assert.equal(sent[0].payload.automaticReturn.returnedToVersion, '2.2.0.0');
       assert.equal(sent[0].payload.job?.jobId ?? null, ownerId === 1 ? 'owned' : null);
       // B-1605: the payload says whether the dialog may offer "abandon", and why not.
       if (ownerId === 1) {

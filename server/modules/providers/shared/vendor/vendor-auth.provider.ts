@@ -1,7 +1,6 @@
 import type { IProviderAuth } from '@/shared/interfaces.js';
 import type { LLMProvider, ProviderAuthStatus } from '@/shared/types.js';
-import { credentialPrincipalId } from '@/services/isolation/credential-principal.js';
-import { resolveSlotKey } from '@/services/isolation/provider-slot-key.js';
+import { resolveChosenSlotKey } from '@/services/isolation/chosen-slot-key.js';
 
 /**
  * Shared auth facet for hosted vendor providers (kimi/deepseek/glm).
@@ -23,7 +22,7 @@ export class VendorAuthProvider implements IProviderAuth {
     // This facet reports whether THIS member (or their grantor) holds a key; the
     // install-wide slot is inert (ADR-152 A1 §3.8) and never counts.
     const authenticated =
-      resolveSlotKey(credentialPrincipalId(userId, this.provider), this.provider as 'kimi' | 'deepseek' | 'glm') !== null;
+      resolveChosenSlotKey(userId, this.provider as 'kimi' | 'deepseek' | 'glm') !== null;
     return {
       installed: true,
       provider: this.provider,

@@ -102,6 +102,8 @@ export const DELETION_DEPENDENCIES: readonly DeletionDependency[] = Object.freez
   { table: 'session_internal_rooms', column: 'session_id', disposition: 'cascade' },
   { table: 'session_outcome_reads', column: 'session_id', disposition: 'transactional_delete' },
   { table: 'session_permission_modes', column: 'session_id', disposition: 'transactional_delete' },
+  // ADR-273 L6: a session's credential pins leave with the session (and its content purge).
+  { table: 'session_credential_pins', column: 'session_id', disposition: 'transactional_delete' },
   // ADR-241 D9: the absence grace queue (ids only); its row leaves when its own sweep purges.
   { table: 'session_purge_queue', column: 'queued_session_ref', disposition: 'transactional_delete' },
   { table: 'session_participants', column: 'session_id', disposition: 'cascade' },

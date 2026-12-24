@@ -6,7 +6,6 @@ import type { McpFormState, McpProvider, McpScope, McpTransport } from './types'
 
 export const MCP_PROVIDER_NAMES: Record<McpProvider, string> = {
   claude: 'Claude',
-  cursor: 'Cursor',
   codex: 'Codex',
   antigravity: 'Antigravity',
   opencode: 'OpenCode',
@@ -21,12 +20,6 @@ export const MCP_PROVIDER_NAMES: Record<McpProvider, string> = {
 // real-reader contract and the matching backend capability.
 export const MCP_SUPPORTED_SCOPES: Record<McpProvider, McpScope[]> = {
   claude: ['user', 'project', 'local'],
-  // cursor is a retired body (T-1953): no MCP panel is reachable for it
-  // (MCP_PANEL_AGENTS, SETTINGS_AGENT_ORDER) and `globalManualTargets` must
-  // never write its `.cursor/mcp.json` again — zeroed like the other retired/
-  // dormant ids below rather than dropped from `McpProvider` (a wide,
-  // feature-spanning type this narrowed step does not touch).
-  cursor: [],
   codex: ['user'],
   antigravity: [],
   // Backend adapter is contract-tested but rollout-disabled by default.
@@ -40,7 +33,6 @@ export const MCP_SUPPORTED_SCOPES: Record<McpProvider, McpScope[]> = {
 
 export const MCP_SUPPORTED_TRANSPORTS: Record<McpProvider, McpTransport[]> = {
   claude: ['stdio', 'http', 'sse'],
-  cursor: [], // retired body (T-1953) — see MCP_SUPPORTED_SCOPES.cursor
   codex: ['stdio', 'http'],
   antigravity: [],
   opencode: [],
@@ -60,8 +52,7 @@ export const MCP_GLOBAL_SUPPORTED_TRANSPORTS: McpTransport[] = ['stdio', 'http']
  *
  * This is derived from the same capability registry that gates each provider's
  * MCP panel. It deliberately does not promise "all providers": Codex is
- * user-only and Cursor remains available for both user and
- * project manual MCP configuration.
+ * user-only, so only Claude accepts a project target.
  */
 export function globalManualTargets(scope: McpScope, transport: McpTransport): McpProvider[] {
   if (!MCP_GLOBAL_SUPPORTED_SCOPES.includes(scope)
@@ -87,7 +78,6 @@ export function globalManualTargets(scope: McpScope, transport: McpTransport): M
 
 export const MCP_SUPPORTS_WORKING_DIRECTORY: Record<McpProvider, boolean> = {
   claude: false,
-  cursor: false,
   codex: true,
   antigravity: false,
   opencode: false,

@@ -87,7 +87,9 @@ describe('ADR-248 H2 — background workflow tasks', () => {
     const route = source('server/modules/workflow-supervisor/launch.route.ts');
     const refuse = route.indexOf('assertNoClaudeGrantForBackgroundTask(userId)');
     assert.ok(refuse > 0 && refuse < route.indexOf('admitCredentialTurn('));
-    assert.ok(source('server/modules/workflow-supervisor/supervisor-cycle.ts').includes('assertNoClaudeGrantForBackgroundTask(userId)'));
+    // ADR-273 M5: the cycle's env resolver checks the credential the task stored.
+    assert.ok(source('server/modules/workflow-supervisor/background-env.ts')
+      .includes('assertNoClaudeGrantForBackgroundTask(userId, { requestedCredentialId })'));
   });
 });
 

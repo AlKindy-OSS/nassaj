@@ -82,19 +82,24 @@ async function isOwnPhysicalRoot(root: string, memberId: string | null): Promise
  * A path inside the users root but not in a numeric member tree, or a provider
  * with no member trees (`underHome` null), yields `[]` for that branch. A root
  * that physically lies in another member's tree is dropped (H1, see
- * {@link isOwnPhysicalRoot}).
+ * {@link isOwnPhysicalRoot}). `credentialRoots` names the further roots of that ONE
+ * member tree (ADR-273 M4: the homes of its extra credentials); a path under one
+ * of them is contained by it alone.
  */
 export async function recordedTreeRoots(
   recorded: string,
   sharedRoots: readonly string[],
   underHome: string | null,
+  credentialRoots: (memberRoot: string) => string[] = () => [],
 ): Promise<string[]> {
   const literal = path.resolve(recorded);
   for (const users of await usersRootSpellings()) {
     if (!isStrictlyUnder(literal, users)) continue;
     const memberId = path.relative(users, literal).split(path.sep)[0];
     if (!underHome || !/^\d+$/.test(memberId)) return [];
-    const root = path.join(users, memberId, underHome);
+    const memberRoot = path.join(users, memberId);
+    const root = credentialRoots(memberRoot).find((candidate) => isStrictlyUnder(literal, candidate))
+      ?? path.join(memberRoot, underHome);
     return await isOwnPhysicalRoot(root, memberId) ? [root] : [];
   }
   const spellings = [...sharedRoots, ...await realRoots(sharedRoots)];

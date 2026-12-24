@@ -25,6 +25,10 @@ import { userConfigDir } from '@/services/isolation/provision-user-dirs.js';
 
 import { OpenCodeCredentialsWriter } from './opencode-credentials.writer.js';
 
+const rollbackWriter = () => new OpenCodeCredentialsWriter(async () => ({
+  credentials: (await import('./opencode-auth-file.js')).OPENCODE_AUTH_FILE_CREDENTIALS, binary: null,
+}));
+
 async function withSandbox(run: (operatorDataHome: string) => Promise<void>): Promise<void> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't1043-'));
   const prevXdg = process.env.XDG_DATA_HOME;
@@ -49,7 +53,7 @@ const ownAuth = (userId: number) => path.join(userConfigDir(userId, path.join('.
 
 test('T-1043 / ADR-152 A1: مفتاح عضو يُكتب في شجرته وملف المُشغّل لم يُكتَب', async () => {
   await withSandbox(async (operatorDataHome) => {
-    const result = await new OpenCodeCredentialsWriter().setApiKey(7, 'sk-member-secret', 'glm');
+    const result = await rollbackWriter().setApiKey(7, 'sk-member-secret', 'glm');
 
     assert.equal(result.configured, true);
     assert.equal(JSON.parse(fs.readFileSync(ownAuth(7), 'utf8')).glm.key, 'sk-member-secret');
@@ -59,7 +63,7 @@ test('T-1043 / ADR-152 A1: مفتاح عضو يُكتب في شجرته وملف
 
 test('ADR-152 A1 condition 2: لا رفض 409 بحسب الدور ولا سياسة — المفتاح يُكتب ويُقرأ ويُحذف في الشجرة نفسها', async () => {
   await withSandbox(async (operatorDataHome) => {
-    const writer = new OpenCodeCredentialsWriter();
+    const writer = rollbackWriter();
     await writer.setApiKey(8, 'sk-own', 'glm');
     assert.equal(await writer.isConfigured(8, 'glm'), true);
     await writer.deleteApiKey(8, 'glm');
@@ -70,7 +74,7 @@ test('ADR-152 A1 condition 2: لا رفض 409 بحسب الدور ولا سيا�
 
 test('ADR-152 A1 condition 2: two writers never share a file (an admin\'s key is the admin\'s alone)', async () => {
   await withSandbox(async (operatorDataHome) => {
-    const writer = new OpenCodeCredentialsWriter();
+    const writer = rollbackWriter();
     await writer.setApiKey(21, 'sk-admin', 'glm');
     await writer.setApiKey(22, 'sk-member', 'glm');
 

@@ -161,7 +161,7 @@ test('CRUX: a stranger cannot force-delete a PUBLIC project (row, sessions and t
 test('a stranger cannot archive (soft-delete) a public project', async () => {
   const { status } = await call('DELETE', `/api/projects/${projectId}`, strangerUser);
 
-  assert.equal(status, 404);
+  assert.equal(status, 403, 'visible, so the refusal says why (ADR-282 section 10)');
   assert.equal(Boolean(projectsDb.getProjectById(projectId)?.isArchived), false, 'project stays active');
 });
 
@@ -170,7 +170,7 @@ test('a stranger cannot rename a public project', async () => {
     displayName: 'pwned',
   });
 
-  assert.equal(status, 404);
+  assert.equal(status, 403, 'visible, so the refusal says why (ADR-282 section 10)');
   assert.equal(
     projectsDb.getProjectById(projectId)?.custom_project_name,
     'Owner Project',
@@ -185,7 +185,7 @@ test('a stranger cannot toggle the (shared) star of a public project', async () 
     starred: !before,
   });
 
-  assert.equal(status, 404);
+  assert.equal(status, 403, 'visible, so the refusal says why (ADR-282 section 10)');
   assert.equal(Boolean(projectsDb.getProjectById(projectId)?.isStarred), before, 'star unchanged');
 });
 
@@ -226,7 +226,7 @@ test('a stranger cannot restore an archived public project', async () => {
 
   const { status } = await call('POST', `/api/projects/${projectId}/restore`, strangerUser);
 
-  assert.equal(status, 404);
+  assert.equal(status, 403, 'visible, so the refusal says why (ADR-282 section 10)');
   assert.equal(Boolean(projectsDb.getProjectById(projectId)?.isArchived), true, 'still archived');
 });
 
@@ -285,12 +285,12 @@ test('the platform owner retains administrative control over a project they did 
 // T-1950 — PUT /:projectId/link (write mandate, validated, set/clear)
 // ---------------------------------------------------------------------------
 
-test('link: a stranger cannot set the link of a public project (404, unchanged)', async () => {
+test('link: a stranger cannot set the link of a public project (403, unchanged)', async () => {
   projectsDb.setProjectLinkUrl(projectId, 'https://owner.example/');
   const { status } = await call('PUT', `/api/projects/${projectId}/link`, strangerUser, {
     linkUrl: 'https://evil.example',
   });
-  assert.equal(status, 404, '404, not 403: existence is never disclosed');
+  assert.equal(status, 403, 'visible, so the refusal says why (ADR-282 section 10)');
   assert.equal(projectsDb.getProjectById(projectId)?.link_url, 'https://owner.example/');
 });
 

@@ -12,6 +12,7 @@ type SidebarProjectsStateProps = {
   isSearchActive?: boolean;
   searchScope?: SidebarSearchScope;
   isMessageSearching?: boolean;
+  isMessageSearchUnavailable?: boolean;
   t: TFunction;
 };
 
@@ -21,14 +22,17 @@ type SidebarProjectsStateProps = {
  * and a search that includes message bodies reports conversations, not
  * projects.
  */
-function SearchEmptyState({ scope, isMessageSearching, t }: {
+function SearchEmptyState({ scope, isMessageSearching, isMessageSearchUnavailable, t }: {
   scope: SidebarSearchScope;
   isMessageSearching: boolean;
+  isMessageSearchUnavailable: boolean;
   t: TFunction;
 }) {
   const searchesConversations = scope !== 'titles';
+  const isUnavailable = isMessageSearchUnavailable && searchesConversations;
   const title = isMessageSearching && searchesConversations
     ? t('projects.searchingConversations')
+    : isUnavailable ? t('projects.conversationSearchUnavailable')
     : searchesConversations ? t('projects.noMatchingConversations') : t('projects.noMatchingProjects');
   const Icon = isMessageSearching && searchesConversations ? Loader2 : Search;
 
@@ -38,7 +42,11 @@ function SearchEmptyState({ scope, isMessageSearching, t }: {
         <Icon className={isMessageSearching && searchesConversations ? 'h-6 w-6 animate-spin text-muted-foreground' : 'h-6 w-6 text-muted-foreground'} />
       </div>
       <h3 className="mb-2 text-base font-medium text-foreground md:mb-1">{title}</h3>
-      {!isMessageSearching && <p className="text-sm text-muted-foreground">{t('projects.tryDifferentSearch')}</p>}
+      {!isMessageSearching && (
+        <p className="text-sm text-muted-foreground">
+          {t(isUnavailable ? 'projects.conversationSearchNamesOnly' : 'projects.tryDifferentSearch')}
+        </p>
+      )}
     </div>
   );
 }
@@ -51,6 +59,7 @@ export default function SidebarProjectsState({
   isSearchActive = false,
   searchScope = 'all',
   isMessageSearching = false,
+  isMessageSearchUnavailable = false,
   t,
 }: SidebarProjectsStateProps) {
   if (isLoading) {
@@ -100,7 +109,14 @@ export default function SidebarProjectsState({
   }
 
   if (filteredProjectsCount === 0 && isSearchActive) {
-    return <SearchEmptyState scope={searchScope} isMessageSearching={isMessageSearching} t={t} />;
+    return (
+      <SearchEmptyState
+        scope={searchScope}
+        isMessageSearching={isMessageSearching}
+        isMessageSearchUnavailable={isMessageSearchUnavailable}
+        t={t}
+      />
+    );
   }
 
   if (filteredProjectsCount === 0) {

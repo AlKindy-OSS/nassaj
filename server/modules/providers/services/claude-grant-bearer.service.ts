@@ -50,7 +50,8 @@ import {
   grantTokenMinRemainingMs,
   noteObservedTokenLifetime,
 } from '@/services/isolation/claude-grant-own-dir.js';
-import { resolveCredentialPrincipal } from '@/services/isolation/credential-principal.js';
+import { treeGrantorOf, type CredentialHandle } from '@/services/isolation/credential-choice.js';
+import { isExtraHandle } from '@/services/isolation/credential-extras.js';
 
 export type GrantBearer = {
   env: Record<string, string>;
@@ -156,20 +157,24 @@ export async function obtainGrantorBearer(
   return { env: { [CLAUDE_OAUTH_TOKEN_ENV]: chosen.accessToken }, expiresAt: chosen.expiresAt, source: 'oauth' };
 }
 
-/** The grantor a member's Claude spawn runs on now, or null (own, or switch off). */
-function activeGrantor(userId: number | string): number | null {
+/** The grantor a member's Claude spawn runs on now (or on `credential`), or null (own, or switch off). */
+function activeGrantor(userId: number | string, credential: CredentialHandle | null = null): number | null {
   if (!claudeGrantOwnDirEnabled()) return null;
-  const { grantedBy } = resolveCredentialPrincipal(userId, 'claude');
-  return grantedBy === null ? null : Number(grantedBy);
+  if (credential) return isExtraHandle(credential) ? null : credential.grantedBy;
+  // A shared extra key is not a grant of the owner's login (ADR-273 §3.4): no bearer, no grantor.
+  return treeGrantorOf(userId, 'claude');
 }
 
 /**
  * Copy-only bearer env for a member's active Claude grant ({} when none, or the
  * switch is off). For probes that must see the credential a turn would use (the
- * model catalog) but must never refresh a grantor (Decision 6 table).
+ * model catalog) but must never refresh a grantor (Decision 6 table). `credential`: the one
+ * the picker asks about, instead of the active one (ADR-273 §4).
  */
-export async function copyActiveGrantBearerEnv(userId: number | string): Promise<Record<string, string>> {
-  const owner = activeGrantor(userId);
+export async function copyActiveGrantBearerEnv(
+  userId: number | string, credential: CredentialHandle | null = null,
+): Promise<Record<string, string>> {
+  const owner = activeGrantor(userId, credential);
   if (owner === null) return {};
   return (await obtainGrantorBearer(owner, { refresh: false }))?.env ?? {};
 }

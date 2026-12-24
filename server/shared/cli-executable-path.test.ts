@@ -61,7 +61,7 @@ test('vendor-specific home dirs are probed after ~/.local/bin', () => {
 });
 
 test('win32 keeps the bare command for cross-spawn PATHEXT lookup', () => {
-  assert.equal(resolveCliExecutablePath('cursor-agent', { platform: 'win32' }), 'cursor-agent');
+  assert.equal(resolveCliExecutablePath('opencode', { platform: 'win32' }), 'opencode');
 });
 
 test('candidate order: native installer, vendor dirs, npm-global, system prefix', () => {

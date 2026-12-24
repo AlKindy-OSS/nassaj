@@ -4,7 +4,11 @@ import path from 'node:path';
 import { GIT_CLONE_ARGS } from '../../../../shared/git-safety.js';
 
 import { githubTokensDb } from '@/modules/database/index.js';
-import { createProject } from '@/modules/projects/services/project-management.service.js';
+import {
+  createProject,
+  inadmissiblePathError,
+  isFolderOpenForProject,
+} from '@/modules/projects/services/project-management.service.js';
 import type { WorkspacePathValidationResult } from '@/shared/types.js';
 import { AppError, validateWorkspacePath } from '@/shared/utils.js';
 import {
@@ -58,6 +62,8 @@ type CloneProjectDependencies = {
     createdBy: number | null,
   ) => Promise<{ project: Record<string, unknown> }>;
   logError: (message: string, error: unknown) => void;
+  /** Whether the user may add a project at the folder (default: the ADR-282 write rule). */
+  isPathAdmitted?: (folder: string, userId: number | null) => boolean;
 };
 
 export type CloneProjectOperation = {
@@ -177,6 +183,10 @@ export async function startCloneProject(
     }
 
     const absolutePath = pathValidation.resolvedPath;
+    // ADR-282: refused before any directory is made or byte cloned.
+    if (!(dependencies.isPathAdmitted ?? isFolderOpenForProject)(path.join(absolutePath, repository.repo), creatorUserId)) {
+      throw inadmissiblePathError();
+    }
     await dependencies.ensureDirectory(absolutePath);
 
     let githubToken: string | null = null;

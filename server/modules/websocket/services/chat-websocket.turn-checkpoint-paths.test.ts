@@ -54,7 +54,6 @@ function makeDependencies() {
     queryCodex: finish('codex'),
     spawnAntigravity: finish('antigravity'),
     spawnOpenCode: finish('opencode'),
-    spawnCursor: finish('cursor'),
     spawnGlm: finish('glm'),
     getSessionProvider: () => null,
   } as unknown as Parameters<typeof dispatchProviderCommand>[3];

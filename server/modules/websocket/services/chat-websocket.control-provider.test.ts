@@ -54,8 +54,8 @@ test('an empty sessionId falls back to the client provider and never looks up', 
 });
 
 test('a whitespace sessionId is treated as empty (trim) and falls back to the client provider', () => {
-  const provider = resolveSessionControlProvider('   ', 'cursor', () => 'codex' as LLMProvider);
-  assert.equal(provider, 'cursor');
+  const provider = resolveSessionControlProvider('   ', 'antigravity', () => 'codex' as LLMProvider);
+  assert.equal(provider, 'antigravity');
 });
 
 test('an unpersisted session (null lookup) falls back to the client provider', () => {

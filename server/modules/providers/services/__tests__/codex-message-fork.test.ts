@@ -29,12 +29,17 @@ const transcript = (id: string, later = false) => [
 ].map(row => JSON.stringify(row)).join('\n') + '\n';
 const file = (id: string) => path.join(codexHome, 'sessions', `${id}.jsonl`);
 const row = (id: string) => ({ session_id: id, provider: 'codex', project_path: projectPath, jsonl_path: file(id) });
+const copiedPins: unknown[][] = [];
 mock.module('@/modules/database/index.js', { namedExports: {
   // Link-only: execution-permissions/actor.ts imports these since ecfdc7db5; forks never call them.
   apiKeysDb: {}, deviceAccountSessionsDb: {}, userDb: {},
+  // Link-only: the Codex home resolver reaches the local-model config; forks never call it.
+  appConfigDb: {}, localModelServersDb: {}, auditLogDb: { record() {} },
   sessionsDb: { getSessionById: (id: string) => rows.get(id), updateSessionCustomName() {} },
   participantsDb: { isParticipant: (_id: string, user: number) => authorized && user === 7,
     recordSpawn() { spawnCalls++; } },
+  credentialRegistryDb: { parityHolds: () => true, getPin: () => null, getDefault: () => null,
+    copyPins: (...ids: unknown[]) => { copiedPins.push(ids); return []; } },
 } });
 mock.module('../sessions.service.js', { namedExports: {
   assertSessionAccessible: (id: string, user: number) => {
@@ -94,6 +99,17 @@ test('indexes one exact native final fork and leaves source bytes unchanged', as
   assert.equal(result.sessionId, `fork-${source}`);
   assert.equal(rpcCalls, 1); assert.equal(spawnCalls, 1);
   assert.deepEqual(await readFile(file(source)), before);
+});
+
+test('ADR-273 P3: the fork keeps its source\'s pins; nothing is read or written with the flag off', async () => {
+  await forkSessionAtMessage(params);
+  assert.deepEqual(copiedPins, []);
+  process.env.NASSAJ_MULTI_CREDENTIALS = '1';
+  try {
+    rows.delete(`fork-${source}`);
+    await forkSessionAtMessage({ ...params, requestId: 'pins' });
+    assert.deepEqual(copiedPins, [[source, `fork-${source}`, 7]]);
+  } finally { delete process.env.NASSAJ_MULTI_CREDENTIALS; }
 });
 
 test('authorization and canonical principal binding precede runtime/file inspection', async () => {

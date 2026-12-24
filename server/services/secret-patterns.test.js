@@ -87,7 +87,7 @@ test('PEM private keys, bounded and with or without an END line', () => {
 });
 
 test('Tailscale CGNAT addresses (100.64.0.0/10) only', () => {
-  assert.equal(red('ssh 100.105.15.56 and 100.64.0.1'), `ssh ${N} and ${N}`);
+  assert.equal(red('ssh 100.64.15.56 and 100.64.0.1'), `ssh ${N} and ${N}`);
   assert.equal(red('edge 100.127.255.255.'), `edge ${N}.`);
   unchanged('100.63.1.1 100.128.0.1 10.0.0.1 1100.64.1.1 100.64.1.256 v100.100.1.2345');
 });

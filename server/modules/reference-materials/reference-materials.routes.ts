@@ -65,7 +65,6 @@ const parseProvider = (value: unknown): LLMProvider | undefined => {
   if (
     normalized === 'claude'
     || normalized === 'codex'
-    || normalized === 'cursor'
     || normalized === 'antigravity'
     || normalized === 'opencode'
     || normalized === 'kimi'
@@ -130,7 +129,7 @@ const optionsFor = (req: Request) => {
   };
 };
 
-const CREATABLE_SKILL_PROVIDERS = new Set<LLMProvider>(['claude', 'codex', 'cursor']);
+const CREATABLE_SKILL_PROVIDERS = new Set<LLMProvider>(['claude', 'codex']);
 
 const assertCreateSupported = (material: ReferenceMaterialKind, provider?: LLMProvider): void => {
   if (material === 'instructions' || material === 'agents') {

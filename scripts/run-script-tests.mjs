@@ -17,7 +17,7 @@
 // variable (a direct run) the HOME goes into the case root. The per-file report
 // (scripts/lib/test-file-report.mjs) ends with a summary line. Each file has a deadline,
 // NASSAJ_TEST_FILE_TIMEOUT_MS (default 10 minutes, as run-isolated-node-tests.mjs): a file
-// past it is killed with its whole process group and counted failed (B-1440).
+// past it is killed with its whole process tree and counted failed (B-1440).
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -26,6 +26,8 @@ import { fileURLToPath } from 'node:url';
 import { buildIsolatedTestEnv } from './lib/isolated-test-env.mjs';
 import { discoverScriptTests } from './lib/script-test-discovery.mjs';
 import { fileExitLine, fileHeader, runSummaryLine } from './lib/test-file-report.mjs';
+import { killProcessTree } from './lib/process-tree.mjs';
+import { printGuardLimits, reportGuard } from './lib/test-report-guard.mjs';
 import { checkAfterFile, removeOwnedTree, worktreeStatus } from './lib/test-file-residue.mjs';
 import { fileConcurrency, runSuiteFilesPooled } from './lib/test-file-pool.mjs';
 
@@ -62,9 +64,10 @@ function assertEmptyScratch(scratchRoot) {
 
 /**
  * Lay out one file's case: a fresh HOME and a fresh TMPDIR (disjoint, as in
- * run-isolated-node-tests.mjs), the TMPDIR inside `root`. Returns its env and cleanup.
+ * run-isolated-node-tests.mjs), the TMPDIR inside `root`. Returns its node arguments
+ * (with the report guard, B-2146), env and cleanup.
  */
-function prepareCase(root) {
+function prepareCase(file, root) {
     const caseRoot = mkdtempSync(path.join(root, 'case-'));
     const homeRoot = process.env.NASSAJ_TEST_HOME_ROOT
         ? mkdtempSync(path.join(process.env.NASSAJ_TEST_HOME_ROOT, 'case-home-')) : caseRoot;
@@ -72,12 +75,13 @@ function prepareCase(root) {
     const caseTmp = path.join(caseRoot, 'tmp');
     mkdirSync(caseHome, { mode: 0o700 });
     mkdirSync(caseTmp, { mode: 0o700 });
-    const env = { ...buildIsolatedTestEnv(process.env, caseHome), TMPDIR: caseTmp, NASSAJ_TEST_TMP: caseTmp };
+    const guard = reportGuard(file);
+    const env = { ...buildIsolatedTestEnv(process.env, caseHome), TMPDIR: caseTmp, NASSAJ_TEST_TMP: caseTmp, ...guard.env };
     const cleanup = () => {
         removeOwnedTree(caseRoot);
         if (homeRoot !== caseRoot) removeOwnedTree(homeRoot);
     };
-    return { env, cleanup, timeoutMs: fileTimeoutMs() };
+    return { args: [...guard.args, file], env, cleanup, timeoutMs: fileTimeoutMs() };
 }
 
 /** Kill a detached child's whole process group (the file and anything it started). */
@@ -86,14 +90,14 @@ function killGroup(child) {
 }
 
 /**
- * Run `file` in its own process group; past `timeoutMs` the group is killed.
+ * Run node with `args` in its own process group; past `timeoutMs` its process tree is killed.
  * Resolves with { status, signal, timedOut }. A runner interrupt takes the group down too.
  */
-function spawnBounded(file, env, timeoutMs) {
+function spawnBounded(args, env, timeoutMs) {
     return new Promise((resolve) => {
-        const child = spawn(process.execPath, [file], { env, stdio: 'inherit', detached: true });
+        const child = spawn(process.execPath, args, { env, stdio: 'inherit', detached: true });
         let timedOut = false;
-        const timer = setTimeout(() => { timedOut = true; killGroup(child); }, timeoutMs);
+        const timer = setTimeout(() => { timedOut = true; killProcessTree(child.pid); }, timeoutMs);
         const onInterrupt = (signal) => { killGroup(child); process.exit(signal === 'SIGINT' ? 130 : 143); };
         process.once('SIGINT', onInterrupt).once('SIGTERM', onInterrupt);
         const settle = (status, signal) => {
@@ -108,10 +112,10 @@ function spawnBounded(file, env, timeoutMs) {
 
 /** Run one file in its own case; returns its exit status (null when killed). */
 async function runFile(file, index, total, scratchRoot) {
-    const { env, cleanup, timeoutMs } = prepareCase(scratchRoot);
+    const { args, env, cleanup, timeoutMs } = prepareCase(file, scratchRoot);
     console.log(fileHeader('scripts', index + 1, total, file));
-    const result = await spawnBounded(file, env, timeoutMs);
-    if (result.timedOut) console.error(`## test file ${file} exceeded ${timeoutMs}ms; its process group was killed`);
+    const result = await spawnBounded(args, env, timeoutMs);
+    if (result.timedOut) console.error(`## test file ${file} exceeded ${timeoutMs}ms; its process tree was killed`);
     console.log(fileExitLine(file, result.status ?? result.signal ?? 'unknown'));
     cleanup();
     return result.status;
@@ -137,11 +141,16 @@ async function runSerially(files, scratchRoot) {
  */
 async function runAll(files, scratchRoot) {
     const width = fileConcurrency();
+    printGuardLimits();
     const run = width > 1
         ? await runSuiteFilesPooled({ scope: 'scripts', files, width, runRoot: scratchRoot, cwd: process.cwd(),
-            prepare: (file, workerRoot) => ({ args: [file], ...prepareCase(workerRoot) }) })
+            prepare: prepareCase })
         : await runSerially(files, scratchRoot);
-    const crash = spawnSync(process.execPath, [path.join(HERE, 'check-crash-artifacts.mjs')], { stdio: 'inherit' });
+    // Its output goes through this process: written straight to a shared pipe, it would land
+    // inside a report line that is still queued (B-2146).
+    const crash = spawnSync(process.execPath, [path.join(HERE, 'check-crash-artifacts.mjs')],
+        { stdio: ['ignore', 'pipe', 'inherit'] });
+    process.stdout.write(crash.stdout ?? '');
     const other = crash.status === 0 && run.other === 0 ? 0 : 1;
     console.log(runSummaryLine({ files: files.length, failed: run.failed, other }));
     return run.failed || other ? 1 : 0;
@@ -157,4 +166,5 @@ if (files.length === 0) {
     }
     files = [...discoverScriptTests('scripts'), ...extras];
 }
-process.exit(await runAll(files, scratchRoot));
+// Not process.exit(): it would drop the part of a pooled report still queued for a pipe (B-2146).
+process.exitCode = await runAll(files, scratchRoot);

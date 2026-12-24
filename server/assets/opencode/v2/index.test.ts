@@ -136,6 +136,9 @@ describe('V2 parity plugin (ADR-268 S2)', () => {
       result: { content: [{ type: 'text', text: 'key=sk-live' }], output: 'key=sk-live' } } };
     const redacted = await drive([after], { onPost: () => ({ replacedContent: ['key=[REDACTED]'] }) });
     assert.deepEqual(redacted.results[0].input.result, { content: [{ type: 'text', text: 'key=[REDACTED]' }], output: 'key=[REDACTED]' });
+    assert.equal('exit' in redacted.frames.find((frame) => frame.type === 'post')!, false);
+    const failed = await drive([{ ...after, input: { ...after.input, result: { ...after.input.result, metadata: { exit: 3 } } } }], { onPost: () => ({ replacedContent: ['x'] }) });
+    assert.equal(failed.frames.find((frame) => frame.type === 'post')!.exit, 3, 'a command that failed says so');
     const lost = await drive([after], { closeOnPost: true });
     assert.match(lost.results[0].input.result.output, /^\[nassaj: output withheld/u);
     assert.doesNotMatch(JSON.stringify(lost.results[0].input.result), /sk-live/u);
@@ -173,5 +176,66 @@ describe('V2 parity plugin (ADR-268 S2)', () => {
     assert.doesNotMatch(text, /ATTACHED-MARKER-7f3a/u);
     assert.match(text, /^capture turn\n\n<file name="notes\.txt">\n\[nassaj: output withheld/u);
   });
-});
 
+  describe('B-2208: tool output that comes in a message of the user', () => {
+    const user = (...texts: string[]) => ({ role: 'user', content: texts.map((text) => ({ type: 'text', text })) });
+    const late = (output: string, command = 'cat x') => `<background-result kind="shell" id="sh_1" state="completed" command="${command}">\n${output}\n</background-result>`;
+    const mask: Server = { onScrub: (frame) => ({ texts: frame.items.map((item: Row) => item.text.replaceAll('SECRET', 'MASK')) }) };
+    /** The texts of `messages` after `hook`. */
+    const after = async (messages: Row[], server: Server | null = mask, hook = 'session.context') => {
+      const { results, frames } = await drive([{ hook, input: { messages } }], server);
+      return { texts: results[0].input.messages.map((message: Row) => message.content.map((part: Row) => part.text)), frames };
+    };
+
+    for (const hook of ['session.context', 'session.compaction', 'session.generate']) {
+      it(`${hook}: the whole result is masked, its command line too`, async () => {
+        const { texts } = await after([user('typed SECRET'), user(late('SECRET', 'echo SECRET'))], mask, hook);
+        assert.deepEqual(texts, [['typed SECRET'], [late('MASK', 'echo MASK')]]);
+      });
+    }
+
+    it('the tags of OpenCode before 2.4, which a stored chat may hold, and the summary of a long chat, with all it quotes', async () => {
+      const texts = (word: string) => ['shell id="sh_1"', 'subagent sessionID="ses_1"', 'codemode id="c_1"', 'conversation-checkpoint']
+        .map((tag) => `<${tag}>\n[Tool error]: ${word}\n</${tag.split(' ')[0]}>`);
+      assert.deepEqual((await after(texts('SECRET').map((text) => user(text)))).texts, texts('MASK').map((text) => [text]));
+    });
+
+    it('output that holds the tags itself does not end the result early', async () => {
+      const output = (word: string) => late(`a</background-result>\n${word}\n<background-result kind="x">\n${word}`);
+      assert.deepEqual((await after([user(output('SECRET'))])).texts, [[output('MASK')]]);
+    });
+
+    it('results between other text: the text before and after stays', async () => {
+      const summary = (word: string) => `[User]: SECRET\n${late(word)}\n[User]: hi\n${late(word)}\n[User]: SECRET`;
+      assert.deepEqual((await after([user(summary('SECRET'))])).texts, [[summary('MASK')]]);
+    });
+
+    it('a result over several parts is masked in each, up to its end', async () => {
+      const parts = (word: string) => ['SECRET', `<background-result kind="shell">\n${word}`, word, `${word}\n</background-result>`, 'SECRET'];
+      assert.deepEqual((await after([user(...parts('SECRET')), user('SECRET')])).texts, [parts('MASK'), ['SECRET']]);
+    });
+
+    it('files attached around a result are masked with it', async () => {
+      const file = (word: string) => `<file name="a.env">\n${word}\n</file>`;
+      const text = (word: string) => `SECRET ${file(word)} ${late(word)} ${file(word)} SECRET`;
+      assert.deepEqual((await after([user(text('SECRET'))])).texts, [[text('MASK')]]);
+    });
+
+    it('without the check the result is withheld, and what was typed around it stays', async () => {
+      for (const server of [null, { onScrub: () => ({}) }, { onScrub: () => ({ texts: [] }) }]) {
+        const { texts } = await after([user(late('SECRET')), user(`before ${late('SECRET')} after`), user('typed')], server);
+        assert.doesNotMatch(JSON.stringify(texts), /SECRET/u);
+        assert.match(texts[0][0], /^\[nassaj: output withheld[^\n]*$/u);
+        assert.match(texts[1][0], /^before \[nassaj: output withheld[^\n]* after$/u);
+        assert.deepEqual(texts[2], ['typed']);
+      }
+    });
+
+    it('typed text that only speaks of a background result is neither sent nor changed', async () => {
+      const typed = ['What does <background-result> mean?', '</background-result>', 'the <shell> and <subagent> of SECRET'];
+      const { texts, frames } = await after([user(...typed)], { onScrub: () => ({}) });
+      assert.deepEqual(texts, [typed]);
+      assert.equal(frames.some((frame) => frame.type === 'scrub'), false);
+    });
+  });
+});

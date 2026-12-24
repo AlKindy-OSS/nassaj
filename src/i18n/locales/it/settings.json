@@ -117,6 +117,7 @@
     "hideSchedulingTools": "Nascondi strumenti di pianificazione",
     "autoScrollToBottom": "Scorrimento automatico in basso",
     "showHardwareUsage": "Mostra utilizzo hardware",
+    "showSidebarSearch": "Mostra ricerca e selettore archivio",
     "dragHandle": {
       "dragging": "Trascinamento maniglia",
       "closePanel": "Chiudi pannello impostazioni",
@@ -699,7 +700,7 @@
     "apiDocsLink": "Documentazione API",
     "documentation": {
       "title": "Documentazione API esterna",
-      "description": "Scopri come usare l'API esterna per avviare sessioni Claude/Cursor dalle tue applicazioni.",
+      "description": "Scopri come usare l'API esterna per avviare sessioni Claude dalle tue applicazioni.",
       "viewLink": "Vedi documentazione API →"
     },
     "loading": "Caricamento...",
@@ -829,7 +830,6 @@
     "title": "Server MCP",
     "description": {
       "claude": "I server Model Context Protocol forniscono strumenti e fonti dati aggiuntive a Claude",
-      "cursor": "I server Model Context Protocol forniscono strumenti e fonti dati aggiuntive a Cursor",
       "codex": "I server Model Context Protocol forniscono strumenti e fonti dati aggiuntive a Codex",
       "opencode": "I server Model Context Protocol forniscono strumenti e fonti dati aggiuntive a OpenCode"
     },
@@ -1012,6 +1012,9 @@
         "result": {
           "title": "Execution result",
           "exitCode": "Exit code: {{code}}",
+          "copy": "Copia",
+          "copied": "Copiato",
+          "copyFailed": "Copia non riuscita",
           "stdout": "Output (stdout)",
           "stderrChannel": "Diagnostic output (stderr)",
           "stderrChannelHint": "Many command-line tools write their normal progress and result reports to this channel. Judge the run by the exit code above, not by the presence of text here.",
@@ -1220,22 +1223,22 @@
     "added": "Piattaforme aggiunte"
   },
   "credentialGrants": {
-    "heading": "Condivisione delle credenziali",
+    "heading": "Condivisione dell'account",
     "given": {
-      "title": "Le tue credenziali",
+      "title": "Il tuo account",
       "placeholder": "Aggiungi un membro…",
       "noMembers": "Ancora nessun altro membro",
       "noMatch": "Nessun membro corrispondente",
-      "declined": "usa le proprie",
+      "declined": "usa il proprio",
       "remove": "Interrompi la condivisione con {{member}}",
       "ownDirNote": "Il membro lavora con le proprie impostazioni, regole e hook; le tue non vengono applicate ai suoi turni. Nassaj può rinnovare il tuo accesso mentre lavora."
     },
     "received": {
       "title": "Condivise con te",
-      "ownOption": "Le mie credenziali",
-      "grantOption": "Credenziali di {{owner}}",
-      "inUse": "In uso le credenziali di {{owner}}: utilizzo e limiti sono suoi, le conversazioni vengono salvate con le sue, i terminali restano sulle tue.",
-      "inUseOwnDir": "In uso le credenziali di {{owner}}: utilizzo e limiti sono suoi; le tue conversazioni, impostazioni, regole e hook restano tuoi; i terminali restano sulle tue."
+      "ownOption": "Il mio account",
+      "grantOption": "Account di {{owner}}",
+      "inUse": "In uso l'account di {{owner}}: utilizzo e limiti sono suoi, le conversazioni vengono salvate con il suo, i terminali restano sul tuo.",
+      "inUseOwnDir": "In uso l'account di {{owner}}: utilizzo e limiti sono suoi; le tue conversazioni, impostazioni, regole e hook restano tuoi; i terminali restano sul tuo."
     },
     "grantorMode": {
       "subscription": "Abbonamento",
@@ -1271,8 +1274,11 @@
         "grant_unavailable": "La condivisione è stata revocata, quindi il prossimo messaggio non ha un abbonamento.",
         "grantor_not_linked": "L'account Claude del proprietario non è più collegato, quindi il prossimo messaggio non ha un abbonamento.",
         "own_fallback": "Sei tornato al tuo abbonamento.",
-        "own_settings_credential": "Le tue impostazioni di Claude contengono una chiave, un token o un apiKeyHelper. Claude Code li usa prima di un abbonamento condiviso, quindi i tuoi messaggi usano le tue credenziali."
+        "own_settings_credential": "Le tue impostazioni di Claude contengono una chiave, un token o un apiKeyHelper. Claude Code li usa prima di un abbonamento condiviso, quindi i tuoi messaggi usano il tuo account."
       },
+      "confirmOwn": "Mantieni il mio abbonamento",
+      "confirmingOwn": "Salvataggio…",
+      "confirmOwnFailed": "Impossibile confermare la tua scelta. Riprova.",
       "chooseGrant": "Scegli un altro abbonamento",
       "titleOwnSettings": "Le tue impostazioni di Claude hanno la precedenza"
     },
@@ -1289,6 +1295,89 @@
     "usageSource": {
       "own": "Quota del tuo abbonamento",
       "grant": "Quota dell'abbonamento di {{owner}}"
+    },
+    "named": {
+      "heading": "Account {{agent}}",
+      "loading": "Caricamento degli account…",
+      "loadFailed": "Impossibile caricare i tuoi account.",
+      "intro": "Le nuove conversazioni usano l'account che selezioni.",
+      "ownTitle": "I tuoi account",
+      "kind": {
+        "subscription": "Abbonamento",
+        "api_key": "Chiave API"
+      },
+      "notLinked": "Non collegata",
+      "noKey": "Ancora senza chiave",
+      "ownerNotLinked": "Il proprietario deve collegarlo di nuovo",
+      "declined": "Non lo usi più",
+      "notShared": "Non condivisa",
+      "sharedWith": "Condivisa con {{members}}",
+      "from": "Da {{owner}}",
+      "manage": "Gestisci",
+      "manageNamed": "Gestisci {{name}}",
+      "accept": "Accetta condivisione",
+      "acceptNamed": "Accetta condivisione: {{name}}",
+      "decline": "Non usarlo più",
+      "declineNamed": "Non usarlo più: {{name}}",
+      "shareWith": "Condividi con",
+      "rename": "Rinomina",
+      "replaceKey": "Sostituisci chiave",
+      "addKey": "Aggiungi chiave",
+      "delete": "Elimina",
+      "nameLabel": "Nome dell'account",
+      "nameHint": "Facoltativo. I membri con cui la condividi vedono questo nome.",
+      "renameHint": "I membri con cui la condividi vedono questo nome. Lascialo vuoto per il nome automatico.",
+      "keyLabel": "Chiave API",
+      "keyHint": "Dopo il salvataggio la chiave non viene più mostrata.",
+      "add": "Aggiungi una chiave API",
+      "unavailable": "L'aggiunta di chiavi per questo agente è disattivata su questo server. Può attivarla chi amministra il server.",
+      "save": "Salva",
+      "cancel": "Annulla",
+      "notice": {
+        "created": "Chiave aggiunta. La vedi solo tu finché non la condividi.",
+        "keySaved": "Chiave salvata."
+      },
+      "deleteTitle": "Eliminare {{name}}?",
+      "deleteBody": "La chiave viene rimossa e chi l'aveva in condivisione la perde subito. L'operazione non si può annullare.",
+      "usageTitle": "Chi ha usato questo account",
+      "lost": {
+        "title": "Scegli un altro account",
+        "grant_unavailable": "La condivisione che avevi scelto è stata revocata.",
+        "grantor_not_linked": "L'account che avevi scelto non è più collegato dal suo proprietario.",
+        "selected_credential_unavailable": "L'account che avevi scelto è stato eliminato o non ha una chiave.",
+        "own_settings_credential": "Le tue impostazioni di Claude contengono una chiave, un token o un apiKeyHelper, e Claude Code li usa prima di un abbonamento condiviso.",
+        "other": "L'account che avevi scelto non è più utilizzabile."
+      },
+      "error": {
+        "NETWORK": "Nessuna connessione al server. Riprova.",
+        "CREDENTIAL_RATE_LIMITED": "Troppe modifiche. Riprova tra un minuto.",
+        "CREDENTIAL_NOT_FOUND": "Questo account non è più disponibile.",
+        "CREDENTIAL_NAME_INVALID": "Un nome ha da 1 a 64 caratteri, senza interruzioni di riga né caratteri nascosti.",
+        "CREDENTIAL_NAME_TAKEN": "Hai già un account con questo nome.",
+        "CREDENTIAL_DELIVERY_OFF": "Al momento le chiavi per questo agente non si possono salvare su questo server. Rivolgiti a chi lo amministra.",
+        "CREDENTIAL_GRANTEE_INVALID": "Un membro scelto non può più ricevere account. Ricarica la pagina e scegli di nuovo.",
+        "CREDENTIAL_HAS_NO_KEY": "Aggiungi prima una chiave a questo account.",
+        "CREDENTIAL_KEY_CHANGED_OUTSIDE": "Questa chiave è stata modificata fuori da Nassaj: è rimasta com'era e non è stato eliminato nulla.",
+        "INVALID_API_KEY": "Inserisci una chiave API valida: senza spazi, al massimo 1024 caratteri.",
+        "SUBSCRIPTION_TOKEN_FORBIDDEN_TARGET": "Questo è un token di abbonamento Claude, non una chiave API. Inserisci una chiave API.",
+        "PROVIDER_SECRETS_STORE_UNREADABLE": "Il server non è riuscito a leggere l'archivio delle chiavi. Rivolgiti a chi lo amministra.",
+        "CREDENTIAL_LIMIT_REACHED": "Hai raggiunto il limite di chiavi aggiuntive. Eliminane una per aggiungerne un'altra.",
+        "NAME_HIDDEN_CHARACTERS": "Questo nome contiene caratteri nascosti, spesso dovuti alla copia. Riscrivilo a mano.",
+        "GENERIC": "La modifica non è stata salvata. Riprova."
+      },
+      "vendorHeading": "Chiavi aggiuntive per fornitore",
+      "vendorIntro": "La chiave selezionata serve per il tuo lavoro con quel fornitore. Una chiave condivisa con te si usa solo per le attività delegate al fornitore; le tue conversazioni sui suoi modelli usano le tue chiavi.",
+      "vendorInUse": "Le attività delegate a questo fornitore usano la chiave di {{owner}}: utilizzo e limiti sono suoi.",
+      "extraInUse": "Le nuove conversazioni usano {{name}}. L'utilizzo di questa chiave non è mostrato qui.",
+      "deleteAnywayTitle": "Eliminare comunque {{name}}?",
+      "deleteAnywayBody": "Nassaj non può confermare che la chiave in questo account sia quella salvata. Potrebbe essere stata modificata fuori da Nassaj. Se continui, viene eliminata anche quella chiave e l'operazione non si può annullare.",
+      "deleteAnyway": "Elimina comunque",
+      "deleteNamed": "Elimina {{name}}",
+      "leftover": {
+        "title": "Chiavi aggiuntive salvate in precedenza",
+        "intro": "Le chiavi aggiuntive sono disattivate su questo server, quindi queste non vengono usate. Puoi eliminarle.",
+        "none": "Qui non restano chiavi salvate."
+      }
     }
   },
   "harnessAvailability": {

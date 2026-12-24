@@ -47,6 +47,8 @@ export type ProviderQuotaState =
    * أي تعذّر، وهو الرقم الخاطئ نفسه الذي جاء بلاغ 2026-07-30 عنه.
    */
   | { status: 'anthropic' }
+  /** ADR-273: the chat runs on an API key, which has no quota to show. */
+  | { status: 'api-key' }
   | { status: 'error' };
 
 type KeyedProviderQuotaState = {
@@ -83,6 +85,8 @@ export function useProviderQuota(
    */
   activeModel: string | null | undefined,
   enabled: boolean,
+  /** ADR-273: one named credential instead of the member's active one. */
+  credentialId: string | null = null,
 ): ProviderQuotaState & {
   refetch: () => void;
   windows: QuotaWindowView[];
@@ -93,7 +97,7 @@ export function useProviderQuota(
   // لا يجوز أن يحوّل نموذج Claude بائت طلب Codex/GLM إلى مورّد Anthropic.
   // الحوامل (ومنها جسم claude مع محرّك آخر) تبقي النموذج كي يحسم الخادم المورّد.
   const requestModel = isDirectProvider ? undefined : (activeModel ?? undefined);
-  const requestKey = `${provider ?? ''}\u0000${requestModel ?? ''}`;
+  const requestKey = `${provider ?? ''}\u0000${requestModel ?? ''}\u0000${credentialId ?? ''}`;
   // B-1669: a claude body on an Anthropic model bills the Claude account; the
   // server would answer 404 PROVIDER_QUOTA_ANTHROPIC, which the browser logs as
   // a network error. Decide it locally and send nothing. Only the claude body:
@@ -129,6 +133,7 @@ export function useProviderQuota(
       const response = await api.providers.providerQuota(provider, {
         signal: controller.signal,
         model: requestModel,
+        ...(credentialId ? { credentialId } : {}),
       });
       if (controller.signal.aborted) return;
 
@@ -142,6 +147,10 @@ export function useProviderQuota(
           code = null;
         }
         if (controller.signal.aborted) return;
+        if (code === 'PROVIDER_QUOTA_API_KEY') {
+          setSnapshot({ requestKey, state: { status: 'api-key' } });
+          return;
+        }
         setSnapshot({
           requestKey,
           state: {
@@ -200,7 +209,7 @@ export function useProviderQuota(
       if (controller.signal.aborted) return;
       setSnapshot({ requestKey, state: { status: 'error' } });
     }
-  }, [provider, isDirectProvider, isAnthropicClaudeBody, requestKey, requestModel]);
+  }, [provider, isDirectProvider, isAnthropicClaudeBody, requestKey, requestModel, credentialId]);
 
   useEffect(() => {
     if (!enabled) {

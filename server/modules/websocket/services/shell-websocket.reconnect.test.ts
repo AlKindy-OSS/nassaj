@@ -256,7 +256,8 @@ test('B-1448 slice 2: closing for an update ends attached and detached shells wi
     attached.emit('message', initMessage());
     const detached = makeFakeWs();
     handleShellConnection(detached as never, { user: { id: 1902, role: 'user' } } as never, leaseDeps);
-    detached.emit('message', initMessage());
+    // A new folder belongs to whoever starts in it first (ADR-282), so the second person has their own.
+    detached.emit('message', initMessage({ projectPath: os.tmpdir() }));
     mock.timers.enable({ apis: ['setTimeout'] });
     try {
       detached.emit('close');

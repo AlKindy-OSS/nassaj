@@ -20,15 +20,15 @@ import type { CredentialGrantsOverview } from '../../../../../hooks/useCredentia
 const overview: CredentialGrantsOverview = {
   providers: ['claude', 'codex'],
   members: [
-    { id: 2, username: 'Jazari' },
+    { id: 2, username: 'Jamil' },
     { id: 3, username: 'jalal' },
   ],
   given: [
-    { provider: 'codex', userId: 2, username: 'Jazari', declined: false, createdAt: 't' },
+    { provider: 'codex', userId: 2, username: 'Jamil', declined: false, createdAt: 't' },
     { provider: 'codex', userId: 3, username: 'jalal', declined: true, createdAt: 't' },
   ],
   received: [
-    { provider: 'claude', ownerUserId: 2, ownerUsername: 'Jazari', declined: false, createdAt: 't', inUse: true },
+    { provider: 'claude', ownerUserId: 2, ownerUsername: 'Jamil', declined: false, createdAt: 't', inUse: true },
   ],
   claudeGrantOwnDir: false,
 };
@@ -66,7 +66,7 @@ vi.mock('../../../../../hooks/useCredentialGrants', async (importOriginal) => {
 
 // T-2159: the grantor's "who uses my subscription" list.
 const usageLog = vi.hoisted(() => ({
-  items: [{ granteeUserId: 2, granteeUsername: 'Jazari', sessions: 7, lastUsedAt: '2026-12-08T10:00:00Z' }],
+  items: [{ granteeUserId: 2, granteeUsername: 'Jamil', sessions: 7, lastUsedAt: '2026-12-08T10:00:00Z' }],
   total: 1,
   loading: false,
   error: false,
@@ -75,10 +75,15 @@ const usageLog = vi.hoisted(() => ({
 vi.mock('../../../../../hooks/useGrantUsageLog', () => ({ useGrantUsageLog: () => usageLog }));
 
 import { useCredentialGrants } from '../../../../../hooks/useCredentialGrants';
+import { parseNamedCredentials } from '../../../../../hooks/namedCredentials';
+import type { NamedCredentials } from '../../../../../hooks/useNamedCredentials';
 import Grants from './CredentialGrantsSection';
 
+/** Named credentials (ADR-273) are off here: this file covers the one-credential screen. */
+const named = { phase: 'off', overview: parseNamedCredentials(null) } as NamedCredentials;
+
 function CredentialGrantsSection({ agent }: Pick<React.ComponentProps<typeof Grants>, 'agent'>) {
-  return <Grants agent={agent} grants={useCredentialGrants(true)} />;
+  return <Grants agent={agent} grants={useCredentialGrants(true)} named={named} />;
 }
 
 afterEach(() => {
@@ -103,7 +108,7 @@ describe('CredentialGrantsSection', () => {
   it('زرّ الإزالة على الشريط يرسل المجموعة الجديدة بلا تأكيد', async () => {
     render(<CredentialGrantsSection agent="codex" />);
 
-    fireEvent.click(screen.getByLabelText('credentialGrants.given.remove:Jazari'));
+    fireEvent.click(screen.getByLabelText('credentialGrants.given.remove:Jamil'));
     await waitFor(() => assert.equal(setGrantees.mock.calls.length, 1));
     assert.deepEqual(setGrantees.mock.calls[0], ['codex', [3]]);
   });
@@ -122,10 +127,10 @@ describe('CredentialGrantsSection', () => {
     assert.deepEqual(setGrantees.mock.calls[0], ['claude', [3]]);
   });
 
-  it('claude: اعتماد Jazari قيد الاستخدام ⇒ التنبيه والمبدّل، والعودة لاعتمادي ترسل null', async () => {
+  it('claude: اعتماد Jamil قيد الاستخدام ⇒ التنبيه والمبدّل، والعودة لاعتمادي ترسل null', async () => {
     render(<CredentialGrantsSection agent="claude" />);
 
-    assert.ok(screen.getByText('credentialGrants.received.inUse:Jazari'));
+    assert.ok(screen.getByText('credentialGrants.received.inUse:Jamil'));
     const radios = screen.getAllByRole('radio') as HTMLInputElement[];
     assert.equal(radios.length, 2);
     assert.equal(radios[1].checked, true);
@@ -176,7 +181,7 @@ describe('who uses my subscription (T-2159)', () => {
   it('lists each grantee with their session count under the grants I gave', () => {
     render(<CredentialGrantsSection agent="codex" />);
     assert.ok(screen.getByText('credentialGrants.usageLog.title'));
-    const row = screen.getByRole('rowheader', { name: 'Jazari' }).closest('tr');
+    const row = screen.getByRole('rowheader', { name: 'Jamil' }).closest('tr');
     assert.ok(row);
     assert.match(row!.textContent ?? '', /7/);
   });
@@ -194,14 +199,14 @@ describe('ADR-248 Decision 10 — the consent text follows the server switch', (
     overview.claudeGrantOwnDir = true;
     render(<CredentialGrantsSection agent="claude" />);
     assert.ok(screen.getByText('credentialGrants.given.ownDirNote'));
-    assert.ok(screen.getByText('credentialGrants.received.inUseOwnDir:Jazari'));
-    assert.equal(screen.queryByText('credentialGrants.received.inUse:Jazari'), null);
+    assert.ok(screen.getByText('credentialGrants.received.inUseOwnDir:Jamil'));
+    assert.equal(screen.queryByText('credentialGrants.received.inUse:Jamil'), null);
   });
 
   it('switch off: the historical text, no note', () => {
     render(<CredentialGrantsSection agent="claude" />);
     assert.equal(screen.queryByText('credentialGrants.given.ownDirNote'), null);
-    assert.ok(screen.getByText('credentialGrants.received.inUse:Jazari'));
+    assert.ok(screen.getByText('credentialGrants.received.inUse:Jamil'));
   });
 
   it('another provider never shows the Claude note', () => {
@@ -237,7 +242,7 @@ describe('quota beside each received grant (T-2225)', () => {
     const text = await screen.findByText('W 42% - C 0%');
     assert.equal(text.getAttribute('dir'), 'ltr');
     assert.match(text.closest('label')!.textContent!, /jalal.*credentialGrants.switcher.stale/);
-    assert.match(screen.getByText('W 18% - C 0%').closest('label')!.textContent!, /Jazari/);
+    assert.match(screen.getByText('W 18% - C 0%').closest('label')!.textContent!, /Jamil/);
     assert.equal(selectGrant.mock.calls.length, 0);
   });
 
@@ -266,7 +271,7 @@ describe('quota beside each received grant (T-2225)', () => {
     render(<CredentialGrantsSection agent={provider} />);
     const label = (await screen.findByText('W 38% - C 12%')).closest('label')!;
     assert.match(label.textContent!, /jalal/);
-    assert.match(screen.getByText('W — - C —').closest('label')!.textContent!, /Jazari/);
+    assert.match(screen.getByText('W — - C —').closest('label')!.textContent!, /Jamil/);
     fireEvent.click(label);
     assert.deepEqual(selectGrant.mock.calls[0], [provider, 3]);
   });

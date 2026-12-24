@@ -17,15 +17,15 @@ export type LocalServerInput = {
 /** ADR-227 / T-2107, T-2108: the coding agents with their own local switch. */
 export const LOCAL_BODIES = ['claude', 'codex', 'dsh'] as const;
 export type LocalBody = (typeof LOCAL_BODIES)[number];
-type Feature = {
+export type LocalModelsFeature = {
   enabled: boolean; consentVersion: string | null; requiredConsentVersion: string; canManage: boolean;
   bodies: Record<LocalBody, boolean>;
 };
-type Overview = { servers: LocalServer[]; total: number; limit: number; offset: number; feature: Feature };
+type Overview = { servers: LocalServer[]; total: number; limit: number; offset: number; feature: LocalModelsFeature };
 const ROOT = '/api/providers/local';
 
 /** Reads authenticated local-model responses without displaying backend/network details. */
-async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+export async function requestLocalModels<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await authenticatedFetch(`${ROOT}${path}`, {
     method, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
@@ -61,7 +61,7 @@ export function useLocalModels() {
     const current = ++generation.current;
     setLoading(true);
     try {
-      const next = await request<Overview>(`/servers?limit=50&offset=${offset}`);
+      const next = await requestLocalModels<Overview>(`/servers?limit=50&offset=${offset}`);
       if (current === generation.current) { setOverview(next); setError(''); }
     } catch { if (current === generation.current) setError('loadFailed'); }
     finally { if (current === generation.current) setLoading(false); }
@@ -88,18 +88,18 @@ export function useLocalModels() {
   };
   return { overview, loading, busy, message, error, offset, setOffset, refresh,
     save: (input: LocalServerInput, id?: string) => act(
-      () => request(id ? `/servers/${encodeURIComponent(id)}` : '/servers',
+      () => requestLocalModels(id ? `/servers/${encodeURIComponent(id)}` : '/servers',
         id ? 'PATCH' : 'POST', input), 'saved', 'saveFailed'),
     remove: (id: string) => act(
-      () => request(`/servers/${encodeURIComponent(id)}`, 'DELETE'), 'removed', 'removeFailed'),
+      () => requestLocalModels(`/servers/${encodeURIComponent(id)}`, 'DELETE'), 'removed', 'removeFailed'),
     connect: (id: string) => act(
-      () => request(`/servers/${encodeURIComponent(id)}/catalog`, 'POST'),
+      () => requestLocalModels(`/servers/${encodeURIComponent(id)}/catalog`, 'POST'),
       'connected', 'connectionFailed', 'authFailed'),
     setEnabled: (enabled: boolean) => act(
-      () => request('/settings', 'PUT',
+      () => requestLocalModels('/settings', 'PUT',
         { enabled, consentVersion: overview?.feature.requiredConsentVersion }),
       'settingsSaved', 'settingsFailed'),
     setBodyEnabled: (body: LocalBody, enabled: boolean) => act(
-      () => request('/settings/body', 'PUT', { body, enabled }), 'settingsSaved', 'settingsFailed'),
+      () => requestLocalModels('/settings/body', 'PUT', { body, enabled }), 'settingsSaved', 'settingsFailed'),
   };
 }

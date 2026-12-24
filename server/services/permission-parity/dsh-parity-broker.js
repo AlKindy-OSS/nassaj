@@ -74,12 +74,13 @@ function dshHelloPolicy(onIncident) {
 /**
  * @param {{ engine: { decideTool: Function, hooks?: { postToolUse: Function } }, kill: () => void,
  *   onIncident: (incident: object) => void, askMember: (card: object) => Promise<string>,
- *   log?: (entry: object) => void, redactOutput?: Function }} deps `redactOutput`: the in-server
+ *   log?: (entry: object) => void, redactOutput?: Function,
+ *   onTurnStop?: (reason: string, callId: string) => void, onAgentStop?: Function }} deps `redactOutput`: the in-server
  *   model-input redactor (T-1801 M3); the post reply then carries the redacted `replacedOutput`.
  */
-export function createParityBroker({ engine, kill, onIncident, askMember, log = () => {}, redactOutput = null }) {
-  const broker = createCoreBroker({ engine, kill, onIncident, askMember, log, redactOutput, helloPolicy: dshHelloPolicy(onIncident),
-    callIdReuse: 'never', requireHash: true, fatalIncidents: FATAL_INCIDENTS });
+export function createParityBroker({ engine, kill, onIncident, askMember, log = () => {}, redactOutput = null, onTurnStop = null, onAgentStop = null }) {
+  const broker = createCoreBroker({ engine, kill, onIncident, askMember, log, redactOutput, onTurnStop, onAgentStop, helloPolicy: dshHelloPolicy(onIncident),
+    callIdReuse: 'never', mainHasAgentId: true, requireHash: true, fatalIncidents: FATAL_INCIDENTS });
 
   /** The ACP view: a completed tool_call_update needs a recorded allow for its callId and rawInput. */
   function acpToolUpdate({ callId, status, rawInput }) {

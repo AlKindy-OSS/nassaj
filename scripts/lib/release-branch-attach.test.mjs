@@ -19,10 +19,9 @@ import { createUpdateMaintenanceGate } from '../../server/services/update-mainte
 import { readPrestageSlotState } from '../../server/services/update-prestager.js';
 import { canonicalJson, sha256Hex } from '../../server/services/update-prestage-identity.js';
 
-import { releasePolicyRequiresVerification } from '../../server/services/update-prestager.js';
 
 import {
-    cliRequiresVerifiedRelease, createCliQuiescenceReader, createCliRevertJobs, readStoredPrestageSettingsReadOnly, runDoctorAttach,
+    createCliQuiescenceReader, createCliRevertJobs, runDoctorAttach,
 } from './doctor-release-attach.mjs';
 import {
     ATTACH_RECEIPT_DIR, SOURCE_REF_LEASE, acquireSourceAttachLock, applyReleaseAttachment, createAttachGit,
@@ -438,29 +437,12 @@ test('T3 a revert reads receipts only from <controlRoot>/source-attach and valid
     assert.equal(tryGit(ctx.node, ['symbolic-ref', '-q', 'HEAD']).ok, false, 'detached again');
 });
 
-test('M5 the CLI verified policy reads env over the owner stored setting, as the server does', async (t) => {
-    const root = scratch(t, 'policy');
-    const databasePath = path.join(root, 'auth.db');
-    assert.deepEqual(readStoredPrestageSettingsReadOnly(databasePath), { prestageEnabled: true, prestageQuarantineHours: 0 });
-    const db = new Database(databasePath);
-    db.exec('CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-    db.prepare('INSERT INTO app_config (key, value) VALUES (?, ?)').run('update_prestage_settings',
-        JSON.stringify({ prestageEnabled: false, prestageQuarantineHours: 5 }));
-    db.close();
-    const stored = readStoredPrestageSettingsReadOnly(databasePath);
-    assert.deepEqual(stored, { prestageEnabled: false, prestageQuarantineHours: 5 });
-    for (const env of [{}, { NASSAJ_UPDATE_PRESTAGE_POLICY: 'verified' }, { NASSAJ_UPDATE_PRESTAGE_POLICY: 'quarantine' }]) {
-        assert.equal(cliRequiresVerifiedRelease(env, databasePath), releasePolicyRequiresVerification(env, stored), JSON.stringify(env));
-    }
-    assert.equal(cliRequiresVerifiedRelease({ NASSAJ_UPDATE_PRESTAGE_POLICY: 'verified' }, databasePath), true);
-    fs.writeFileSync(path.join(root, 'broken.db'), 'not a database');
-    assert.equal(readStoredPrestageSettingsReadOnly(path.join(root, 'broken.db')), null);
-
+test('M5 the CLI honours the verified policy of the environment, as the server does', async (t) => {
     // The doctor path refuses where the server would.
     const ctx = fedora(t, 'policy-doctor');
     const before = refSnapshot(ctx.node);
     const outcome = await runDoctorAttach({ appRoot: ctx.node, confirmed: true,
-        env: { ...ctx.env, DATABASE_PATH: databasePath, NASSAJ_UPDATE_PRESTAGE_POLICY: 'verified' } });
+        env: { ...ctx.env, NASSAJ_UPDATE_PRESTAGE_POLICY: 'verified' } });
     assert.equal(outcome.result.code, 'release_unverified');
     assert.deepEqual(refSnapshot(ctx.node).refs, before.refs);
 });

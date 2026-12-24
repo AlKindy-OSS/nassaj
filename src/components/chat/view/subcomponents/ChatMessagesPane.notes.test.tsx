@@ -26,7 +26,7 @@ const chat = (id: string, content: string, at: string) => ({ id, type: 'assistan
 const noteFrame = (id: number, body: string, at: string) => ({
   type: 'session.note.created', sessionId: 's1',
   note: {
-    id, sessionId: 's1', author: { userId: 2, username: 'nawras' }, addressees: [{ userId: 3, username: 'ayat' }],
+    id, sessionId: 's1', author: { userId: 2, username: 'nader' }, addressees: [{ userId: 3, username: 'ayat' }],
     body, clientMsgId: `c${id}`, createdAt: at,
   },
 });
@@ -55,7 +55,7 @@ describe('person notes in the timeline', () => {
     expect(timeline(container)).toEqual(['chat-1', '@ayat الصور كثيرة', 'chat-2', '@ayat تمام']);
     const bubble = container.querySelector('[data-session-note="1"]')!;
     expect(bubble.querySelector('article')!.className).toContain('--session-note-accent');
-    expect(bubble.textContent).toContain('nawras');
+    expect(bubble.textContent).toContain('nader');
     expect(screen.getAllByText(/chatNotes\.bubbleLabel/).length).toBe(2);
   });
 

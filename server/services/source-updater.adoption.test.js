@@ -316,6 +316,74 @@ test('S4 adopt: no build command runs; the seal uses the slot transaction and th
     assert.ok(fs.existsSync(prestaged.candidateRoot), 'the candidate belongs to the job');
 });
 
+// --- T-2273: the new version proves that it hides secrets before it is installed --------------------
+
+/** The updater with the check wired: `node` is this server's switch and armed flag, `answer` what the new version prints. */
+function redactionUpdater(env, node, answer) {
+    const seen = [];
+    const deps = updaterDeps(env);
+    return { seen, log: [], deps: { ...deps, redactionPolicy: async () => node,
+        commandRunner: async (command, args, options = {}) => {
+            if (!args[0]?.endsWith('candidate-redaction-check.js')) return deps.commandRunner(command, args, options);
+            options.onSpawn?.({ pid: process.pid, pgid: process.pid, startTicks: '1', bootId: 'boot' });
+            seen.push({ command, args, env: options.env, homeExists: fs.existsSync(args[2]), queued: env.state.queued });
+            return answer;
+        } } };
+}
+const FAILED_CHECK = response('{"problems":["self_test:raw"],"outcome":"raw"}\n');
+
+test('T-2273: an enforcing server refuses a version that does not hide secrets; nothing is installed or left behind', async (t) => {
+    for (const answer of [FAILED_CHECK, response('', 1), response('not json\n'), response('{"problems":"no"}\n')]) {
+        const env = fixture(t);
+        const prestaged = await readySlot(env);
+        const { seen, deps } = redactionUpdater(env, { enabled: true, armed: true }, answer);
+        await assert.rejects(createSourceUpdater(deps)(VERSION, jobIdentity(env)), (error) => {
+            assert.equal(error.code, 'candidate_redaction_failed');
+            assert.match(error.message, /running version was not changed/);
+            assert.deepEqual(error.details.problems, [answer === FAILED_CHECK ? 'self_test:raw' : 'check_unusable']);
+            return true;
+        });
+        assert.equal(env.state.queued, false, 'no restart was queued');
+        assert.equal(fs.existsSync(prestaged.candidateRoot), false, 'the downloaded version is removed');
+        assert.equal(waiterReserved(env.appRoot), false, 'the next update is not blocked');
+        const [{ command, args, env: childEnv, homeExists }] = seen;
+        assert.equal(command, process.execPath);
+        assert.equal(args[0], path.join(prestaged.candidateRoot, 'server/server/services/model-redaction/candidate-redaction-check.js'));
+        assert.equal(args[1], path.join(prestaged.candidateRoot, 'source/server/assets/claude-hooks/model-secret-redact'));
+        assert.ok(homeExists && args[2].startsWith(`${prestaged.candidateRoot}/`), 'a throwaway folder of the candidate');
+        assert.equal(childEnv.PATH, '/usr/bin:/bin');
+        for (const name of ['HOME', 'NASSAJ_HARNESS_DATA_HOME', 'TMPDIR']) assert.equal(childEnv[name], args[2], name);
+        assert.ok(childEnv.DATABASE_PATH.startsWith(args[2]));
+    }
+});
+
+test('T-2273: a passing version is installed, checked before the restart is queued, and the throwaway folder is gone', async (t) => {
+    const env = fixture(t);
+    const prestaged = await readySlot(env);
+    const { seen, deps } = redactionUpdater(env, { enabled: true, armed: true }, response('{"problems":[],"outcome":"masked"}\n'));
+    assert.equal((await createSourceUpdater(deps)(VERSION, jobIdentity(env))).success, true);
+    assert.deepEqual([seen.length, seen[0].queued], [1, false]);
+    assert.equal(fs.existsSync(seen[0].args[2]), false);
+    assert.ok(fs.existsSync(prestaged.candidateRoot));
+});
+
+test('T-2273: a server that does not enforce yet only reports; with the switch off nothing is tested; a built version is tested too', async (t) => {
+    const cases = [
+        [{ enabled: true, armed: false }, 1, /self_test:raw.*not enforced on this server yet/s],
+        [{ enabled: false, armed: true }, 0, /switched off/],
+    ];
+    for (const [node, runs, line] of cases) {
+        const env = fixture(t);
+        const { seen, deps } = redactionUpdater(env, node, FAILED_CHECK);
+        let log = '';
+        const result = await createSourceUpdater(deps)(VERSION, jobIdentity(env, { onOutput: (text) => { log += text; } }));
+        assert.equal(result.success, true);
+        assert.deepEqual(buildCommands(env), ['worktree-add', 'candidate-build'], 'built here, not adopted');
+        assert.equal(seen.length, runs);
+        assert.match(log, line);
+    }
+});
+
 test('S4 qa (d) parity: the adopted path runs every click-time check, in order; only the build is replaced', async (t) => {
     const env = fixture(t);
     await readySlot(env);

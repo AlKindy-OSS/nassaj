@@ -8,6 +8,7 @@ import { hashOidPairTree, inspectOidTripleGenerationPlan, assertOidTripleRuntime
 import { hashDependencyTreeV2 } from './lib/dependency-tree-identity-v2.mjs';
 import { releaseHostProfile } from './lib/release-host-profile.mjs';
 import { computeOidTripleTargetDigest } from './lib/oid-triple-target.mjs';
+import { exchangePaths } from './lib/atomic-exchange-capability.mjs';
 
 test('real three-directory exchange without receipts reconciles backwards and UNKNOWN blocks downgrade', () => {
     const root = fs.mkdtempSync(path.join(process.env.TMPDIR || '/var/tmp', 'oid-triple-generation-'));
@@ -38,7 +39,7 @@ test('real three-directory exchange without receipts reconciles backwards and UN
         assert.equal(inspectOidTripleGenerationPlan(root, transaction, 'forward').state, 'verified');
         for (const name of target.generationNames) {
             const { live, candidate } = locations[name];
-            assert.equal(spawnSync('/usr/bin/mv', ['--exchange', '--no-copy', '-T', live, candidate]).status, 0);
+            assert.equal(exchangePaths(live, candidate).status, 0);
             const recovery = inspectOidTripleGenerationPlan(root, transaction, 'rollback');
             assert.equal(recovery.state, 'verified');
             assert.equal(recovery.steps.find(step => step.name === name).operation, 'exchange');

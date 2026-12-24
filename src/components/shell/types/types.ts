@@ -85,6 +85,8 @@ export type ShellIncomingMessage =
   | { type: 'output'; data: string; errorCode?: string }
   | { type: 'auth_url'; url?: string }
   | { type: 'url_open'; url?: string }
+  // T-2255: sent once per connection by a server on Windows.
+  | { type: 'secrets_not_hidden' }
   // The server refuses a shell for six distinct reasons and says so in this
   // frame; `code` is the machine-readable reason (e.g. 'update_maintenance_active')
   // and is optional so an older server that only sends `message` still works.
@@ -153,6 +155,8 @@ export type UseShellRuntimeResult = {
   isReconnecting: boolean;
   /** True after the owner closed this shell to install an update (B-1448). */
   closedForUpdate: boolean;
+  /** True when the server says that secrets are not hidden from an agent typed here (Windows). */
+  secretsNotHidden: boolean;
   authUrl: string;
   authUrlVersion: number;
   connectToShell: (options?: { forceRestart?: boolean }) => void;

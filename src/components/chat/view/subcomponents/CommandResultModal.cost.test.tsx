@@ -19,7 +19,7 @@ function show(data: CostCommandData) {
   render(<I18nextProvider i18n={i18n}>
     <CommandResultModal payload={{ kind: 'cost', data: { provider: 'codex', ...data } }}
       onClose={vi.fn()} providerModelCatalog={{}} providerModelCacheCatalog={{}}
-      providerModelsRefreshing={false} providerModelsFallbackProviders={[]}
+      providerModelsRefreshing={false}
       onHardRefreshProviderModels={vi.fn()} currentSessionId="test" onSelectProviderModel={vi.fn()} />
   </I18nextProvider>);
 }

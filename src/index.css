@@ -799,6 +799,16 @@
     --composer-fade-start: 0px;
     --composer-fade-end: 0px;
   }
+  /* The open sidebar leaves less room than the viewport suggests. Reserve space
+     for the input buttons, the level button and the scroll-edge fade. */
+  .composer-tools-fade[data-level-picker] {
+    container-type: inline-size;
+  }
+  @container (max-width: 24rem) {
+    .composer-tools-fade[data-level-picker] .composer-model > button {
+      max-inline-size: max(2.5rem, 100cqi - 12.25rem);
+    }
+  }
   .composer-tools-fade[data-fade-start] {
     --composer-fade-start: var(--composer-fade-size);
   }

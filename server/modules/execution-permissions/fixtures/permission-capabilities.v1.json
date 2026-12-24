@@ -278,11 +278,6 @@
   ],
   "unavailableBodies": [
     {
-      "body": "cursor",
-      "reasonCode": "AUTHENTICATION_UNAVAILABLE",
-      "observedAt": "2026-09-01T05:19:00.000Z"
-    },
-    {
       "body": "opencode",
       "reasonCode": "BINARY_UNAVAILABLE",
       "observedAt": "2026-09-01T05:19:00.000Z"
@@ -308,5 +303,5 @@
       "observedAt": "2026-11-07T15:00:00.000Z"
     }
   ],
-  "artifactDigest": "sha256:04e6930c169893b2623c505d906ff10467dc5296834d57ade252739585131857"
+  "artifactDigest": "sha256:4ab350e226104c7d53871f736bbc876e7d805bd4da02affb9e82356e063e34e8"
 }

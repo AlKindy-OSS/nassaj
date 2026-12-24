@@ -9,8 +9,11 @@ import { assertClaudeSpawnEnvAllowed } from '@/services/isolation/claude-spawn-e
 import { beginHarnessLaunch } from '@/modules/providers/harness-update/spawn-admission.js';
 import { copyActiveGrantBearerEnv } from '@/modules/providers/services/claude-grant-bearer.service.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
+import { injectExtraClaudeKey } from '@/services/isolation/claude-credential-env.js';
+import { resolveCredentialChoice, type CredentialHandle } from '@/services/isolation/credential-choice.js';
+import { isExtraHandle } from '@/services/isolation/credential-extras.js';
 import { buildCagedSdkSpawn } from '@/services/isolation/provider-cage-wiring.js';
-import type { ProviderModelOption, ProviderModelsDefinition } from '@/shared/types.js';
+import type { ProviderCatalogReadOptions, ProviderModelOption, ProviderModelsDefinition } from '@/shared/types.js';
 
 // eslint-disable-next-line boundaries/dependencies -- ADR-219 ح-1: the relay spawn policy leaf (member count only), applied at every Claude spawn.
 import { relaySdkSpawnOptions } from '../../../peer-relay/peer-spawn-policy.js';
@@ -115,10 +118,34 @@ function recordFailure(userKey: string, now: number): void {
  * The catalog probe's env: the member's own Claude env, plus — on an active grant
  * with the ADR-248 switch on — a COPY of the grantor's bearer, so the list is the
  * one the member's turn would see. The probe never refreshes a grantor (Decision 6).
+ * An extra Anthropic key is delivered as on a turn: into its verified derived dir only
+ * (ADR-273 §3.4). `cwd`: the probe's own directory, whose settings files are checked.
+ * `named`: the credential the picker asks about; default, the member's current choice (§4).
  */
-export async function claudeCatalogProbeEnv(userId: string | number | null): Promise<NodeJS.ProcessEnv> {
-  const env = resolveProviderEnv(userId, 'claude', process.env);
-  return { ...env, ...(await copyActiveGrantBearerEnv(userId as string | number)) };
+export async function claudeCatalogProbeEnv(
+  userId: string | number | null, cwd: string | null = null, named: CredentialHandle | null = null,
+): Promise<NodeJS.ProcessEnv> {
+  const credential = named ?? resolveCredentialChoice({ user: userId, unit: 'claude' });
+  const env = resolveProviderEnv(userId, 'claude', process.env, 'chat', { credential });
+  if (credential && isExtraHandle(credential)) {
+    await injectExtraClaudeKey(env, credential, { cwd });
+    return env;
+  }
+  return { ...env, ...(await copyActiveGrantBearerEnv(userId as string | number, named)) };
+}
+
+/**
+ * B-2133: `userId` moved to another account. Drops their breaker and shared probe, of every
+ * credential, so the next lookup asks the new account; a probe still running is no longer the
+ * registered one, and its outcome is not counted (see {@link getClaudeModelCatalog}).
+ */
+export function forgetClaudeCatalogAccount(userId: string | number): void {
+  const userKey = brokenModelsUserKey(userId);
+  for (const state of [circuits, inFlight]) {
+    for (const key of [...state.keys()]) {
+      if (key === userKey || key.startsWith(`${userKey}:`)) state.delete(key);
+    }
+  }
 }
 
 /** Resets breaker + single-flight state for ALL users. Exported for unit tests only. */
@@ -226,6 +253,7 @@ export function buildClaudeModelsDefinition(
  */
 async function probeSupportedModels(
   userId: string | number | null,
+  credential: CredentialHandle | null,
 ): Promise<ProviderModelsDefinition | null> {
   // Isolated throwaway working directory: even if a future SDK build touched the
   // workspace, it would only touch this empty dir, never the real project.
@@ -289,7 +317,7 @@ async function probeSupportedModels(
     // CLAUDE_CONFIG_DIR). ADR-152 A1 §3.4: no fallback to the operator's
     // environment — a resolver error (no actor, provisioning failure) throws to
     // the catch below, which degrades to the fallback catalog and spawns nothing.
-    const probeEnv: NodeJS.ProcessEnv = await claudeCatalogProbeEnv(userId);
+    const probeEnv: NodeJS.ProcessEnv = await claudeCatalogProbeEnv(userId, probeCwd, credential);
 
     const options: Options = {
       env: probeEnv,
@@ -366,14 +394,17 @@ async function probeSupportedModels(
  *
  * @param userId Authenticated user whose subscription the catalog reflects.
  *   `null`/`undefined` (system/anon/platform) uses the operator's shared env.
+ * @param credential The credential the list is for (ADR-273 §4), with its own breaker and probe.
  */
 export async function getClaudeModelCatalog(
   userId: string | number | null = null,
+  credential: CredentialHandle | null = null,
+  { explicitRefresh = false }: ProviderCatalogReadOptions = {},
 ): Promise<ProviderModelsDefinition> {
-  const userKey = brokenModelsUserKey(userId);
+  const userKey = `${brokenModelsUserKey(userId)}${credential ? `:${credential.credentialId}` : ''}`;
   const now = Date.now();
 
-  if (isCircuitOpen(userKey, now)) {
+  if (!explicitRefresh && isCircuitOpen(userKey, now)) {
     return degradedFallbackCatalog();
   }
 
@@ -384,18 +415,20 @@ export async function getClaudeModelCatalog(
     return existing;
   }
 
-  const probe = (async (): Promise<ProviderModelsDefinition> => {
-    const liveCatalog = await probeSupportedModels(userId);
-    if (liveCatalog) {
-      recordSuccess(userKey);
-      return liveCatalog;
+  // False once the member switched accounts mid-probe (B-2133).
+  const isCurrent = (): boolean => inFlight.get(userKey) === probe;
+  const probe: Promise<ProviderModelsDefinition> = (async () => {
+    try {
+      const liveCatalog = await probeSupportedModels(userId, credential);
+      if (isCurrent()) {
+        if (liveCatalog) recordSuccess(userKey);
+        else recordFailure(userKey, Date.now());
+      }
+      return liveCatalog ?? degradedFallbackCatalog();
+    } finally {
+      if (isCurrent()) inFlight.delete(userKey);
     }
-
-    recordFailure(userKey, Date.now());
-    return degradedFallbackCatalog();
-  })().finally(() => {
-    inFlight.delete(userKey);
-  });
+  })();
 
   inFlight.set(userKey, probe);
   return probe;

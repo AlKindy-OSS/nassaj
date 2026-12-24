@@ -5,7 +5,11 @@
  * (or a dispatcher and a boot repair) can never both claim one row.
  */
 
+import path from 'node:path';
+
 import { getConnection } from '@/modules/database/connection.js';
+import { visibleHistoryPredicateSql } from '@/modules/database/repositories/hidden-history.sql.js';
+import { nativeSessionPredicateSql } from '@/modules/database/repositories/native-session.sql.js';
 
 export type PeerMessageState = 'queued' | 'delivering' | 'delivered' | 'refused' | 'deferred_quota' | 'failed';
 
@@ -16,6 +20,8 @@ export type PeerDeliveryPath = 'resume' | 'steer';
 export const PEER_PARKED_CAUSE = 'parked_after_stop';
 /** Cause of a row parked because its target session is closed (qa M3): waits for reopen + a human turn. */
 export const PEER_PARKED_CLOSED_CAUSE = 'parked_session_closed';
+/** Cause of a row its target may have taken while the target's record cannot be read (ADR-280 §5); then of its failure. */
+export const PEER_UNCONFIRMED_CAUSE = 'delivery_unconfirmed';
 /** Every cause that means "parked until a human turn in the target releases it". */
 const PEER_PARKED_CAUSES = [PEER_PARKED_CAUSE, PEER_PARKED_CLOSED_CAUSE] as const;
 /** Cause of a row a human's turn released from a park: it never joins that turn (qa H1). */
@@ -38,6 +44,8 @@ export type PeerMessageRow = {
   from_mode: string;
   to_user_id: number | null;
   to_session_id: string;
+  /** Who pays: the member whose account the sending run was on (T-2276); null on an older row. */
+  run_user_id: number | null;
   project_id: string | null;
   body: string;
   body_sha256: string;
@@ -60,29 +68,50 @@ export type PeerMessageRow = {
 
 export type NewPeerMessage = Pick<PeerMessageRow,
   'id' | 'ref_token' | 'chain_id' | 'from_user_id' | 'from_session_id' | 'from_agent_id' | 'from_mode'
-  | 'to_user_id' | 'to_session_id' | 'project_id' | 'body' | 'body_sha256' | 'body_bytes' | 'summary'
+  | 'to_user_id' | 'to_session_id' | 'run_user_id' | 'project_id' | 'body' | 'body_sha256' | 'body_bytes' | 'summary'
   | 'hop' | 'parent_id' | 'notify_when_idle' | 'state' | 'cause'> & { now: number };
 
-export type OwnedSessionRow = { sessionId: string; title: string | null; projectPath: string | null };
+/** One sidebar session as ListAgents describes it; `projectPath` is for grouping only, never shown. */
+export type SidebarSessionRow = {
+  sessionId: string;
+  provider: string;
+  title: string | null;
+  projectPath: string;
+  projectName: string;
+  projectArchived: boolean;
+  /** The session's recorded owner (the member who started it), null when none is known. */
+  starterUserId: number | null;
+  starterName: string | null;
+  closed: boolean;
+  /** `YYYY-MM-DD HH:MM` in UTC. */
+  lastActivity: string | null;
+};
+
+type SidebarSessionDbRow = Omit<SidebarSessionRow, 'projectName' | 'projectArchived' | 'closed'>
+  & { projectName: string | null; projectArchived: number; closed: number };
+
+const NATIVE_SESSION_SQL = nativeSessionPredicateSql('s.session_id');
+const VISIBLE_HISTORY_SQL = visibleHistoryPredicateSql('s.provider');
 
 const COLUMNS = `id, ref_token, chain_id, from_user_id, from_session_id, from_agent_id, from_mode, to_user_id,
-  to_session_id, project_id, body, body_sha256, body_bytes, summary, hop, parent_id, notify_when_idle, state,
+  to_session_id, run_user_id, project_id, body, body_sha256, body_bytes, summary, hop, parent_id, notify_when_idle, state,
   cause, delivery_path, attempts, next_attempt_at, proof_scan_offset, cost_usd_charged, created_at, updated_at, delivered_at`;
 
 const INSERT_COLUMNS = `INSERT INTO peer_messages (id, ref_token, chain_id, from_user_id, from_session_id,
   from_agent_id, from_mode, to_user_id, to_session_id, project_id, body, body_sha256, body_bytes, summary, hop,
-  parent_id, notify_when_idle, state, cause, created_at, updated_at)`;
+  parent_id, notify_when_idle, state, cause, created_at, updated_at, run_user_id)`;
 
 const insertValues = (row: NewPeerMessage): unknown[] => [
   row.id, row.ref_token, row.chain_id, row.from_user_id, row.from_session_id, row.from_agent_id, row.from_mode,
   row.to_user_id, row.to_session_id, row.project_id, row.body, row.body_sha256, row.body_bytes, row.summary,
   row.hop, row.parent_id, row.notify_when_idle, row.state, row.cause, row.now, row.now,
+  row.run_user_id,
 ];
 
 export const peerMessagesDb = {
   /** Inserts one row; the id and ref token are unique (a collision throws). */
   insert(row: NewPeerMessage): void {
-    getConnection().prepare(`${INSERT_COLUMNS} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    getConnection().prepare(`${INSERT_COLUMNS} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(...insertValues(row));
   },
 
@@ -90,14 +119,22 @@ export const peerMessagesDb = {
    * Inserts one row only while fewer than `limits.maxWaiting` rows wait for its target
    * (queued, deferred or delivering) AND its ordered session pair sent fewer than
    * `limits.pairMax` rows (any state but refused) since `limits.pairSinceMs` — both
-   * counted and inserted in ONE statement (qa M2, P3). True when inserted.
+   * counted and inserted in ONE statement (qa M2, P3). `limits.pastHeld` (a reply) leaves
+   * the held rows out of the first count and bounds all of them by its value instead.
+   * True when inserted.
    */
-  insertWithinLimits(row: NewPeerMessage, limits: { maxWaiting: number; pairMax: number; pairSinceMs: number }): boolean {
-    return getConnection().prepare(`${INSERT_COLUMNS} SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-      WHERE (SELECT COUNT(*) FROM peer_messages WHERE to_session_id = ? AND state IN ${WAITING_IN}) < ?
+  insertWithinLimits(row: NewPeerMessage, limits: {
+    maxWaiting: number; pairMax: number; pairSinceMs: number; pastHeld?: number | null;
+  }): boolean {
+    const pastHeld = limits.pastHeld ?? null;
+    return getConnection().prepare(`${INSERT_COLUMNS} SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE (SELECT COUNT(*) FROM peer_messages WHERE to_session_id = ? AND state IN ${WAITING_IN}
+          AND (? = 0 OR COALESCE(cause, '') NOT IN ${PARKED_IN})) < ?
+        AND (SELECT COUNT(*) FROM peer_messages WHERE to_session_id = ? AND state IN ${WAITING_IN}) < ?
         AND (SELECT COUNT(*) FROM peer_messages WHERE from_session_id = ? AND to_session_id = ? AND created_at >= ?
           AND state <> 'refused') < ?`)
-      .run(...insertValues(row), row.to_session_id, limits.maxWaiting, row.from_session_id, row.to_session_id,
+      .run(...insertValues(row), row.to_session_id, pastHeld === null ? 0 : 1, limits.maxWaiting,
+        row.to_session_id, pastHeld ?? limits.maxWaiting, row.from_session_id, row.to_session_id,
         limits.pairSinceMs, limits.pairMax).changes === 1;
   },
 
@@ -119,15 +156,26 @@ export const peerMessagesDb = {
     return row.n;
   },
 
-  /** Deliverable rows, oldest first, exactly one per target session (ties broken by id). */
+  /**
+   * Deliverable rows, oldest first, exactly one per target session (ties broken by id):
+   * the target's oldest row that is not held, so a held row never hides a later reply.
+   */
   listDeliverable(nowMs: number, limit: number): PeerMessageRow[] {
     return getConnection().prepare(`SELECT ${COLUMNS} FROM peer_messages p
       WHERE (p.state = 'queued' OR (p.state = 'deferred_quota' AND COALESCE(p.next_attempt_at, 0) <= ?))
         AND COALESCE(p.next_attempt_at, 0) <= ?
         AND NOT EXISTS (SELECT 1 FROM peer_messages d WHERE d.to_session_id = p.to_session_id AND d.state = 'delivering')
         AND p.id = (SELECT q.id FROM peer_messages q WHERE q.to_session_id = p.to_session_id
-          AND q.state IN ('queued', 'deferred_quota') ORDER BY q.created_at ASC, q.id ASC LIMIT 1)
+          AND q.state IN ('queued', 'deferred_quota') AND COALESCE(q.cause, '') NOT IN ${PARKED_IN}
+          ORDER BY q.created_at ASC, q.id ASC LIMIT 1)
       ORDER BY p.created_at ASC, p.id ASC LIMIT ?`).all(nowMs, nowMs, limit) as PeerMessageRow[];
+  },
+
+  /** The target's oldest due row that `runUserId` pays for, whatever waits before it; undefined when none. */
+  oldestDuePaidBy(toSessionId: string, runUserId: number, nowMs: number): PeerMessageRow | undefined {
+    return getConnection().prepare(`SELECT ${COLUMNS} FROM peer_messages WHERE to_session_id = ? AND run_user_id = ?
+      AND state IN ('queued', 'deferred_quota') AND COALESCE(cause, '') NOT IN ${PARKED_IN} AND COALESCE(next_attempt_at, 0) <= ?
+      ORDER BY created_at ASC, id ASC LIMIT 1`).get(toSessionId, runUserId, nowMs) as PeerMessageRow | undefined;
   },
 
   /**
@@ -168,6 +216,15 @@ export const peerMessagesDb = {
       .run(nowMs, path, proofScanOffset, id, nowMs).changes === 1;
   },
 
+  /**
+   * Holds a row whose delivery cannot be confirmed now as `delivering` until `untilMs`, so nothing
+   * claims it. `updated_at` stays the time of its claim: what came after it is told by that.
+   */
+  holdUnconfirmed(id: string, from: PeerMessageState, untilMs: number): boolean {
+    return getConnection().prepare(`UPDATE peer_messages SET state = 'delivering', cause = ?, next_attempt_at = ?
+      WHERE id = ? AND state = ?`).run(PEER_UNCONFIRMED_CAUSE, untilMs, id, from).changes === 1;
+  },
+
   /** Moves a row from `from` to `to`; false when its state already changed. */
   transition(id: string, from: PeerMessageState, to: PeerMessageState, change: {
     cause?: string | null; nextAttemptAt?: number | null; costUsd?: number | null; nowMs: number;
@@ -184,11 +241,14 @@ export const peerMessagesDb = {
     ).changes === 1;
   },
 
-  /** Parks every waiting row of a target session not parked yet (a human stopped a turn there); the ids parked. */
-  parkForSession(sessionId: string, nowMs: number): string[] {
-    const ids = (getConnection().prepare(`SELECT id FROM peer_messages WHERE to_session_id = ?
+  /**
+   * Waiting rows of a target session that are not parked (a human stopped a turn there):
+   * parks each one `isHeld` selects; the ids parked.
+   */
+  parkForSession(sessionId: string, nowMs: number, isHeld: (row: PeerMessageRow) => boolean): string[] {
+    const ids = (getConnection().prepare(`SELECT ${COLUMNS} FROM peer_messages WHERE to_session_id = ?
       AND state IN ('queued', 'deferred_quota') AND COALESCE(cause, '') NOT IN ${PARKED_IN}`)
-      .all(sessionId) as Array<{ id: string }>).map((row) => row.id);
+      .all(sessionId) as PeerMessageRow[]).filter(isHeld).map((row) => row.id);
     const park = getConnection().prepare(`UPDATE peer_messages SET state = 'queued', cause = ?, next_attempt_at = ?,
       updated_at = ? WHERE id = ? AND state IN ('queued', 'deferred_quota')`);
     return ids.filter((id) => park.run(PEER_PARKED_CAUSE, PEER_PARKED_UNTIL, nowMs, id).changes === 1);
@@ -206,6 +266,18 @@ export const peerMessagesDb = {
       WHERE to_session_id = ? AND state = 'queued' AND cause IN ${PARKED_IN} ${scope}`).run(...args).changes;
   },
 
+  /**
+   * A member wrote in a stopped session (ADR-280 D2): its waiting rows that were not parked
+   * (replies, some timed to wake it at `wakeAt`) follow that turn: due now, and never joined
+   * to it (`released_by_human`). A row on a retry timer of its own keeps it. The count.
+   */
+  releaseWaiting(sessionId: string, wakeAt: number, nowMs: number): number {
+    return getConnection().prepare(`UPDATE peer_messages SET cause = ?, next_attempt_at = NULL, updated_at = ?
+      WHERE to_session_id = ? AND state = 'queued' AND COALESCE(cause, '') NOT IN ${PARKED_IN}
+        AND (next_attempt_at = ? OR (next_attempt_at IS NULL AND cause IS NULL))`)
+      .run(PEER_RELEASED_CAUSE, nowMs, sessionId, wakeAt).changes;
+  },
+
   /** Parked rows not released since `cutoffMs` → failed `parked_expired` (L5); the ids expired. */
   expireParked(cutoffMs: number, nowMs: number): string[] {
     const due = (getConnection().prepare(`SELECT id FROM peer_messages WHERE state = 'queued'
@@ -216,18 +288,35 @@ export const peerMessagesDb = {
   },
 
   /**
-   * Sets (a time) or clears (null) the session's park marker on its mode records;
-   * false when the session has no record (it never spawned here).
+   * Sets (a time) or clears (null) the session's Stop mark on its mode records. A session
+   * with no record gets one that holds the mark and no mode (ADR-280: the mark survives a
+   * restart); false when it has no single owner to record it under.
    */
   setSessionParked(sessionId: string, parkedAtMs: number | null): boolean {
-    return getConnection().prepare('UPDATE session_permission_modes SET peer_parked_at = ? WHERE session_id = ?')
+    const updated = getConnection().prepare('UPDATE session_permission_modes SET peer_parked_at = ? WHERE session_id = ?')
       .run(parkedAtMs, sessionId).changes > 0;
+    const owner = updated || parkedAtMs === null ? null : peerMessagesDb.relayOwner(sessionId)?.userId ?? null;
+    if (owner === null) return updated;
+    return getConnection().prepare(`INSERT INTO session_permission_modes
+      (session_id, owner_user_id, permission_mode, updated_at, peer_parked_at) VALUES (?, ?, '', ?, ?)`)
+      .run(sessionId, owner, parkedAtMs, parkedAtMs).changes > 0;
   },
 
-  /** True while the session carries a park marker. */
-  isSessionParked(sessionId: string): boolean {
-    return getConnection().prepare(`SELECT 1 FROM session_permission_modes WHERE session_id = ?
-      AND peer_parked_at IS NOT NULL LIMIT 1`).get(sessionId) !== undefined;
+  /** When a member last stopped the session without writing there since, or null. */
+  sessionParkedAt(sessionId: string): number | null {
+    const row = getConnection().prepare('SELECT MAX(peer_parked_at) AS at FROM session_permission_modes WHERE session_id = ?')
+      .get(sessionId) as { at: number | null };
+    return row.at;
+  },
+
+  /**
+   * The row is a reply (ADR-280 D2): its target sent its sender a message that was not
+   * refused, at most `windowMs` before this one.
+   */
+  isReply(row: Pick<PeerMessageRow, 'from_session_id' | 'to_session_id' | 'created_at'>, windowMs: number): boolean {
+    return getConnection().prepare(`SELECT 1 FROM peer_messages WHERE from_session_id = ? AND to_session_id = ?
+      AND created_at BETWEEN ? AND ? AND state <> 'refused' LIMIT 1`)
+      .get(row.to_session_id, row.from_session_id, row.created_at - windowMs, row.created_at) !== undefined;
   },
 
   /** True while a target session has a parked row. */
@@ -242,15 +331,34 @@ export const peerMessagesDb = {
     return row ? row.username : null;
   },
 
-  /** Delivered rows of a target session whose ref is in `refs` (history markers). */
-  deliveredIdsByRef(sessionId: string, refs: readonly string[]): Map<string, string> {
-    const out = new Map<string, string>();
+  /** The relay rows of a target session whose ref is in `refs`, by ref (history markers). */
+  receivedByRef(sessionId: string, refs: readonly string[]): Map<string, { id: string; delivered: boolean }> {
+    const out = new Map<string, { id: string; delivered: boolean }>();
     if (refs.length === 0) return out;
     const marks = refs.map(() => '?').join(', ');
-    const rows = getConnection().prepare(`SELECT id, ref_token FROM peer_messages WHERE to_session_id = ?
-      AND state = 'delivered' AND ref_token IN (${marks})`).all(sessionId, ...refs) as Array<{ id: string; ref_token: string }>;
-    for (const row of rows) out.set(row.ref_token, row.id);
+    const rows = getConnection().prepare(`SELECT id, ref_token, state FROM peer_messages WHERE to_session_id = ?
+      AND state <> 'refused' AND ref_token IN (${marks})`).all(sessionId, ...refs) as Array<Pick<PeerMessageRow, 'id' | 'ref_token' | 'state'>>;
+    for (const row of rows) out.set(row.ref_token, { id: row.id, delivered: row.state === 'delivered' });
     return out;
+  },
+
+  /** `fromSessionId` sent `toSessionId` a message of this chain since `sinceMs`; one that never arrived is no answer. */
+  answeredInChain(chainId: string, fromSessionId: string, toSessionId: string, sinceMs: number): boolean {
+    return getConnection().prepare(`SELECT 1 FROM peer_messages WHERE from_session_id = ? AND to_session_id = ?
+      AND chain_id = ? AND created_at >= ? AND state NOT IN ('refused', 'failed') LIMIT 1`)
+      .get(fromSessionId, toSessionId, chainId, sinceMs) !== undefined;
+  },
+
+  /**
+   * The row's sender opened the exchange: the first message between these two sessions in this
+   * chain, not refused, is theirs. A follow-up question is then theirs too; an answer never is.
+   */
+  senderOpenedExchange(row: Pick<PeerMessageRow, 'chain_id' | 'from_session_id' | 'to_session_id'>): boolean {
+    const first = getConnection().prepare(`SELECT from_session_id FROM peer_messages WHERE chain_id = ? AND state <> 'refused'
+      AND ((from_session_id = ? AND to_session_id = ?) OR (from_session_id = ? AND to_session_id = ?))
+      ORDER BY hop, created_at, id LIMIT 1`)
+      .get(row.chain_id, row.from_session_id, row.to_session_id, row.to_session_id, row.from_session_id) as { from_session_id: string } | undefined;
+    return first?.from_session_id === row.from_session_id;
   },
 
   /** Rows of a session (sent or received), newest first — the UI bubble source. */
@@ -271,18 +379,54 @@ export const peerMessagesDb = {
     return row && Number.isInteger(row.user_id) && row.user_id > 0 ? row.user_id : null;
   },
 
-  /** Claude sessions whose single spawn owner is `userId`, most recently active first. */
-  listOwnedClaudeSessions(userId: number, limit: number): OwnedSessionRow[] {
-    return getConnection().prepare(`SELECT s.session_id AS sessionId, s.custom_name AS title,
-        s.project_path AS projectPath
+  /**
+   * The member a relayed turn of this session would run for: its proven starter, else the one
+   * member it was only inferred for (`provenance`: the owner of the folder it was found in,
+   * ADR-280 §5). Null when neither names exactly one member.
+   */
+  relayOwner(sessionId: string): { userId: number; inferred: boolean } | null {
+    const starter = peerMessagesDb.strictSpawnOwner(sessionId);
+    if (starter !== null) return { userId: starter, inferred: false };
+    const row = getConnection().prepare(`SELECT MIN(user_id) AS userId FROM session_participants
+      WHERE session_id = ? AND role = 'owner' HAVING COUNT(*) = 1 AND MIN(attribution) = 'provenance'`)
+      .get(sessionId) as { userId: number } | undefined;
+    return row && Number.isInteger(row.userId) && row.userId > 0 ? { userId: row.userId, inferred: true } : null;
+  },
+
+  /**
+   * The turn running in this session is a relayed one on `payerUserId`'s account: a message to it is
+   * being delivered by a turn of its own (T-2276). One only waiting to be confirmed runs nothing.
+   */
+  isRelayedTurnOf(sessionId: string, payerUserId: number): boolean {
+    return getConnection().prepare(`SELECT 1 FROM peer_messages WHERE to_session_id = ? AND run_user_id = ?
+      AND state = 'delivering' AND delivery_path = 'resume' AND COALESCE(cause, '') <> ? LIMIT 1`)
+      .get(sessionId, payerUserId, PEER_UNCONFIRMED_CAUSE) !== undefined;
+  },
+
+  /**
+   * Every session a person can see in a sidebar project, any harness, most recently
+   * active first: not archived, native (B-29: started through nassaj, so no internal or
+   * subagent rows), not of a removed harness (ADR-229) and not the temporary `agy_…` row a new
+   * Antigravity run has until agy names its conversation. NOT access-filtered: the
+   * caller applies the write rule to each row before showing anything.
+   */
+  listSidebarSessions(): SidebarSessionRow[] {
+    const rows = getConnection().prepare(`SELECT s.session_id AS sessionId, s.provider AS provider,
+        s.custom_name AS title, s.project_path AS projectPath,
+        COALESCE(NULLIF(TRIM(p.custom_project_name), ''), NULLIF(TRIM(p.detected_name), '')) AS projectName,
+        COALESCE(p.isArchived, 0) AS projectArchived, u.id AS starterUserId, u.username AS starterName,
+        EXISTS (SELECT 1 FROM closed_sessions c WHERE c.session_id = s.session_id) AS closed,
+        strftime('%Y-%m-%d %H:%M', COALESCE(s.updated_at, s.created_at)) AS lastActivity
       FROM sessions s
-      WHERE s.provider = 'claude' AND COALESCE(s.isArchived, 0) = 0
-        AND (SELECT COUNT(*) FROM session_participants sp WHERE sp.session_id = s.session_id
-          AND sp.role = 'owner' AND sp.attribution = 'spawn') = 1
-        AND EXISTS (SELECT 1 FROM session_participants sp WHERE sp.session_id = s.session_id
-          AND sp.role = 'owner' AND sp.attribution = 'spawn' AND sp.user_id = ?)
-      ORDER BY COALESCE(s.updated_at, s.created_at) DESC, s.session_id ASC LIMIT ?`)
-      .all(userId, limit) as OwnedSessionRow[];
+      JOIN projects p ON p.project_path = s.project_path
+      LEFT JOIN session_participants o ON o.session_id = s.session_id AND o.role = 'owner'
+      LEFT JOIN users u ON u.id = o.user_id
+      WHERE COALESCE(s.isArchived, 0) = 0 AND ${NATIVE_SESSION_SQL} AND ${VISIBLE_HISTORY_SQL}
+        AND NOT (s.provider = 'antigravity' AND s.session_id GLOB 'agy_[0-9]*')
+      ORDER BY julianday(COALESCE(s.updated_at, s.created_at)) DESC, s.session_id DESC`)
+      .all() as SidebarSessionDbRow[];
+    return rows.map((row) => ({ ...row, projectName: row.projectName ?? path.basename(row.projectPath),
+      projectArchived: row.projectArchived === 1, closed: row.closed === 1 }));
   },
 
   /** The session's last reported `total_cost_usd`, or null when never seen. */
@@ -299,10 +443,10 @@ export const peerMessagesDb = {
       updated_at = excluded.updated_at`).run(sessionId, totalUsd, nowMs);
   },
 
-  /** The effective permission mode the member's last spawn of the session ran with, or null. */
+  /** The effective permission mode the member's last spawn of the session ran with, or null (a Stop mark alone is no mode). */
   getSessionMode(sessionId: string, ownerUserId: number): string | null {
     const row = getConnection().prepare(`SELECT permission_mode FROM session_permission_modes
-      WHERE session_id = ? AND owner_user_id = ?`).get(sessionId, ownerUserId) as { permission_mode: string } | undefined;
+      WHERE session_id = ? AND owner_user_id = ? AND permission_mode <> ''`).get(sessionId, ownerUserId) as { permission_mode: string } | undefined;
     return row ? row.permission_mode : null;
   },
 

@@ -74,6 +74,14 @@ describe('Git panel isolated-session commits', () => {
     expect(result.current.operationError).toBe('git.operations.folderHasIgnoredFiles');
   });
 
+  it('says who may delete a secrets file when the server refuses (B-2125)', async () => {
+    const { result } = renderHook(() => useGitPanelController({ selectedProject: project, activeView: 'changes' }));
+    await waitFor(() => expect(result.current.gitStatus?.branch).toBe('main'));
+    authenticatedFetch.mockResolvedValueOnce(Response.json({ error: 'x', code: 'secret_file_admin_only' }, { status: 403 }));
+    await act(async () => { await result.current.deleteUntrackedFile('.env'); });
+    expect(result.current.operationError).toBe('secretFile.deleteAdminOnly');
+  });
+
   it('reads the project root when no session is requested, even if a binding exists in storage', async () => {
     rememberSessionWorkspaceGeneration('session-1', 'generation-1');
     renderHook(() => useGitPanelController({ selectedProject: project, activeView: 'changes' }));

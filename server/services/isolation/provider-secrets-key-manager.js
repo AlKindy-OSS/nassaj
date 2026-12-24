@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { isOwnerOnly, ownerUid } from '../../platform/owner-only.js';
+
 import { assertNotRealHomeUnderTest } from './test-home-guard.js';
 
 const KEY_BYTES = 32;
@@ -31,12 +33,13 @@ function decodeConfiguredKey(raw) {
   return decoded.length === KEY_BYTES ? decoded : null;
 }
 
-function validateKeyFileStat(stat, expectedUid) {
+/** `filePath` is null for an inherited descriptor, which only a POSIX launcher passes. */
+function validateKeyFileStat(stat, expectedUid, filePath = null) {
   if (
     !stat.isFile()
     || stat.nlink !== 1
-    || stat.uid !== expectedUid
-    || (stat.mode & 0o777) !== KEY_MODE
+    || (filePath === null && process.platform === 'win32')
+    || !isOwnerOnly(filePath, stat, { uid: expectedUid, mode: KEY_MODE })
     || stat.size !== KEY_BYTES
   ) {
     throw new ProviderSecretsKeyError('provider_secrets_key_file_insecure');
@@ -53,7 +56,7 @@ function readKeyFromPinnedDescriptor(filePath, expectedUid) {
   if (before.isSymbolicLink()) {
     throw new ProviderSecretsKeyError('provider_secrets_key_file_insecure');
   }
-  validateKeyFileStat(before, expectedUid);
+  validateKeyFileStat(before, expectedUid, filePath);
 
   let descriptor;
   try {
@@ -63,14 +66,14 @@ function readKeyFromPinnedDescriptor(filePath, expectedUid) {
   }
   try {
     const opened = fs.fstatSync(descriptor);
-    validateKeyFileStat(opened, expectedUid);
+    validateKeyFileStat(opened, expectedUid, filePath);
     if (opened.dev !== before.dev || opened.ino !== before.ino) {
       throw new ProviderSecretsKeyError('provider_secrets_key_file_changed');
     }
     const key = Buffer.alloc(KEY_BYTES);
     const bytesRead = fs.readSync(descriptor, key, 0, KEY_BYTES, 0);
     const after = fs.fstatSync(descriptor);
-    validateKeyFileStat(after, expectedUid);
+    validateKeyFileStat(after, expectedUid, filePath);
     if (bytesRead !== KEY_BYTES || after.dev !== opened.dev || after.ino !== opened.ino) {
       throw new ProviderSecretsKeyError('provider_secrets_key_file_changed');
     }
@@ -154,7 +157,7 @@ function createKeyFile(filePath, expectedUid) {
       offset += fs.writeSync(descriptor, generated, offset, generated.length - offset, offset);
     }
     fs.fsyncSync(descriptor);
-    validateKeyFileStat(fs.fstatSync(descriptor), expectedUid);
+    validateKeyFileStat(fs.fstatSync(descriptor), expectedUid, filePath);
     generatedAtMs = Date.now();
   } catch (error) {
     throw error instanceof ProviderSecretsKeyError
@@ -169,7 +172,7 @@ function createKeyFile(filePath, expectedUid) {
 /** Loads one FD-bound server key; an existing insecure/corrupt file is never replaced. */
 export function loadProviderSecretsKeyFile({
   filePath,
-  expectedUid = process.geteuid?.() ?? process.getuid?.(),
+  expectedUid = ownerUid(),
   createIfMissing = true,
 } = {}) {
   if (typeof filePath !== 'string' || !path.isAbsolute(filePath) || !Number.isInteger(expectedUid)) {

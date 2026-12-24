@@ -18,6 +18,7 @@ import path from 'node:path';
 import { afterEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { OPENCODE_GEN2_RELEASE } from '@/modules/providers/list/opencode/adapter/install-layout.js';
 import { HarnessBinaryUnresolvedError } from '@/shared/harness-binaries.js';
 
 import { CLAUDE_SIGNING_FINGERPRINT, CLAUDE_SIGNING_KEYRING_BASE64 } from './claude-signing-key.js';
@@ -486,6 +487,7 @@ test('I1: a busy lease or slot refuses without consuming the owner\'s confirmati
   const gate = new Promise<void>((resolve) => { release = resolve; });
   setDeps({
     systemClaudePaths: [system],
+    newestOpenCodeAsset: async () => OPENCODE_GEN2_RELEASE,
     installCompatAsset: async () => { await gate; },
   });
   let required: Array<{ kind: string; token: string }> = [];

@@ -3,6 +3,7 @@ import type { Stats } from 'node:fs';
 
 import { McpProvider } from '@/modules/providers/shared/mcp/mcp.provider.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
+import { resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
 import { resolvedKnob } from '@/services/isolation/resolved-knob.js';
 import type { McpScope, ProviderMcpServer, UpsertProviderMcpServerInput } from '@/shared/types.js';
 import {
@@ -51,7 +52,7 @@ export class AntigravityMcpProvider extends McpProvider {
     // ADR-152 A1: an MCP config file is not a credential. A member always resolves to
     // their own tree; a caller with NO member (an operator-scoped placement) names the
     // operator's config file explicitly, never through the credential resolver.
-    const home = isMemberActor(userId) ? resolvedKnob(resolveProviderEnv(userId, 'agy', process.env), 'HOME') : os.homedir();
+    const home = isMemberActor(userId) ? resolvedKnob(resolveProviderEnv(userId, 'agy', process.env, 'chat', { credential: resolveCredentialChoice({ user: userId, unit: 'agy' }) }), 'HOME') : os.homedir();
     return path.join(home, '.gemini', 'config', 'mcp_config.json');
   }
 

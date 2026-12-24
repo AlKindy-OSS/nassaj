@@ -128,9 +128,7 @@ export class ClaudeCredentialsWriter implements IProviderCredentialWriter {
    * reports on the member's own tree (userConfigDir(userId, '.claude')).
    */
   private settingsFilePath(userId: string | number | null | undefined): string {
-    const env = resolveProviderEnv(userId, 'claude', process.env, 'chat', {
-      honorGrants: false,
-    });
+    const env = resolveProviderEnv(userId, 'claude', process.env);
     // qa M4: the resolver always sets CLAUDE_CONFIG_DIR; a missing one is
     // refused, never replaced by the operator's ~/.claude.
     return path.join(resolvedKnob(env, 'CLAUDE_CONFIG_DIR'), 'settings.json');

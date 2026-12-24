@@ -15,17 +15,18 @@ import {
   readSessionSubmittedBlobs,
   requireBoundSessionWorkspace,
 } from '@/modules/session-workspaces/index.js';
-import { runPermissionExecutionAdapter } from '@/modules/execution-permissions/adapter.js';
 import { listTurnCheckpoints, readTurnCheckpointDiff } from '@/modules/turn-checkpoints/index.js';
 import { sendAdmissionFailureResponse } from '@/modules/execution-permissions/admission-failure.js';
 
 import { projectsDb } from '../modules/database/index.js';
 import { projectReleaseReadiness } from '../services/project-release-readiness.js';
 import { queryClaudeSDK } from '../claude-sdk.js';
-import { spawnCursor } from '../cursor-cli.js';
 import { buildGitAuthorEnv, getUserGithubToken } from '../utils/gitIdentity.js';
+import { isRepositoryWritable, projectTargetWriteRefusal } from '../modules/projects/services/project-path-write.service.js';
 import { coerceUserId } from '../modules/projects/services/project-visibility-guard.service.js';
-import { isResolvedPathInsideRootReal } from '../utils/path-guard.js';
+import { deletionRemovesProjectSecret, isResolvedPathInsideRootReal } from '../utils/path-guard.js';
+import { refuseTargetWrite, sendProjectWriteRefusal, sendWriteRefusal } from '../utils/project-write-response.js';
+import { sendSecretFileAdminOnly } from '../utils/secret-file-access.js';
 import { readCommitDiffWithoutSecrets } from '../utils/commit-diff-redaction.js';
 import {
   classifySecretPath,
@@ -47,6 +48,7 @@ import { dispatchCommittedPreview } from '../../scripts/preview-oid-dispatch.mjs
 import { createRateLimiter } from '../middleware/rate-limit.js';
 import { stampWriterEpoch } from '../shared/user-revocation-epoch.js';
 import { hardenGitArgs } from '../../shared/git-safety.js';
+import { HARNESS_NOT_READY_ON_WINDOWS_CODE, HARNESS_NOT_READY_ON_WINDOWS_MESSAGE } from '../../shared/harness-availability.contract.js';
 import { resolveRequestedHarness } from '../modules/harness-availability/index.js';
 import {
   PROVIDER_REMOVED_CODE,
@@ -851,6 +853,11 @@ function assertResolvedFilePathInsideProject(projectPath, repositoryRootPath, re
   return { repositoryRootPath, repositoryRelativeFilePath };
 }
 
+/** ADR-282: refuses repository-relative files that belong to, or hold, a project closed to the caller. */
+function refuseForeignFiles(req, res, repositoryRootPath, files) {
+  return refuseTargetWrite(req, res, files.map((file) => path.join(repositoryRootPath, file)), { asEntry: true });
+}
+
 /**
  * `resolveRepositoryFilePath` for routes that RETURN file content: SQLite
  * databases and sidecars, dotenv files and (B-1581) private keys are refused
@@ -944,15 +951,34 @@ async function resolveRepositoryFilePath(projectPath, filePath, scope = {}) {
  * an AI agent with `permissionMode: 'bypassPermissions'` in the project's cwd,
  * i.e. it can modify the working tree.
  *
- * Denials answer 404 with the same body as a missing project (never 403), so a
- * private project is not disclosed by probing — the B-PRIV guarantee already
- * used by the /api/projects routes.
+ * A write refused to someone who sees the project answers 403 with the reason
+ * (ADR-282 section 10). Every other denial answers 404 with the same body as a
+ * missing project, so a private project is not disclosed by probing — the
+ * B-PRIV guarantee already used by the /api/projects routes.
+ *
+ * ADR-282: a write also needs the right to write in the project(s) holding the
+ * repository root, which may be above this project, and, for the verbs that
+ * rewrite the whole working tree, in every project inside it that shares the
+ * repository. Verbs that name files check those files in their own handlers.
  *
  * A request with NO project id falls through untouched: those handlers answer
  * their own 400, and `getActualProjectPath` refuses to resolve a path without an
  * authorization marker anyway.
  */
 const GIT_READ_ONLY_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+/** Verbs that write files anywhere in the working tree. */
+const WHOLE_TREE_VERBS = new Set(['/initial-commit', '/checkout', '/pull']);
+
+/** Always refused until an owner authorizes a release (requireOwnerReleaseBroker), before any git process. */
+const RELEASE_VERBS = new Set(['/push', '/publish']);
+
+/** False when the caller may not write in the repository behind the project; no repository passes. */
+async function isProjectRepositoryWritable(projectId, userId, verb) {
+  if (RELEASE_VERBS.has(verb)) return true;
+  const projectPath = projectsDb.getProjectPathById(projectId);
+  const root = projectPath ? await getRepositoryRootPath(projectPath).catch(() => null) : null;
+  return !root || isRepositoryWritable(root, userId, WHOLE_TREE_VERBS.has(verb));
+}
 
 function extractRequestedProjectId(req) {
   const raw = req.query?.project ?? req.body?.project;
@@ -965,7 +991,7 @@ function extractRequestedProjectId(req) {
   return null; // absent, array, object, … -> not an authorizable id.
 }
 
-router.use((req, res, next) => {
+router.use(async (req, res, next) => {
   const projectId = extractRequestedProjectId(req);
   if (projectId === null) {
     next();
@@ -986,7 +1012,12 @@ router.use((req, res, next) => {
       route: req.path,
       access: requiresWrite ? 'write' : 'read',
     });
-    res.status(404).json({ error: 'Project not found' });
+    if (requiresWrite) sendProjectWriteRefusal(req, res, projectId);
+    else res.status(404).json({ error: 'Project not found' });
+    return;
+  }
+  if (requiresWrite && !await isProjectRepositoryWritable(projectId, userId, req.path)) {
+    sendWriteRefusal(res, projectTargetWriteRefusal());
     return;
   }
 
@@ -1437,6 +1468,7 @@ router.post('/commit', async (req, res) => {
       const { repositoryRelativeFilePath } = await resolveRepositoryFilePath(projectPath, file);
       repositoryRelativeFilePaths.push(repositoryRelativeFilePath);
     }
+    if (refuseForeignFiles(req, res, repositoryRootPath, repositoryRelativeFilePaths)) return;
 
     // The per-user identity remains transient and is passed only to the final
     // commit-tree operation. It is never persisted in the request manifest.
@@ -1498,6 +1530,8 @@ router.post('/resolve-commit-conflict', async (req, res) => {
     const projectPath = await getActualProjectPath(project, req);
     await validateGitRepository(projectPath);
     const repositoryRootPath = await getRepositoryRootPath(projectPath);
+    const { ownedPaths } = inspectRequest({ repo: repositoryRootPath, requestId });
+    if (refuseForeignFiles(req, res, repositoryRootPath, ownedPaths)) return;
     if (!claimCurrentIdentity(req, res)) return;
     const result = resumeRequest({
       repo: repositoryRootPath,
@@ -1574,6 +1608,7 @@ router.post('/commit-session-overlay', async (req, res) => {
       repositoryRelativeFilePaths.push(from.repositoryRelativeFilePath, to.repositoryRelativeFilePath);
     }
     const uniqueRepositoryPaths = [...new Set(repositoryRelativeFilePaths)];
+    if (refuseForeignFiles(req, res, repositoryRootPath, uniqueRepositoryPaths)) return;
     if (!claimCurrentIdentity(req, res)) return;
     const result = await submitSessionOverlay({
       repositoryRootPath,
@@ -1641,6 +1676,8 @@ router.post('/resolve-session-overlay-conflict', async (req, res) => {
     const projectPath = await getActualProjectPath(project, req);
     await validateGitRepository(projectPath);
     const repositoryRootPath = await getRepositoryRootPath(projectPath);
+    const { ownedPaths } = inspectRequest({ repo: repositoryRootPath, requestId: requestId.trim() });
+    if (refuseForeignFiles(req, res, repositoryRootPath, ownedPaths)) return;
     if (!claimCurrentIdentity(req, res)) return;
     const result = await resolveSessionOverlayConflict({
       repositoryRootPath,
@@ -1973,6 +2010,9 @@ router.post('/generate-commit-message', async (req, res) => {
   // provider means the node default this route can run (only Claude writes commit messages).
   const resolvedProvider = resolveRequestedHarness(req.body.provider, COMMIT_MESSAGE_PROVIDERS);
   if ('refusal' in resolvedProvider) {
+    if (resolvedProvider.refusal.code === HARNESS_NOT_READY_ON_WINDOWS_CODE) {
+      return res.status(409).json({ error: HARNESS_NOT_READY_ON_WINDOWS_MESSAGE, code: HARNESS_NOT_READY_ON_WINDOWS_CODE, notStarted: true });
+    }
     const disabled = resolvedProvider.refusal.code === 'harness_disabled';
     return res.status(disabled ? 409 : 503).json({
       error: disabled ? 'This harness is turned off on this node.' : 'Harness availability cannot be read right now.',
@@ -1997,9 +2037,12 @@ router.post('/generate-commit-message', async (req, res) => {
   // credential — refused (409) before any diff read or spawn when none is linked.
   // Loaded on use: the gate pulls the isolation/database graph, which this
   // router's other handlers (and their focused tests) never need.
-  const { admitCredentialTurn, credentialNotLinkedPayload } = await import('../services/isolation/credential-gate.js');
+  const { admitCredentialTurn, credentialNotLinkedPayload, CREDENTIAL_HANDLE } = await import('../services/isolation/credential-gate.js');
+  // ADR-273 H-R2-3: session-less, so the member's default, else their own primary; the
+  // handle rides with the run so the spawn never decides again.
+  let credentialOption;
   try {
-    admitCredentialTurn({ actor: req.user?.id ?? null, provider: 'claude', mode: 'agent' });
+    credentialOption = { [CREDENTIAL_HANDLE]: admitCredentialTurn({ actor: req.user?.id ?? null, provider: 'claude', mode: 'agent' }) };
   } catch (error) {
     const credential = credentialNotLinkedPayload(error);
     if (!credential) return res.status(error?.statusCode ?? 500).json({ error: 'A signed-in member is required.', code: error?.code });
@@ -2106,6 +2149,7 @@ router.post('/generate-commit-message', async (req, res) => {
       projectPath,
       permissionExecution,
       req.user?.id ?? null,
+      credentialOption,
     );
 
     res.json({ message });
@@ -2116,14 +2160,16 @@ router.post('/generate-commit-message', async (req, res) => {
 });
 
 /**
- * Generates a commit message using AI (Claude SDK or Cursor CLI)
+ * Generates a commit message using AI (Claude SDK)
  * @param {Array<string>} files - List of changed files
  * @param {string} diffContext - Git diff content
- * @param {string} provider - 'claude' or 'cursor'
+ * @param {string} provider - 'claude'
  * @param {string} projectPath - Project directory path
  * @param {object} permissionExecution - Admitted permission execution handle
  * @param {number|null} userId - Authenticated user (req.user.id); lets
  *   administrative revocation (B-1327) find and stop this run.
+ * @param {object} [credentialOption] the admitted credential handle under its run-context
+ *   key (ADR-273 §3.1), spread into the Claude run options
  * @returns {Promise<string>} Generated commit message
  */
 async function generateCommitMessageWithAI(
@@ -2133,6 +2179,7 @@ async function generateCommitMessageWithAI(
   projectPath,
   permissionExecution,
   userId,
+  credentialOption = {},
 ) {
   // Create the prompt
   const prompt = `Generate a conventional commit message for these changes.
@@ -2164,7 +2211,7 @@ Generate the commit message:`;
           const parsed = typeof data === 'string' ? JSON.parse(data) : data;
           console.log('🔍 Writer received message type:', parsed.type);
 
-          // Handle different message formats from Claude SDK and Cursor CLI
+          // Handle different message formats from the Claude SDK
           // Claude SDK sends: {type: 'claude-response', data: {message: {content: [...]}}}
           if (parsed.type === 'claude-response' && parsed.data) {
             const message = parsed.data.message || parsed.data;
@@ -2178,11 +2225,6 @@ Generate the commit message:`;
                 }
               }
             }
-          }
-          // Cursor CLI sends: {type: 'cursor-output', output: '...'}
-          else if (parsed.type === 'cursor-output' && parsed.output) {
-            console.log('✅ Cursor output:', parsed.output.substring(0, 100));
-            responseText += parsed.output;
           }
           // Also handle direct text messages
           else if (parsed.type === 'text' && parsed.text) {
@@ -2207,12 +2249,8 @@ Generate the commit message:`;
         permissionMode: 'bypassPermissions',
         model: 'sonnet',
         permissionExecution,
+        ...credentialOption,
       }, writer);
-    } else if (provider === 'cursor') {
-      await runPermissionExecutionAdapter(permissionExecution, () => spawnCursor(prompt, {
-        cwd: projectPath,
-        skipPermissions: true
-      }, writer));
     }
 
     console.log('📊 Total response text collected:', responseText.length, 'characters');
@@ -2701,6 +2739,9 @@ async function untrackedFolderHasIgnoredFiles(cwd, file) {
   return stdout.length > 0;
 }
 
+/** Platform roles that may delete a project secret file (B-1825, B-2125). */
+const SECRET_FILE_ROLES = new Set(['owner', 'admin']);
+
 /** A staged deletion has no index entry to restore from, so restore it from HEAD (B-2030). */
 function discardArgs(status) {
   if (status[0] === 'D') return ['restore', '--staged', '--worktree'];
@@ -2729,6 +2770,9 @@ async function mutateGitFile(req, res, context, deleteOnly) {
         code: 'UNTRACKED_FOLDER_HAS_IGNORED_FILES',
       });
     }
+    if (!SECRET_FILE_ROLES.has(req.user?.role) && await deletionRemovesProjectSecret(filePath)) {
+      return sendSecretFileAdminOnly(res);
+    }
     if (!claimMutation(req, res, context)) return;
     if (stats.isDirectory()) await fs.rm(filePath, { recursive: true });
     else await fs.unlink(filePath);
@@ -2755,6 +2799,9 @@ function gitFileAction({ overlay, deleteOnly }) {
       const binding = bindMutation(projectPath, coordinates, req.user?.id);
       await validateGitRepository(binding?.cwd ?? projectPath);
       const target = await resolveMutationTarget(projectPath, file, binding);
+      // A session's own copy is judged by the path it stands for in the project.
+      const logicalRoot = binding ? await getRepositoryRootPath(projectPath) : target.repositoryRootPath;
+      if (refuseForeignFiles(req, res, logicalRoot, [target.repositoryRelativeFilePath])) return;
       return await mutateGitFile(req, res, { projectPath, binding, coordinates, target }, deleteOnly);
     } catch (error) {
       const detail = String(error?.message);

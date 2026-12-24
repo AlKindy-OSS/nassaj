@@ -18,7 +18,7 @@ const queued: SteerEvent = {
   sessionId: SESSION_ID,
   turnId: 't1',
   clientMsgId: 'steer-a',
-  sender: { userId: 1, displayName: 'Nawras' },
+  sender: { userId: 1, displayName: 'Nader' },
   starterUserId: 1,
   deliveryStatus: 'queued',
   text: 'خليه مباشرة، بلاش 12 ساعه',

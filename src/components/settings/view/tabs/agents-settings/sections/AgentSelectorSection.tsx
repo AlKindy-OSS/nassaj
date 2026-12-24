@@ -11,7 +11,7 @@ import type { AgentSelectorSectionProps } from '../types';
 
 /**
  * Marks drawn as a FILLED rounded square (Claude) against ones
- * drawn as a line/figure on nothing (Codex's ring, Cursor's cube, the
+ * drawn as a line/figure on nothing (Codex's ring, the
  * Antigravity arch, OpenCode's brackets).
  *
  * Set to the same box, the filled ones read noticeably larger — they paint
@@ -40,7 +40,6 @@ const FILLED_SQUARE_MARKS: readonly string[] = ['claude'];
  */
 export const AGENT_NAMES: Record<AgentProvider, string> = {
   claude: 'Claude',
-  cursor: 'Cursor',
   codex: 'Codex',
   antigravity: 'Antigravity',
   opencode: 'OpenCode',
@@ -83,7 +82,7 @@ export const AGENT_NAMES: Record<AgentProvider, string> = {
  * that honestly.
  *
  * THE DOT MEANS ONE THING. It used to be a different colour per agent (blue for
- * Claude, purple for Cursor, emerald for Antigravity), which encoded WHICH agent
+ * Claude, emerald for Antigravity), which encoded WHICH agent
  * it sat next to — information the logo already carries — in the visual channel
  * a reader reads as status. It is now one mark for every agent, and a shape
  * rather than a hue: a solid disc is connected, a hollow ring is not. No raw

@@ -12,9 +12,15 @@ import { antigravityActiveModelService } from '@/modules/providers/services/anti
 import {
   type ProviderQuotaDeps,
   providerQuotaService,
+  quotaUnitOf,
   resolveQuotaVendor,
 } from '@/modules/providers/services/usage/provider-quota.service.js';
 import { claudeUsageService } from '@/modules/providers/services/claude-usage.service.js';
+import { readAgyUsage } from '@/modules/providers/list/antigravity/antigravity-usage.client.js';
+import { listCredentialQuotas, requestedQuotaCredential } from '@/modules/providers/services/credential-quota.service.js';
+import { buildPickerCredentials, selectPickerCredential, type PickerSelection } from '@/modules/providers/services/credential-picker.view.js';
+import { switchSessionCredential } from '@/modules/providers/services/session-credential.service.js';
+import { multiCredentialsEnabled } from '@/services/isolation/multi-credentials-flag.js';
 import { pickClaudeUsageSource } from '@/modules/providers/services/claude-usage-sources.js';
 import {
   anthropicApiSpendService,
@@ -69,7 +75,8 @@ import {
 } from '@/modules/database/index.js';
 import { OFFICIAL_ENGINE, PIN_SOURCE } from '@/services/isolation/engine-pin.js';
 import { ENGINE_RESTAMP_LOCAL_PIN, restampCrossesLocalPin } from '@/services/isolation/local-engine-pin.js';
-import { resolveSlotKey } from '@/services/isolation/provider-slot-key.js';
+import { resolveHandleSlotKey } from '@/services/isolation/chosen-slot-key.js';
+import { resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
 import { isVendorSecretProvider } from '@/services/isolation/provider-secrets-store.js';
 import { withHarnessFilesLock } from '@/services/isolation/harness-files-lock.js';
 import { resolveHarnessFilesState, type PrivateSkillsHarness } from '@/services/isolation/harness-files-mode.js';
@@ -99,6 +106,7 @@ import { runAuthorizedInProcessRead } from '@/modules/execution-permissions/in-p
 
 // eslint-disable-next-line boundaries/no-unknown -- shared HTTP rate limiter, as in connectors.
 import { createRateLimiter } from '../../middleware/rate-limit.js';
+import { PlatformCapabilityError, requirePlatformCapability } from '../../platform/capabilities.js';
 import {
   ELIGIBLE_ENGINE_PROVIDERS,
   type EligibleEngineProviderId,
@@ -552,7 +560,7 @@ const recordMcpMutation = (
 };
 
 // MCP scopes whose config file is resolved RELATIVE to the caller-supplied
-// workspacePath (project: <ws>/.mcp.json, <ws>/.cursor/mcp.json, … ; local:
+// workspacePath (project: <ws>/.mcp.json, … ; local:
 // keyed by <ws> inside the shared home config). The 'user' scope is the only one
 // that ignores it. Everything in this set must pass the containment guard below.
 const isWorkspaceScopedMcpScope = (scope: McpScope | undefined): boolean =>
@@ -958,6 +966,8 @@ router.use('/resources', resourceRoutes);
 // `{ source, active, availability, usage, code }`; a grantor without a live
 // grant to the caller is 404 CREDENTIAL_GRANT_NOT_FOUND. A grantor's credential
 // is read-only: never refreshed, never written.
+// ADR-273 (feature on): `?credential=<id>` names any credential the caller may use, and every option
+// carries its `credentialId`; an API key answers CLAUDE_API_KEY_NO_USAGE.
 router.get(
   '/claude/usage/options',
   asyncHandler(async (req: Request, res: Response) => {
@@ -1153,15 +1163,21 @@ router.get(
     if (userId === null) {
       throw new AppError('Authentication required.', { code: 'UNAUTHENTICATED', statusCode: 401 });
     }
-    if (req.params.provider !== 'codex') {
+    const provider = String(req.params.provider ?? '');
+    const perCredential = quotaUnitOf(provider) !== null && multiCredentialsEnabled();
+    const listsGrants = provider === 'codex';
+    if (!listsGrants && !perCredential) {
       res.status(404).json({ error: 'No grant quota source for this provider.', code: 'PROVIDER_QUOTA_UNAVAILABLE' });
       return;
     }
     try {
-      const options = await providerQuotaService.getCodexGrantOptions(userId, quotaReader(req, 'codex'));
-      res.set('Cache-Control', 'private, no-store').json({ options });
+      const read = quotaReader(req, provider);
+      const options = listsGrants ? await providerQuotaService.getCodexGrantOptions(userId, read) : [];
+      // ADR-273 §3.8 (feature on only): one row per credential the member may use.
+      const credentials = await listCredentialQuotas(userId, provider, read, agyQuotaReader(req));
+      res.set('Cache-Control', 'private, no-store').json({ options, ...(credentials ? { credentials } : {}) });
     } catch (error) {
-      sendProviderQuotaError(res, 'codex', error);
+      sendProviderQuotaError(res, provider, error);
     }
   }),
 );
@@ -1171,11 +1187,10 @@ router.get(
 // shadowed. Quota as the PROVIDER itself reports it, read backend-side only —
 // the token/key never leaves the server (ADR-014, same rule as /claude/usage).
 //
-// Only codex and glm have an official machine-readable quota endpoint (survey
-// 2026-07-30, see provider-quota.service.ts). Everything else answers 404 with
-// an explicit code: "no source" is a real answer and must be distinguishable
-// from "the request failed" — a 200 with zeros would be a fabricated number.
-// claude is deliberately NOT routed here; it keeps /claude/usage.
+// Example: curl -b "$COOKIE_JAR" "$BASE_URL/api/providers/antigravity/quota"
+const agyQuotaReader = (req: Request): NonNullable<ProviderQuotaDeps['readAgy']> =>
+  (actor, handle) => runAuthorizedProviderSideQuery(req, 'quota', 'antigravity', () => readAgyUsage(actor, handle));
+
 router.get(
   '/:provider/quota',
   asyncHandler(async (req: Request, res: Response) => {
@@ -1203,8 +1218,10 @@ router.get(
       windows = await providerQuotaService.getWindows(
         provider,
         userId,
-        { read: quotaReader(req, provider) },
+        { read: quotaReader(req, provider), readAgy: agyQuotaReader(req) },
         model,
+        // ADR-273 §3.8: `?credential=<id>`, one the caller owns or is shared with.
+        requestedQuotaCredential(userId === null ? null : Number(userId), provider, model, req.query.credential),
       );
     } catch (error) {
       sendProviderQuotaError(res, provider, error);
@@ -1384,7 +1401,7 @@ router.get(
 //   - facet  (claude/codex/opencode): the key is merged into that provider's OWN
 //            credential file inside the caller's resolved (isolated) tree;
 //   - vendor (kimi/deepseek/glm): the legacy encrypted per-user secrets store;
-//   - none   (hermes/cursor/antigravity): 400 TERMINAL_ONLY.
+//   - none   (antigravity): 400 TERMINAL_ONLY.
 // The whole router sits behind authenticateToken, so userId is the caller's and
 // keys are isolated per user. These routes NEVER return or log the key value —
 // only `{ provider, configured }`. Once a key is set, GET /:provider/auth/status
@@ -1757,6 +1774,20 @@ router.post(
   }),
 );
 
+/**
+ * ADR-273 §4 (feature on only): the credential this group's models are read with. `?credential=`
+ * names one; `?session=` follows the caller's own pin of that chat; `?body=` names the harness an
+ * engine is used under (the Claude body and dsh spend the member's own keys only).
+ */
+function pickerSelectionOf(req: Request, provider: string): PickerSelection | null {
+  const userId = Number(readRequesterUserId(req));
+  if (!multiCredentialsEnabled() || !(userId > 0)) return null;
+  const text = (value: unknown): string | null => (typeof value === 'string' && value.trim() !== '' ? value.trim().slice(0, 200) : null);
+  const { credential, session, body } = req.query;
+  return selectPickerCredential({ userId, provider, credentialId: text(credential), sessionId: text(session), body: text(body) });
+}
+
+// Example: curl -b "$COOKIE_JAR" "$BASE_URL/api/providers/glm/models?credential=p5-glm&body=claude"
 router.get(
   '/:provider/models',
   asyncHandler(async (req: Request, res: Response) => {
@@ -1768,9 +1799,10 @@ router.get(
     // which uses the operator's shared environment (unchanged behaviour).
     const userId = (req as Request & { user?: { id?: string | number } }).user?.id ?? null;
     assertRequestIdentity(req, true);
+    const picker = pickerSelectionOf(req, provider);
     const result = await providerModelsService.getProviderModels(
       provider,
-      { bypassCache },
+      { bypassCache, ...(picker ? { credential: picker.handle } : {}) },
       userId,
       (req as Request & { user?: unknown }).user,
     );
@@ -1784,6 +1816,7 @@ router.get(
       models: result.models,
       cache: result.cache,
       revalidating: result.revalidating === true,
+      ...(picker ? buildPickerCredentials(picker, result.models.OPTIONS.map((option) => option.value)) : {}),
     }));
   }),
 );
@@ -1809,6 +1842,26 @@ router.post(
     });
     assertSessionRequestFence(req, accessFence, false);
     res.json(createApiSuccessResponse(result));
+  }),
+);
+
+// ADR-273 §3.3: moves the CALLER's pin of an existing chat to another of their credentials.
+// The only way a pin changes; a turn that names another credential is refused instead.
+// Example: curl -X PUT -b "$COOKIE_JAR" -H 'content-type: application/json' \
+//   -d '{"credentialId":"p5-claude"}' "$BASE_URL/api/providers/claude/sessions/$SESSION_ID/credential"
+router.put(
+  '/:provider/sessions/:sessionId/credential',
+  asyncHandler(async (req: Request, res: Response) => {
+    const provider = parseBodyOrEngineProvider(req.params.provider);
+    const sessionId = parseSessionId(req.params.sessionId);
+    const accessFence = captureSessionRequestFence(req, sessionId, 'write');
+    const session = sessionsDb.getSessionById(sessionId);
+    if (session?.provider !== provider) {
+      throw new AppError(`Session "${sessionId}" was not found.`, { code: 'SESSION_NOT_FOUND', statusCode: 404 });
+    }
+    assertSessionRequestFence(req, accessFence, true);
+    const caller = { userId: Number(readRequesterUserId(req)), ipAddress: req.ip ?? null };
+    res.json(createApiSuccessResponse(switchSessionCredential(caller, session, req.body?.credentialId)));
   }),
 );
 
@@ -1863,8 +1916,9 @@ router.post(
     // falling through to official Anthropic — is never a safe degradation. This
     // gate accepts exactly the key a later turn can spend: the caller's own
     // (apply-claude-engine-provider-env; the install-wide slot is inert,
-    // ADR-152 A1 §3.8).
-    if (engine !== OFFICIAL_ENGINE && resolveSlotKey(userId, engine) === null) {
+    // ADR-152 A1 §3.8), an own extra key chosen for that engine included (ADR-273).
+    if (engine !== OFFICIAL_ENGINE
+      && resolveHandleSlotKey(resolveCredentialChoice({ user: userId, unit: engine, sessionId, ownOnly: true }), engine) === null) {
       throw new AppError(`No stored key for engine "${engine}".`, {
         code: 'ENGINE_PROVIDER_UNAVAILABLE',
         statusCode: 400,
@@ -2099,7 +2153,7 @@ router.get(
 // ordinary resolve flow (resolveResumeModel's provider-current branch). What that
 // deletion actually RESTORES depends on the provider CLASS, and this route does
 // not pretend to restore more than it can:
-//   • per-session-memory providers (claude transcript, opencode.db, cursor store,
+//   • per-session-memory providers (claude transcript, opencode.db,
 //     the agy/antigravity brain) → resume reads THEIR OWN store again, so the
 //     session returns to the model it is genuinely running on.
 //   • memoryless providers (codex / hermes / hosted vendors) have no
@@ -2949,6 +3003,7 @@ router.get('/search/sessions', asyncHandler(async (req: Request, res: Response) 
   });
 
   try {
+    requirePlatformCapability('pinned-file-read');
     await sessionConversationsSearchService.search({
       query,
       limit,
@@ -2998,7 +3053,9 @@ router.get('/search/sessions', asyncHandler(async (req: Request, res: Response) 
       closed = true;
     } else if (!closed) {
       ensureHeaders();
-      stream.send({ error: 'Search failed' }, 'error');
+      stream.send({
+        error: 'Search failed', ...(error instanceof PlatformCapabilityError ? { code: error.code } : {}),
+      }, 'error');
     }
   } finally {
     if (!closed) stream.end();

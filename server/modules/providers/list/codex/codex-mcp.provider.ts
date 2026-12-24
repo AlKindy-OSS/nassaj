@@ -8,6 +8,7 @@ import TOML from '@iarna/toml';
 
 import { McpProvider } from '@/modules/providers/shared/mcp/mcp.provider.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
+import { resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
 import { resolvedKnob } from '@/services/isolation/resolved-knob.js';
 import type { McpScope, ProviderMcpServer, UpsertProviderMcpServerInput } from '@/shared/types.js';
 import {
@@ -97,7 +98,7 @@ export class CodexMcpProvider extends McpProvider {
     if (!isMemberActor(userId)) {
       return path.join(process.env.CODEX_HOME || path.join(process.env.HOME || os.homedir(), '.codex'), 'config.toml');
     }
-    const env = resolveProviderEnv(userId, 'codex', process.env);
+    const env = resolveProviderEnv(userId, 'codex', process.env, 'chat', { credential: resolveCredentialChoice({ user: userId, unit: 'codex' }) });
     return path.join(resolvedKnob(env, 'CODEX_HOME'), 'config.toml');
   }
 

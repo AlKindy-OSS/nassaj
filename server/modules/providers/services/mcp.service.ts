@@ -23,8 +23,8 @@ import { AppError } from '@/shared/utils.js';
  * Connector fan-out is narrower than generic MCP configuration support.
  *
  * This allowlist is an explicit rollout decision, not a capability-derived list.
- * Antigravity/agy and Cursor now have writer→installed-real-reader contract
- * tests, but remain intentionally unarmed until a separate rollout decision or
+ * Antigravity/agy now has writer→installed-real-reader contract
+ * tests, but remains intentionally unarmed until a separate rollout decision or
  * feature flag covers lifecycle/reconciliation behavior. OpenCode, Kimi
  * chat and Hermes are also unarmed for the blockers documented in B-740.
  */

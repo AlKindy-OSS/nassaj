@@ -24,6 +24,7 @@
  * Pure and DOM-free so the row set is unit-tested without cmdk or React.
  */
 
+import type { AccountsInUse } from '../../../credential-switch/useAccountsInUse';
 import {
   ELIGIBLE_ENGINE_PROVIDERS,
   engineProviderHost,
@@ -34,6 +35,8 @@ import { engineKeySlot, type EngineAxisId } from '../../../../../shared/bodyEngi
 import type { LOCAL_ENGINE } from '../../../../../shared/localEngine';
 import { vendorForSlot } from '../../../../../shared/vendors';
 import type { LLMProvider, ProviderModelOption, ProviderModelsDefinition } from '../../../../types/app';
+import { getProviderCapabilities } from '../../constants/providerCapabilities';
+import { foldLevels, levelsOf } from '../../utils/modelLevels';
 
 /** One selectable line in the picker. */
 export type PickerRow = {
@@ -41,6 +44,7 @@ export type PickerRow = {
   key: string;
   /** The model id that goes on the wire for this body. */
   model: string;
+  levelKeywords?: string[];
   label: string;
   /** The catalog's own description line, if any. */
   description?: string;
@@ -143,7 +147,6 @@ const OPENCODE_UPSTREAM = {
 const NATIVE_ENGINE: Partial<Record<LLMProvider, { key: string; vars: Record<string, string> }>> = {
   claude: { key: 'subscription', vars: { engine: 'Anthropic' } },
   codex: { key: 'subscription', vars: { engine: 'OpenAI' } },
-  cursor: { key: 'subscription', vars: { engine: 'Cursor' } },
   antigravity: { key: 'subscription', vars: { engine: 'Antigravity' } },
   dsh: { key: 'apiKey', vars: { engine: 'DeepSeek' } },
 };
@@ -168,6 +171,13 @@ export type RowsOptions = {
    * greyed; the engines page is the one place that says it needs a key.
    */
   hideUnlinked?: boolean;
+  /** ADR-273: the account each body runs on, where the server names one. */
+  accounts?: AccountsInUse;
+  /**
+   * T-2274: the model in use. Given, a body whose level is part of the model id lists each model
+   * once, on this level. Left out (favourites), every id keeps its own row.
+   */
+  foldFor?: string;
 };
 
 /** Whether an OpenCode option belongs in the list: canonical id, and linked when asked. */
@@ -189,8 +199,8 @@ const splitOpenCodeId = (id: string): { upstream: string; slug: string } => {
   return at < 0 ? { upstream: '', slug: id } : { upstream: id.slice(0, at), slug: id.slice(at + 1) };
 };
 
-/** The engine descriptor for one model id under one body. */
-function engineFor(body: LLMProvider, modelId: string): PickerRow['engine'] {
+/** The engine descriptor for one model id under one body, on the account in use when it is known. */
+function engineFor(body: LLMProvider, modelId: string, account?: AccountsInUse[string]): PickerRow['engine'] {
   if (body === 'opencode') {
     const { upstream } = splitOpenCodeId(modelId);
     if (/^nassaj_local_[a-f0-9]{32}$/.test(upstream)) {
@@ -204,7 +214,11 @@ function engineFor(body: LLMProvider, modelId: string): PickerRow['engine'] {
     return { key: 'upstream', vars: { engine: upstream || 'opencode' } };
   }
 
-  return NATIVE_ENGINE[body] ?? { key: 'upstream', vars: { engine: body } };
+  const native = NATIVE_ENGINE[body];
+  if (native?.key === 'subscription' && account?.kind === 'api_key') return { ...native, key: 'apiKey' };
+  // «Your subscription» is not said of one another member shares.
+  if (native?.key === 'subscription' && account?.isShared) return { ...native, key: 'upstream' };
+  return native ?? { key: 'upstream', vars: { engine: body } };
 }
 
 /**
@@ -239,13 +253,17 @@ export function rowsForBody(
   const own = body === 'opencode'
     ? qwenFiltered.filter((option) => opencodeOptionListed(option, keyStatuses, options.hideUnlinked === true))
     : qwenFiltered;
+  const listed = options.foldFor !== undefined && getProviderCapabilities(body).effort.fromModel
+    ? foldLevels(own, options.foldFor)
+    : own;
   const bodyAuthMode = authModes?.[body];
-  const rows: PickerRow[] = own.map((option) => ({
+  const rows: PickerRow[] = listed.map((option) => ({
     key: `${body}:${option.value}`,
     model: option.value,
+    ...(listed !== own && { levelKeywords: levelsOf(own, option.value).map(({ level }) => level) }),
     label: option.label,
     description: option.description === 'local' ? undefined : option.description,
-    engine: engineFor(body, option.value),
+    engine: engineFor(body, option.value, options.accounts?.[body]),
     engineProvider: null,
     locked: false,
     authMode: bodyAuthMode ?? undefined,
@@ -279,6 +297,7 @@ export function rowsForBody(
       rows.push({
         key: `claude:engine:${engine}:${option.value}`,
         model: option.value,
+    ...(listed !== own && { levelKeywords: levelsOf(own, option.value).map(({ level }) => level) }),
         label: option.label,
         description: option.description,
         engine: { key: 'yourKey', vars: { host } },

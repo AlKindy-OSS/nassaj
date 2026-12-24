@@ -26,6 +26,8 @@ import {
   bulkDeletePhrases, confirmPhraseMatches, projectConfirmPhrase, sessionConfirmPhrase,
 } from '../../../../shared/delete-confirm-phrase.js';
 
+import { platformSupports } from '../../../platform/capabilities.js';
+
 import { findBusySessions } from './session-busy.js';
 
 /** Owner decision Q3 (default): a hard delete always removes the transcript. */
@@ -36,7 +38,7 @@ export type DeleteConfirmation =
   | { kind: 'phrase'; value: string | null }
   | { kind: 'bulk'; value: string | null; count: number };
 
-type SessionLike = { session_id: string; custom_name: string | null; created_at?: string | null; updated_at?: string | null };
+type SessionLike = { session_id: string; jsonl_path?: string | null; custom_name: string | null; created_at?: string | null; updated_at?: string | null };
 type ProjectLike = { project_id: string; project_path: string; custom_project_name?: string | null };
 
 const mismatch = () => new AppError('The confirmation does not match. Nothing was deleted.', {
@@ -73,6 +75,17 @@ export function assertHardDeleteReady(): void {
       code: 'DELETION_UNAVAILABLE', statusCode: 503,
     });
   }
+}
+
+/**
+ * ADR-276 D3: 409 where the platform cannot prove which transcript file it removes. Raised by
+ * the preview too, so the person learns it before typing the phrase.
+ */
+export function assertTranscriptRemovalSupported(sessions: readonly { jsonl_path?: string | null }[]): void {
+  if (platformSupports('pinned-file-read') || !sessions.some((session) => session.jsonl_path?.trim())) return;
+  throw new AppError('Permanent delete is not available on Windows yet. Nothing was deleted; archive still works.', {
+    code: 'DELETION_UNSUPPORTED', statusCode: 409,
+  });
 }
 
 /** The phrase that confirms deleting this session (D10). */
@@ -169,10 +182,16 @@ function countForSessions(where: string, param: string): PreviewCounts {
 
 /** What a session hard delete removes; counts from the DB only, no transcript read. */
 export function buildSessionDeletePreview(session: SessionLike) {
+  assertTranscriptRemovalSupported([session]);
   return { confirmPhrase: sessionDeletePhrase(session), counts: countForSessions('session_id = ?', session.session_id), filesKept: true };
+}
+
+function transcriptsOfProject(projectPath: string): { jsonl_path: string | null }[] {
+  return getConnection().prepare('SELECT jsonl_path FROM sessions WHERE project_path = ?').all(projectPath) as { jsonl_path: string | null }[];
 }
 
 /** What a project hard delete removes; counts from the DB only. */
 export function buildProjectDeletePreview(project: ProjectLike) {
+  assertTranscriptRemovalSupported(transcriptsOfProject(project.project_path));
   return { confirmPhrase: projectDeletePhrase(project), counts: countForSessions('project_path = ?', project.project_path), filesKept: true };
 }

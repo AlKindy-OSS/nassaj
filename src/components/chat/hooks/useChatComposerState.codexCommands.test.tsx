@@ -145,7 +145,7 @@ function renderComposer(provider = 'codex', overrides: Record<string, unknown> =
     engineProvider: null,
     permissionMode: 'default',
     cyclePermissionMode: () => {},
-    cursorModel: 'cursor', claudeModel: 'claude', codexModel: 'gpt-5',
+    claudeModel: 'claude', codexModel: 'gpt-5',
     antigravityModel: 'ag', opencodeModel: 'oc',
     deepseekModel: 'deepseek', glmModel: 'glm',
     isLoading: false,

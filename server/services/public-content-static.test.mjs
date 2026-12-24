@@ -22,10 +22,10 @@ function fixture(t) {
     chmodSync(base, 0o700);
     t.after(() => rmSync(base, { recursive: true, force: true }));
     const source = path.join(base, 'src');
-    mkdirSync(path.join(source, 'lifetrip', 'brand'), { recursive: true });
-    writeFileSync(path.join(source, 'lifetrip', 'index.html'), '<!doctype html><title>v1</title>');
-    writeFileSync(path.join(source, 'lifetrip', 'page.css'), 'body{color:#123}');
-    writeFileSync(path.join(source, 'lifetrip', 'brand', 'logo.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
+    mkdirSync(path.join(source, 'sitedemo', 'brand'), { recursive: true });
+    writeFileSync(path.join(source, 'sitedemo', 'index.html'), '<!doctype html><title>v1</title>');
+    writeFileSync(path.join(source, 'sitedemo', 'page.css'), 'body{color:#123}');
+    writeFileSync(path.join(source, 'sitedemo', 'brand', 'logo.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
     return { base, source, root: path.join(base, 'content') };
 }
 
@@ -38,10 +38,10 @@ test('publish creates an immutable revision and an atomic pointer', async (t) =>
     assert.equal(first.action, 'published');
     assert.equal(first.epoch, 1);
     assert.match(first.revision, /^[a-f0-9]{64}$/);
-    const asset = readPublicSiteAsset(fx.root, SITE, 'lifetrip/index.html');
+    const asset = readPublicSiteAsset(fx.root, SITE, 'sitedemo/index.html');
     assert.equal(asset.bytes.toString(), '<!doctype html><title>v1</title>');
     assert.equal(asset.mime, 'text/html; charset=utf-8');
-    assert.equal(readPublicSiteAsset(fx.root, SITE, 'lifetrip/brand/logo.png').mime, 'image/png');
+    assert.equal(readPublicSiteAsset(fx.root, SITE, 'sitedemo/brand/logo.png').mime, 'image/png');
 
     // Identical input is the same revision; the pointer advances, bytes do not.
     const again = await publish(fx);
@@ -53,18 +53,18 @@ test('publish creates an immutable revision and an atomic pointer', async (t) =>
 test('a second publish swaps the pointer without touching the old revision', async (t) => {
     const fx = fixture(t);
     const first = await publish(fx);
-    writeFileSync(path.join(fx.source, 'lifetrip', 'index.html'), '<!doctype html><title>v2</title>');
+    writeFileSync(path.join(fx.source, 'sitedemo', 'index.html'), '<!doctype html><title>v2</title>');
     const second = await publish(fx);
     assert.notEqual(second.revision, first.revision);
-    assert.equal(readPublicSiteAsset(fx.root, SITE, 'lifetrip/index.html').bytes.toString(), '<!doctype html><title>v2</title>');
+    assert.equal(readPublicSiteAsset(fx.root, SITE, 'sitedemo/index.html').bytes.toString(), '<!doctype html><title>v2</title>');
     // The superseded revision is still on disk, byte-identical — that is what rollback needs.
-    const old = readFileSync(path.join(fx.root, 'bundles', SITE, first.revision, 'lifetrip', 'index.html'));
+    const old = readFileSync(path.join(fx.root, 'bundles', SITE, first.revision, 'sitedemo', 'index.html'));
     assert.equal(old.toString(), '<!doctype html><title>v1</title>');
 
     const back = await run(['rollback', '--site', SITE, '--to', first.revision, '--root', fx.root]);
     assert.equal(back.revision, first.revision);
     assert.equal(back.epoch, second.epoch + 1);
-    assert.equal(readPublicSiteAsset(fx.root, SITE, 'lifetrip/index.html').bytes.toString(), '<!doctype html><title>v1</title>');
+    assert.equal(readPublicSiteAsset(fx.root, SITE, 'sitedemo/index.html').bytes.toString(), '<!doctype html><title>v1</title>');
 });
 
 test('rollback refuses an unknown revision', async (t) => {
@@ -77,39 +77,39 @@ test('withdraw fails the reader closed and restore brings it back', async (t) =>
     const fx = fixture(t);
     await publish(fx);
     await run(['withdraw', '--site', SITE, '--root', fx.root]);
-    unavailable(() => readPublicSiteAsset(fx.root, SITE, 'lifetrip/index.html'));
+    unavailable(() => readPublicSiteAsset(fx.root, SITE, 'sitedemo/index.html'));
     await run(['restore', '--site', SITE, '--root', fx.root]);
-    assert.ok(readPublicSiteAsset(fx.root, SITE, 'lifetrip/index.html').bytes.length > 0);
+    assert.ok(readPublicSiteAsset(fx.root, SITE, 'sitedemo/index.html').bytes.length > 0);
 });
 
 test('traversal, dotfiles, and unknown types never resolve', async (t) => {
     const fx = fixture(t);
     await publish(fx);
-    for (const bad of ['../../etc/passwd', 'lifetrip/../../../etc/passwd', '/etc/passwd', '.env',
-        'lifetrip/.hidden.html', 'lifetrip/index.php', 'lifetrip/', 'lifetrip/index.html\0.png']) {
+    for (const bad of ['../../etc/passwd', 'sitedemo/../../../etc/passwd', '/etc/passwd', '.env',
+        'sitedemo/.hidden.html', 'sitedemo/index.php', 'sitedemo/', 'sitedemo/index.html\0.png']) {
         unavailable(() => readPublicSiteAsset(fx.root, SITE, bad));
     }
     // Declared in no manifest: refused even though the name is well formed.
-    unavailable(() => readPublicSiteAsset(fx.root, SITE, 'lifetrip/absent.html'));
+    unavailable(() => readPublicSiteAsset(fx.root, SITE, 'sitedemo/absent.html'));
 });
 
 test('a symlink is refused at publish time and at read time', async (t) => {
     const fx = fixture(t);
-    symlinkSync('/etc/passwd', path.join(fx.source, 'lifetrip', 'leak.txt'));
+    symlinkSync('/etc/passwd', path.join(fx.source, 'sitedemo', 'leak.txt'));
     await assert.rejects(publish(fx), /symlink/);
-    rmSync(path.join(fx.source, 'lifetrip', 'leak.txt'));
+    rmSync(path.join(fx.source, 'sitedemo', 'leak.txt'));
 
     const published = await publish(fx);
     // Swap a published file for a symlink: O_NOFOLLOW must reject it, not follow it.
-    const target = path.join(fx.root, 'bundles', SITE, published.revision, 'lifetrip', 'page.css');
+    const target = path.join(fx.root, 'bundles', SITE, published.revision, 'sitedemo', 'page.css');
     rmSync(target);
     symlinkSync('/etc/passwd', target);
-    unavailable(() => readPublicSiteAsset(fx.root, SITE, 'lifetrip/page.css'));
+    unavailable(() => readPublicSiteAsset(fx.root, SITE, 'sitedemo/page.css'));
     // An intermediate directory swapped for a symlink is rejected too.
-    const directory = path.join(fx.root, 'bundles', SITE, published.revision, 'lifetrip', 'brand');
+    const directory = path.join(fx.root, 'bundles', SITE, published.revision, 'sitedemo', 'brand');
     rmSync(directory, { recursive: true });
     symlinkSync('/etc', directory);
-    unavailable(() => readPublicSiteAsset(fx.root, SITE, 'lifetrip/brand/logo.png'));
+    unavailable(() => readPublicSiteAsset(fx.root, SITE, 'sitedemo/brand/logo.png'));
 });
 
 test('size and type ceilings are enforced by the publisher', async (t) => {
@@ -140,7 +140,7 @@ test('content survives a client generation swap and refuses to live inside the a
     // Simulate the atomic promote: dist is replaced wholesale.
     renameSync(path.join(appRoot, 'dist'), path.join(appRoot, 'dist.atomic.predeploy-previous-1'));
     mkdirSync(path.join(appRoot, 'dist'), { recursive: true });
-    assert.ok(readPublicSiteAsset(fx.root, SITE, 'lifetrip/index.html').bytes.length > 0);
+    assert.ok(readPublicSiteAsset(fx.root, SITE, 'sitedemo/index.html').bytes.length > 0);
 
     assert.equal(resolvePublicContentRoot({ env: { NASSAJ_PUBLIC_CONTENT_ROOT: path.join(appRoot, 'dist', 'x') }, appRoot }), null);
     assert.equal(resolvePublicContentRoot({ env: { NASSAJ_PUBLIC_CONTENT_ROOT: 'relative/path' }, appRoot }), null);
@@ -151,13 +151,13 @@ test('content survives a client generation swap and refuses to live inside the a
 });
 
 test('request targets: origin root and reserved names are refused, site roots resolve', () => {
-    assert.deepEqual(resolveRequestTarget('/uqud-example/lifetrip/'), { siteId: 'uqud-example', relativePath: 'lifetrip/index.html' });
+    assert.deepEqual(resolveRequestTarget('/uqud-example/sitedemo/'), { siteId: 'uqud-example', relativePath: 'sitedemo/index.html' });
     // `/<site>` has no trailing slash: a redirect candidate the caller must gate on publication.
     assert.deepEqual(resolveRequestTarget('/uqud-example'), { siteId: 'uqud-example', relativePath: null });
     // `/<site>/` serves that site's own root index.html directly.
     assert.deepEqual(resolveRequestTarget('/uqud-example/'), { siteId: 'uqud-example', relativePath: 'index.html' });
     for (const bad of ['/', '/api/sessions', '/assets/app.js',
-        '/UQUD-Example/lifetrip/', '/uqud-example/.git/config', '/uqud-example/lifetrip/app.php']) {
+        '/UQUD-Example/sitedemo/', '/uqud-example/.git/config', '/uqud-example/sitedemo/app.php']) {
         assert.equal(resolveRequestTarget(bad), null, bad);
     }
 });
@@ -176,7 +176,7 @@ test('served bytes are sandboxed away from this origin', async (t) => {
     const origin = `http://127.0.0.1:${server.address().port}`;
     const get = (suffix, init) => fetch(`${origin}${suffix}`, init);
 
-    const page = await get(`/${SITE}/lifetrip/`);
+    const page = await get(`/${SITE}/sitedemo/`);
     assert.equal(page.status, 200);
     assert.equal(page.headers.get('content-type'), 'text/html; charset=utf-8');
     const csp = page.headers.get('content-security-policy');
@@ -187,17 +187,17 @@ test('served bytes are sandboxed away from this origin', async (t) => {
     assert.equal(page.headers.get('service-worker-allowed'), null);
     assert.equal(await page.text(), '<!doctype html><title>v1</title>');
 
-    const png = await get(`/${SITE}/lifetrip/brand/logo.png`);
+    const png = await get(`/${SITE}/sitedemo/brand/logo.png`);
     assert.equal(png.status, 200);
     assert.equal(png.headers.get('content-type'), 'image/png');
 
     // Everything else falls through to the application, and leaks no existence.
-    for (const suffix of [`/${SITE}/`, `/${SITE}/lifetrip/absent.html`, '/api/whatever', '/']) {
+    for (const suffix of [`/${SITE}/`, `/${SITE}/sitedemo/absent.html`, '/api/whatever', '/']) {
         const response = await get(suffix);
         assert.equal(response.status, 404, suffix);
         assert.equal(await response.text(), 'spa-fallback', suffix);
     }
-    const worker = await get(`/${SITE}/lifetrip/`, { headers: { 'Service-Worker': 'script' } });
+    const worker = await get(`/${SITE}/sitedemo/`, { headers: { 'Service-Worker': 'script' } });
     assert.equal(worker.status, 404);
 });
 

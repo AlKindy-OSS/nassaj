@@ -2,14 +2,15 @@ import {
   useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 
 import { cn } from '../../lib/utils';
 import { formatLastSeen } from '../participants/utils';
+import ReminderGroup, { GROUP_HEADING_CLASS } from '../reminders/ReminderGroup';
 import { resolveTextDirection } from '../../utils/textDirection';
 
+import NotificationLink from './NotificationLink';
 import { notificationHref, type MentionNotification } from './notificationsApi';
 import { useNotifications, type NotificationsContextValue } from './NotificationsProvider';
 import { serverTimeIso } from '../internal-session-chat/serverTime';
@@ -36,7 +37,7 @@ function anchoredStyle(trigger: HTMLElement): CSSProperties {
 
 /** A notification row: a link to the deep link; reading never waits for the server. */
 function NotificationRow({ item, onActivate }: { item: MentionNotification; onActivate: (item: MentionNotification) => void }) {
-  const { t, i18n } = useTranslation('chat');
+  const { t, i18n } = useTranslation(['chat', 'common']);
   const unread = !item.readAt;
   const createdAt = serverTimeIso(item.createdAt);
   const title = item.sessionTitle || t('mentionNotifications.untitledSession');
@@ -46,36 +47,26 @@ function NotificationRow({ item, onActivate }: { item: MentionNotification; onAc
   const [before, after = ''] = t(labelKey, { title: '\u0000' }).split('\u0000');
   return (
     <li>
-      <Link
-        to={notificationHref(item)}
-        onClick={() => onActivate(item)}
-        className="flex min-h-[var(--control-height-touch)] w-full items-start gap-2.5 rounded-lg px-2 py-2 text-start hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
-      >
-        <span
-          aria-hidden="true"
-          className={cn('mt-1.5 h-2 w-2 shrink-0 rounded-full', unread ? 'bg-primary' : 'bg-transparent')}
-        />
-        <span className="min-w-0 flex-1">
-          <span className={cn('block text-sm leading-5 text-foreground', unread ? 'font-semibold' : 'font-normal')}>
-            {unread && <span className="sr-only">{t('mentionNotifications.unread')}</span>}
-            <bdi>{item.actor?.username ?? t('mentionNotifications.unknownActor')}</bdi>{' '}
-            <span>{before}<bdi>{title}</bdi>{after}</span>
-          </span>
-          {item.excerpt && (
-            // One base direction by majority (as in the bubble): a leading Latin
-            // @mention must not turn an Arabic excerpt LTR.
-            <bdi
-              dir={resolveTextDirection(item.excerpt) ?? 'auto'}
-              className="mt-0.5 line-clamp-2 block break-words text-start text-xs leading-5 text-muted-foreground"
-            >
-              <MentionText text={item.excerpt} />
-            </bdi>
-          )}
-          <time dateTime={createdAt} className="mt-0.5 block text-[11px] text-muted-foreground">
-            {formatLastSeen(createdAt, i18n.language)}
-          </time>
+      <NotificationLink to={notificationHref(item)} unread={unread} onClick={() => onActivate(item)}>
+        <span className={cn('block text-sm leading-5 text-foreground', unread ? 'font-semibold' : 'font-normal')}>
+          {unread && <span className="sr-only">{t('notificationCenter.unread', { ns: 'common' })}</span>}
+          <bdi>{item.actor?.username ?? t('mentionNotifications.unknownActor')}</bdi>{' '}
+          <span>{before}<bdi>{title}</bdi>{after}</span>
         </span>
-      </Link>
+        {item.excerpt && (
+          // One base direction by majority (as in the bubble): a leading Latin
+          // @mention must not turn an Arabic excerpt LTR.
+          <bdi
+            dir={resolveTextDirection(item.excerpt) ?? 'auto'}
+            className="mt-0.5 line-clamp-2 block break-words text-start text-xs leading-5 text-muted-foreground"
+          >
+            <MentionText text={item.excerpt} />
+          </bdi>
+        )}
+        <time dateTime={createdAt} className="mt-0.5 block text-[11px] text-muted-foreground">
+          {formatLastSeen(createdAt, i18n.language)}
+        </time>
+      </NotificationLink>
     </li>
   );
 }
@@ -83,10 +74,10 @@ function NotificationRow({ item, onActivate }: { item: MentionNotification; onAc
 const ROW_FOCUS_CLASS = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 function LoadingRows() {
-  const { t } = useTranslation('chat');
+  const { t } = useTranslation('common');
   return (
     <div aria-busy="true" className="space-y-1 p-1">
-      <span className="sr-only">{t('mentionNotifications.loading')}</span>
+      <span className="sr-only">{t('notificationCenter.loading')}</span>
       {[0, 1, 2].map((key) => (
         <div key={key} aria-hidden="true" className="flex gap-2.5 px-2 py-2">
           <span className="mt-1.5 h-2 w-2 rounded-full bg-muted" />
@@ -101,16 +92,16 @@ function LoadingRows() {
 }
 
 function ErrorState({ onRetry }: { onRetry: () => void }) {
-  const { t } = useTranslation('chat');
+  const { t } = useTranslation('common');
   return (
     <div className="flex flex-col items-start gap-2 px-3 py-3 text-sm">
-      <p className="text-danger">{t('mentionNotifications.error')}</p>
+      <p className="text-danger">{t('notificationCenter.error')}</p>
       <button
         type="button"
         onClick={onRetry}
         className={cn('min-h-[var(--control-height-touch)] rounded-md px-3 text-sm font-medium text-foreground hover:bg-accent', ROW_FOCUS_CLASS)}
       >
-        {t('mentionNotifications.retry')}
+        {t('notificationCenter.retry')}
       </button>
     </div>
   );
@@ -145,17 +136,20 @@ function useLoadMoreFocus(ctx: NotificationsContextValue) {
   return { listRef, more };
 }
 
-function PanelBody({ ctx, onActivate }: { ctx: NotificationsContextValue; onActivate: (item: MentionNotification) => void }) {
-  const { t } = useTranslation('chat');
+type MentionListProps = {
+  ctx: NotificationsContextValue;
+  onActivate: (item: MentionNotification) => void;
+  /** Named only when the reminders group stands above it. */
+  withHeading: boolean;
+};
+
+function MentionList({ ctx, onActivate, withHeading }: MentionListProps) {
+  const { t } = useTranslation(['chat', 'common']);
   const { listRef, more } = useLoadMoreFocus(ctx);
   const { list } = ctx;
-  if (list.status === 'loading' || list.status === 'idle') return <LoadingRows />;
-  if (list.status === 'error') return <ErrorState onRetry={ctx.retry} />;
-  if (list.items.length === 0) {
-    return <p className="px-3 py-4 text-sm text-muted-foreground">{t('mentionNotifications.empty')}</p>;
-  }
   return (
     <>
+      {withHeading && <h3 className={GROUP_HEADING_CLASS}>{t('notificationCenter.mentions', { ns: 'common' })}</h3>}
       <ul ref={listRef} className="space-y-0.5 p-1">
         {list.items.map((item) => <NotificationRow key={item.id} item={item} onActivate={onActivate} />)}
       </ul>
@@ -177,6 +171,28 @@ function PanelBody({ ctx, onActivate }: { ctx: NotificationsContextValue; onActi
   );
 }
 
+/** Reminders above mentions; one shared loading, error and empty state for both. */
+function PanelBody({ ctx, onActivate }: { ctx: NotificationsContextValue; onActivate: (item: MentionNotification) => void }) {
+  const { t } = useTranslation('common');
+  const { list, reminders, available } = ctx;
+  const mentions = available ? list.status : 'ready';
+  const hasReminders = reminders.items.length > 0;
+  const failed = mentions === 'error' || reminders.status === 'error';
+  const loading = mentions === 'loading' || mentions === 'idle' || reminders.status === 'loading';
+  const hasMentions = available && list.items.length > 0;
+  return (
+    <>
+      {hasReminders && <ReminderGroup items={reminders.items} onActivate={() => ctx.close(false)} />}
+      {failed && <ErrorState onRetry={ctx.retry} />}
+      {loading && !failed && <LoadingRows />}
+      {!failed && !loading && !hasReminders && !hasMentions && (
+        <p className="px-3 py-4 text-sm text-muted-foreground">{t('notificationCenter.empty')}</p>
+      )}
+      {hasMentions && <MentionList ctx={ctx} onActivate={onActivate} withHeading={hasReminders} />}
+    </>
+  );
+}
+
 /** Keeps Tab inside the modal sheet (narrow screens only). */
 function trapTab(event: KeyboardEvent<HTMLDivElement>) {
   const focusables = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE));
@@ -189,10 +205,10 @@ function trapTab(event: KeyboardEvent<HTMLDivElement>) {
 }
 
 function PanelHeader({ titleId, modal, ctx }: { titleId: string; modal: boolean; ctx: NotificationsContextValue }) {
-  const { t } = useTranslation('chat');
+  const { t } = useTranslation('common');
   return (
     <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
-      <h2 id={titleId} className="text-sm font-semibold">{t('mentionNotifications.title')}</h2>
+      <h2 id={titleId} className="text-sm font-semibold">{t('notificationCenter.title')}</h2>
       <div className="flex items-center gap-1">
         <button
           type="button"
@@ -200,13 +216,13 @@ function PanelHeader({ titleId, modal, ctx }: { titleId: string; modal: boolean;
           disabled={ctx.unreadCount === 0}
           className={cn('min-h-8 rounded-md px-2 text-xs font-medium text-primary hover:bg-accent disabled:text-muted-foreground disabled:hover:bg-transparent [@media(pointer:coarse)]:min-h-11', ROW_FOCUS_CLASS)}
         >
-          {t('mentionNotifications.markAllRead')}
+          {t('notificationCenter.markAllRead')}
         </button>
         {modal && (
           <button
             type="button"
             onClick={() => ctx.close(true)}
-            aria-label={t('mentionNotifications.close')}
+            aria-label={t('notificationCenter.close')}
             className={cn('flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground', ROW_FOCUS_CLASS)}
           >
             <X className="h-4 w-4" aria-hidden="true" />

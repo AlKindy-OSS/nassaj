@@ -4,7 +4,8 @@ import {
 } from '@/modules/database/index.js';
 import { purgeProjectLogoFiles } from '@/modules/projects/services/project-logo.service.js';
 import {
-  assertHardDeleteReady, assertProjectDeleteConfirmed, assertSessionsIdle, assertStillDeletable, createRemovalContext,
+  assertHardDeleteReady, assertProjectDeleteConfirmed, assertSessionsIdle, assertStillDeletable,
+  assertTranscriptRemovalSupported, createRemovalContext,
   isRetryableRefusal, mapDeleteTransactionError, probeSessionTranscript, removeOpenCodeSession, removeSessionTranscript,
   type TranscriptRemoval,
 } from '@/modules/providers/index.js';
@@ -26,6 +27,7 @@ export type ProjectDeleteActor = {
 function preflightProjectDelete(row: { project_id: string; project_path: string; custom_project_name?: string | null },
   sessions: TranscriptRow[], actor: ProjectDeleteActor): void {
   assertHardDeleteReady();
+  assertTranscriptRemovalSupported(sessions);
   assertProjectDeleteConfirmed(row, actor.confirm ?? null);
   assertSessionsIdle(sessions.map((session) => session.session_id));
 }

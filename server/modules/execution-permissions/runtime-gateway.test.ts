@@ -132,13 +132,20 @@ test('T-1593: actual index boot gate executes split counters and permits the rec
   const fs = await import('node:fs');
   const { isPermissionReconciliationFatal } = await import('./runtime-gateway.js');
   const source = fs.readFileSync(new URL('../../index.js', import.meta.url), 'utf8');
-  const start = source.indexOf('if (isPermissionReconciliationFatal(permissionReconciliation))');
+  // The pinned line changed on purpose (ADR-283 H6): only an activation boot overrides the default.
+  const start = source.indexOf(
+    'if (isPermissionReconciliationFatal(permissionReconciliation, activationPending ? false : undefined))');
   assert.ok(start > 0);
   const end = source.indexOf('\n        }', start) + '\n        }'.length;
-  const gate = new Function('permissionReconciliation', 'isPermissionReconciliationFatal', source.slice(start, end));
-  assert.doesNotThrow(() => gate({ unknownLocal: 1, unknownExternal: 0, stillActive: 0 }, isPermissionReconciliationFatal));
-  assert.throws(() => gate({ unknownLocal: 0, unknownExternal: 1, stillActive: 0 }, isPermissionReconciliationFatal), /PERMISSION_RECONCILIATION_BLOCKED/);
-  assert.doesNotThrow(() => gate({ unknownLocal: 0, unknownExternal: 0, stillActive: 0 }, isPermissionReconciliationFatal));
+  const run = new Function('permissionReconciliation', 'isPermissionReconciliationFatal', 'activationPending', source.slice(start, end));
+  const gate = (summary: object, activationPending: boolean) => run(summary, isPermissionReconciliationFatal, activationPending);
+  // An ordinary boot is unchanged: an external unknown throws once and the manager's retry is clean.
+  assert.doesNotThrow(() => gate({ unknownLocal: 1, unknownExternal: 0, stillActive: 0 }, false));
+  assert.throws(() => gate({ unknownLocal: 0, unknownExternal: 1, stillActive: 0 }, false), /PERMISSION_RECONCILIATION_BLOCKED/);
+  assert.doesNotThrow(() => gate({ unknownLocal: 0, unknownExternal: 0, stillActive: 0 }, false));
+  // An activation boot is past the migrations mark, so that one throw would end a good update in MANUAL.
+  assert.doesNotThrow(() => gate({ unknownLocal: 0, unknownExternal: 1, stillActive: 0 }, true));
+  assert.throws(() => gate({ unknownLocal: 0, unknownExternal: 0, stillActive: 1 }, true), /PERMISSION_RECONCILIATION_BLOCKED/);
 });
 
 test('T-1593/B-1074: actual broker start records the validated wrapper kernel identity', async () => {

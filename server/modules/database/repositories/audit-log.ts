@@ -27,6 +27,8 @@ export type AuditAction =
   // The P2a-min hold actions (peer_relay_hold_*) left with the holds (T-2212); old rows keep them.
   | 'peer_relay_prompt_decided'
   | 'peer_relay_loop_guard'
+  // ADR-280 R4: a harness process's one-time relay secret was presented twice; its access ended.
+  | 'peer_relay_enrolment_replayed'
   | 'local_models_settings_updated'
   | 'local_model_server_changed'
   | 'document_share_created'
@@ -93,6 +95,17 @@ export type AuditAction =
   // T-2159: first turn per grantee per session on a grantor's credential.
   // Metadata { provider, ownerUserId, sessionId } — ids only, never content.
   | 'credential_grant_used'
+  // ADR-273 S9: the life of a named credential. Metadata carries ids and units only,
+  // never a name, an email or a key; the reconcile row carries counts only.
+  | 'credential_created'
+  | 'credential_renamed'
+  | 'credential_linked'
+  | 'credential_unlinked'
+  | 'credential_removed'
+  | 'credential_default_set'
+  | 'credential_migration_reconciled'
+  // ADR-273 §3.3: a chat was pinned to a credential (ids only; `source`: turn, switch or fork).
+  | 'session_credential_pinned'
   // B-1915: a rotated Claude refresh token kept in the sidecar because the
   // credential file held another one. Critical; metadata { reason, sidecar } only.
   | 'claude_refresh_token_preserved'
@@ -193,6 +206,8 @@ export type AuditAction =
   | 'project_visibility_mode_changed'
   | 'project_visibility_sweep_completed'
   | 'project_visibility_change_refused'
+  // ADR-282: the one-time record of people who had started chats without being added (ids only).
+  | 'project_unadded_launchers_recorded'
   // ADR-088 engine-pin decisions (B-258): a deliberate widening of this table
   // beyond auth events — routing a user's payload to a provider they did not
   // choose IS security-relevant. Metadata carries session id, stored/client
@@ -251,6 +266,8 @@ export type AuditAction =
   | 'spawn_vendor_execution_rejected'
   // ADR-221 I1: the OpenCode parity plugin dir was not intact; quarantined and re-staged.
   | 'opencode_parity_plugin_quarantined'
+  // ADR-280 R4: the same, for the Antigravity relay plugin dir.
+  | 'agy_relay_plugin_quarantined'
   // ADR-226 L4: NASSAJ_PROVIDER_CAGE is set but no longer wraps OpenCode (once per server process).
   | 'opencode_provider_cage_not_applied'
   | 'qwen_credential_set'
@@ -444,6 +461,7 @@ export type AuditAction =
   | 'harness_update_rollback_failed'
   | 'harness_snapshot_pruned'
   | 'harness_snapshot_aside_pruned'
+  | 'harness_store_set_aside'
   | 'harness_recovery_acknowledged'
   | 'harness_reconcile_resolved'
   // T-2062 owner CLI install. Metadata: provider, sha256, exitCode, cause.
@@ -480,7 +498,12 @@ export type AuditAction =
   | 'harness_guard_gap'
   // T-2147 (ADR-236 Addendum U3): the server found its deployed redaction bundle changed and
   // replaced it. Metadata { bundleId }.
-  | 'redaction_bundle_restored';
+  | 'redaction_bundle_restored'
+  // T-2273: this node's redaction check for Claude passed (metadata { reason }), so from now on a
+  // chat whose check fails is refused; and one such refusal, metadata { problems, repairs,
+  // sessionId }, codes only.
+  | 'model_redaction_armed'
+  | 'model_redaction_start_refused';
 
 /**
  * Hard cap on the stored User-Agent string (T-182). UA headers can be long and

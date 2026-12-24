@@ -50,6 +50,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { isPathInside, isSamePath, isUnsafeWindowsPath, realPathSync } from '../platform/windows-paths.js';
 import { isDeniedHostSecretEnvKey } from '../services/isolation/sanitize-vendor-agent-env.js';
 
 /**
@@ -510,19 +511,29 @@ export function containsSqliteContent(text: string): boolean {
 
 export type ForbiddenProjectRootReason = 'home' | 'secret';
 
-/** Canonical form of `p`: realpath when it exists, otherwise the lexical resolve. */
+/**
+ * Canonical form of `p`: realpath when it exists, otherwise the lexical resolve. On Windows a missing name
+ * is appended to its canonical folder, so a short folder name cannot hide a file still to be created.
+ */
 function canonical(p: string): string {
   const resolved = path.resolve(p);
   try {
-    return fs.realpathSync(resolved);
+    return realPathSync(resolved);
   } catch {
-    return resolved;
+    const parent = path.dirname(resolved);
+    return process.platform === 'win32' && parent !== resolved
+      ? path.join(canonical(parent), path.basename(resolved)) : resolved;
   }
 }
 
 /** True when `child` equals `parent` or lies strictly beneath it. */
 function isAtOrInside(child: string, parent: string): boolean {
-  return child === parent || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
+  return isPathInside(parent, child);
+}
+
+/** True when `candidate` is the service database or one of its side files. */
+function isDatabaseFile(candidate: string, current: SecretPolicy): boolean {
+  return current.databaseFiles.some((file) => isSamePath(file, candidate));
 }
 
 /** Both the lexical and canonical forms of a path, deduplicated. */
@@ -530,6 +541,11 @@ function forms(p: string): string[] {
   const lexical = path.resolve(p);
   const real = canonical(p);
   return lexical === real ? [lexical] : [lexical, real];
+}
+
+/** True when the path as typed, or its real path (a mapped drive is a network path), is an unsafe Windows one. */
+function hasUnsafeForm(p: string): boolean {
+  return process.platform === 'win32' && forms(p).some((form) => isUnsafeWindowsPath(form));
 }
 
 /**
@@ -616,7 +632,8 @@ function harnessHomeForms(homes: string[]): string[] {
 function isUnderHarnessSecretEntry(candidate: string, harnessHome: string): boolean {
   const relative = path.relative(harnessHome, candidate);
   if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) return false;
-  const first = relative.split(path.sep)[0];
+  const name = relative.split(path.sep)[0];
+  const first = process.platform === 'win32' ? name.toLowerCase() : name;
   return HARNESS_SECRET_ENTRIES.includes(first)
     || HARNESS_SECRET_ENTRY_PREFIX.test(first)
     || HARNESS_SECRET_ENTRY_SUFFIX.test(first);
@@ -653,6 +670,24 @@ function serviceRootForms(): string[] {
   return [...out];
 }
 
+/**
+ * The data folder of the desktop edition (database, logs), wherever its launcher put it, and on Windows
+ * also its usual place. Empty on a server, whose data folder is one of SECRET_HOME_ENTRIES.
+ */
+function desktopDataForms(homes: string[], databasePath: string): string[] {
+  const folders: string[] = [];
+  if (process.env.NASSAJ_DESKTOP === '1' && databasePath) {
+    // The launcher keeps the database at `<data folder>/data/auth.db` (desktop/host.cjs).
+    folders.push(path.dirname(path.dirname(path.resolve(databasePath))));
+  }
+  if (process.platform === 'win32') {
+    const roaming = homes.map((home) => path.join(home, 'AppData', 'Roaming'));
+    if (process.env.APPDATA) roaming.push(process.env.APPDATA);
+    folders.push(...roaming.map((folder) => path.join(folder, 'Nassaj')));
+  }
+  return [...new Set(folders.flatMap(forms))];
+}
+
 /** Joins every home with every entry, in lexical and canonical forms. */
 function expandUnderHomes(homes: string[], entries: readonly string[]): string[] {
   const out = new Set<string>();
@@ -674,6 +709,7 @@ function policy(): SecretPolicy {
   const envHome = os.homedir();
   const databasePath = process.env.DATABASE_PATH ?? '';
   const key = [envHome, passwdHome() ?? '', databasePath,
+    process.env.NASSAJ_DESKTOP ?? '', process.env.APPDATA ?? '',
     ...HARNESS_HOME_ENV_VARS.map((name) => process.env[name] ?? ''),
     ...SERVICE_ROOT_ENV_VARS.map((name) => process.env[name] ?? '')].join('\0');
   const now = Date.now();
@@ -689,7 +725,7 @@ function policy(): SecretPolicy {
     key,
     expiresAt: now + POLICY_TTL_MS,
     homes,
-    secrets: expandUnderHomes(homes, SECRET_HOME_ENTRIES),
+    secrets: [...expandUnderHomes(homes, SECRET_HOME_ENTRIES), ...desktopDataForms(homes, databasePath)],
     allowed: expandUnderHomes(homes, ALLOWED_HIDDEN_HOME_ENTRIES),
     databaseFiles: databaseFileForms(databasePath),
     harnessHomes: harnessHomeForms(homes),
@@ -745,13 +781,17 @@ function isSecretForm(candidate: string, current: SecretPolicy): boolean {
  *
  * The file rules apply only here, not to project-root decisions, so a root
  * that merely contains a `.env` or the database stays a valid project.
+ *
+ * On Windows a spelling that hides the real name (hasUnsafeForm) counts as
+ * a service secret here, in classifySecretPath and for a project root.
  */
 export function isSecretPath(targetPath: string): boolean {
   if (typeof targetPath !== 'string' || targetPath.length === 0) return false;
+  if (hasUnsafeForm(targetPath)) return true;
   const current = policy();
   return forms(targetPath).some((candidate) => isSecretForm(candidate, current)
     || isSecretFileName(path.basename(candidate))
-    || current.databaseFiles.includes(candidate)
+    || isDatabaseFile(candidate, current)
     || current.harnessHomes.some((home) => isUnderHarnessSecretEntry(candidate, home)));
 }
 
@@ -778,7 +818,7 @@ function isUnderServiceRoot(candidate: string, current: SecretPolicy): boolean {
 /** Service-secret test for one already-resolved form of a path. */
 function isServiceSecretForm(candidate: string, current: SecretPolicy): boolean {
   return isSecretForm(candidate, current)
-    || current.databaseFiles.includes(candidate)
+    || isDatabaseFile(candidate, current)
     || current.harnessHomes.some((home) => isUnderHarnessSecretEntry(candidate, home))
     || (isSecretFileKind(path.basename(candidate)) && isUnderServiceRoot(candidate, current));
 }
@@ -798,6 +838,7 @@ export type SecretPathClass = 'service' | 'project' | null;
  */
 export function classifySecretPath(targetPath: string): SecretPathClass {
   if (typeof targetPath !== 'string' || targetPath.length === 0) return null;
+  if (hasUnsafeForm(targetPath)) return 'service';
   const current = policy();
   const candidates = forms(targetPath);
   if (candidates.some((candidate) => isServiceSecretForm(candidate, current))) return 'service';
@@ -836,6 +877,7 @@ export function isSecretRepositoryPath(repositoryRoot: string, repositoryRelativ
  */
 export function findForbiddenProjectRootReason(projectRoot: string): ForbiddenProjectRootReason | null {
   if (typeof projectRoot !== 'string' || projectRoot.length === 0) return null;
+  if (hasUnsafeForm(projectRoot)) return 'secret';
   const roots = forms(projectRoot);
   const current = policy();
   if (roots.some((root) => current.homes.some((home) => isAtOrInside(home, root)))) {
@@ -868,5 +910,5 @@ export function isUnlockableProtectedRoot(projectRoot: string): boolean {
   const roots = forms(projectRoot);
   const current = policy();
   if (roots.some((root) => isSecretForm(root, current))) return false;
-  return roots.some((root) => current.secrets.some((secret) => secret !== root && isAtOrInside(secret, root)));
+  return roots.some((root) => current.secrets.some((secret) => !isSamePath(secret, root) && isAtOrInside(secret, root)));
 }

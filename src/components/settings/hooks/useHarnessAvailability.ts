@@ -82,13 +82,13 @@ const revisionFor = (snapshot: HarnessAvailabilitySnapshot) =>
   snapshot.error === 'harness_availability_unavailable' ? 0 : snapshot.revision;
 
 /** Owner read/save of the switch; refetches the current state on mount. */
-export function useHarnessAvailability() {
+export function useHarnessAvailability(refresh = true) {
   const snapshot = useHarnessAvailabilitySnapshot();
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    void refreshHarnessAvailability();
-  }, []);
+    if (refresh) void refreshHarnessAvailability();
+  }, [refresh]);
 
   const save = useCallback(async (change: HarnessAvailabilityChange): Promise<HarnessSaveFailure | null> => {
     setSaving(true);

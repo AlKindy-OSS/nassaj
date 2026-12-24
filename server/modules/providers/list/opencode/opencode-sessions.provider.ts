@@ -18,12 +18,18 @@ import {
   readOptionalString,
 } from '@/shared/utils.js';
 
+// eslint-disable-next-line boundaries/dependencies -- ADR-280: the wrapper's format as a pure leaf; the relay barrel loads this module's callers.
+import { readTrailingPeerWrapperRef } from '../../../peer-relay/peer-wire.js';
+
 import {
   findOpenCodeDatabaseForSession,
   operatorOpenCodeDatabasePath,
   resolveOpenCodeDataHomeOwner,
 } from './opencode-home.js';
+import { isHookContinuation, stripHookContext } from '../../../../../shared/hookContext.js';
+
 import { collectOpenCodeSessionSecrets } from './opencode-redaction-secrets.js';
+import { unwrapOpenCodeRunArgument } from './opencode-run-argument.js';
 import {
   type OpenCodeStoreHandle,
   type OpenCodeStoreRelations,
@@ -98,23 +104,6 @@ const openOpenCodeDatabase = (sessionId: string): OpenedOpenCodeDatabase | null 
   }
   const opened = openOpenCodeStore(dbPath);
   return opened.ok ? { ...opened.store, dbPath } : null;
-};
-
-/** OpenCode's `run` quoting of one argument: `"…"` with each `"` as `\"`. */
-const quoteOpenCodeRunArgument = (text: string): string => `"${text.replace(/"/g, '\\"')}"`;
-
-/**
- * B-1750: `opencode run` stores an argument that holds a space as `"…"`, with
- * each inner `"` written `\"` and backslashes left as they are. This is the
- * exact inverse: the text is unwrapped only when quoting the result again
- * reproduces it byte for byte, so a user's own backslashes survive and text
- * OpenCode did not wrap is returned unchanged. JSON decoding is wrong here: it
- * throws on raw newlines and would rewrite `\n` or `\\` the user typed.
- */
-export const unwrapOpenCodeRunArgument = (value: string): string => {
-  if (value.length < 2 || !value.startsWith('"') || !value.endsWith('"')) return value;
-  const inner = value.slice(1, -1).replace(/\\"/g, '"');
-  return inner.includes(' ') && quoteOpenCodeRunArgument(inner) === value ? inner : value;
 };
 
 const extractText = (value: unknown): string => {
@@ -633,8 +622,12 @@ export class OpenCodeSessionsProvider implements IProviderSessions {
       }
 
       if (partType === 'text') {
-        const content = extractText(partData);
+        const stored = extractText(partData);
+        if (messageRole === 'user' && isHookContinuation(stored)) continue; // ADR-275 S13: a Stop hook's text, not the member's.
+        const content = messageRole === 'user' ? stripHookContext(stored) : stored;
         if (content.trim()) {
+          // ADR-280: a relayed message's ref (internal; the history projection checks and strips it).
+          const peerProofRef = messageRole === 'user' ? readTrailingPeerWrapperRef(content) : null;
           const message = createNormalizedMessage({
             id: baseId,
             sessionId,
@@ -644,6 +637,7 @@ export class OpenCodeSessionsProvider implements IProviderSessions {
             role: messageRole === 'user' ? 'user' : 'assistant',
             model: messageRole === 'assistant' ? readResponseModel(messageInfo?.modelID) : undefined,
             content,
+            ...(peerProofRef ? { peerProofRef } : {}),
           });
           if (messageRole === 'user') attachments.text(row.message_id, message);
           normalized.push(message);

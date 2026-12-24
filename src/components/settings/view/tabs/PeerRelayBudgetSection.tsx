@@ -3,8 +3,7 @@
  * spend (USD) of one turn that starts because another session sent a message.
  * Past the cap the turn stops. The value applies from the next such turn.
  *
- * Same save model as `PrestageSettingsSection` above it in the System tab: a
- * draft field plus an explicit Save button, inline validation, inline errors.
+ * Save model: a draft field plus an explicit Save button, inline validation, inline errors.
  */
 import { Loader2, RefreshCw, Wallet } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';

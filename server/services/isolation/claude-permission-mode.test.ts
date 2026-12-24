@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 
+import { PEER_DELIVERY_TURN } from '@/modules/peer-relay/index.js';
+
 import {
   isClaudeBypassDisabledBySettings,
   resolveClaudeEffectivePermissionMode,
@@ -134,5 +136,28 @@ describe('resolveClaudeEffectivePermissionMode (layers 1-3)', () => {
   it('no Claude env for the user fails closed: plan stays plan, everything else is default', () => {
     assert.equal(resolveClaudeEffectivePermissionMode({ permissionMode: 'bypassPermissions' }, { env: null }), 'default');
     assert.equal(resolveClaudeEffectivePermissionMode({ permissionMode: 'plan' }, { env: null }), 'plan');
+  });
+});
+
+describe('a relayed message (ADR-280 D1): the mode the relay resolved is the one that runs', () => {
+  const relayed = { [PEER_DELIVERY_TURN]: { wrapped: 'w' } };
+
+  it('neither the settings defaultMode, skipPermissions nor parity enforce replaces it', () => {
+    const l = layout({ permissions: { defaultMode: 'acceptEdits' } });
+    for (const permissionMode of ['default', 'plan', 'acceptEdits', 'dontAsk', 'auto', 'bypassPermissions']) {
+      for (const extra of [{}, { toolsSettings: { skipPermissions: true } }, { permissionExecution: full }]) {
+        assert.equal(resolveClaudeEffectivePermissionMode({ permissionMode, ...extra, ...relayed }, l), permissionMode);
+      }
+    }
+    assert.equal(resolveClaudeEffectivePermissionMode(relayed, l), 'default', 'none given: the asking mode');
+    assert.equal(resolveClaudeEffectivePermissionMode({ permissionMode: 'default' }, l), 'acceptEdits', 'a member\'s own turn is as before');
+  });
+
+  it('what restricts still does: bypass disabled in the settings, no Claude env, a profile that is not full delegation', () => {
+    const l = layout({ permissions: { disableBypassPermissionsMode: 'disable' } });
+    assert.equal(resolveClaudeEffectivePermissionMode({ permissionMode: 'bypassPermissions', ...relayed }, l), 'default');
+    assert.equal(resolveClaudeEffectivePermissionMode({ permissionMode: 'bypassPermissions', ...relayed }, { env: null }), 'default');
+    assert.throws(() => resolveClaudeEffectivePermissionMode({ permissionMode: 'default', ...relayed,
+      permissionExecution: { mode: 'enforce', effectivePolicy: { profileId: 'read_only' } } }, l), /PERMISSION_EFFECTIVE_POLICY_REQUIRED/);
   });
 });

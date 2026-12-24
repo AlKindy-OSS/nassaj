@@ -238,7 +238,7 @@ describe('T-2147 tiers: tests 6, 7, 9 and the idempotent sweep', () => {
     }
   });
 
-  it('test 7: rolling back to 2.3.3.5 (no deploy) leaves the managed file byte-identical to before the update', () => {
+  it('test 7: rolling back to 2.3.3.5 (the old release: redaction null) leaves the managed file byte-identical to before', () => {
     const op = operator();
     applyOperatorPolicy(op.member(1), op.home, { redaction: null });
     const managed = path.join(op.claude, 'managed-settings.json');
@@ -246,7 +246,7 @@ describe('T-2147 tiers: tests 6, 7, 9 and the idempotent sweep', () => {
     startRedactionBundleDeploy({ operatorHome: op.home, dataHome: fresh('data'), logger: quiet });
     assert.notDeepEqual(fs.readFileSync(managed), before, 'the update changed the managed tier');
     stopRedactionBundleDeployForTests();
-    applyOperatorPolicy(op.member(1), op.home);
+    applyOperatorPolicy(op.member(1), op.home, { redaction: null });
     assert.deepEqual(fs.readFileSync(managed), before);
   });
 
@@ -324,6 +324,53 @@ describe('T-2147 qa code review H1: a re-verify that fails takes the rendered pa
     assert.deepEqual(after.hooks.PostToolUse, [{ matcher: 'Bash', hooks: [own] }], 'a tagged entry that names no bundle stays');
     assert.deepEqual(after.hooks.PreToolUse, []);
     assert.deepEqual(after.permissions, { deny: [] });
+  });
+});
+
+describe('T-2273: a process that never deploys the bundle (the background supervisor)', () => {
+  /** The server deployed and seeded member 1; what follows runs as another process would. */
+  function afterServer(op) {
+    const deployed = startRedactionBundleDeploy({ operatorHome: op.home, dataHome: fresh('data'), logger: quiet });
+    applyOperatorPolicy(op.member(1), op.home);
+    stopRedactionBundleDeployForTests();
+    return { pair: deployed.entries.map((e) => e.hook.command).sort(), managed: path.join(op.claude, 'managed-settings.json'),
+      member: path.join(op.member(1), 'settings.json') };
+  }
+
+  it('keeps the deployed pair in both tiers, byte for byte, and seeds it into a new config dir', () => {
+    const op = operator();
+    const { pair, managed, member } = afterServer(op);
+    const before = [managed, member].map((file) => fs.readFileSync(file, 'utf8'));
+    applyOperatorPolicy(op.member(1), op.home);
+    syncManagedSettingsFile(op.claude);
+    assert.deepEqual([managed, member].map((file) => fs.readFileSync(file, 'utf8')), before);
+    applyOperatorPolicy(op.member(2), op.home);
+    assert.deepEqual(tagged(path.join(op.member(2), 'settings.json')).sort(), pair);
+  });
+
+  it('still applies a policy change, next to the pair it found', () => {
+    const op = operator();
+    const { pair, managed, member } = afterServer(op);
+    const file = path.join(op.claude, 'settings.json');
+    fs.writeFileSync(file, JSON.stringify({ ...readJson(file), effortLevel: 'high' }));
+    applyOperatorPolicy(op.member(1), op.home);
+    for (const tier of [managed, member]) {
+      assert.equal(readJson(tier).effortLevel, 'high');
+      assert.deepEqual(tagged(tier).sort(), pair);
+    }
+  });
+
+  it('with no pair on disk it passes the operator policy through', () => {
+    const op = operator();
+    applyOperatorPolicy(op.member(1), op.home);
+    assert.deepEqual(tagged(path.join(op.member(1), 'settings.json')).sort(), OLD_PAIR.map((e) => e.hook.command).sort());
+  });
+
+  it('an explicitly unverified bundle still withdraws the pair', () => {
+    const op = operator();
+    const { pair, managed, member } = afterServer(op);
+    applyOperatorPolicy(op.member(1), op.home, { redaction: { verified: false, entries: null } });
+    for (const tier of [managed, member]) assert.ok(!tagged(tier).some((command) => pair.includes(command)), tier);
   });
 });
 

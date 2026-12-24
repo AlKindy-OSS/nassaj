@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 
 import { providerSkillsService } from '@/modules/providers/services/skills.service.js';
+import { findTopmostGitRoot } from '@/shared/utils.js';
 
 const patchHomeDir = (nextHomeDir: string) => {
   const original = os.homedir;
@@ -318,17 +320,48 @@ test('providerSkillsService lists claude user, project, and enabled plugin skill
   }
 });
 
+/** B-2235: model a clean parent directory without touching any host Git markers. */
+function isolateAncestorMarkers(t: TestContext, tempRoot: string) {
+  const externalMarkers = new Set<string>();
+  let parent = path.dirname(tempRoot);
+  while (true) {
+    externalMarkers.add(path.join(parent, '.git'));
+    if (parent === path.dirname(parent)) break;
+    parent = path.dirname(parent);
+  }
+
+  const stat = fs.stat;
+  const scoped = t.mock.method(fs, 'stat', async (...args: Parameters<typeof stat>) => {
+    if (typeof args[0] === 'string' && externalMarkers.has(args[0])) {
+      throw Object.assign(new Error('No Git marker outside fixture'), { code: 'ENOENT' });
+    }
+    return stat(...args);
+  });
+  t.after(() => { scoped.mock.restore(); syncBuiltinESMExports(); });
+  syncBuiltinESMExports();
+}
+
+/** Keep an inner repository in the fixture so nearest-root lookup would fail both tests. */
+async function skillsRepository(t: TestContext, provider: 'codex' | 'opencode') {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), `llm-skills-${provider}-`));
+  t.after(() => fs.rm(tempRoot, { recursive: true, force: true }));
+  const repoRoot = path.join(tempRoot, 'repo');
+  const workspacePath = path.join(repoRoot, 'packages', 'app');
+  await fs.mkdir(path.join(repoRoot, '.git'), { recursive: true });
+  await fs.mkdir(path.join(repoRoot, 'packages', '.git'), { recursive: true });
+  await fs.mkdir(workspacePath, { recursive: true });
+
+  isolateAncestorMarkers(t, tempRoot);
+  assert.equal(await findTopmostGitRoot(workspacePath), repoRoot);
+  return { tempRoot, repoRoot, workspacePath };
+}
+
 /**
  * This test covers Codex repository/user/system skill folders and verifies that
  * repository lookup includes cwd, parent, and git root skill locations.
  */
-test('providerSkillsService lists codex repository, user, and system skills', { concurrency: false }, async () => {
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'llm-skills-codex-'));
-  const repoRoot = path.join(tempRoot, 'repo');
-  const workspacePath = path.join(repoRoot, 'packages', 'app');
-  await fs.mkdir(path.join(repoRoot, '.git'), { recursive: true });
-  await fs.mkdir(workspacePath, { recursive: true });
-
+test('providerSkillsService lists codex repository, user, and system skills', { concurrency: false }, async (t) => {
+  const { tempRoot, repoRoot, workspacePath } = await skillsRepository(t, 'codex');
   const restoreHomeDir = patchHomeDir(tempRoot);
   try {
     await writeSkill(
@@ -384,7 +417,6 @@ test('providerSkillsService lists codex repository, user, and system skills', { 
     assert.equal(byName.get('codex-root')?.command, '$codex-root');
   } finally {
     restoreHomeDir();
-    await fs.rm(tempRoot, { recursive: true, force: true });
   }
 });
 
@@ -392,13 +424,8 @@ test('providerSkillsService lists codex repository, user, and system skills', { 
  * This test covers OpenCode skill lookup across cwd-to-git-root project folders
  * plus the global OpenCode/Claude/Agents compatibility locations.
  */
-test('providerSkillsService lists opencode project and user compatibility skills', { concurrency: false }, async () => {
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'llm-skills-opencode-'));
-  const repoRoot = path.join(tempRoot, 'repo');
-  const workspacePath = path.join(repoRoot, 'packages', 'app');
-  await fs.mkdir(path.join(repoRoot, '.git'), { recursive: true });
-  await fs.mkdir(workspacePath, { recursive: true });
-
+test('providerSkillsService lists opencode project and user compatibility skills', { concurrency: false }, async (t) => {
+  const { tempRoot, repoRoot, workspacePath } = await skillsRepository(t, 'opencode');
   const restoreHomeDir = patchHomeDir(tempRoot);
   try {
     await writeSkill(
@@ -450,66 +477,17 @@ test('providerSkillsService lists opencode project and user compatibility skills
     assert.equal(byName.get('opencode-cwd')?.command, '/opencode-cwd');
   } finally {
     restoreHomeDir();
-    await fs.rm(tempRoot, { recursive: true, force: true });
-  }
-});
-
-/**
- * This test covers Cursor skill directory rules, including shared
- * `.agents/skills` project support.
- */
-test('providerSkillsService lists cursor skills', { concurrency: false }, async () => {
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'llm-skills-gc-'));
-  const workspacePath = path.join(tempRoot, 'workspace');
-  await fs.mkdir(workspacePath, { recursive: true });
-
-  const restoreHomeDir = patchHomeDir(tempRoot);
-  try {
-    await writeSkill(
-      path.join(tempRoot, '.agents', 'skills'),
-      'agents-user-dir',
-      'agents-user',
-      'Agents user skill',
-    );
-    await writeSkill(
-      path.join(workspacePath, '.agents', 'skills'),
-      'agents-project-dir',
-      'agents-project',
-      'Agents project skill',
-    );
-    await writeSkill(
-      path.join(workspacePath, '.cursor', 'skills'),
-      'cursor-project-dir',
-      'cursor-project',
-      'Cursor project skill',
-    );
-    await writeSkill(
-      path.join(tempRoot, '.cursor', 'skills'),
-      'cursor-user-dir',
-      'cursor-user',
-      'Cursor user skill',
-    );
-
-    const cursorSkills = await providerSkillsService.listProviderSkills('cursor', { workspacePath });
-    const cursorByName = new Map(cursorSkills.map((skill) => [skill.name, skill]));
-    assert.equal(cursorByName.get('agents-project')?.scope, 'project');
-    assert.equal(cursorByName.get('cursor-project')?.scope, 'project');
-    assert.equal(cursorByName.get('cursor-user')?.scope, 'user');
-    assert.equal(cursorByName.get('cursor-user')?.command, '/cursor-user');
-  } finally {
-    restoreHomeDir();
-    await fs.rm(tempRoot, { recursive: true, force: true });
   }
 });
 
 /**
  * Managed global skill creation for the providers that own a writable user skill
- * directory (claude/codex/cursor). Covers directory naming, folder
+ * directory (claude/codex). Covers directory naming, folder
  * uploads with supporting files, front-matter fallback, overwrite-replaces-dir,
  * duplicate-target batch rejection, traversal rejection, and round-trip
  * discovery via listProviderSkills.
  */
-test('providerSkillsService adds global skills for claude, codex, and cursor', { concurrency: false }, async () => {
+test('providerSkillsService adds global skills for claude and codex', { concurrency: false }, async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'llm-skills-create-'));
   const restoreHomeDir = patchHomeDir(tempRoot);
 
@@ -605,29 +583,11 @@ test('providerSkillsService adds global skills for claude, codex, and cursor', {
     );
     await assert.rejects(fs.stat(pendingBatchSkillPath), { code: 'ENOENT' });
 
-    const createdCursorSkills = await providerSkillsService.addProviderSkills('cursor', {
-      entries: [
-        {
-          directoryName: 'cursor-global-dir',
-          content: '---\nname: cursor-global\ndescription: Cursor global skill\n---\n\nCursor body.\n',
-        },
-      ],
-    });
-    const createdCursorSkill = createdCursorSkills[0];
-    assert.ok(createdCursorSkill);
-    assert.equal(createdCursorSkill.command, '/cursor-global');
-    assert.equal(
-      createdCursorSkill.sourcePath.endsWith(path.join('.cursor', 'skills', 'cursor-global-dir', 'SKILL.md')),
-      true,
-    );
-
     // Round-trip: the installed skills are discoverable through listProviderSkills.
     const listedClaudeSkills = await providerSkillsService.listProviderSkills('claude');
     assert.equal(listedClaudeSkills.some((skill) => skill.name === 'claude-global'), true);
     const listedCodexSkills = await providerSkillsService.listProviderSkills('codex');
     assert.equal(listedCodexSkills.some((skill) => skill.name === 'replacement'), true);
-    const listedCursorSkills = await providerSkillsService.listProviderSkills('cursor');
-    assert.equal(listedCursorSkills.some((skill) => skill.name === 'cursor-global'), true);
 
     // Supporting file traversal must be rejected.
     await assert.rejects(

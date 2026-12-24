@@ -36,6 +36,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { resolveCredentialChoice } from '../../../../services/isolation/credential-choice.js';
 import { credentialNotLinkedError, resolveModelRunEnv } from '../../../../services/isolation/credential-gate.js';
 import { assertModelRunActor } from '../../../../services/isolation/credential-actor.js';
 import { resolveProviderEnv } from '../../../../services/isolation/resolve-provider-env.js';
@@ -64,7 +65,7 @@ export const DSH_LAYER_SHA256 = 'c3930bffd7a20fcaa591a890a506e3b81432c2c35d48dfc
  * package.json carries the engines.dsh range dsh enforces. An edit there must update the pin.
  */
 export const DSH_POLICY_PLUGIN_SHA256 = Object.freeze({
-  'index.mjs': '60fde29d3973d8dece6eaeb2f746af14e87eca8bbaa6b17024d6e69b261ff71b',
+  'index.mjs': '60d8ed0557f1ed34cd13fdfa6760e30269de8f14be0763a5467dac07d385c9e3',
   'package.json': '0e7af14ef92d72406398229290863cbb947cc8c04927b1f1e59f80999c7bf984',
 });
 
@@ -332,14 +333,18 @@ export function ensureRealDirectory(dir) {
 /**
  * Step 1 of the seam: the member home, and the member's own DeepSeek key for a
  * cloud turn. A local turn builds the isolated env without the credential gate.
- * @returns {{ home: string, apiKey: string|undefined }}
+ * `turn.credential`: the handle its entry point admitted, else the chat's own (its pin, the default).
+ * @returns {{ home: string, apiKey: string|undefined, credential: object|null }}
  */
-function memberRunEnv(userId, serverEnv, local) {
-  if (local) return { home: resolveProviderEnv(assertModelRunActor(userId), 'dsh', serverEnv, 'agent').HOME, apiKey: undefined };
-  const resolved = resolveModelRunEnv(userId, 'dsh', serverEnv, 'agent', { honorGrants: false });
+function memberRunEnv({ userId, sessionId = null, credential: carried = null }, serverEnv, local) {
+  if (local) {
+    return { home: resolveProviderEnv(assertModelRunActor(userId), 'dsh', serverEnv, 'agent').HOME, apiKey: undefined, credential: null };
+  }
+  const credential = carried ?? resolveCredentialChoice({ user: userId, unit: 'deepseek', sessionId, ownOnly: true });
+  const resolved = resolveModelRunEnv(userId, 'dsh', serverEnv, 'agent', { honorGrants: false, credential });
   const apiKey = resolved.DEEPSEEK_API_KEY;
   if (typeof apiKey !== 'string' || apiKey === '') throw credentialNotLinkedError('deepseek', null);
-  return { home: resolved.HOME, apiKey };
+  return { home: resolved.HOME, apiKey, credential };
 }
 
 /**
@@ -349,15 +354,15 @@ function memberRunEnv(userId, serverEnv, local) {
  * process exists on any throw. With `local`, the returned launch carries the
  * verified shipped layer's bytes and the absolute plugin entry instead of a
  * spawnable env; finalizeDshLocalLaunch completes it.
- * @param {{ userId: unknown }} input
+ * @param {{ userId: unknown, sessionId?: string|null, credential?: object|null }} turn
  * @param {{ serverEnv?: NodeJS.ProcessEnv, layerPath?: string, local?: boolean }} [options]
  * @returns {{ command: string, args: string[], env: Record<string, string>, home: string, dshHome: string,
- *   script: string, layerPath: string, layerText: string, pluginEntry: string }}
+ *   credential: object|null, script: string, layerPath: string, layerText: string, pluginEntry: string }}
  */
-export function prepareDshLaunch({ userId }, options = {}) {
+export function prepareDshLaunch(turn, options = {}) {
   const serverEnv = options.serverEnv ?? process.env;
   const local = options.local === true;
-  const { home, apiKey } = memberRunEnv(userId, serverEnv, local);
+  const { home, apiKey, credential } = memberRunEnv(turn, serverEnv, local);
 
   const { dshHome, agentsHome, tmpDir } = dshPaths(home);
   for (const dir of [dshHome, agentsHome, tmpDir]) ensureRealDirectory(dir);
@@ -373,7 +378,7 @@ export function prepareDshLaunch({ userId }, options = {}) {
   const command = resolveDshNode();
   const env = local ? {} : assertExactDshEnv(sanitizeVendorAgentEnv(buildDshLaunchEnv({ home, apiKey, serverEnv })));
   return {
-    command, args: [script, ...buildDshLaunchArgv(layerPath)], env, home, dshHome, script, layerPath, layerText,
+    command, args: [script, ...buildDshLaunchArgv(layerPath)], env, home, dshHome, credential, script, layerPath, layerText,
     pluginEntry: path.resolve(pluginDir, 'index.mjs'),
   };
 }

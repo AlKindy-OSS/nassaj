@@ -51,7 +51,7 @@ export default function SharedWritingNotice({
     text = t('sharedWriting.stopForbidden', { name: named(notice.busyBy) });
   } else {
     canFork = notice.canFork && Boolean(onFork);
-    text = t(canFork ? 'sharedWriting.unsupported' : 'sharedWriting.unsupportedNoFork', {
+    text = notice.unavailable ? t('serverError.shared_write_transcript_unavailable') : t(canFork ? 'sharedWriting.unsupported' : 'sharedWriting.unsupportedNoFork', {
       creator: isolate(notice.creatorName ?? t('sharedWriting.creatorFallback')),
       provider: isolate(providerName ?? notice.provider ?? ''),
     });

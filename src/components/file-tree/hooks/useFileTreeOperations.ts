@@ -5,6 +5,7 @@ import { copyTextToClipboard } from '../../../utils/clipboard';
 import { api } from '../../../utils/api';
 import {
   SECRET_FILE_ADMIN_ONLY,
+  SECRET_FILE_ADMIN_ONLY_CODE,
   SECRET_FILE_DECLINED,
   notifySecretFileAdminOnly,
   requestWithSecretConfirmation,
@@ -177,6 +178,9 @@ export function useFileTreeOperations({
 
       if (!response.ok) {
         const data = await response.json();
+        if (data.code === SECRET_FILE_ADMIN_ONLY_CODE) {
+          throw new Error(t('secretFile.deleteAdminOnly'));
+        }
         throw new Error(data.error || 'Failed to delete');
       }
 

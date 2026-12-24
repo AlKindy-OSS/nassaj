@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import type { Stats } from 'node:fs';
 import {
   access,
+  copyFile,
   lstat,
   mkdir,
   open,
@@ -26,6 +27,8 @@ import { resolveCliExecutablePath } from '@/shared/cli-executable-path.js';
 import { pathHasGitDirSegment } from '../../shared/git-safety.js';
 import { tryResolveHarnessBinary, resolveHarnessBinary } from '@/shared/harness-binaries.js';
 import { parseFrontMatter } from '@/shared/frontmatter.js';
+import { requirePlatformCapability } from '@/platform/capabilities.js';
+import { isPathInside, isUnsafeWindowsPath } from '@/platform/windows-paths.js';
 import { verifyVendorBinaryDigest } from '@/services/isolation/vendor-binary-integrity.js';
 import type {
   AnyRecord,
@@ -275,15 +278,18 @@ async function pathEntryExists(entryPath: string): Promise<boolean> {
  * system-critical directory; `null` when the path is allowed.
  */
 function findForbiddenWorkspacePathError(normalizedPath: string): string | null {
+  if (isUnsafeWindowsPath(normalizedPath)) {
+    return 'Network paths, device paths and names ending in a dot or space are not supported';
+  }
   if (FORBIDDEN_WORKSPACE_PATHS.includes(normalizedPath) || normalizedPath === '/') {
     return 'Cannot use system-critical directories as workspace locations';
   }
 
   for (const forbiddenPath of FORBIDDEN_WORKSPACE_PATHS) {
     const normalizedForbiddenPath = normalizeProjectPath(forbiddenPath);
-    const isUnder = normalizedPath === normalizedForbiddenPath
-      || normalizedPath.startsWith(`${normalizedForbiddenPath}${path.sep}`);
-    if (!isUnder) {
+    // `/` is only refused as an exact match above. On Windows a POSIX entry would name `C:\dev` and the like.
+    const applies = forbiddenPath !== '/' && !(process.platform === 'win32' && forbiddenPath.startsWith('/'));
+    if (!applies || !isPathInside(normalizedForbiddenPath, normalizedPath)) {
       continue;
     }
     // Allow specific user-writable folders under /var.
@@ -294,6 +300,12 @@ function findForbiddenWorkspacePathError(normalizedPath: string): string | null 
     }
   }
   return null;
+}
+
+/** True when `candidate` is the workspace root or below it. A root of `/` admits only itself. */
+export function isInsideWorkspaceRoot(root: string, candidate: string): boolean {
+  if (process.platform === 'win32') return isPathInside(root, candidate);
+  return candidate === root || candidate.startsWith(`${root}/`);
 }
 
 /**
@@ -346,10 +358,7 @@ export async function validateWorkspacePath(requestedPath: string): Promise<Work
 
     const workspaceRoot = process.env.WORKSPACES_ROOT || WORKSPACES_ROOT;
     const resolvedWorkspaceRoot = normalizeProjectPath(await realpath(workspaceRoot));
-    if (
-      !resolvedPath.startsWith(`${resolvedWorkspaceRoot}${path.sep}`)
-      && resolvedPath !== resolvedWorkspaceRoot
-    ) {
+    if (!isInsideWorkspaceRoot(resolvedWorkspaceRoot, resolvedPath)) {
       return {
         valid: false,
         error: `Workspace path must be within the allowed workspace root: ${workspaceRoot}`,
@@ -363,10 +372,7 @@ export async function validateWorkspacePath(requestedPath: string): Promise<Work
         const symlinkTarget = await readlink(absolutePath);
         const resolvedSymlinkPath = path.resolve(path.dirname(absolutePath), symlinkTarget);
         const realSymlinkPath = await realpath(resolvedSymlinkPath);
-        if (
-          !realSymlinkPath.startsWith(`${resolvedWorkspaceRoot}${path.sep}`)
-          && realSymlinkPath !== resolvedWorkspaceRoot
-        ) {
+        if (!isInsideWorkspaceRoot(resolvedWorkspaceRoot, realSymlinkPath)) {
           return {
             valid: false,
             error: 'Symlink target is outside the allowed workspace root',
@@ -617,47 +623,88 @@ const isProviderSessionActiveModelChangeCacheEntry = (
   );
 };
 
-const readProviderSessionActiveModelChangeCacheFile = async (
-  filePath: string,
-): Promise<ProviderSessionActiveModelChangeCacheFile> => {
+/** Keeps every readable entry; `damaged` tells a writer that something would be lost by rewriting. */
+const parseProviderSessionActiveModelChangeCacheFile = (
+  raw: string,
+): { cacheFile: ProviderSessionActiveModelChangeCacheFile; damaged: boolean } => {
+  let parsed: AnyRecord | null = null;
   try {
-    const raw = await readFile(filePath, 'utf8');
-    const parsed = readObjectRecord(JSON.parse(raw));
-    if (
-      !parsed
-      || parsed.version !== PROVIDER_SESSION_ACTIVE_MODEL_CHANGE_CACHE_VERSION
-      || !readObjectRecord(parsed.entries)
-    ) {
-      return {
-        version: PROVIDER_SESSION_ACTIVE_MODEL_CHANGE_CACHE_VERSION,
-        entries: {},
-      };
-    }
-
-    const entries = Object.fromEntries(
-      Object.entries(parsed.entries).filter((entry): entry is [string, ProviderSessionActiveModelChangeCacheEntry] =>
-        isProviderSessionActiveModelChangeCacheEntry(entry[1]),
-      ),
-    );
-
-    return {
-      version: PROVIDER_SESSION_ACTIVE_MODEL_CHANGE_CACHE_VERSION,
-      entries,
-    };
+    parsed = readObjectRecord(JSON.parse(raw));
   } catch {
-    return {
-      version: PROVIDER_SESSION_ACTIVE_MODEL_CHANGE_CACHE_VERSION,
-      entries: {},
-    };
+    // Not JSON: reported as damaged below.
   }
+  const stored = parsed?.version === PROVIDER_SESSION_ACTIVE_MODEL_CHANGE_CACHE_VERSION
+    ? readObjectRecord(parsed.entries)
+    : null;
+  const storedEntries = Object.entries(stored ?? {});
+  const entries = storedEntries.filter((entry): entry is [string, ProviderSessionActiveModelChangeCacheEntry] =>
+    isProviderSessionActiveModelChangeCacheEntry(entry[1]),
+  );
+  return {
+    cacheFile: {
+      version: PROVIDER_SESSION_ACTIVE_MODEL_CHANGE_CACHE_VERSION,
+      entries: Object.fromEntries(entries),
+    },
+    damaged: !stored || entries.length !== storedEntries.length,
+  };
 };
 
-const writeProviderSessionActiveModelChangeCacheFile = async (
+const providerSessionModelStoreTurns = new Map<string, Promise<void>>();
+
+/**
+ * Waits for this process's exclusive turn to change one session-model store file and
+ * returns its release function. Every writer of the file takes a turn, including the
+ * engine restamp writer, so a read-change-replace never overlaps another one.
+ * Callers must always release, and must not take a second turn while holding one.
+ */
+export async function acquireProviderSessionModelStoreTurn(filePath: string): Promise<() => void> {
+  const key = path.resolve(filePath);
+  const previous = providerSessionModelStoreTurns.get(key);
+  let finish!: () => void;
+  const current = new Promise<void>((resolve) => { finish = resolve; });
+  providerSessionModelStoreTurns.set(key, current);
+  await previous;
+  return () => {
+    if (providerSessionModelStoreTurns.get(key) === current) providerSessionModelStoreTurns.delete(key);
+    finish();
+  };
+}
+
+/**
+ * Applies one change to the store under an exclusive turn and replaces the file in one
+ * step (mode 0600, which the engine restamp writer requires). `change` returns false
+ * when there is nothing to write.
+ *
+ * Only a missing file counts as empty; any other read error fails the save. A damaged
+ * file is copied aside just before it is replaced: refusing the save instead would stop
+ * every chat from changing its model until someone repaired the file by hand.
+ */
+const updateProviderSessionActiveModelChanges = async (
   filePath: string,
-  payload: ProviderSessionActiveModelChangeCacheFile,
-): Promise<void> => {
-  await mkdir(path.dirname(filePath), { recursive: true });
-  await writeFile(filePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  change: (entries: ProviderSessionActiveModelChangeCacheFile['entries']) => boolean,
+): Promise<boolean> => {
+  const release = await acquireProviderSessionModelStoreTurn(filePath);
+  try {
+    const raw = await readFile(filePath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    const { cacheFile, damaged } = raw === null
+      ? { cacheFile: { version: PROVIDER_SESSION_ACTIVE_MODEL_CHANGE_CACHE_VERSION, entries: {} }, damaged: false }
+      : parseProviderSessionActiveModelChangeCacheFile(raw);
+    if (!change(cacheFile.entries)) return false;
+
+    // A symlinked store keeps its link: the file it points to is the one replaced.
+    const target = raw === null ? filePath : await realpath(filePath);
+    await writeJsonConfigAtomic(target, cacheFile, {
+      beforePromotion: damaged
+        ? () => copyFile(target, `${target}.damaged-${randomUUID()}`, fs.constants.COPYFILE_EXCL)
+        : undefined,
+    });
+    return true;
+  } finally {
+    release();
+  }
 };
 
 const buildUnsupportedProviderSessionActiveModelChange = (
@@ -698,10 +745,12 @@ export async function readProviderSessionActiveModelChange(
   }
 
   const filePath = options.filePath ?? getProviderSessionActiveModelChangesPath();
-  const cacheFile = await readProviderSessionActiveModelChangeCacheFile(filePath);
-  const cacheEntry = cacheFile.entries[
-    buildProviderSessionActiveModelChangeKey(provider, normalizedSessionId)
-  ];
+  const raw = await readFile(filePath, 'utf8').catch(() => null);
+  const cacheEntry = raw === null
+    ? undefined
+    : parseProviderSessionActiveModelChangeCacheFile(raw).cacheFile.entries[
+      buildProviderSessionActiveModelChangeKey(provider, normalizedSessionId)
+    ];
 
   if (!cacheEntry || !cacheEntry.changed || !cacheEntry.model?.trim()) {
     return {
@@ -757,17 +806,17 @@ export async function writeProviderSessionActiveModelChange(
   }
 
   const filePath = options.filePath ?? getProviderSessionActiveModelChangesPath();
-  const cacheFile = await readProviderSessionActiveModelChangeCacheFile(filePath);
-  cacheFile.entries[buildProviderSessionActiveModelChangeKey(provider, normalizedSessionId)] = {
-    provider,
-    sessionId: normalizedSessionId,
-    supported: true,
-    changed: true,
-    model: normalizedModel,
-    updatedAt: new Date().toISOString(),
-  };
-
-  await writeProviderSessionActiveModelChangeCacheFile(filePath, cacheFile);
+  await updateProviderSessionActiveModelChanges(filePath, (entries) => {
+    entries[buildProviderSessionActiveModelChangeKey(provider, normalizedSessionId)] = {
+      provider,
+      sessionId: normalizedSessionId,
+      supported: true,
+      changed: true,
+      model: normalizedModel,
+      updatedAt: new Date().toISOString(),
+    };
+    return true;
+  });
 
   return {
     provider,
@@ -808,20 +857,17 @@ export async function removeProviderSessionActiveModelChange(
   }
 
   const filePath = options.filePath ?? getProviderSessionActiveModelChangesPath();
-  const cacheFile = await readProviderSessionActiveModelChangeCacheFile(filePath);
   const key = buildProviderSessionActiveModelChangeKey(provider, normalizedSessionId);
-
-  if (!Object.prototype.hasOwnProperty.call(cacheFile.entries, key)) {
+  const cleared = await updateProviderSessionActiveModelChanges(filePath, (entries) => {
     // Nothing pinned for this session: report the idempotent no-op WITHOUT
     // touching disk (a missing file stays missing; an existing file is not
     // rewritten, so its other entries and mtime are preserved).
-    return { cleared: false };
-  }
+    if (!Object.prototype.hasOwnProperty.call(entries, key)) return false;
+    delete entries[key];
+    return true;
+  });
 
-  delete cacheFile.entries[key];
-  await writeProviderSessionActiveModelChangeCacheFile(filePath, cacheFile);
-
-  return { cleared: true };
+  return { cleared };
 }
 
 // ---------------------------
@@ -1162,6 +1208,7 @@ export async function readBoundedFile(
   filePath: string,
   options: BoundedFileReadOptions,
 ): Promise<Buffer> {
+  requirePlatformCapability('pinned-file-read');
   assertBoundedReadControls(options);
   const canonicalRoot = await validateBoundedReadRoot(options.rootDir, options);
   const before = await lstat(filePath);

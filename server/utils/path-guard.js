@@ -21,7 +21,8 @@
 
 import path from 'node:path';
 import fs from 'node:fs';
-import { lstat, open, realpath } from 'node:fs/promises';
+import { lstat, open, readdir, realpath } from 'node:fs/promises';
+import { setImmediate } from 'node:timers/promises';
 
 import {
   SQLITE_HEADER,
@@ -39,6 +40,9 @@ import {
   isUnlockableProtectedRoot,
 } from '@/shared/secret-path-guard.js';
 import { isGitDirSegment, pathHasGitDirSegment } from '../../shared/git-safety.js';
+import { platformSupports } from '../platform/capabilities.js';
+import { openPathChecked } from '../platform/path-checked-open.js';
+import { isPathInside, realPathSync } from '../platform/windows-paths.js';
 
 export { isGitDirSegment, pathHasGitDirSegment };
 
@@ -82,6 +86,12 @@ const SECRET_TOO_LARGE_REFUSAL = Object.freeze({
  * pinning a libuv pool thread; it changes nothing for regular-file reads.
  */
 const OPEN_READ_NOFOLLOW = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
+
+/** Open a verified real path without following a swapped leaf; path-checked where the OS has no no-follow open. */
+async function openVerifiedFile(realPath) {
+  if (platformSupports('pinned-file-read')) return open(realPath, OPEN_READ_NOFOLLOW);
+  return (await openPathChecked(realPath)).handle;
+}
 
 /**
  * B-1691: refusal for a path inside a git directory. Same code-free shape as an
@@ -365,7 +375,7 @@ export async function openReadableProjectFile(projectRoot, requestedPath, option
     protectedRootUnlocked: options.protectedRootUnlocked,
   });
   if (!guard.valid) return guard;
-  const handle = await open(guard.realResolved, OPEN_READ_NOFOLLOW);
+  const handle = await openVerifiedFile(guard.realResolved);
   try {
     const stats = await handle.stat();
     // B-1644 r1: a directory, FIFO, socket or device is refused before any read.
@@ -399,7 +409,7 @@ export async function isProjectSecretFileAt(absolutePath) {
   if (!entry || !entry.isFile()) return false;
   let handle;
   try {
-    handle = await open(absolutePath, OPEN_READ_NOFOLLOW);
+    handle = await openVerifiedFile(absolutePath);
   } catch {
     return true; // Unreadable here: fail closed.
   }
@@ -411,6 +421,50 @@ export async function isProjectSecretFileAt(absolutePath) {
   } finally {
     await handle.close();
   }
+}
+
+/** Installed packages, not project secrets; some ship their own `.env`. */
+export const DEPENDENCY_DIR_NAME = 'node_modules';
+
+/** Windows thumbnail cache: named like a database, holds no secret. */
+const THUMBNAIL_CACHE_NAME = 'thumbs.db';
+
+/** Entries judged between two event-loop yields (classifySecretPath is synchronous). */
+const WALK_YIELD_EVERY = 500;
+
+/**
+ * B-2125: true when deleting `absolutePath` would remove a PROJECT secret file.
+ * A file is judged like isProjectSecretFileAt (name and content). A directory is
+ * walked and its entries judged by NAME only: reading every file in a large tree
+ * would be slow and would refuse ordinary folders. Dependency folders are skipped,
+ * so the rename route must refuse giving that name to a folder holding a secret.
+ * Links are not followed (the delete removes the link itself). A folder that
+ * cannot be read fails closed.
+ *
+ * @param {string} absolutePath Guard-approved absolute path.
+ * @returns {Promise<boolean>}
+ */
+export async function deletionRemovesProjectSecret(absolutePath) {
+  if (await isProjectSecretFileAt(absolutePath)) return true;
+  const entry = await lstat(absolutePath).catch(() => null);
+  if (!entry?.isDirectory() || path.basename(absolutePath) === DEPENDENCY_DIR_NAME) return false;
+  const pending = [absolutePath];
+  let judged = 0;
+  while (pending.length > 0) {
+    const directory = pending.pop();
+    const children = await readdir(directory, { withFileTypes: true }).catch(() => null);
+    if (children === null) return true;
+    for (const child of children) {
+      if (++judged % WALK_YIELD_EVERY === 0) await setImmediate();
+      const childPath = path.join(directory, child.name);
+      if (child.isDirectory()) {
+        if (child.name !== DEPENDENCY_DIR_NAME) pending.push(childPath);
+      } else if (child.name.toLowerCase() !== THUMBNAIL_CACHE_NAME && classifySecretPath(childPath) !== null) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -472,22 +526,17 @@ export function isResolvedPathInsideRootReal(projectRoot, resolvedTarget, option
   const rootAbs = path.resolve(projectRoot);
   const targetAbs = path.resolve(resolvedTarget);
   // B-1691: lexical git-dir check, only for a target inside the root (qa F6).
-  if (refuseGitDir && isInsideOrEqual(rootAbs, targetAbs) && refuseIfGitDir(rootAbs, targetAbs)) return false;
+  if (refuseGitDir && isPathInside(rootAbs, targetAbs) && refuseIfGitDir(rootAbs, targetAbs)) return false;
   let realRoot;
   try {
-    realRoot = fs.realpathSync(rootAbs);
+    realRoot = realPathSync(rootAbs);
   } catch {
     return false;
   }
   if (refuseGitDir && refuseIfGitDirRoot(rootAbs, realRoot, options.trustedOverlayRoot)) return false;
   const real = realpathOfDeepestExisting(targetAbs);
-  if (real === null || isRefusedTarget(real) || !isInsideOrEqual(realRoot, real)) return false;
+  if (real === null || isRefusedTarget(real) || !isPathInside(realRoot, real)) return false;
   return !(refuseGitDir && refuseIfGitDir(realRoot, real));
-}
-
-/** True when `target` is `root` or strictly below it (lexical). */
-function isInsideOrEqual(root, target) {
-  return target === root || target.startsWith(root + path.sep);
 }
 
 /**
@@ -501,7 +550,7 @@ function isInsideOrEqual(root, target) {
 function realpathOfDeepestExisting(probe) {
   for (;;) {
     try {
-      return fs.realpathSync(probe);
+      return realPathSync(probe);
     } catch (err) {
       if (!err || err.code !== 'ENOENT') return null;
       // lstat does NOT follow the final component: a dangling link reports as

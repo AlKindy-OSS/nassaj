@@ -111,6 +111,7 @@ mock.module('@/modules/providers/services/harness-link-mode.scope.js', {
 });
 
 const profileModule = await import('./resolve-claude-run-profile.js');
+const { formatLocalEnginePin } = await import('./local-engine-pin.js');
 
 beforeEach(() => {
   state.credentialGateCalls = [];
@@ -492,7 +493,6 @@ const localDeps = {
   resolvePrivate: async () => ({ address: '127.0.0.1', family: 4 }),
   leakObserved: async () => false,
 };
-const { formatLocalEnginePin } = await import('./local-engine-pin.js');
 const LOCAL_PIN = formatLocalEnginePin({ serverId: LOCAL_SERVER.id, ownerId: 7, origin: 'http://127.0.0.1:18080' });
 
 function localProfile(input: Record<string, unknown>) {

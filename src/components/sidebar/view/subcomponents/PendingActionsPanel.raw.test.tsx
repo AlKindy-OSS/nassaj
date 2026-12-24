@@ -125,9 +125,9 @@ const PendingActionsPanel = (await import('./PendingActionsPanel')).default;
 const RAW_ROW = {
   id: 'raw-1',
   // The real stuck command from the incident, shortened.
-  command: 'sudo usermod -aG docker jazari',
+  command: 'sudo usermod -aG docker jamil',
   digest: 'a'.repeat(64),
-  requestedBy: 'jazari',
+  requestedBy: 'jamil',
   requestedAt: '2026-07-26T09:15:00.000Z',
 };
 
@@ -178,7 +178,7 @@ describe('B-247 — the raw queue is visible in the panel', () => {
 
   it('names who queued the command, so a poisoned row is attributable', () => {
     render(<PendingActionsPanel {...baseProps()} />);
-    const attribution = interpolate(enSidebar.pendingActions.rawRequestedBy, { name: 'jazari' });
+    const attribution = interpolate(enSidebar.pendingActions.rawRequestedBy, { name: 'jamil' });
     expect(screen.getByText(attribution)).toBeTruthy();
   });
 
@@ -432,5 +432,30 @@ describe('raw response uncertainty', () => {
     expect(authenticatedFetch).toHaveBeenCalledTimes(1);
     expect(restartWatch.startPolling).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
+  });
+});
+
+describe('command output clipboard', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('copies stdout verbatim without diagnostics or a second execution', async () => {
+    vi.stubGlobal('crypto', {});
+    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'));
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const stdout = '  جاهزة\n\tline 2  \n';
+    authenticatedFetch.mockResolvedValue({
+      ok: true, json: async () => ({ exitCode: 1, stdout, stderr: 'diagnostic' }),
+    });
+    render(<PendingActionsPanel {...baseProps()} />);
+    fireEvent.click(screen.getByRole('button', { name: new RegExp('^' + enSidebar.pendingActions.rawReview) }));
+    fireEvent.click(await screen.findByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: enSettings.commandBoardSettings.rawExec.dialog.execute }));
+    const copy = await screen.findByRole('button', { name: 'Copy' });
+    fireEvent.click(copy);
+    await screen.findByText('Copied');
+    expect(writeText).toHaveBeenCalledWith(stdout);
+    fireEvent.click(copy);
+    await screen.findByText('Copy failed');
+    expect(authenticatedFetch).toHaveBeenCalledTimes(1);
   });
 });

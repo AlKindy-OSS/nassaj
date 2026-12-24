@@ -82,7 +82,8 @@ function sandbox(t) {
     const base = commitFiles(repo, 'chore(release): base', { 'package.json': '{"version":"2.3.3.18"}\n',
         [HIGHLIGHTS_PATH]: HIGHLIGHTS });
     git(repo, 'tag', 'v2.3.3.18');
-    commitFiles(repo, 'chore(release): open 2.3.3.19 development cycle', { 'package.json': '{"version":"2.3.3.19"}\n' });
+    commitFiles(repo, 'chore(release): open 2.3.3.19 development cycle', { 'package.json': '{"version":"2.3.3.19"}\n',
+        'scripts/build-public-installer.mjs': '' });
     const c1 = commitFiles(repo, 'feat(chat): a new button (T-1)', { [`${FRAGMENT_DIR}/T-1.md`]:
         fragment({ notes: ['زر جديد (T-1).', 'A new button (T-1).'], ar: ['زر جديد في الإعدادات.'], en: ['A new button in Settings.'] }) });
     const c2 = commitFiles(repo, 'fix(sync): keep the draft (B-2)', { [`${FRAGMENT_DIR}/B-2.md`]:
@@ -155,6 +156,7 @@ test('T-2213: the What\'s-new gate and the release candidate check read the frag
     assert.deepEqual(await releaseCandidateProblems({ git: capture(box.repo), sha: box.G, version: '2.3.3.19' }), []);
     const bare = await releaseCandidateProblems({ git: capture(box.repo), sha: box.base, version: '2.3.3.18' });
     assert.match(bare.join('\n'), /release notes are missing/);
+    assert.match(bare.join('\n'), /install file builder is missing/, 'an older commit cannot ship the install files (ADR-277)');
 });
 
 // ── open-next consumes only G's fragments ───────────────────────────────────────

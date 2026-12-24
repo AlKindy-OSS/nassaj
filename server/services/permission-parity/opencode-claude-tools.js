@@ -16,6 +16,7 @@
  *    call is marked `ambiguous` (the engine denies it after the rules);
  *  - the apply_patch grammar (`parseApplyPatch`) includes `*** End of File` inside update
  *    hunks.
+ * On Windows (T-2255) the launch sets PowerShell as OpenCode's shell, so the shell tool is Claude's PowerShell.
  * Throws `OpencodeToolDenied` (with a `code`) for everything the engine must deny.
  */
 import fs from 'node:fs';
@@ -168,6 +169,31 @@ function bashInput(args) {
   return { command: `cd ${dir} && ${command}`, description: args.description };
 }
 
+/** The PowerShell input of a shell call: `workdir` becomes a leading Set-Location. */
+export function powerShellInput({ command, workdir, description }) {
+  const text = typeof command === 'string' ? command : '';
+  const moved = typeof workdir === 'string' && workdir !== '' ? `Set-Location -LiteralPath '${workdir.replaceAll("'", "''")}'; ${text}` : text;
+  return { command: moved, ...(description === undefined ? {} : { description }) };
+}
+
+const PATH_FIELDS = ['filePath', 'path', 'workdir'];
+/**
+ * Windows only. OpenCode reads `/c/x`, `/mnt/c/x` and `C:x` as another path than this server does, so a rule
+ * would be asked about the wrong file.
+ */
+export function assertPlainPaths(values, windows = path.sep === '\\') {
+  const odd = windows && values.find((value) => typeof value === 'string' && /^(?:[\\/]|[a-z]:(?![\\/]))/i.test(value));
+  if (odd) throw new OpencodeToolDenied(OPENCODE_TOOL_CODES.field, `Nassaj: write the path "${odd.slice(0, 60)}" with its drive, as in C:\\folder\\file.`);
+}
+export const pathArguments = (args) => PATH_FIELDS.map((field) => args[field]);
+
+/** The Claude calls of a reviewed built-in tool, from its inputs. */
+export const claudeCallsOf = (entry, inputs) => inputs.map(({ bashCwd, toolName, ...input }) => {
+  const isPowerShell = entry.cls === 'bash' && process.platform === 'win32';
+  return { tool_name: toolName ?? (isPowerShell ? 'PowerShell' : entry.claude), tool_input: input,
+    cls: isPowerShell ? 'powershell' : entry.cls, ...(bashCwd ? { bashCwd } : {}) };
+});
+
 /** A configured MCP server named by a resource tool, or a denial. */
 function assertServer(server, servers) {
   if (server === undefined) return;
@@ -186,6 +212,7 @@ const bodyLines = (body, prefixes) => body.filter((line) => prefixes.includes(li
  * move edits the target too); Delete is an Edit with empty strings (Claude has no delete).
  */
 function patchInputs(hunk, ctx) {
+  assertPlainPaths([hunk.path, hunk.movePath]);
   const resolve = ctx.resolvePath ?? ((value) => opencodeAbsolutePath(value, ctx));
   const file = resolve(hunk.path);
   if (hunk.type === 'add') return [{ toolName: 'Write', file_path: file, content: bodyLines(hunk.body, ['+']).join('\n') }];
@@ -208,9 +235,9 @@ export function applyPatchClaudeInputs(patchText, ctx) {
 function builtinInputs(tool, args, ctx) {
   const file = () => opencodeAbsolutePath(args.filePath, ctx);
   switch (tool) {
-    case 'bash': return [{ ...bashInput(args), ...(args.workdir ? { bashCwd: opencodeAbsolutePath(args.workdir, ctx) } : {}) }];
+    case 'bash': return [{ ...(process.platform === 'win32' ? powerShellInput(args) : bashInput(args)), ...(args.workdir ? { bashCwd: opencodeAbsolutePath(args.workdir, ctx) } : {}) }];
     case 'read': return [{ file_path: file() }];
-    case 'glob': return [{ pattern: args.pattern, path: opencodeAbsolutePath(args.path, ctx) }];
+    case 'glob': assertPlainPaths([args.pattern]); return [{ pattern: args.pattern, path: opencodeAbsolutePath(args.path, ctx) }];
     case 'grep': return [{ pattern: args.pattern, path: opencodeAbsolutePath(args.path, ctx), ...(args.include === undefined ? {} : { glob: args.include }) }];
     case 'edit': return [{ file_path: file(), old_string: args.oldString, new_string: args.newString,
       ...(args.replaceAll === undefined ? {} : { replace_all: args.replaceAll }) }];
@@ -246,8 +273,8 @@ export function toClaudeCalls({ tool, args }, ctx) {
       throw new OpencodeToolDenied(OPENCODE_TOOL_CODES.unreviewed, `Nassaj: tool "${tool}" is ambiguous with an MCP tool.`);
     }
     validateOpencodeArgs(tool, args);
-    return builtinInputs(tool, args, ctx).map(({ bashCwd, toolName, ...input }) => ({ tool_name: toolName ?? entry.claude,
-      tool_input: input, cls: entry.cls, ...(bashCwd ? { bashCwd } : {}) }));
+    assertPlainPaths(pathArguments(args));
+    return claudeCallsOf(entry, builtinInputs(tool, args, ctx));
   }
   if (splits.length === 0) {
     throw new OpencodeToolDenied(OPENCODE_TOOL_CODES.unreviewed, `Tool "${tool}" is not reviewed for Claude parity.`);

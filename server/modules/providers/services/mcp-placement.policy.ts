@@ -42,9 +42,7 @@ export const connectorRolloutTargets = CONNECTOR_ROLLOUT_BODY_PROVIDERS.map(prov
 export const globalManualTargets = [
   { provider: 'claude', scope: 'user', transports: ['stdio', 'http'] },
   { provider: 'codex', scope: 'user', transports: ['stdio', 'http'] },
-  { provider: 'cursor', scope: 'user', transports: ['stdio', 'http'] },
   { provider: 'claude', scope: 'project', transports: ['stdio', 'http'] },
-  { provider: 'cursor', scope: 'project', transports: ['stdio', 'http'] },
 ] as const satisfies readonly PlacementTarget[];
 
 /**
@@ -53,6 +51,7 @@ export const globalManualTargets = [
  * CLEANUP-ONLY port for connector entries left in `~/.gemini/settings.json` by
  * the deleted Gemini CLI provider (T-1853): nothing writes there any more, and it
  * stays separate from agy's installed-runtime path despite sharing `.gemini`.
+ * `cursor-user-json` is cleanup-only for the same reason (ADR-229 amendment).
  */
 export const legacyCleanupPlacements = [
   {
@@ -76,7 +75,7 @@ export const legacyCleanupPlacements = [
   {
     id: 'cursor-user-json', provider: 'cursor', scope: 'user',
     storagePathAlias: '$USER_HOME/.cursor/mcp.json#mcpServers', adapter: 'contained-json-cleanup',
-    runtimeReadProof: { kind: 'installed-runtime', reader: 'cursor-agent' },
+    runtimeReadProof: { kind: 'historical-only', reason: 'The Cursor harness was removed; nothing in nassaj reads or writes this path.' },
     residueAbsenceProof: { kind: 'same-storage-readback' },
   },
   {

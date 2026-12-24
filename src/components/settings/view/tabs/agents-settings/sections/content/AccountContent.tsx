@@ -62,7 +62,6 @@ type AccountContentProps = {
 /** Display names used in login copy; the description lines were dropped with the per-agent header. */
 const AGENT_DISPLAY_NAMES: Record<AgentProvider, string> = {
   claude: 'Claude',
-  cursor: 'Cursor',
   codex: 'Codex',
   antigravity: 'Antigravity (agy)',
   opencode: 'OpenCode',
@@ -151,7 +150,26 @@ function formatDisplayDate(isoString: string, locale: string): string {
   }).format(date);
 }
 
-export default function AccountContent({ agent, authStatus, onLogin, userLink, onRefreshAuthStatus }: AccountContentProps) {
+/**
+ * ADR-273: this card is about the member's own first account, while the probe describes the one a
+ * new chat runs on. Where the server tells them apart, an extra key never reads as a subscription.
+ */
+function ownAccountStatus(agent: AgentProvider, status: AuthStatus): AuthStatus {
+  const { ownAccount } = status;
+  if (!ownAccount) return status;
+  const isKey = ownAccount.kind === 'api_key';
+  const authenticated = ownAccount.linked && !(isKey && hasDualAuthPaths(agent));
+  const runsOnKey = status.method === 'api_key';
+  return {
+    ...status,
+    authenticated,
+    email: authenticated ? status.email : null,
+    method: ownAccount.linked && isKey ? 'api_key' : runsOnKey ? null : status.method,
+  };
+}
+
+export default function AccountContent({ agent, authStatus: probedStatus, onLogin, userLink, onRefreshAuthStatus }: AccountContentProps) {
+  const authStatus = ownAccountStatus(agent, probedStatus);
   const { t, i18n } = useTranslation('settings');
   const role = useOptionalAuth()?.user?.role;
   const canInstall = role === 'owner' || role === 'admin';
@@ -160,7 +178,7 @@ export default function AccountContent({ agent, authStatus, onLogin, userLink, o
   const isAntigravity = agent === 'antigravity';
 
   const checking = authStatus.loading || Boolean(userLink?.loading);
-  const isConnected = authStatus.authenticated || Boolean(userLink?.connected);
+  const isConnected = authStatus.authenticated || Boolean(!authStatus.ownAccount && userLink?.connected);
 
   // دورة الفوترة — تُجلَب مرّة واحدة عند الاتصال، بلا استقصاء.
   const cycles = useProviderCycles(isConnected && !checking);
@@ -232,7 +250,10 @@ export default function AccountContent({ agent, authStatus, onLogin, userLink, o
   const dualPaths = hasDualAuthPaths(agent);
   const subscriptionFolded = dualPaths && authStatus.method === 'api_key';
 
-  const statusBadge = (
+  // Without `ownAccount` the probe speaks of the key alone: whether a login exists too is not known,
+  // so the subscription's heading claims neither state.
+  const isSubscriptionUnknown = subscriptionFolded && !authStatus.ownAccount;
+  const statusBadge = isSubscriptionUnknown ? null : (
     /* «اتصالٌ قائم» هو تعريف `success` في خريطة النبرات، فالشارة تحمله. الفحصُ
        وغيرُ الموصول يبقيان محايدَين: «جارٍ الفحص» ليس حكماً، و«غير موصول» ليس
        عطلاً — هو الحالة الافتراضية لوكيلٍ لم يُربَط بعد، وصبغُه أحمر يجعل شاشةَ
@@ -281,7 +302,7 @@ export default function AccountContent({ agent, authStatus, onLogin, userLink, o
                 <>
                   {/* ADR-152 A1 §3.9: whose credential this runs on. A grant
                       names the grantor and never an email. */}
-                  {grantor
+                  {grantor && !authStatus.ownAccount
                     ? t('providerStatus.grantedBy', { username: isolateBidi(grantor.username) })
                     : (
                       <>

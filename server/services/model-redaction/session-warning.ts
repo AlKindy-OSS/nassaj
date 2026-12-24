@@ -38,8 +38,8 @@ export type RunWarningDeps = {
   claudeHookState: (userId: unknown) => HookReading | string;
   /** Fleet lag: pinned Codex guards this server's nassaj-core does not ship (default none). */
   coreGuardsMissing?: () => string[];
-  /** T-1801 M7: the Codex / agy redaction hook runs for this member's session (default: core and member home). */
-  nativeHookShipped?: (provider: string, userId: unknown) => boolean;
+  /** T-1801 M7: the Codex / agy redaction hook runs for this member's session (default: core and the run's home). */
+  nativeHookShipped?: (provider: string, userId: unknown, sessionId: string | null) => boolean;
   /** T-2189: false when the hook events file exists but cannot be read safely (default: true). */
   eventsReadable?: () => boolean;
 };
@@ -50,7 +50,7 @@ export const defaultRunWarningDeps: RunWarningDeps = {
   status: () => getKnownValueService().getStatus(),
   claudeHookState: (userId) => claudeHookStateForUser(userId),
   coreGuardsMissing: () => codexCoreGuardsMissing(),
-  nativeHookShipped: (provider, userId) => nativeRedactHookShipped(provider, { userId }),
+  nativeHookShipped: (provider, userId, sessionId) => nativeRedactHookShipped(provider, { userId, sessionId, requireRun: true }),
   eventsReadable: () => hookEventsReadable(defaultRedactionDir(os.homedir())),
 };
 
@@ -78,21 +78,21 @@ function safeHookReading(deps: RunWarningDeps, userId: unknown): HookReading {
 }
 
 /** Whether the Codex / agy redaction hook ships; a failing read is "not shipped". */
-function safeShipped(deps: RunWarningDeps, provider: string, userId: unknown): boolean {
+function safeShipped(deps: RunWarningDeps, { provider, userId = null, sessionId }: RunWarningInput): boolean {
   try {
-    return deps.nativeHookShipped?.(provider, userId) === true;
+    return deps.nativeHookShipped?.(provider, userId, sessionId) === true;
   } catch {
     return false;
   }
 }
 
 /** The warning codes for one run. Throws only when the status read throws. */
-export function runWarnings({ provider, userId = null }: RunWarningInput, deps: RunWarningDeps = defaultRunWarningDeps):
+export function runWarnings({ provider, userId = null, sessionId }: RunWarningInput, deps: RunWarningDeps = defaultRunWarningDeps):
   SessionWarningCode[] {
   const isClaude = provider === 'claude';
   return sessionWarnings(deps.status(), provider, {
     claudeHookState: isClaude ? safeHookReading(deps, userId).state : null,
-    nativeHookShipped: !isClaude && safeShipped(deps, provider, userId),
+    nativeHookShipped: !isClaude && safeShipped(deps, { provider, userId, sessionId }),
   });
 }
 
@@ -110,7 +110,7 @@ function safeFlag(read: (() => boolean) | undefined, fallback: boolean): boolean
  * throws is `unknown` (`status_unreadable`), never an error and never fine; the static guard gaps
  * are still listed as limits.
  */
-export function runAssessment({ provider, userId = null }: RunWarningInput, deps: RunWarningDeps = defaultRunWarningDeps):
+export function runAssessment({ provider, userId = null, sessionId }: RunWarningInput, deps: RunWarningDeps = defaultRunWarningDeps):
   SessionAssessment {
   let status: RedactionStatusInput;
   try {
@@ -122,7 +122,7 @@ export function runAssessment({ provider, userId = null }: RunWarningInput, deps
   const isClaude = provider === 'claude';
   return assessSession(status, provider, {
     claudeHook: isClaude ? safeHookReading(deps, userId) : null,
-    nativeHookShipped: !isClaude && safeShipped(deps, provider, userId),
+    nativeHookShipped: !isClaude && safeShipped(deps, { provider, userId, sessionId }),
     coreGuardsMissing: runGuardGaps(provider, deps).missingGuards.length > 0,
     eventsReadable: safeFlag(deps.eventsReadable, true),
   });

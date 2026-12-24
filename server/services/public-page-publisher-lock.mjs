@@ -1,6 +1,8 @@
 import { closeSync, constants, fstatSync, openSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 
+import { requirePlatformCapability } from '../platform/capabilities.js';
+
 import { isPublicationId, openPrivateRoot } from './public-page-manifest.mjs';
 
 /** A publisher failure that is safe to return to the control-plane boundary. */
@@ -44,6 +46,7 @@ export function classifyFlockExit(code, signal = null) {
 
 /** Acquire a kernel-owned exclusive lock and retain its inherited file description until release. */
 export async function acquirePublicPageLock(lockDirectory, publicationId, { waitMs = 1_000 } = {}) {
+  requirePlatformCapability('advisory-file-lock');
   if (!isPublicationId(publicationId) || !Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > 30_000) {
     lockFailure('PUBLICATION_LOCK_UNCERTAIN');
   }

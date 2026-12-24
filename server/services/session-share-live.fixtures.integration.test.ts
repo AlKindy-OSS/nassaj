@@ -1,6 +1,6 @@
 /**
  * ADR-205 stage 2 end to end: the live projection over transcripts in the
- * on-disk shapes of ten providers (see __fixtures__/session-share-live/README.md
+ * on-disk shapes of nine providers (see __fixtures__/session-share-live/README.md
  * and __fixtures__/session-share/README.md). Each case lays the fixture where
  * the provider reads it, registers the session in a database, and runs the
  * production read path (owner read gate, unleased provider reader, author
@@ -8,8 +8,8 @@
  * failure sites, peek === fetch revision, N1 identity stability, and guests
  * staying off the bounded member history runner.
  *
- * ADR-229: conversations of the removed Kimi, Qwen Code and Hermes harnesses are
- * hidden. Their fixtures are still laid out, and the test pins that neither the
+ * ADR-229: conversations of the removed Kimi, Qwen Code, Hermes and Cursor harnesses
+ * are hidden. The vendor-shaped fixtures are still laid out, and the test pins that neither the
  * projection nor a member fetch serves them. The Qwen and Hermes record shapes
  * (the shared vendor turn writer) stay covered by laying the same files under the
  * live GLM and DeepSeek vendor readers.
@@ -17,7 +17,7 @@
 // FIRST import — HOME becomes a /var/tmp sandbox before anything reads it.
 import { SANDBOX_HOME } from '@/shared/__tests__/sandbox-home.js';
 import assert from 'node:assert/strict';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -174,19 +174,6 @@ function placeOpenCode(): string {
   return data.sessionId;
 }
 
-function placeCursor(sessionId: string): void {
-  const { blobs } = JSON.parse(fs.readFileSync(path.join(LIVE, 'cursor.json'), 'utf8').replaceAll('__SECRET__', SECRET)) as { blobs: unknown[] };
-  const dir = path.join(SANDBOX_HOME, '.cursor', 'chats', createHash('md5').update(PROJECT).digest('hex'), sessionId);
-  fs.mkdirSync(dir, { recursive: true });
-  const db = new Database(path.join(dir, 'store.db'));
-  db.exec('CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB)');
-  for (const blob of blobs) {
-    const data = Buffer.from(JSON.stringify(blob));
-    db.prepare('INSERT INTO blobs (id, data) VALUES (?, ?)').run(createHash('sha256').update(data).digest('hex'), data);
-  }
-  db.close();
-}
-
 const SESSIONS = {
   claude: '00000000-0000-4000-a000-000000000201',
   codex: '00000000-0000-4000-9000-000000000202',
@@ -196,7 +183,6 @@ const SESSIONS = {
   hermes: '00000000-0000-4000-8000-000000000206',
   glm: '00000000-0000-4000-8000-000000000207',
   deepseek: '00000000-0000-4000-8000-000000000208',
-  cursor: '00000000-0000-4000-8000-000000000209',
   /** The Qwen turn-writer shape (ids, timestamps, a receipt, a duplicated event) read by the GLM vendor reader. */
   glmTurns: '00000000-0000-4000-8000-000000000210',
   /** The Hermes shape (rows without timestamps or ids) read by the DeepSeek vendor reader. */
@@ -215,8 +201,6 @@ function placeAll(): Record<string, string> {
   register(SESSIONS.glmTurns, 'glm', PROJECT);
   placeVendor('deepseek', SESSIONS.deepseekNoTimestamps, LIVE, 'hermes.jsonl');
   register(SESSIONS.deepseekNoTimestamps, 'deepseek', PROJECT);
-  placeCursor(SESSIONS.cursor);
-  register(SESSIONS.cursor, 'cursor', PROJECT);
   const opencode = placeOpenCode();
   register(opencode, 'opencode', PROJECT);
   return { ...SESSIONS, opencode };
@@ -228,10 +212,10 @@ type Expected = Array<[role: 'user' | 'assistant', has: string, parts?: string[]
 const SECRET_PART = ['redacted:secret'];
 const EXPECTED: Record<string, Expected> = {
   // The inbox file of the note is not on disk here: policy (a) withholds it (N2).
-  claude: [['user', 'خذ هذا التقرير', ['redacted:secret', 'attachment-unavailable']], ['user', 'كيف استفيد من هذي', ['image']],
-    ['assistant', 'مخصص لجلسات Claude السحابية'], ['assistant', 'هذا الرسم:', ['image']],
-    ['user', 'يعني اذا طلبت منك'], ['assistant', 'نعم، عن طريق وكيل سحابي']],
-  codex: [['user', 'ليش ماني قادر ابدأ محادثة'], ['assistant', 'سأفحص حالة مشروع'], ['assistant', 'فحصت البيئة'],
+  claude: [['user', 'خذ هذا التقرير', ['redacted:secret', 'attachment-unavailable']], ['user', 'كيف أرتّب هذه الصور', ['image']],
+    ['assistant', 'إجابة اصطناعية أولى'], ['assistant', 'هذا الرسم:', ['image']],
+    ['user', 'وهل يمكن أن تضيف'], ['assistant', 'إجابة اصطناعية ثانية']],
+  codex: [['user', 'لماذا لا يعمل المثال'], ['assistant', 'سأفحص المشروع التجريبي'], ['assistant', 'فحصت المثال'],
     ['assistant', 'السبب واضح'], ['assistant', 'تم التحقق'], ['user', 'هذه لقطة الشاشة', ['redacted:secret', 'image']]],
   antigravity: [['user', 'Do not modify'], ['assistant', 'Waiting for the subagent'], ['assistant', 'Successfully read marker'],
     ['assistant', 'The leaked key', SECRET_PART]],
@@ -240,10 +224,8 @@ const EXPECTED: Record<string, Expected> = {
     ['assistant', 'استنسخ المستودع', SECRET_PART], ['user', 'مرحبا']],
   glm: [['user', 'لخص ملف README'], ['assistant', 'الملف يشرح طريقة التشغيل. وفيه مفتاح ظاهر', SECRET_PART]],
   deepseek: [['user', 'لخص ملف README'], ['assistant', 'الملف يشرح طريقة التشغيل. وفيه مفتاح ظاهر', SECRET_PART]],
-  cursor: [['user', 'أين تُعرّف إعدادات الخادم'], ['assistant', 'server/config.js', SECRET_PART], ['user', 'انقله إلى متغيّر بيئة'],
-    ['assistant', 'صار يُقرأ من متغيّر البيئة']],
-  opencode: [['user', 'تصميم موقع', ['attachment-unavailable', 'attachment-unavailable']], ['assistant', 'حسب نوع الموقع'], ['user', 'تصميم موقع'], ['assistant', 'نفس الخطوات السابقة'],
-    ['user', 'ردود ديب سيك ما تظهر'], ['assistant', 'مشكلة معروفة في opencode'], ['assistant', 'ملاحظة: المفتاح', SECRET_PART]],
+  opencode: [['user', 'خطوات إعداد صفحة', ['attachment-unavailable', 'attachment-unavailable']], ['assistant', 'إجابة اصطناعية:'], ['user', 'خطوات إعداد صفحة'], ['assistant', 'إجابة اصطناعية ثانية'],
+    ['user', 'المثال التجريبي لا يعرض'], ['assistant', 'مشكلة معروفة في المثال'], ['assistant', 'ملاحظة: المفتاح', SECRET_PART]],
 };
 
 for (const [provider, expected] of Object.entries(EXPECTED)) {
@@ -261,6 +243,9 @@ for (const [provider, expected] of Object.entries(EXPECTED)) {
 }
 
 const HIDDEN = [...HIDDEN_HISTORY_PROVIDER_IDS];
+// The Cursor reader is deleted and no fixture of its foreign store is laid; its row alone is pinned here.
+placed.cursor = '00000000-0000-4000-8000-000000000209';
+register(placed.cursor, 'cursor', PROJECT);
 const isHidden = (provider: string) => HIDDEN_HISTORY_PROVIDER_IDS.has(provider);
 
 test('ADR-229: a hidden conversation is never projected for a guest nor served to a member', async () => {
@@ -292,8 +277,8 @@ test('a failed author load makes every human row «member», never «owner»', a
   assert.deepEqual([...new Set(summary.filter((m) => m.role === 'user').map((m) => m.author))], ['member']);
 });
 
-test('N1: two parses of Cursor (parse-time timestamps), vendor and Claude timestamp-less rows yield the same keys', async () => {
-  for (const provider of ['cursor', 'deepseekNoTimestamps', 'claude']) {
+test('N1: two parses of vendor and Claude timestamp-less rows yield the same keys', async () => {
+  for (const provider of ['deepseekNoTimestamps', 'claude']) {
     const first = (await readAll(newProjection(), placed[provider])).map((m) => m.k);
     const second = (await readAll(newProjection(), placed[provider])).map((m) => m.k);
     assert.deepEqual(second, first, provider);
@@ -324,9 +309,8 @@ test('readFailed: a rebound transcript is 503 for guests and flagged for members
   await assert.rejects(newProjection().readMessages({ sessionId, ownerUserId: ownerId, share }), isUnavailable);
 });
 
-test('readFailed at provider failure sites: missing vendor transcript, missing brain, missing cursor store, catch on a dead fd', async () => {
-  const cases = [['glm', '00000000-0000-4000-8000-000000000302'], ['antigravity', '00000000-0000-4000-9000-000000000303'],
-    ['cursor', '00000000-0000-4000-8000-000000000304']] as const;
+test('readFailed at provider failure sites: missing vendor transcript, missing brain, catch on a dead fd', async () => {
+  const cases = [['glm', '00000000-0000-4000-8000-000000000302'], ['antigravity', '00000000-0000-4000-9000-000000000303']] as const;
   for (const [provider, sessionId] of cases) {
     register(sessionId, provider, PROJECT);
     assert.equal((await sessionsService.fetchHistory(sessionId, ownerId, {})).readFailed, true, provider);

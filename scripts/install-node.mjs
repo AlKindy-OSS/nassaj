@@ -61,12 +61,12 @@ import { resolveDatabaseFilePath } from '../server/modules/database/database-pat
 import { DEFAULT_PUBLIC_RELEASE_REPOSITORY_URL, normalizeGitHubRepositoryIdentity, readReleaseSourceLock, RELEASE_SOURCE_LOCK_SCHEMA } from '../server/services/release-source-config.js';
 import { advanceRemoteTrackingRef, defaultSourceUpdateControlRoot, releaseGitEnvironment } from '../server/services/source-updater.js';
 import { publicReleaseGitConfigSafe, publicReleaseGitEnvironment } from '../server/services/public-release-git.js';
-import { verifySignedReleasePort } from '../server/services/update-prestager.js';
+import { releasePolicyRequiresVerification, verifySignedReleasePort } from '../server/services/update-prestager.js';
 
 import { prepareClientPublicationAssets } from './lib/client-publication-archive.mjs';
 import { verifyAssetClosure } from './lib/client-publication-artifacts.mjs';
 import pm2InstallLayout from './lib/pm2-install-layout.cjs';
-import { cliRequiresVerifiedRelease, createCliQuiescenceReader } from './lib/doctor-release-attach.mjs';
+import { createCliQuiescenceReader } from './lib/doctor-release-attach.mjs';
 import { resolveNodeUpdateMode } from './lib/node-update-mode.mjs';
 import {
     RELEASE_IDENTITY_CODES, acquireSourceAttachLock, attachFetchDeadlineMs, createAttachGit, ensureUpstreamConfig,
@@ -800,7 +800,7 @@ export async function runReleaseCheckoutStep({
         appRoot, remote, branch, configuredRemoteUrl, updateMode, controlRoot,
         git: git || createAttachGit({ appRoot, env }),
         deadlineMs: attachFetchDeadlineMs(env),
-        requireVerified: cliRequiresVerifiedRelease(env, databasePath || resolveDatabaseFilePath(env)),
+        requireVerified: releasePolicyRequiresVerification(env),
         acquireLease: acquireLease || ((options) => installerLease(appRoot, options)),
         readQuiescence: createCliQuiescenceReader({ controlRoot, databasePath: databasePath || resolveDatabaseFilePath(env) }),
     };

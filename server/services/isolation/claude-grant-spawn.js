@@ -19,7 +19,10 @@ import * as providers from '../../modules/providers/index.js';
 
 import { AppError } from '../../shared/utils.js';
 
+import { injectExtraClaudeKey } from './claude-credential-env.js';
 import { claudeGrantOwnDirEnabled } from './claude-grant-own-dir.js';
+import { resolveCredentialChoice } from './credential-choice.js';
+import { isExtraHandle } from './credential-extras.js';
 import * as gate from './credential-gate.js';
 import { resolveProviderEnv } from './resolve-provider-env.js';
 
@@ -55,6 +58,23 @@ export async function claudeGrantBearerEnv(env, credential, options) {
   return again;
 }
 
+/**
+ * Delivers the admitted credential to an official Claude run (ADR-273 §3.4):
+ *   own primary              nothing is injected;
+ *   shared primary           the ADR-248 path above, unchanged (H-R2-1);
+ *   extra key (own, shared)  the key, only into the derived dir of this credential.
+ * @param {NodeJS.ProcessEnv} env mutated
+ * @param {SpawnCredential} credential the gate's admission
+ * @param {Parameters<typeof claudeGrantBearerEnv>[2] & { cwd?: string|null }} options `cwd`:
+ *   the child's working directory, whose settings files are checked
+ * @returns {Promise<SpawnCredential>} the credential the run finally uses
+ */
+export async function claudeCredentialEnv(env, credential, options) {
+  if (!isExtraHandle(credential)) return claudeGrantBearerEnv(env, credential, options);
+  await injectExtraClaudeKey(env, credential, { cwd: options.cwd ?? null });
+  return credential;
+}
+
 export const CLAUDE_GRANT_BACKGROUND_UNSUPPORTED = 'CLAUDE_GRANT_BACKGROUND_UNSUPPORTED';
 
 /**
@@ -63,13 +83,19 @@ export const CLAUDE_GRANT_BACKGROUND_UNSUPPORTED = 'CLAUDE_GRANT_BACKGROUND_UNSU
  * bearer. With the switch on it runs on the member's OWN credential only; a member
  * whose Claude spawn would use a grant is refused before any intent is written and
  * before any grant use is recorded. Switch off: nothing changes (grantor tree).
+ * ADR-273 M5: the check is on the credential the task stored (its request), so a
+ * stored grant is refused the same way. An extra Anthropic key (own or shared) is always
+ * env-delivered (ADR-273 §3.5), so it is refused whatever the ADR-248 switch says.
  * @param {unknown} actor the member launching the task
+ * @param {{ requestedCredentialId?: string|null }} [options]
  * @throws {AppError} CLAUDE_GRANT_BACKGROUND_UNSUPPORTED (409)
  */
-export function assertNoClaudeGrantForBackgroundTask(actor) {
-  if (!claudeGrantOwnDirEnabled()) return;
-  const admission = gate.assertCredentialLinked({ actor, provider: 'claude', mode: 'agent' });
-  if (admission.grantedBy === null) return;
+export function assertNoClaudeGrantForBackgroundTask(actor, { requestedCredentialId = null } = {}) {
+  if (!isExtraHandle(resolveCredentialChoice({ user: actor, unit: 'claude', requestedCredentialId }))) {
+    if (!claudeGrantOwnDirEnabled()) return;
+    const admission = gate.assertCredentialLinked({ actor, provider: 'claude', mode: 'agent', requestedCredentialId, storedRequest: true });
+    if (admission.grantedBy === null) return;
+  }
   throw new AppError('Background tasks run on your own Claude credential. Choose your own credential or link it.', {
     code: CLAUDE_GRANT_BACKGROUND_UNSUPPORTED,
     statusCode: 409,
@@ -84,18 +110,22 @@ export function assertNoClaudeGrantForBackgroundTask(actor) {
 
 /**
  * qa r1 H2: the model-run env of an official-Anthropic Claude role that has no engine
- * verdict of its own (the turn-supervisor SDK adapter): the gate, the member's env,
- * then the grant bearer exactly as on a turn. Never refreshes a grantor without the
- * CLI locks (same obtainer).
+ * verdict of its own (the turn-supervisor SDK adapter): the gate, the env of the
+ * admitted handle (ADR-273 §3.1), then the grant bearer exactly as on a turn. Never
+ * refreshes a grantor without the CLI locks (same obtainer).
  * @param {unknown} actor
  * @param {NodeJS.ProcessEnv} baseEnv
  * @param {'chat'|'agent'} [mode]
+ * @param {{ sessionId?: string|null, credential?: import('./credential-choice.js').CredentialHandle|null }} [options]
+ *   the supervised turn's session (its pin), and the handle its entry point admitted
  * @returns {Promise<NodeJS.ProcessEnv>}
  */
-export async function resolveClaudeModelRunEnvWithGrant(actor, baseEnv, mode = 'agent') {
-  const admit = () => gate.assertCredentialLinked({ actor, provider: 'claude', mode });
+export async function resolveClaudeModelRunEnvWithGrant(actor, baseEnv, mode = 'agent', options = {}) {
+  const admit = () => gate.assertCredentialLinked({
+    actor, provider: 'claude', mode, sessionId: options.sessionId ?? null, credential: options.credential ?? null,
+  });
   const admission = admit();
-  const env = resolveProviderEnv(actor, 'claude', baseEnv, mode);
-  await claudeGrantBearerEnv(env, admission, { readmit: admit, actor: Number(actor) });
+  const env = resolveProviderEnv(actor, 'claude', baseEnv, mode, { credential: admission });
+  await claudeCredentialEnv(env, admission, { readmit: admit, actor: Number(actor) });
   return env;
 }

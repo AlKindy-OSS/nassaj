@@ -428,6 +428,8 @@ async function probeUserUnits(opts: UserUnitProbeOptions): Promise<UserUnitProbe
  * isolated env keys) are passed via --setenv (GATE1 proved --setenv is
  * respected), NEVER inherited.
  *
+ * T-2273: before this disabled launch is turned on, it must call prepareClaudeRedaction() first.
+ *
  * @returns the unit name on success; throws on launch failure so the supervisor
  *   can mark the intent failed and surface an orphan.
  */

@@ -8,7 +8,6 @@
  * Source of truth to mirror: the per-provider server modules, which are what the
  * live `/api/providers/:provider/models` endpoint actually serves:
  *   - claude:      `server/modules/providers/list/claude/claude-models.provider.ts`
- *   - cursor:      `server/modules/providers/list/cursor/cursor-models.provider.ts`
  *   - codex:       `server/modules/providers/list/codex/codex-models.provider.ts`
  *   - antigravity: `server/modules/providers/list/antigravity/antigravity-models.provider.ts`
  *   - opencode:    `server/modules/providers/list/opencode/opencode-models.provider.ts`

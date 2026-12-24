@@ -6,6 +6,7 @@ import { Dialog, DialogContent } from '../../../../shared/view/ui';
 import CredentialNotLinkedNotice from '../../../credential-link/CredentialNotLinkedNotice';
 import { CREDENTIAL_NOT_LINKED } from '../../../credential-link/credentialNotLinked';
 import type { BtwForkMode, BtwState } from '../../hooks/useBtwSideChannel';
+import { serverErrorKey } from '../../utils/serverErrorMessage';
 
 /**
  * T-849 — overlay القناة الجانبية «/btw».
@@ -37,6 +38,7 @@ const BTW_ERROR_CODE_KEYS: Record<string, string> = {
   empty_response: 'btw.errors.empty_response',
   timeout: 'btw.errors.timeout',
   disconnected: 'btw.errors.disconnected',
+  harness_not_ready_on_windows: 'serverError.harness_not_ready_on_windows',
 };
 
 /** T-1090 — أكواد خطأ الفرك → مفاتيح i18n. أكوادٌ أخرى تسقط إلى النص العام. */
@@ -122,7 +124,9 @@ export default function BtwOverlay({
       }
       return t('btw.errors.sdk_error');
     }
-    const key = state.errorCode ? BTW_ERROR_CODE_KEYS[state.errorCode] : undefined;
+    const key = state.errorCode === 'claude_redaction_unavailable'
+      ? serverErrorKey(state.errorCode, state.errorReason) // T-2273: the chat's own sentence
+      : BTW_ERROR_CODE_KEYS[state.errorCode ?? ''];
     const mapped = key ? t(key, { defaultValue: '' }) : '';
     if (mapped) {
       return mapped;

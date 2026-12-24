@@ -17,12 +17,12 @@ import { HarnessBinaryUnresolvedError } from '@/shared/harness-binaries.js';
 import { hasActiveRunForProviders } from '@/services/session-process-monitor.js';
 
 import { AckTokenService, loadOrCreateAckKey } from './confirmation.js';
-import type { HarnessDescriptor } from './descriptors.js';
+import { parseVersionOutput, type HarnessDescriptor } from './descriptors.js';
 import {
   installCompatAsset,
   OPENCODE_COMPAT_ASSET,
   type AssetInstallOptions,
-  type ReleaseAssetSpec,
+  type PinnedAssetSpec,
 } from './opencode-asset.js';
 import {
   defaultHasUnregisteredLaunch,
@@ -86,7 +86,7 @@ export interface SnapshotRuntime {
   compatVerified: { get(harness: string): boolean; set(harness: string): void };
   installCompatAsset: (opts: AssetInstallOptions) => Promise<void>;
   /** The pinned release asset restore-compatible installs (opencode 1.18.32). */
-  compatAsset: ReleaseAssetSpec;
+  compatAsset: PinnedAssetSpec;
   /** Liveness + kill of a persisted updater process group (boot reconcile). */
   updaterGroup: { isAlive(g: UpdaterGroup): boolean; kill(g: UpdaterGroup): void };
   /** How long boot waits for a killed updater group to be proven dead. */
@@ -150,5 +150,14 @@ export function resolveDescriptorBinary(d: HarnessDescriptor): string {
   } catch (error) {
     if (error instanceof HarnessBinaryUnresolvedError) throw snapshotError('SNAPSHOT_LAYOUT_MISMATCH');
     throw error;
+  }
+}
+
+/** The installed version of `d` through the launch resolver, or null when none answers. */
+export async function readInstalledVersion(rt: SnapshotRuntime, d: HarnessDescriptor): Promise<string | null> {
+  try {
+    return parseVersionOutput(await rt.runVersion(resolveDescriptorBinary(d), d.versionArgs));
+  } catch {
+    return null;
   }
 }

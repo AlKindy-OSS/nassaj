@@ -143,20 +143,22 @@ export const starredSessionsDb = {
    * dates retention judges them by. Removing that member cascades these stars away;
    * the caller counts the ones already past the retention period.
    */
-  listSessionsStarredOnlyBy(userId: number): Array<{ session_id: string; updated_at: string | null; created_at: string | null }> {
+  listSessionsStarredOnlyBy(userId: number): Array<{ session_id: string; updated_at: string | null; created_at: string | null; closed_at: string | null }> {
     const db = getConnection();
     return db
       .prepare(
-        `SELECT s.session_id, s.updated_at, s.created_at
+        `SELECT s.session_id, s.updated_at, s.created_at,
+                CASE WHEN c.session_id IS NOT NULL THEN COALESCE(c.closed_at, '') END AS closed_at
          FROM starred_sessions ss
          INNER JOIN sessions s ON s.session_id = ss.session_id
+         LEFT JOIN closed_sessions c ON c.session_id = s.session_id
          WHERE ss.user_id = ?
            AND NOT EXISTS (
              SELECT 1 FROM starred_sessions other
              WHERE other.session_id = ss.session_id AND other.user_id <> ss.user_id
            )`
       )
-      .all(userId) as Array<{ session_id: string; updated_at: string | null; created_at: string | null }>;
+      .all(userId) as Array<{ session_id: string; updated_at: string | null; created_at: string | null; closed_at: string | null }>;
   },
 
   /**

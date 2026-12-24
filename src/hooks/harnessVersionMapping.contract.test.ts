@@ -101,7 +101,7 @@ test('a native self-updater (no latest probe) is NOT reported as "Latest"', () =
   // The server cannot compare, so upToDate is null and reason says why. The UI
   // must keep the reason so the section offers the idempotent update button.
   const state = mapVersionStatus(status({
-    provider: 'cursor', installedVersion: '2026.07.23-e383d2b',
+    provider: 'antigravity', installedVersion: '1.2.12',
     latestVersion: null, upToDate: null, reason: 'no-latest-probe',
   }));
   assert.equal(state.status, 'unverified');
@@ -191,7 +191,6 @@ test('isTerminalJob matches the contract status union exactly', () => {
 
 test('aliases and GLM carrier resolve to the server harness id', () => {
   assert.equal(normalizeHarnessProvider('agy'), 'antigravity');
-  assert.equal(normalizeHarnessProvider('cursor-agent'), 'cursor');
   assert.equal(normalizeHarnessProvider('glm'), 'opencode');
   assert.equal(normalizeHarnessProvider('deepseek'), 'deepseek');
 });

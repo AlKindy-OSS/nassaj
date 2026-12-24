@@ -620,6 +620,150 @@ describe('dsh provider — T-2086 acceptance (ADR-224)', () => {
       }
     });
 
+    describe('ADR-275 S13: «الخطّاف الذي يعمل عند بدء محادثة كلود يعمل هنا»', () => {
+      const json = (value: unknown) => `printf '%s' '${JSON.stringify(value)}'`;
+      const hookedMember = async (hooks: Record<string, string>) => {
+        const member = await newMember(true);
+        const log = path.join(sandbox, `hooks-${member.id}`);
+        writeJson(claudeSettings(member), { hooks: Object.fromEntries(['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'StopFailure', 'SessionEnd']
+          .map((event) => [event, [{ hooks: [{ type: 'command', command: `tee -a ${log} > ${log}.in; echo >> ${log}; ${hooks[event] ?? 'exit 0'}` }] }]])) });
+        const events = (): Row[] => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+        const ended = (times = 1) => waitFor(() => events().filter((event) => event.hook_event_name === 'SessionEnd').length >= times, 'SessionEnd');
+        return { ...member, log, events, ended };
+      };
+      const requests = (member: { home: string }) => {
+        const ids = new Set(launchesFor(member.home).map((row) => row.launchId));
+        return ledger('llm-requests').filter((row) => ids.has(row.launchId));
+      };
+
+      it('a SessionStart hook reaches the model in a new chat and in a resumed one', async () => {
+        const member = await hookedMember({ SessionStart: 'echo rules-of-the-house' });
+        const first = await turn(member, 'hello');
+        ranTurn(first, member);
+        assert.match(JSON.stringify(requests(member)[0].messages), /SessionStart:startup hook success: rules-of-the-house/);
+        await member.ended();
+        const sessionId = createdSessionId(first);
+        ranTurn(await turn(member, 'again', { sessionId }), member);
+        assert.match(JSON.stringify(requests(member)[1].messages.at(-1)), /SessionStart:resume hook success: rules-of-the-house/);
+        await member.ended(2);
+        const order = ['SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd'];
+        assert.deepEqual(member.events().map((event) => event.hook_event_name), [...order, ...order]);
+        const [stop, end] = member.events().slice(2, 4);
+        assert.deepEqual([stop.session_id, end.session_id], [sessionId, sessionId]);
+        assert.match(stop.last_assistant_message, /Hello from fake DeepSeek/);
+        assert.match(fs.readFileSync(stop.transcript_path, 'utf8'), /Hello from fake DeepSeek/);
+      });
+
+      it('a Stop hook that blocks sends the model back to work in the same turn', async () => {
+        const member = await hookedMember({});
+        writeJson(claudeSettings(member), { hooks: { Stop: [{ hooks: [{ type: 'command',
+          command: `if grep -q '"stop_hook_active":true'; then exit 0; fi; ${json({ decision: 'block', reason: 'run-the-tests' })}` }] }] } });
+        const frames = await turn(member, 'hello');
+        ranTurn(frames, member);
+        assert.equal(requests(member).length, 2);
+        assert.equal(launchesFor(member.home).length, 1);
+        assert.match(JSON.stringify(requests(member)[1].messages.at(-1)), /Stop hook feedback:\\nrun-the-tests/);
+        assert.equal(frames.filter((frame) => frame.kind === 'complete').length, 1);
+        assert.ok(frames.some((frame) => frame.kind === 'status' && /run-the-tests/.test(frame.text)), 'the member sees why it went on');
+      });
+
+      it('a turn that fails runs StopFailure; a stopped one runs neither; both end the session', async () => {
+        const failed = await hookedMember({});
+        await turn(failed, '[malformed-args]');
+        await failed.ended();
+        assert.deepEqual(failed.events().map((event) => event.hook_event_name), ['SessionStart', 'UserPromptSubmit', 'StopFailure', 'SessionEnd']);
+        const stopped = await hookedMember({});
+        const writer = makeWriter(stopped.id);
+        const running = runtime('spawnDsh')('[slow]', { cwd: workspace, ...FULL }, writer);
+        await waitFor(() => requests(stopped).length > 0, 'the request');
+        runtime('abortDshSession')(writer.sessionId);
+        await within(running, 'the stopped turn');
+        await stopped.ended();
+        assert.deepEqual(stopped.events().map((event) => event.hook_event_name), ['SessionStart', 'UserPromptSubmit', 'SessionEnd']);
+      });
+
+      it('a message stopped while a start hook still runs never reaches the model, in a new chat and in a resumed one', async () => {
+        const member = await hookedMember({});
+        const sessionId = createdSessionId(await turn(member, 'hello'));
+        await member.ended();
+        const [launches, asked] = [launchesFor(member.home).length, requests(member).length];
+        const slow = { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: `echo x >> ${member.log}.started; sleep 4` }] }] } };
+        writeJson(claudeSettings(member), slow);
+        for (const [index, options] of [{}, { sessionId }].entries()) {
+          const writer = makeWriter(member.id);
+          const running = runtime('spawnDsh')('stop me', { cwd: workspace, ...FULL, ...options, clientMsgId: `m${index}` }, writer);
+          await waitFor(() => fs.existsSync(`${member.log}.started`)
+            && fs.readFileSync(`${member.log}.started`, 'utf8').length === (index + 1) * 2, 'the start hook');
+          const at = Date.now();
+          assert.deepEqual(runtime('abortDshSession')(index ? sessionId : '', writer.ws, 'another'), { aborted: false, staleTarget: true });
+          assert.equal(runtime('abortDshSession')(index ? sessionId : '', writer.ws, `m${index}`), true, 'the turn can be stopped');
+          await within(running, 'the stopped turn');
+          assert.ok(Date.now() - at < 2000, 'the hook is not waited for');
+          assert.deepEqual(writer.frames.map((frame: Frame) => [frame.kind, frame.aborted, frame.exitCode]), [['complete', true, 0]]);
+        }
+        assert.deepEqual([launchesFor(member.home).length, requests(member).length], [launches, asked]);
+        assert.equal(runtime('countDshRuns')(), 0);
+      });
+
+      it('«خطّاف نهاية الوكيل الفرعي يعيده إلى العمل»: SubagentStop, at most 8 times per task, without a word in the chat', async () => {
+        const member = await hookedMember({});
+        const settings = JSON.parse(fs.readFileSync(claudeSettings(member), 'utf8'));
+        settings.hooks.SubagentStop = [{ hooks: [{ type: 'command', command: `tee -a ${member.log} >/dev/null; echo >> ${member.log}; echo kid-again >&2; exit 2` }] }];
+        writeJson(claudeSettings(member), settings);
+        const frames = await turn(member, '[kid]');
+        ranTurn(frames, member);
+        await member.ended();
+        const sessionId = createdSessionId(frames);
+        const stops = ledger('kid-stops').filter((row) => row.sessionId === sessionId);
+        assert.deepEqual([1, 2].map((task) => stops.filter((row) => row.task === task && /Stop hook feedback:\n[\s\S]*kid-again/u.test(row.next ?? '')).length), [8, 8]);
+        assert.equal(stops.length, 18);
+        const seen = member.events().filter((event) => event.hook_event_name === 'SubagentStop');
+        assert.deepEqual([seen[0].agent_id, seen[0].last_assistant_message, seen[0].session_id, seen[0].stop_hook_active, seen[1].stop_hook_active], ['kid-1', 'KID SAID', sessionId, false, true]);
+        assert.ok(!JSON.stringify(frames).includes('kid-again'));
+      });
+
+      it('a PostToolUse hook that says stop ends the turn: no further request, no Stop hook, its reason shown', async () => {
+        const member = await hookedMember({ PostToolUse: json({ continue: false, stopReason: 'enough-for-today' }) });
+        const target = path.join(outside, `post-stop-${member.id}.txt`);
+        const frames = await turn(member, `[escalate] ${target}`);
+        ranTurn(frames, member);
+        assert.equal(fs.existsSync(target), true);
+        assert.equal(requests(member).length, 1);
+        assert.ok(frames.some((frame) => frame.kind === 'status' && frame.text === 'enough-for-today'));
+        assert.deepEqual(frames.filter((frame) => frame.kind === 'complete').map((frame) => [frame.success, frame.aborted]), [[true, undefined]]);
+        await member.ended();
+        assert.deepEqual(member.events().map((event) => event.hook_event_name), ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'SessionEnd']);
+      });
+
+      it('a PreToolUse hook that says stop: the tool runs, then the turn ends; with a deny it ends without the tool', async () => {
+        for (const deny of [false, true]) {
+          const member = await hookedMember({});
+          const settings = JSON.parse(fs.readFileSync(claudeSettings(member), 'utf8'));
+          settings.hooks.PreToolUse = [{ hooks: [{ type: 'command', command: json({ continue: false, stopReason: 'enough-for-today',
+            ...(deny ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' } } : {}) }) }] }];
+          writeJson(claudeSettings(member), settings);
+          const target = path.join(outside, `pre-stop-${member.id}.txt`);
+          const frames = await turn(member, `[escalate] ${target}`);
+          assert.equal(fs.existsSync(target), !deny);
+          assert.equal(requests(member).length, 1);
+          assert.ok(frames.some((frame) => frame.kind === 'status' && frame.text === 'enough-for-today'));
+          assert.deepEqual(frames.filter((frame) => frame.kind === 'complete').map((frame) => [frame.success, frame.aborted]), [[true, undefined]]);
+          await member.ended();
+          assert.deepEqual(member.events().map((event) => event.hook_event_name), ['SessionStart', 'UserPromptSubmit', ...(deny ? [] : ['PostToolUse']), 'SessionEnd']);
+        }
+      });
+
+      it('a blocked message ends the session without starting DeepSeek Harness', async () => {
+        const member = await hookedMember({ UserPromptSubmit: 'echo no >&2; exit 2' });
+        await turn(member, 'hello');
+        assert.equal(launchesFor(member.home).length, 0);
+        await member.ended();
+        assert.deepEqual(member.events().map((event) => event.hook_event_name), ['SessionStart', 'UserPromptSubmit', 'SessionEnd']);
+        const { transcript_path: transcript } = member.events()[0];
+        await waitFor(() => !fs.existsSync(transcript), 'the transcript under the temporary id to go');
+      });
+    });
+
     describe('hooks from Claude plugins (qa round 2)', () => {
       /** Installs plugin `id` in the member's Claude tree and enables it in his settings. */
       const installPlugin = (member: { home: string }, id: string, files: Record<string, unknown>) => {
@@ -650,10 +794,20 @@ describe('dsh provider — T-2086 acceptance (ADR-224)', () => {
         ranTurn(await turn(byPath, 'hello'), byPath);
       });
 
-      it('an enabled plugin that cannot be found on disk is not proven free of hooks: refused', async () => {
-        const member = await newMember(true);
-        writeJson(claudeSettings(member), { enabledPlugins: { 'ghost@m': true } });
-        refusedBeforeSpawn(await turn(member, 'hello'), 'dsh_claude_hooks_unsupported', member);
+      it('an enabled plugin Claude has nowhere on disk is skipped; one whose marketplace cannot be read is refused', async () => {
+        const absent = await newMember(true);
+        writeJson(claudeSettings(absent), { enabledPlugins: { 'ghost@m': true } });
+        ranTurn(await turn(absent, 'hello'), absent);
+        const gone = await newMember(true);
+        installPlugin(gone, 'ghost@m', {});
+        ranTurn(await turn(gone, 'hello'), gone);
+        const unread = await newMember(true);
+        installPlugin(unread, 'ghost@m', {});
+        const market = path.join(unread.home, 'market');
+        writeJson(path.join(unread.home, '.claude', 'plugins', 'known_marketplaces.json'),
+          { m: { source: { source: 'directory', path: market }, installLocation: market } });
+        writeJson(path.join(market, '.claude-plugin', 'marketplace.json'), { name: 'm', plugins: 'x' });
+        refusedBeforeSpawn(await turn(unread, 'hello'), 'dsh_claude_hooks_unsupported', unread);
       });
 
       it('an enabled plugin proven free of blocking hooks runs; a disabled one is ignored', async () => {
@@ -767,6 +921,35 @@ describe('dsh provider — T-2086 acceptance (ADR-224)', () => {
       await runtime('stopDshProcesses')();
       await turn(member, 'second privacy check', { sessionId });
       assertClean(lastLlmRequestFor(member.home), 'after tampering');
+    });
+  });
+
+  describe('ADR-273 P3: a chat stays on the key its first turn ran on', () => {
+    const paidWith = (member: { home: string }) => lastLlmRequestFor(member.home)?.headers['x-api-key'];
+
+    it('pins the chosen extra key at the first session id; a resumed chat keeps it whatever the default is', async () => {
+      const member = await newMember(true);
+      process.env.NASSAJ_MULTI_CREDENTIALS = '1';
+      try {
+        const { namedCredentialsService } = await import('@/modules/providers/services/named-credentials.service.js');
+        const caller = { userId: member.id, ipAddress: null };
+        const extra = namedCredentialsService.create(caller, { unit: 'deepseek', kind: 'api_key', displayName: 'Work' }).id;
+        await namedCredentialsService.setSecret(caller, extra, 'sk-deepseek-work-0123456789');
+        const admitted = mod.admitCredentialTurn({ actor: member.id, provider: 'dsh', mode: 'agent', requestedCredentialId: extra });
+        const sessionId = createdSessionId(await turn(member, 'hello', { [mod.CREDENTIAL_HANDLE]: admitted }));
+        assert.equal(paidWith(member), 'sk-deepseek-work-0123456789');
+        assert.equal(mod.credentialRegistryDb.getPin(sessionId, member.id, 'deepseek'), extra);
+        await turn(member, 'again', { sessionId });
+        assert.equal(paidWith(member), 'sk-deepseek-work-0123456789', 'not the default');
+        createdSessionId(await turn(member, 'a new chat'));
+        assert.equal(paidWith(member), member.key, 'a new chat follows the default');
+      } finally { delete process.env.NASSAJ_MULTI_CREDENTIALS; }
+    });
+
+    it('writes no pin with the flag off', async () => {
+      const member = await newMember(true);
+      const sessionId = createdSessionId(await turn(member, 'hello'));
+      assert.equal(mod.credentialRegistryDb.getPin(sessionId, member.id, 'deepseek'), null);
     });
   });
 });

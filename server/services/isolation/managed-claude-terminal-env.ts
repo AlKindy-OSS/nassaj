@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { HarnessBinaryUnresolvedError, resolveHarnessBinary } from '@/shared/harness-binaries.js';
+import { CODEX_UPDATER_OFF_BASH_FUNCTION } from '@/shared/harness-updater-switches.js';
 
 export const MANAGED_CLAUDE_MODE_ENV = 'NASSAJ_MANAGED_CLAUDE_MODE';
 export const MANAGED_CLAUDE_USER_ENV = 'NASSAJ_MANAGED_CLAUDE_USER_ID';
@@ -57,7 +58,7 @@ export function resolveRealClaudeBinary(): string {
   return path.resolve(executable);
 }
 
-/** Install the managed launcher as the first PATH entry for this PTY only. */
+/** Install the managed launcher as the first PATH entry, and Codex's updater switch, for this PTY only. */
 export function installManagedClaudeTerminalEnv(
   env: NodeJS.ProcessEnv,
   input: { userId: string | number; mode: ManagedClaudeTerminalMode; sessionId?: string | null },
@@ -74,6 +75,7 @@ export function installManagedClaudeTerminalEnv(
     [MANAGED_CLAUDE_USER_ENV]: String(input.userId),
     ...(input.sessionId ? { [MANAGED_CLAUDE_SESSION_ENV]: input.sessionId } : {}),
     [MANAGED_CLAUDE_REAL_BIN_ENV]: realBinary,
+    ...CODEX_UPDATER_OFF_BASH_FUNCTION,
   };
 }
 
@@ -91,5 +93,6 @@ export function stripManagedClaudeTerminalEnv(env: NodeJS.ProcessEnv): NodeJS.Pr
   delete clean[MANAGED_CLAUDE_REAL_BIN_ENV];
   delete clean[MANAGED_CLAUDE_BROKER_SOCKET_ENV];
   delete clean[MANAGED_CLAUDE_BROKER_SELECTOR_ENV];
+  for (const name of Object.keys(CODEX_UPDATER_OFF_BASH_FUNCTION)) delete clean[name];
   return clean;
 }

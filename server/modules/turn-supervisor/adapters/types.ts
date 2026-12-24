@@ -5,6 +5,8 @@
  * capture an ephemeral result, but they cannot publish it or turn it into history.
  */
 
+import type { CredentialHandle } from '@/services/isolation/credential-choice.js';
+
 export type HostedTurnProvider = 'kimi' | 'deepseek' | 'glm';
 export type CliTurnProvider = 'codex' | 'claude' | 'opencode';
 export type TurnProvider = HostedTurnProvider | CliTurnProvider;
@@ -90,6 +92,8 @@ export interface TurnAdapterProbeRequest {
   readonly provider: string;
   /** Server-authenticated principal; never a capability claim from the client. */
   readonly userId: string | number;
+  /** The credential the turn's entry point admitted (ADR-273 §3.1); a role on another provider ignores it. */
+  readonly credential?: CredentialHandle | null;
 }
 
 export interface TurnAdapterProbeResult {
@@ -121,6 +125,7 @@ export interface TurnAdapterRegistration {
     request: Omit<TurnAdapterInvoke, 'capability'> & {
       readonly provider: TurnProvider;
       readonly userId: string | number;
+      readonly credential?: CredentialHandle | null;
     },
   ): Promise<TurnAdapterResult>;
 }

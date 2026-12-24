@@ -33,11 +33,13 @@ import { PROVIDER_REMOVED_CODE, RETIRED_PROVIDER_IDS } from '../../../../shared/
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 import { chatImageStoreDatabaseLinkStubs } from '../../../../tests/helpers/chat-image-store-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
 import { createPermissionTestWorkspaceModule, dispatchAuthorizedProviderCommand } from './chat-websocket.permission-test-helper.js';
 
 
 // --- Module mock (must be registered before importing the service) -----------
 
+await mockProjectFolders(() => ({ project_id: 'test-project' }));
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
@@ -102,7 +104,6 @@ function makeDependencies(sessionProviderById: Record<string, string> = {}) {
   };
   const dependencies = {
     queryClaudeSDK: spawn('claude'),
-    spawnCursor: spawn('cursor'),
     queryCodex: spawn('codex'),
     spawnAntigravity: spawn('antigravity'),
     spawnOpenCode: spawn('opencode'),

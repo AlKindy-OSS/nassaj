@@ -22,7 +22,6 @@ type Site = { file: string; modelRun: boolean };
 const SITES: readonly Site[] = [
   { file: 'claude-sdk.js', modelRun: true },
   { file: 'openai-codex.js', modelRun: true },
-  { file: 'cursor-cli.js', modelRun: true },
   { file: 'opencode-cli.js', modelRun: true },
   { file: 'agy-cli.js', modelRun: true },
   // T-2094: the pooled `agy acp` launch and its capability probe.
@@ -76,7 +75,10 @@ test('every model-run launcher names a real member (assertModelRunActor, or the 
 
 test('ADR-152 A1 §3.5: the gated seam refuses a missing member before anything else', () => {
   const gate = source('services/isolation/credential-gate.js');
-  const body = gate.slice(gate.indexOf('export function assertCredentialLinked'));
+  const admission = gate.slice(gate.indexOf('export function assertCredentialLinked'));
+  assert.ok(admission.indexOf('turnRequirement(') >= 0 && admission.indexOf('turnRequirement(') < admission.indexOf('decideCredential('),
+    'the requirement (and the actor check in it) comes before the decision');
+  const body = gate.slice(gate.indexOf('function turnRequirement'));
   assert.ok(body.indexOf('assertModelRunActor(actor)') >= 0 && body.indexOf('assertModelRunActor(actor)') < body.indexOf('predicate('),
     'the actor is checked before any predicate runs');
 });

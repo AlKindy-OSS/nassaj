@@ -33,7 +33,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { CODEX_HOOK_TRUST_CODE, NASSAJ_CODEX_HOOK_TAGS, readCoreDist } from './codex-hook-trust.js';
+import { blockingGuardHandler, CODEX_HOOK_TRUST_CODE, NASSAJ_CODEX_HOOK_TAGS, readCoreDist } from './codex-hook-trust.js';
 import { resolveCoreRoot } from './codex-shared-skills.js';
 import { FILE_TOO_LARGE, MAX_CONFIG_FILE_BYTES, readRegularTextSync } from './read-regular-file-sync.js';
 
@@ -89,6 +89,17 @@ function renderedDist(core) {
     console.warn('[Codex] nassaj-core Codex guards incomplete on this server; update nassaj-core', { core, incomplete });
   }
   return dist;
+}
+
+/**
+ * The dist's hooks with every PreToolUse guard set to stop the call when it fails (T-2261, B-2114):
+ * today's nassaj-core does not ask for that, and Codex otherwise runs a call whose guard crashed,
+ * timed out or answered with plain text.
+ */
+function blockingFragment(fragment) {
+  if (!Object.hasOwn(fragment, 'PreToolUse')) return fragment;
+  const PreToolUse = fragment.PreToolUse.map((group) => ({ ...group, hooks: group.hooks.map(blockingGuardHandler) }));
+  return { ...fragment, PreToolUse };
 }
 
 /** replace_groups: drop owned handlers from `groups`, put `fresh` where the first one was. */
@@ -200,7 +211,7 @@ export function materializeCodexHomeHooks(codexHome, opts = {}) {
   const coreRoot = 'coreRoot' in opts ? opts.coreRoot : resolveCoreRoot();
   const core = coreRoot ? realOrNull(coreRoot) : null;
   if (!core) return { ok: true, written: false, reason: 'no_core' };
-  const fragment = renderedDist(core).hooks;
+  const fragment = blockingFragment(renderedDist(core).hooks);
   if (Object.keys(fragment).length === 0) return { ok: true, written: false, reason: 'no_installable_guards' };
   const target = memberHooksFile(codexHome);
   const doc = readMemberDoc(target);

@@ -352,3 +352,33 @@ describe('same wording for every agent tool', () => {
     expect(read(locale).storagePolicy).not.toHaveProperty('purgeButton');
   });
 });
+
+describe('closed sessions', () => {
+  it('uses a separate duration, validates it and restores general retention on disable', async () => {
+    await renderLoaded();
+    const toggle = screen.getByRole('checkbox', { name: 'storagePolicy.closedLabel' });
+    const field = screen.getByRole('spinbutton', { name: 'storagePolicy.closedDays' }) as HTMLInputElement;
+    expect(field.disabled).toBe(true);
+    await act(async () => fireEvent.click(toggle));
+    expect(field.value).toBe('7');
+    expect(field.disabled).toBe(false);
+    fireEvent.change(field, { target: { value: '366' } });
+    fireEvent.blur(field);
+    expect(screen.getByRole('alert').textContent).toContain('storagePolicy.closedInvalid');
+    fireEvent.change(field, { target: { value: '1' } });
+    await act(async () => fireEvent.blur(field));
+    await act(async () => fireEvent.click(toggle));
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'PUT')
+      .map(([, init]) => JSON.parse(init.body).closedRetentionDays)).toEqual([7, 1, null]);
+  });
+
+  it('confirms the displayed count with both periods', async () => {
+    apiMocks.retentionSweep.mockResolvedValue(json(status({ closedRetentionDays: 7 })));
+    render(<StoragePolicySection />);
+    expect((await screen.findByText(/retentionSweep\.closedPreview /)).textContent).toContain('"closedDays":7');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /retentionSweep\.confirmButton/ })));
+    expect(apiMocks.confirmRetentionSweep).toHaveBeenCalledWith(expect.objectContaining({
+      closedRetentionDays: 7, olderThanDays: 365, count: 12, confirm: expect.stringContaining('7'),
+    }));
+  });
+});

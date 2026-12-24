@@ -26,8 +26,10 @@ import test from 'node:test';
 
 import { closeConnection, getConnection } from '@/modules/database/connection.js';
 import { initializeDatabase } from '@/modules/database/init-db.js';
+import { credentialRegistryDb } from '@/modules/database/repositories/credential-registry.db.js';
 import { sessionsDb } from '@/modules/database/repositories/sessions.db.js';
 import { userDb } from '@/modules/database/repositories/users.js';
+import { markSchemaGroupFailed, resetSchemaCatchupRegistryForTests } from '@/modules/database/schema-catchup-registry.js';
 
 /** Same isolated-db harness the other repository tests use. */
 async function withIsolatedDatabase(runTest: () => void | Promise<void>): Promise<void> {
@@ -77,8 +79,10 @@ test('the stub is removed and its records follow the conversation id', async () 
   const uid = userId();
   seedStubWithRecords(uid);
   sessionsDb.createSession(REAL, 'antigravity', PROJECT, undefined, undefined, undefined, TRANSCRIPT);
+  credentialRegistryDb.pinSession(STUB, uid, 'gemini', `p${uid}-gemini`);
 
   assert.equal(sessionsDb.adoptRuntimeSessionId(STUB, REAL), true);
+  assert.equal(credentialRegistryDb.getPin(REAL, uid, 'gemini'), `p${uid}-gemini`, 'ADR-273: the chat keeps its credential');
 
   assert.ok(!sessionsDb.getSessionById(STUB), 'the empty stub must not linger as a chat');
   assert.equal(sessionsDb.getSessionById(REAL)?.jsonl_path, TRANSCRIPT, 'history still resolves');
@@ -95,6 +99,19 @@ test('the stub is removed and its records follow the conversation id', async () 
     .prepare('SELECT role FROM session_participants WHERE session_id = ? AND user_id = ?')
     .get(REAL, uid) as { role: string } | undefined;
   assert.equal(participants?.role, 'owner', 'the owner must stay the owner on the surviving row');
+}));
+
+test('a node whose credential tables failed to install still moves the chat', async () => withIsolatedDatabase(() => {
+  seedStubWithRecords(userId());
+  sessionsDb.createSession(REAL, 'antigravity', PROJECT, undefined, undefined, undefined, TRANSCRIPT);
+  getConnection().exec('DROP TABLE session_credential_pins');
+  markSchemaGroupFailed('credential_grants');
+  try {
+    assert.equal(sessionsDb.adoptRuntimeSessionId(STUB, REAL), true);
+    assert.ok(!sessionsDb.getSessionById(STUB));
+  } finally {
+    resetSchemaCatchupRegistryForTests();
+  }
 }));
 
 test('a row that owns a transcript is never treated as a stub', async () => withIsolatedDatabase(() => {

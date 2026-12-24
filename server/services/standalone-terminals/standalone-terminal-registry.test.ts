@@ -33,7 +33,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test, { mock } from 'node:test';
+import test, { after, mock } from 'node:test';
 
 // The fake PTY never executes this binary. A real inert executable keeps the
 // managed-launcher preflight deterministic on clean CI runners.
@@ -142,9 +142,11 @@ mock.module('@/services/isolation/resolve-provider-env.js', {
 
 // Cage seam: record the spec and WRAP cmd/args so the test can prove the
 // spawn used resolveCagedLaunch's output (pass-through), not the raw command.
+let cageRefusal: Error | null = null;
 const cageCalls: { userId: unknown; provider: string; cmd: string; args: string[]; cwd?: string | null }[] = [];
 mock.module('@/services/isolation/provider-cage-wiring.js', {
   namedExports: {
+    buildCagedSdkSpawn: () => { throw new Error('unexpected SDK spawn in a terminal'); },
     resolveCagedLaunch: (spec: {
       userId: unknown;
       provider: string;
@@ -159,6 +161,7 @@ mock.module('@/services/isolation/provider-cage-wiring.js', {
         args: spec.args ?? [],
         cwd: spec.cwd,
       });
+      if (cageRefusal) throw cageRefusal;
       return { cmd: `/cage/${spec.cmd}`, args: ['--cage', ...(spec.args ?? [])] };
     },
   },
@@ -167,18 +170,24 @@ mock.module('@/services/isolation/provider-cage-wiring.js', {
 // Database barrel: controls the cwd visibility gate. presence.service.ts (in
 // the import graph via shell-websocket → chat-websocket) named-imports userDb,
 // so it must be stubbed too (same set as chat-websocket.visibility.test.ts).
-const registeredProjects = new Map<string, { project_id: string }>();
-const visibleCalls: { projectId: string; userId: number | null }[] = [];
-let visibleResult = true;
+const writeCalls: { projectId: string; userId: number | null }[] = [];
+let writableResult = true;
 const databaseExports = await import('@/modules/database/index.js');
+// The launch gate looks for the project holding the folder (ADR-282): give it an empty database.
+const databaseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'term-db-'));
+process.env.DATABASE_PATH = path.join(databaseDir, 'auth.db');
+await databaseExports.initializeDatabase();
+after(() => {
+  databaseExports.closeConnection();
+  fs.rmSync(databaseDir, { recursive: true, force: true });
+});
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...databaseExports,
     projectsDb: {
-      getProjectPath: (projectPath: string) => registeredProjects.get(projectPath) ?? null,
-      isProjectVisibleToUser: (projectId: string, userId: number | null) => {
-        visibleCalls.push({ projectId, userId });
-        return visibleResult;
+      isProjectWritableByUser: (projectId: string, userId: number | null) => {
+        writeCalls.push({ projectId, userId });
+        return writableResult;
       },
       getVisibleProjectPaths: () => [],
     },
@@ -228,9 +237,8 @@ function resetAll(): void {
   spawnCalls.length = 0;
   resolveCalls.length = 0;
   cageCalls.length = 0;
-  visibleCalls.length = 0;
-  registeredProjects.clear();
-  visibleResult = true;
+  writeCalls.length = 0;
+  writableResult = true;
 }
 
 const WIRE_KEYS = [
@@ -491,6 +499,22 @@ test('terminal contract: mode is closed; session-bound is authorized and stamped
   }
 });
 
+test('B-2161: a sandbox that cannot hide the database starts no terminal and says why', async () => {
+  resetAll();
+  const { CageDatabaseRefusal } = await import('@/services/isolation/provider-cage-refusal.js');
+  const cwd = makeTempCwd('term-refused-');
+  cageRefusal = new CageDatabaseRefusal('replaced', '/server/only');
+  try {
+    const refused = createTerminal({ userId: 7, cwd });
+    assert.deepEqual(refused, { ok: false, status: 409, code: 'sandbox_refused', error: cageRefusal.message });
+    assert.equal(spawnCalls.length, 0);
+    assert.doesNotMatch(cageRefusal.message, /server\/only/);
+  } finally {
+    cageRefusal = null;
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 // --- validation ----------------------------------------------------------------
 
 test('validation: title and initialCommand bounds; server title fallback', () => {
@@ -553,13 +577,13 @@ test('cwd: nonexistent path and invisible private project return the IDENTICAL f
     });
     assert.equal(missing.ok, false);
 
-    // Case B: EXISTING dir registered as a project the caller cannot see.
-    registeredProjects.set(privateDir, { project_id: 'proj-private' });
-    visibleResult = false;
+    // Case B: EXISTING dir registered as a project the caller cannot write in.
+    const { project_id: projectId } = databaseExports.projectsDb.createProjectPath(privateDir, 'proj-private').project!;
+    writableResult = false;
     const invisible = createTerminal({ userId: 9, cwd: privateDir });
     assert.equal(invisible.ok, false);
-    assert.equal(visibleCalls.length, 1, 'the visibility gate was consulted');
-    assert.deepEqual(visibleCalls[0], { projectId: 'proj-private', userId: 9 });
+    assert.equal(writeCalls.length, 1, 'the write gate was consulted');
+    assert.deepEqual(writeCalls[0], { projectId, userId: 9 });
 
     // The two failures are the SAME frozen object — bytes cannot differ.
     assert.strictEqual(missing, invisible, 'identical failure object (no oracle)');
@@ -571,8 +595,8 @@ test('cwd: nonexistent path and invisible private project return the IDENTICAL f
     });
     assert.equal(spawnCalls.length, 0, 'nothing spawned on any refusal');
 
-    // Same dir VISIBLE ⇒ create succeeds (the gate, not the path, refused).
-    visibleResult = true;
+    // Same dir WRITABLE ⇒ create succeeds (the gate, not the path, refused).
+    writableResult = true;
     assert.equal(createTerminal({ userId: 9, cwd: privateDir }).ok, true);
   } finally {
     fs.rmSync(privateDir, { recursive: true, force: true });

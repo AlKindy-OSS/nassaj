@@ -250,10 +250,10 @@ export async function verifyApiLogin({ base, owner, fetchImpl = fetch }) {
     return { apiUser: 'ok' };
 }
 
-function startServer(generationRoot, env, logFile) {
+function startServer(generationRoot, node, env, logFile) {
     const log = fs.openSync(logFile, 'a', 0o600);
     try {
-        return spawn(path.join(generationRoot, 'runtime', 'node'), ['dist-server/server/bootstrap.js'],
+        return spawn(node, ['dist-server/server/bootstrap.js'],
             { cwd: generationRoot, env, detached: true, stdio: ['ignore', log, log] });
     } finally {
         fs.closeSync(log);
@@ -269,7 +269,12 @@ async function stopProcessGroup(child, exited) {
     signalGroup('SIGKILL');
 }
 
-function prepareScratch(scratchRoot) {
+/**
+ * A new private directory with the folders `smokeEnvironment` points at.
+ * @param {string} scratchRoot disk directory, never tmpfs
+ * @returns {string}
+ */
+export function prepareScratch(scratchRoot) {
     fs.mkdirSync(scratchRoot, { recursive: true, mode: 0o700 });
     const scratch = fs.mkdtempSync(path.join(scratchRoot, 'boot-smoke-'));
     for (const directory of ['home', 'tmp', 'run', 'data', 'downloads']) {
@@ -288,19 +293,19 @@ function sourceModeAccommodation(generationRoot, run) {
     runChecked(run, 'git', ['init', '-q', generationRoot], {}, 'boot_smoke_git_init_failed');
 }
 
-function runProbe(generationRoot, env, source) {
-    const result = runChecked(spawnSync, path.join(generationRoot, 'runtime', 'node'),
+function runProbe(generationRoot, node, env, source) {
+    const result = runChecked(spawnSync, node,
         ['--input-type=module', '-e', source], { cwd: generationRoot, env, timeout: 120_000 },
         'boot_smoke_runtime_probe_failed');
     return JSON.parse(result.stdout.trim().split('\n').at(-1));
 }
 
-async function bootAndVerify({ generationRoot, scratch, manifest, expected, timeoutMs, fetchImpl }) {
+async function bootAndVerify({ generationRoot, node, scratch, manifest, expected, timeoutMs, fetchImpl }) {
     const port = await freePort();
     const owner = throwawayOwner();
     const env = smokeEnvironment({ scratch, port, databasePath: path.join(scratch, 'data', 'nassaj.db'), owner });
     const logFile = path.join(scratch, 'server.log');
-    const child = startServer(generationRoot, env, logFile);
+    const child = startServer(generationRoot, node, env, logFile);
     let exited = false;
     child.once('exit', () => { exited = true; });
     try {
@@ -316,6 +321,27 @@ async function bootAndVerify({ generationRoot, scratch, manifest, expected, time
     } finally {
         await stopProcessGroup(child, () => exited);
     }
+}
+
+/**
+ * Probe and boot a complete tree: external packages placed, and a git repository around it.
+ * @param {object} input
+ * @param {string} input.generationRoot the tree to start, which the server may write to
+ * @param {string} input.scratch from prepareScratch
+ * @param {object} input.manifest at least {version, source: {commit}}
+ * @param {{serverBuildId: string, clientBuildId: string}} input.expected
+ * @param {string} [input.node] the Node to run it with (default: the generation's own)
+ * @param {number} [input.timeoutMs] boot deadline
+ * @param {typeof fetch} [input.fetchImpl]
+ * @param {string} [input.probeSource]
+ * @returns {Promise<{bootMs: number, probe: object, serving: object}>}
+ */
+export async function verifyPreparedTree({ generationRoot, scratch, manifest, expected, timeoutMs = 90_000,
+    node = path.join(generationRoot, 'runtime', 'node'), fetchImpl = fetch, probeSource = RUNTIME_PROBE_SOURCE }) {
+    const probeEnv = smokeEnvironment({ scratch, port: 0, databasePath: path.join(scratch, 'data', 'probe.db') });
+    const probe = runProbe(generationRoot, node, probeEnv, probeSource);
+    const { bootMs, serving } = await bootAndVerify({ generationRoot, node, scratch, manifest, expected, timeoutMs, fetchImpl });
+    return { bootMs, probe, serving };
 }
 
 /**
@@ -343,11 +369,9 @@ export async function runBootSmoke({ archive, manifest, expected, scratchRoot, t
         for (const entry of external) {
             await placeExternalPackage({ entry, generationRoot, downloadDir: path.join(scratch, 'downloads'), fetchImpl });
         }
-        const probeEnv = smokeEnvironment({ scratch, port: 0, databasePath: path.join(scratch, 'data', 'probe.db') });
-        const probe = runProbe(generationRoot, probeEnv, probeSource);
         sourceModeAccommodation(generationRoot, spawnSync);
-        const boot = await bootAndVerify({ generationRoot, scratch, manifest, expected, timeoutMs, fetchImpl });
-        return { bootMs: boot.bootMs, probe, externalPackages: external.map(entry => `${entry.name}@${entry.version}`),
+        const boot = await verifyPreparedTree({ generationRoot, scratch, manifest, expected, timeoutMs, fetchImpl, probeSource });
+        return { bootMs: boot.bootMs, probe: boot.probe, externalPackages: external.map(entry => `${entry.name}@${entry.version}`),
             serving: boot.serving, scratch: keep ? scratch : null };
     } finally {
         if (!keep) fs.rmSync(scratch, { recursive: true, force: true });

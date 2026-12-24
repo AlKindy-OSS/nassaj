@@ -38,7 +38,7 @@ export function crossingSnapshotView(base: HarnessDescriptor): HarnessDescriptor
   return {
     ...base,
     snapshot: {
-      layout: 'npm-prefix', linkMode: 'copy', stores: [OPENCODE_STORE, OPENCODE_AUTH_STORE], storeBackup: 'sqlite-api',
+      layout: 'npm-prefix', linkMode: 'copy', stores: [OPENCODE_STORE, OPENCODE_AUTH_STORE],
       resolveLayout: openCodeInstallRootLayout,
     },
   };

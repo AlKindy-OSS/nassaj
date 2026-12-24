@@ -3,12 +3,13 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import type { Project } from '../../../types/app';
 import { useFileTreeOperations } from './useFileTreeOperations';
 
-const mocks = vi.hoisted(() => ({ read: vi.fn(), generate: vi.fn(), copy: vi.fn(), toast: vi.fn() }));
+const mocks = vi.hoisted(() => ({ read: vi.fn(), generate: vi.fn(), copy: vi.fn(), toast: vi.fn(), remove: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../../utils/clipboard', () => ({ copyTextToClipboard: mocks.copy }));
-vi.mock('../../../utils/api', () => ({ api: {} }));
+vi.mock('../../../utils/api', () => ({ api: { deleteFile: mocks.remove } }));
 vi.mock('../../../utils/secretFileConfirmation', () => ({
   requestWithSecretConfirmation: mocks.read, SECRET_FILE_ADMIN_ONLY: 'blocked', SECRET_FILE_DECLINED: 'declined',
+  SECRET_FILE_ADMIN_ONLY_CODE: 'secret_file_admin_only',
 }));
 vi.mock('jszip', () => ({ default: class { file = vi.fn(); folder = vi.fn(); generateAsync = mocks.generate; } }));
 
@@ -55,5 +56,14 @@ describe('truthful file actions', () => {
     const api = operations();
     await act(() => api.handleDownload({ ...folder, children: [file] }));
     expect(mocks.toast).toHaveBeenCalledExactlyOnceWith('fileTree.toast.archiveStarted', 'success');
+  });
+  it('says who may delete a secrets file when the server refuses (B-2125)', async () => {
+    mocks.remove.mockResolvedValue({ ok: false, json: async () => ({ error: 'x', code: 'secret_file_admin_only' }) });
+    const { result } = renderHook(() => useFileTreeOperations({
+      selectedProject: { projectId: 'p' } as Project, showToast: mocks.toast, onRefresh: vi.fn(),
+    }));
+    act(() => result.current.handleStartDelete(folder));
+    await act(() => result.current.handleConfirmDelete());
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith('secretFile.deleteAdminOnly', 'error');
   });
 });

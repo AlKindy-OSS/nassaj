@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 
 import { FAKE_OPENCODE_PARITY_PRELUDE, installManagedClaudePlugins } from './shared/__tests__/fake-opencode-parity.ts';
 
@@ -14,7 +14,11 @@ import {
   sessionsDb,
   userDb,
 } from './modules/database/index.js';
-import { spawnOpenCode } from './opencode-cli.js';
+// The fake executable speaks the single-child protocol. Keep the real version gate.
+mock.module(new URL('./modules/providers/list/opencode/adapter/gen2/index.js', import.meta.url).href, {
+  namedExports: { OPENCODE_GEN2_ADAPTER: (await import('./modules/providers/list/opencode/adapter/__tests__/single-child.js')).fixtureAdapter },
+});
+const { spawnOpenCode } = await import('./opencode-cli.js');
 import { cwdImageDir, defaultTmpBases } from './routes/assistant-images.js';
 
 // B-1761 (ADR-226): every OpenCode spawn attests governance, so the neutral source it copies

@@ -54,7 +54,6 @@ const modeOf = async (filePath: string): Promise<number> =>
 
 test('connector targets remain explicitly rollout-gated despite additional proven readers', () => {
   assert.equal(providerMcpService.providerWritesPerUserMcpConfig('antigravity'), true);
-  assert.equal(providerMcpService.providerWritesPerUserMcpConfig('cursor'), true);
   assert.deepEqual(providerMcpService.listMcpTargets(), [
     { provider: 'claude', writesPerUserConfig: true },
     { provider: 'codex', writesPerUserConfig: true },
@@ -66,8 +65,8 @@ test('MCP placement inventories remain explicit, independent, and path-specific'
   assert.deepEqual(
     globalManualTargets.map(({ provider, scope }) => `${provider}:${scope}`),
     [
-      'claude:user', 'codex:user', 'cursor:user',
-      'claude:project', 'cursor:project',
+      'claude:user', 'codex:user',
+      'claude:project',
     ],
   );
   assert.deepEqual(
@@ -90,7 +89,9 @@ test('MCP placement inventories remain explicit, independent, and path-specific'
   );
   const gemini = legacyCleanupPlacements.find(({ id }) => id === 'gemini-pseudo-user-json');
   const agy = legacyCleanupPlacements.find(({ id }) => id === 'agy-user-json');
+  const cursor = legacyCleanupPlacements.find(({ id }) => id === 'cursor-user-json');
   assert.equal(gemini?.runtimeReadProof.kind, 'historical-only');
+  assert.equal(cursor?.runtimeReadProof.kind, 'historical-only');
   assert.equal(gemini?.residueAbsenceProof.kind, 'same-storage-readback');
   assert.notEqual(gemini?.storagePathAlias, agy?.storagePathAlias);
   assert.ok(legacyCleanupPlacements.every(({ residueAbsenceProof }) =>
@@ -448,9 +449,12 @@ const runCrashingWriterLock = async (
     });
   });
 
-const waitForFile = async (filePath: string): Promise<void> => {
-  const deadline = Date.now() + 5_000;
-  while (Date.now() < deadline) {
+/** Waits until the writer has created the file, or has exited (its failure is thrown). */
+const waitForFileFrom = async (writer: Promise<void>, filePath: string): Promise<void> => {
+  let exited = false;
+  const exit = writer.finally(() => { exited = true; });
+  exit.catch(() => {});
+  while (!exited) {
     try {
       await fs.lstat(filePath);
       return;
@@ -459,7 +463,19 @@ const waitForFile = async (filePath: string): Promise<void> => {
     }
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
-  throw new Error(`Timed out waiting for ${filePath}`);
+  await exit;
+};
+
+/**
+ * Promise.all that throws the first failure only after every worker has exited (B-2182):
+ * a worker left running writes into the sandbox while it is removed, and the resulting
+ * ENOTEMPTY replaces the real failure.
+ */
+const joinWorkers = async <T extends readonly unknown[]>(
+  workers: readonly [...{ [K in keyof T]: Promise<T[K]> }],
+): Promise<T> => {
+  await Promise.allSettled(workers);
+  return await Promise.all(workers) as unknown as T;
 };
 
 test('first-create provider transactions are cross-process, pinned and private', { concurrency: false }, async (t) => {
@@ -480,7 +496,7 @@ test('first-create provider transactions are cross-process, pinned and private',
       const finalPath = path.join(rootDir, entry.relativePath);
       const originalUmask = process.umask(0o777);
       try {
-        await Promise.all([
+        await joinWorkers([
           runProviderWriter([entry.provider, rootDir, 'first', 'upsert']),
           runProviderWriter([entry.provider, rootDir, 'second', 'upsert']),
         ]);
@@ -506,9 +522,9 @@ test('first-create provider transactions are cross-process, pinned and private',
       const finalPath = path.join(rootDir, entry.relativePath);
       try {
         const upsert = runProviderWriter([entry.provider, rootDir, 'transient', 'upsert']);
-        await waitForFile(finalPath);
+        await waitForFileFrom(upsert, finalPath);
         const remove = runProviderWriter([entry.provider, rootDir, 'transient', 'remove']);
-        await Promise.all([upsert, remove]);
+        await joinWorkers([upsert, remove]);
         const config = entry.parse(await fs.readFile(finalPath, 'utf8'));
         const servers = config[entry.mapKey] as Record<string, unknown>;
         assert.equal(servers.transient, undefined);
@@ -866,7 +882,7 @@ test('cross-process cleanup serializes distinct-name RMW for JSON and TOML', asy
           : TOML.stringify(config));
 
         const common = [rootDir, entry.relativePath, entry.format, entry.mapKey];
-        const [first, second] = await Promise.all([
+        const [first, second] = await joinWorkers([
           runCleanupWorker([...common, 'first']),
           runCleanupWorker([...common, 'second']),
         ]);
@@ -892,7 +908,7 @@ test('cross-process cleanup serializes distinct-name RMW for JSON and TOML', asy
 
 test('provider writers share the cleanup lock and cannot resurrect removed entries', async (t) => {
   const formats = [
-    { provider: 'cursor', relativePath: '.cursor/mcp.json', format: 'json', mapKey: 'mcpServers' },
+    { provider: 'claude', relativePath: '.claude.json', format: 'json', mapKey: 'mcpServers' },
     { provider: 'codex', relativePath: '.codex/config.toml', format: 'toml', mapKey: 'mcp_servers' },
   ] as const;
   for (const entry of formats) {
@@ -911,7 +927,7 @@ test('provider writers share the cleanup lock and cannot resurrect removed entri
           ? JSON.stringify(config)
           : TOML.stringify(config));
 
-        const [cleanup] = await Promise.all([
+        const [cleanup] = await joinWorkers([
           runCleanupWorker([sandbox, entry.relativePath, entry.format, entry.mapKey, 'remove']),
           runProviderWriter([entry.provider, sandbox, 'writer-added']),
         ]);
@@ -1385,9 +1401,9 @@ test('OpenCode MCP stays dormant in the registry while its direct adapter contra
 
 /**
  * The legacy ~/.gemini/settings.json port is cleanup-only (T-1853): no service
- * path writes it. Cursor retains its generic manual API.
+ * path writes it. Cursor's adapter was removed with its body.
  */
-test('providerMcpService never writes the legacy Gemini settings path; Cursor keeps manual config', { concurrency: false }, async () => {
+test('providerMcpService never writes the settings of the removed Gemini and Cursor bodies', { concurrency: false }, async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'llm-mcp-gc-'));
   const workspacePath = path.join(tempRoot, 'workspace');
   await fs.mkdir(workspacePath, { recursive: true });
@@ -1416,30 +1432,14 @@ test('providerMcpService never writes the legacy Gemini settings path; Cursor ke
     );
     await assert.rejects(fs.stat(path.join(tempRoot, '.gemini', 'settings.json')), { code: 'ENOENT' });
 
-    await providerMcpService.upsertProviderMcpServer('cursor', {
-      name: 'cursor-stdio',
-      scope: 'project',
-      transport: 'stdio',
-      command: 'npx',
-      args: ['-y', 'mcp-server'],
-      env: { API_KEY: 'value' },
-      workspacePath,
-    });
-
-    await providerMcpService.upsertProviderMcpServer('cursor', {
-      name: 'cursor-http',
-      scope: 'user',
-      transport: 'http',
-      url: 'http://localhost:3333/mcp',
-      headers: { API_KEY: 'value' },
-    });
-
-    const cursorUserConfig = await readJson(path.join(tempRoot, '.cursor', 'mcp.json'));
-    const cursorHttpServer = (cursorUserConfig.mcpServers as Record<string, unknown>)['cursor-http'] as Record<string, unknown>;
-    assert.equal(cursorHttpServer.url, 'http://localhost:3333/mcp');
-    assert.equal(cursorHttpServer.type, undefined);
-    assert.equal(await modeOf(path.join(tempRoot, '.cursor', 'mcp.json')), 0o600);
-    assert.equal(await modeOf(path.join(workspacePath, '.cursor', 'mcp.json')), 0o600);
+    // The Cursor adapter is deleted with its body: refused the same way, nothing written.
+    await assert.rejects(
+      providerMcpService.upsertProviderMcpServer('cursor', {
+        name: 'cursor-stdio', scope: 'project', transport: 'stdio', command: 'npx', workspacePath,
+      }),
+      (error: unknown) => error instanceof AppError && error.code === 'UNSUPPORTED_PROVIDER',
+    );
+    await assert.rejects(fs.stat(path.join(workspacePath, '.cursor')), { code: 'ENOENT' });
   } finally {
     restoreHomeDir();
     await fs.rm(tempRoot, { recursive: true, force: true });
@@ -1474,17 +1474,14 @@ test('providerMcpService global adder uses explicit scope targets and rejects un
       }
     })();
 
-    assert.equal(globalResult.length, 2);
+    assert.equal(globalResult.length, 1);
     const created = globalResult.filter((entry) => entry.created === true);
     const failed = globalResult.filter((entry) => entry.created === false);
-    assert.deepEqual(created.map(({ provider }) => provider), ['claude', 'cursor']);
+    assert.deepEqual(created.map(({ provider }) => provider), ['claude']);
     assert.equal(failed.length, 0);
 
     const claudeProject = await readJson(path.join(workspacePath, '.mcp.json'));
     assert.ok((claudeProject.mcpServers as Record<string, unknown>)['global-http']);
-
-    const cursorProject = await readJson(path.join(workspacePath, '.cursor', 'mcp.json'));
-    assert.ok((cursorProject.mcpServers as Record<string, unknown>)['global-http']);
 
     await assert.rejects(
       providerMcpService.addMcpServerToAllProviders({

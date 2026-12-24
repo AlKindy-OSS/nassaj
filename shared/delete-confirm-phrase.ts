@@ -75,7 +75,11 @@ export function bulkDeletePhrases(count: number): { en: string; ar: string } {
 }
 
 /** Settings retention run: the once-per-run phrase. */
-export function retentionRunPhrases(count: number, olderThanDays: number): { en: string; ar: string } {
+export function retentionRunPhrases(count: number, olderThanDays: number, closedDays?: number | null): { en: string; ar: string } {
+  if (closedDays != null) return {
+    en: `delete ${count} conversations general ${olderThanDays} days closed ${closedDays} days`,
+    ar: `احذف ${arabicCounted(count, AR_CONVERSATIONS)} المدة العامة ${arabicCounted(olderThanDays, AR_DAYS)} والمغلقة ${arabicCounted(closedDays, AR_DAYS)}`,
+  };
   return {
     en: `delete ${count} conversations older than ${olderThanDays} days`,
     ar: `احذف ${arabicCounted(count, AR_CONVERSATIONS)} أقدم من ${arabicCounted(olderThanDays, AR_DAYS)}`,

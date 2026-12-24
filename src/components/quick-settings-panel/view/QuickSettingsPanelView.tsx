@@ -46,6 +46,7 @@ export default function QuickSettingsPanelView() {
     hideSchedulingTools: preferences.hideSchedulingTools,
     autoScrollToBottom: preferences.autoScrollToBottom,
     showHardwareUsage: preferences.showHardwareUsage,
+    showSidebarSearch: preferences.showSidebarSearch,
   }), [
     preferences.autoExpandTools,
     preferences.autoScrollToBottom,
@@ -55,6 +56,7 @@ export default function QuickSettingsPanelView() {
     preferences.showRawParameters,
     preferences.showThinking,
     preferences.showHardwareUsage,
+    preferences.showSidebarSearch,
   ]);
 
   // ‏T-1319: نتيجة `'auto'` على هذا الجهاز الآن، تُعرض تحت المنتقي. حسابُ عرضٍ

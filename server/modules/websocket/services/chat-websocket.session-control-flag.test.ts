@@ -47,3 +47,20 @@ test('a chat claude-command turn carries the server-only session-control mark', 
   assert.equal(received[0][SESSION_CONTROL_TURN], true);
   assert.ok(Object.isFrozen(received[0]), 'still an immutable per-turn snapshot');
 });
+
+test('Codex receives the authenticated member and their vendor setting on an interactive chat turn', async () => {
+  const received: Array<Record<string | symbol, unknown>> = [];
+  const dependencies = {
+    queryCodex: async (_command: string, options: Record<string | symbol, unknown>) => { received.push(options); },
+    getSessionProvider: () => null,
+    getActiveClaudeSDKSessions: () => [],
+  };
+  const options = { authenticatedPrincipal: { id: 99 }, toolsSettings: { allowVendorDelegation: true } };
+  await dispatchProviderCommand('codex-command',
+    { type: 'codex-command', command: 'close my other session', options }, writer, dependencies);
+  assert.equal(received.length, 1);
+  assert.equal(received[0][SESSION_CONTROL_TURN], true);
+  assert.deepEqual(received[0].toolsSettings, options.toolsSettings);
+  assert.equal((received[0].authenticatedPrincipal as { id: number }).id, 1);
+  assert.ok(Object.isFrozen(received[0]));
+});

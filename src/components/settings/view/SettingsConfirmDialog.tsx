@@ -71,6 +71,7 @@ export default function SettingsConfirmDialog({
             {cancelLabel}
           </Button>
           <Button
+            data-keep-fill
             type="button"
             size="sm"
             variant={destructive ? 'destructive' : 'default'}

@@ -22,7 +22,9 @@
  * prestager's own probe (every 5.5–6 min, just past the 5 min discovery TTL)
  * feeds the same path from the node's shared discovery cache, so a node
  * prestages soon after a release even when nobody opens the update screen:
- * discovery within ~6 min, then the 5 min settle window, then the build.
+ * discovery within ~6 min, then the build at once (T-2270: no settle window by
+ * default). A busy server is waited out: the start gates are re-checked every
+ * minute, and a build cut by resource pressure resumes after a pause.
  * The mechanism (slot.json, flock, verified kill, discard) is the slot module's.
  */
 import crypto from 'node:crypto';
@@ -43,9 +45,8 @@ const HOUR = 60 * MINUTE;
 
 /**
  * Default of the eligibility policy (ADR-207 §8 decision 4, owner 2026-10-15):
- * prestage immediately on every node — policy `quarantine` with 0 hours. The
- * owner turns it off or adds a delay in the node settings
- * (update-prestage-settings.js); the environment still overrides both.
+ * prestage immediately on every node — policy `quarantine` with 0 hours. Only
+ * the environment overrides it (T-2270).
  */
 export const PRESTAGE_POLICY_DEFAULT = Object.freeze({ policy: 'quarantine', quarantineHours: 0 });
 export const PRESTAGE_POLICIES = Object.freeze(['quarantine', 'owner-node', 'verified', 'off']);
@@ -54,7 +55,7 @@ export const PRESTAGE_DEFAULTS = Object.freeze({
     pollMs: 30 * MINUTE, minPollMs: 5 * MINUTE, firstPollMs: 5 * MINUTE, jitter: 0.2,
     // T-2025: just past the 5 min discovery TTL, jittered upward only, so each probe reads a fresh listing.
     probeMs: 5.5 * MINUTE, probeJitter: 0.1, maxWokenReleases: 32,
-    settleMs: 5 * MINUTE, buildTimeoutMs: 20 * MINUTE, watchdogMs: 5_000,
+    settleMs: 0, busyRetryMs: MINUTE, busyPauseMs: 10 * MINUTE, buildTimeoutMs: 20 * MINUTE, watchdogMs: 5_000,
     minMemBytes: 3072 * MIB, minFreeBytes: Math.round(2 * GIB * 1.2 + 4 * GIB),
     watchdogMinFreeBytes: 2 * GIB, watchdogMinMemBytes: 1024 * MIB,
     resourceCeilingPercent: 80, resourceSamples: 3, resourceSampleGapMs: 1_000,
@@ -64,6 +65,11 @@ export const PRESTAGE_DEFAULTS = Object.freeze({
 
 // Aborts that are not the build's fault never count toward the backoff.
 const NO_BACKOFF_ABORTS = new Set(['superseded', 'job_claimed', 'drain', 'stopped', 'disabled']);
+const RESOURCE_ABORT = 'aborted_resources';
+
+// Refusals that pass by themselves once the server calms down: re-checked every `busyRetryMs` (T-2270).
+const BUSY_REFUSALS = new Set(['low_memory', 'low_disk', 'resource_ceiling_cpu', 'resource_ceiling_memory',
+    'resource_unavailable', RESOURCE_ABORT, 'job_active', 'build_in_progress']);
 
 function positiveNumber(value, fallback) {
     const parsed = Number(value);
@@ -86,46 +92,33 @@ function envQuarantineHours(value, logger) {
     if (!warnedQuarantineValues.has(raw)) {
         warnedQuarantineValues.add(raw);
         try {
-            logger?.warn?.('[update-prestager]', JSON.stringify({ event: 'invalid_quarantine_hours', fallback: 'setting' }));
+            logger?.warn?.('[update-prestager]', JSON.stringify({ event: 'invalid_quarantine_hours', fallback: 'default' }));
         } catch { /* config resolution never fails on logging */ }
     }
     return null;
 }
 
-/** The owner's stored setting, or the defaults when absent (T-2030). */
-function storedSettingsOrDefault(stored) {
-    return {
-        enabled: typeof stored?.prestageEnabled === 'boolean' ? stored.prestageEnabled : true,
-        quarantineHours: Number.isFinite(stored?.prestageQuarantineHours) && stored.prestageQuarantineHours >= 0
-            ? stored.prestageQuarantineHours : PRESTAGE_POLICY_DEFAULT.quarantineHours,
-    };
-}
-
 /**
- * The prestage configuration of this node. Precedence (T-2030):
- * `NASSAJ_UPDATE_PRESTAGE=0|off` is the kill switch and wins over everything;
- * a valid `NASSAJ_UPDATE_PRESTAGE_POLICY` / `NASSAJ_UPDATE_PRESTAGE_QUARANTINE_HOURS`
- * overrides the owner's stored setting (`stored`); the stored setting
- * overrides the defaults. `NASSAJ_UPDATE_PRESTAGE=1` is the operator's
- * explicit opt-in that the `owner-node` and `verified` policies honour
- * (ADR-207 §8 b, c).
+ * The prestage configuration of this node. Prestaging is automatic and
+ * immediate, with no user setting (T-2270); the environment is the operator's
+ * escape hatch: `NASSAJ_UPDATE_PRESTAGE=0|off` is the kill switch and wins over
+ * everything; `NASSAJ_UPDATE_PRESTAGE_POLICY` / `_QUARANTINE_HOURS` /
+ * `_SETTLE_MS` override the defaults. `NASSAJ_UPDATE_PRESTAGE=1` is the
+ * operator's explicit opt-in that the `owner-node` and `verified` policies
+ * honour (ADR-207 §8 b, c).
  * @param {object} [env]
- * @param {{ logger?: object, stored?: {prestageEnabled?: boolean, prestageQuarantineHours?: number} | null }} [options]
+ * @param {{ logger?: object }} [options]
  */
-export function resolvePrestageConfig(env = process.env, { logger = console, stored = null } = {}) {
+export function resolvePrestageConfig(env = process.env, { logger = console } = {}) {
     const switchValue = String(env.NASSAJ_UPDATE_PRESTAGE ?? '').trim().toLowerCase();
     const requested = String(env.NASSAJ_UPDATE_PRESTAGE_POLICY ?? '').trim().toLowerCase();
-    const envPolicy = PRESTAGE_POLICIES.includes(requested) ? requested : null;
-    const owner = storedSettingsOrDefault(stored);
-    const policy = envPolicy ?? (owner.enabled ? PRESTAGE_POLICY_DEFAULT.policy : 'off');
-    const envHours = envQuarantineHours(env.NASSAJ_UPDATE_PRESTAGE_QUARANTINE_HOURS, logger);
-    const quarantineHours = envHours ?? owner.quarantineHours;
+    const quarantineHours = envQuarantineHours(env.NASSAJ_UPDATE_PRESTAGE_QUARANTINE_HOURS, logger)
+        ?? PRESTAGE_POLICY_DEFAULT.quarantineHours;
     return {
         killed: switchValue === '0' || switchValue === 'off',
         optedIn: switchValue === '1' || switchValue === 'on',
         ownerNode: String(env.NASSAJ_UPDATE_PRESTAGE_OWNER_NODE ?? '').trim() === '1',
-        policy, policyInvalid: requested !== '' && !envPolicy,
-        envOverrides: { policy: envPolicy !== null, quarantineHours: envHours !== null },
+        policy: PRESTAGE_POLICIES.includes(requested) ? requested : PRESTAGE_POLICY_DEFAULT.policy,
         quarantineMs: Math.round(quarantineHours * HOUR),
         pollMs: Math.max(PRESTAGE_DEFAULTS.minPollMs, positiveNumber(env.NASSAJ_UPDATE_PRESTAGE_POLL_MS, PRESTAGE_DEFAULTS.pollMs)),
         settleMs: positiveNumber(env.NASSAJ_UPDATE_PRESTAGE_SETTLE_MS, PRESTAGE_DEFAULTS.settleMs),
@@ -173,13 +166,12 @@ export const verifySignedReleasePort = verifySignedReleaseStub;
 
 /**
  * ADR-216 §3.1 step 8: whether this node's release policy is `verified`, from
- * the same configuration the prestager reads (env over the owner's setting).
+ * the same configuration the prestager reads.
  * @param {object} [env]
- * @param {{prestageEnabled?: boolean, prestageQuarantineHours?: number} | null} [stored]
  */
-export function releasePolicyRequiresVerification(env = process.env, stored = null) {
+export function releasePolicyRequiresVerification(env = process.env) {
     const silent = { warn() {}, error() {}, info() {} };
-    return resolvePrestageConfig(env, { logger: silent, stored }).policy === 'verified';
+    return resolvePrestageConfig(env, { logger: silent }).policy === 'verified';
 }
 
 /**
@@ -218,15 +210,12 @@ export function readPrestageSlotState(controlRoot) {
  * @param {() => number} deps.readMemAvailable bytes
  * @param {() => number} deps.readFreeDisk bytes free on the control root's filesystem
  * @param {(args: string[]) => Promise<{code: number, stdout: string}>} [deps.runGit] for B-1627 ref cleanup
- * @param {() => ({prestageEnabled?: boolean, prestageQuarantineHours?: number} | null)} [deps.readSettings]
- *   the owner's stored setting (T-2030), read once per cycle; null = absent (defaults);
- *   throws when the store cannot be read (never defaults then, see currentConfig)
  */
 export function createUpdatePrestager(deps) {
     const {
         appRoot, slot, buildPrestage, discoverRelease, readRuntime, hasActiveJob, listJobReferences, lookupJob,
         readJournal, runPreflight = null, sampleResources, readMemAvailable, readFreeDisk, runGit = null,
-        readSettings = () => null, env = process.env, verifySignedRelease = verifySignedReleaseStub, now = Date.now, random = Math.random,
+        env = process.env, verifySignedRelease = verifySignedReleaseStub, now = Date.now, random = Math.random,
         timers = { setTimeout, clearTimeout, setInterval, clearInterval }, sleep = (ms) => new Promise((r) => timers.setTimeout(r, ms)),
         logger = console, options = {},
     } = deps;
@@ -235,7 +224,7 @@ export function createUpdatePrestager(deps) {
         status: { enabled: false, policy: null, state: 'idle', version: null, readyAt: null, reasonCode: 'not_started',
             quarantineUntil: null, updatedAt: null },
         pending: null, build: null, cycle: null, timer: null, probeTimer: null, probeEnded: false, waking: new Set(), stopped: true, failures: new Map(),
-        lastSettings: undefined, woken: new Set(),
+        woken: new Set(),
     };
 
     /** Update the status; a change of state or reason code is logged (T-2025), a repeat is not. */
@@ -253,23 +242,7 @@ export function createUpdatePrestager(deps) {
         try { logger.info?.('[update-prestager]', JSON.stringify({ event, ...fields })); } catch { /* never fails a cycle */ }
     }
 
-    /**
-     * T-2030 (qa condition 1): the configuration with the owner's stored
-     * setting. A failed read never falls back to the defaults: it reuses the
-     * last value read successfully, and with none yet the result is
-     * `unavailable` (the caller then builds nothing and adopts nothing).
-     */
-    function currentConfig() {
-        let stored;
-        let unavailable = false;
-        try {
-            stored = readSettings();
-            state.lastSettings = stored;
-        } catch {
-            if (state.lastSettings === undefined) unavailable = true; else stored = state.lastSettings;
-        }
-        return { config: resolvePrestageConfig(env, { logger, stored: stored ?? null }), unavailable };
-    }
+    const currentConfig = () => resolvePrestageConfig(env, { logger });
 
     // -- the cycle -----------------------------------------------------------
 
@@ -283,16 +256,15 @@ export function createUpdatePrestager(deps) {
     }
 
     async function cycle() {
-        const { config, unavailable } = currentConfig();
+        const config = currentConfig();
         const off = offReason(config);
-        setStatus({ enabled: !off && !unavailable, policy: config.policy });
+        setStatus({ enabled: !off, policy: config.policy });
         const mutex = tryAcquireBuildMutex(appRoot, { kind: PRESTAGE_BUILD_MUTEX_KIND });
-        if (!mutex) return setStatus({ reasonCode: 'build_in_progress' });
+        if (!mutex) return refuse('build_in_progress');
         let handedOff = false;
         try {
             await recover();
             if (off) return await standDown(off);
-            if (unavailable) return setStatus({ state: 'blocked', reasonCode: 'settings_unavailable', quarantineUntil: null });
             const decision = await decide(config);
             if (!decision.build) return decision.status;
             handedOff = startBuild(mutex, decision.target);
@@ -300,6 +272,12 @@ export function createUpdatePrestager(deps) {
         } finally {
             if (!handedOff) mutex.release();
         }
+    }
+
+    /** Report a refusal; one that passes by itself is re-checked soon, not at the next poll. */
+    function refuse(reasonCode, fields = {}) {
+        if (BUSY_REFUSALS.has(reasonCode)) schedule(settings.busyRetryMs);
+        return setStatus({ ...fields, reasonCode });
     }
 
     function offReason(config) {
@@ -389,7 +367,7 @@ export function createUpdatePrestager(deps) {
                 quarantineUntil: policy.until ? new Date(policy.until).toISOString() : null }) };
         }
         const refusal = await eligibilityRefusal(config, target);
-        if (refusal) return { status: setStatus({ state: 'blocked', reasonCode: refusal, version: target.version, quarantineUntil: null }) };
+        if (refusal) return { status: refuse(refusal, { state: 'blocked', version: target.version, quarantineUntil: null }) };
         return { build: true, target };
     }
 
@@ -404,13 +382,11 @@ export function createUpdatePrestager(deps) {
             && current.target?.releaseCommit === target.releaseCommit;
     }
 
-    /** §3.2: a newly seen target waits `settleMs` so a burst of releases costs one build. */
+    /** §3.2: a newly seen target waits `settleMs` (default 0); a burst of releases is handled by supersede. */
     function settled(target, config) {
         const key = targetKey(target);
         if (state.pending?.key !== key) {
             state.pending = { key, since: now() };
-            schedule(config.settleMs);
-            return false;
         }
         if (now() - state.pending.since < config.settleMs) {
             schedule(state.pending.since + config.settleMs - now());
@@ -426,13 +402,16 @@ export function createUpdatePrestager(deps) {
         if (journal) return journal;
         const backoff = backoffRefusal(target);
         if (backoff) return backoff;
+        // Before the preflight, which reaches the network: a busy server re-checks this every minute.
+        const pressure = await resourceRefusal(config);
+        if (pressure) return pressure;
         if (runPreflight) {
             let preflight;
             try { preflight = await runPreflight(); } catch (error) { return `blocked:${codeOf(error)}`; }
             const blocker = prestageBlocker(preflight);
             if (blocker) return `blocked:${blocker}`;
         }
-        return resourceRefusal(config);
+        return null;
     }
 
     async function resourceRefusal(config) {
@@ -453,7 +432,15 @@ export function createUpdatePrestager(deps) {
         const failure = state.failures.get(target.releaseCommit);
         if (!failure) return null;
         if (failure.count >= settings.maxFailuresPerTarget) return 'failed_gave_up';
-        return now() < failure.retryAt ? 'failed_backoff' : null;
+        if (now() >= failure.retryAt) return null;
+        return failure.code === RESOURCE_ABORT ? RESOURCE_ABORT : 'failed_backoff';
+    }
+
+    /** Resource pressure is not the build's fault: pause and resume, never count toward giving up. */
+    function pauseForPressure(target) {
+        const count = state.failures.get(target.releaseCommit)?.count ?? 0;
+        state.failures.set(target.releaseCommit, { count, retryAt: now() + settings.busyPauseMs, code: RESOURCE_ABORT });
+        schedule(settings.busyRetryMs);
     }
 
     function recordFailure(target, code) {
@@ -527,7 +514,8 @@ export function createUpdatePrestager(deps) {
         } catch (discardError) {
             log('discard_deferred', { transactionId: build.transactionId, code: codeOf(discardError) });
         }
-        if (!NO_BACKOFF_ABORTS.has(build.reason)) recordFailure(build.target, reason);
+        if (build.reason === RESOURCE_ABORT) pauseForPressure(build.target);
+        else if (!NO_BACKOFF_ABORTS.has(build.reason)) recordFailure(build.target, reason);
         log('build_ended', { version: build.target.version, reason });
         setStatus({ state: 'idle', reasonCode: reason, readyAt: null });
     }
@@ -548,7 +536,7 @@ export function createUpdatePrestager(deps) {
     function watch(build) {
         const interval = timers.setInterval(() => {
             if (safe(readFreeDisk, Infinity) < settings.watchdogMinFreeBytes
-                || safe(readMemAvailable, Infinity) < settings.watchdogMinMemBytes) abortBuild('aborted_resources');
+                || safe(readMemAvailable, Infinity) < settings.watchdogMinMemBytes) abortBuild(RESOURCE_ABORT);
         }, settings.watchdogMs);
         const timeout = timers.setTimeout(() => abortBuild('timeout'), settings.buildTimeoutMs);
         return () => { timers.clearInterval(interval); timers.clearTimeout(timeout); };
@@ -557,10 +545,10 @@ export function createUpdatePrestager(deps) {
     /** While a build runs, a cycle only checks for a newer release (supersede) and the kill switch. */
     async function superviseBuild() {
         const build = state.build;
-        const { config, unavailable } = currentConfig();
-        const off = offReason(config) ?? (unavailable ? 'settings_unavailable' : null);
+        const config = currentConfig();
+        const off = offReason(config);
         if (off) {
-            await abortBuild(['killed', 'policy_off', 'settings_unavailable'].includes(off) ? 'disabled' : off);
+            await abortBuild(['killed', 'policy_off'].includes(off) ? 'disabled' : off);
             // S7 finding: report the stand-down now, not at the next poll.
             return setStatus({ state: 'off', reasonCode: off, version: null, readyAt: null, quarantineUntil: null });
         }
@@ -637,10 +625,7 @@ export function createUpdatePrestager(deps) {
     function adoptionPort() {
         return {
             slot,
-            adoptable: () => {
-                const { config, unavailable } = currentConfig();
-                return !unavailable && !offReason(config);
-            },
+            adoptable: () => !offReason(currentConfig()),
             discard: discardForJob,
             onAdopted: ({ jobId, version }) => {
                 log('adopted', { jobId, version });
@@ -653,16 +638,14 @@ export function createUpdatePrestager(deps) {
      * T-2025: a release seen by another discovery path wakes one cycle now,
      * once per release (`tag@commit`), instead of waiting up to a poll
      * interval. Nothing is woken when the release is not newer than the
-     * runtime, the prestager is stopped, off or without settings, or a job is
-     * active. The release's wake is used up only once the woken cycle has
+     * runtime, the prestager is stopped or off, or a job is active. The release's wake is used up only once the woken cycle has
      * taken the release on (settling, or building it); a cycle that could not
      * (mutex taken, discovery failed) leaves it for the next call. The woken
      * cycle keeps every gate (policy and quarantine, journal, backoff,
      * resources) and the settle window. Returns the wake promise, or null.
      * @param {object} release
-     * @param {{config: object, unavailable: boolean}} [current] the configuration already read (probe)
      */
-    function noteRelease(release, current = null) {
+    function noteRelease(release) {
         if (state.stopped || typeof release?.version !== 'string') return null;
         const target = safe(() => newerTarget(release, readRuntime()), null);
         if (!target) return null;
@@ -672,8 +655,7 @@ export function createUpdatePrestager(deps) {
             rememberWoken(key); // the prestager already took it on: its own timers carry it
             return null;
         }
-        const { config, unavailable } = current ?? currentConfig();
-        if (unavailable || offReason(config) || safe(hasActiveJob, true)) return null;
+        if (offReason(currentConfig()) || safe(hasActiveJob, true)) return null;
         state.waking.add(key);
         log('wake_on_discovery', { version: target.version });
         return wake().finally(() => {
@@ -711,18 +693,18 @@ export function createUpdatePrestager(deps) {
      * T-2025: the lightweight discovery probe. It reads the shared discovery
      * (cached: at most one ls-remote per TTL) and hands the release to
      * noteRelease(); it never builds, recovers or takes the mutex itself.
-     * Off (setting or mode) skips the discovery; the kill switch, fixed for
+     * Off (policy or mode) skips the discovery; the kill switch, fixed for
      * the process, ends the probe; stop() clears it.
      * @returns {Promise<unknown>} the wake noteRelease() started, or null
      */
     async function probe() {
         if (state.stopped) return null;
-        const { config, unavailable } = currentConfig();
+        const config = currentConfig();
         if (config.killed) { state.probeEnded = true; clearProbe(); return null; }
-        if (unavailable || offReason(config)) return null;
+        if (offReason(config)) return null;
         let release;
         try { ({ release } = await discoverRelease()); } catch { return null; }
-        return state.stopped ? null : noteRelease(release, { config, unavailable });
+        return state.stopped ? null : noteRelease(release);
     }
 
     function scheduleProbe() {
@@ -750,10 +732,8 @@ export function createUpdatePrestager(deps) {
     }
 
     /**
-     * T-2030 (qa condition 3): run a cycle now after the owner changed the
-     * setting — off aborts/discards at once, on starts settling. After a
-     * cycle already in flight (it may have read the old value); no-op while
-     * stopped (not started, or drained).
+     * Run a cycle now, after one already in flight; no-op while stopped (not
+     * started, or drained).
      */
     function wake() {
         if (state.stopped) return Promise.resolve(null);

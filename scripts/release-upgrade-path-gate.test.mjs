@@ -289,7 +289,7 @@ test('runUpgradePathLegs runs every leg in order, skips readers of a failed writ
     };
     const result = await runUpgradePathLegs({ sourceRepo: source, previousTag: 'v1.0.0.1', previousRoot, candidateRoot,
         candidateCommit: candidate, candidateVersion: '1.0.0.2', workParent: path.join(dir, 'work'), spawn,
-        candidateLeaves });
+        candidateLeaves, returnLeg: async () => ({ ok: true }) });
     assert.deepEqual(seen, ['previous-writer', 'previous-server-exchanged-writer', 'candidate-writer',
         'candidate-reader-next-update', 'candidate-bootstrap-next-update', 'previous-reader-of-candidate-action',
         'candidate-activator', 'candidate-boot-of-candidate-receipt', 'candidate-carried-writer',
@@ -331,8 +331,20 @@ async function fakeGate(t, spawn, extra = {}) {
         previousRoot: installedCheckout(dir, source, 'prev', previous),
         candidateRoot: installedCheckout(dir, source, 'cand', candidate), candidateCommit: candidate,
         candidateVersion: '1.0.0.2', workParent: path.join(dir, 'work'), spawn,
-        candidateLeaves: async () => ({ ok: true }), ...extra });
+        candidateLeaves: async () => ({ ok: true }), returnLeg: async () => ({ ok: true }), ...extra });
 }
+
+test('the full gate drives all three return scenarios and blocks a failed recovery', async (t) => {
+    const seen = [];
+    const result = await fakeGate(t, passingSpawn([]), { returnLeg: async ({ id }) => {
+        seen.push(id);
+        return id === 'return-with-edited-source' ? { ok: false, code: 'return_after_doctor_unsettled' } : { ok: true };
+    } });
+    assert.deepEqual(seen, ['return-after-load-failure', 'stop-after-migration-failure', 'return-with-edited-source']);
+    const decision = decideUpgradePath(result);
+    assert.equal(decision.verdict, 'fail');
+    assert.deepEqual(decision.failures.map(({ leg }) => leg), ['return-with-edited-source']);
+});
 
 test('M3: the receipt legs run the old activator, the new boot and the new activator, in order', async (t) => {
     const specs = [];
@@ -418,7 +430,7 @@ test('an acknowledgement is bound into the hash-chained release journal with a t
         acknowledged: ['latest'], verdict: 'pass' }), /invalid upgrade-path acknowledgement/);
 });
 
-// The real gate against real release trees (two npm ci, ~1 min). Opt-in only;
+// The real gate against installed trees, including three isolated PM2 recovery legs. Opt-in only;
 // NASSAJ_UPGRADE_PATH_GATE_WORK overrides the private work parent.
 const SLOW = process.env.NASSAJ_UPGRADE_PATH_GATE_SLOW === '1';
 
@@ -427,7 +439,7 @@ function runRealGate(previousTag) {
     const work = process.env.NASSAJ_UPGRADE_PATH_GATE_WORK;
     return spawnSync(process.execPath, ['scripts/release-upgrade-path-gate.mjs', '--previous-tag', previousTag,
         '--candidate-ref', 'HEAD', ...(work ? ['--work-parent', work] : [])],
-    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 15 * 60 * 1000 });
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 90 * 60 * 1000 });
 }
 
 test('slow: v2.3.1.1 -> HEAD fails at the old reader with source_update_action_invalid (B-1583)', { skip: !SLOW }, () => {

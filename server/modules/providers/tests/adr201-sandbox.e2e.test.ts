@@ -356,6 +356,9 @@ test('rename migration (explicit, case e) is honoured by later syncs and reads',
 });
 
 test('credential grant: a grantee works in the grantor tree; a revoked grant fills nothing more', async () => {
+  // A live grant needs a linked grantor: the gate's presence probe is registered here as in the server.
+  write(path.join(USERS, String(B), '.claude', '.credentials.json'),
+    JSON.stringify({ claudeAiOauth: { accessToken: 'a', refreshToken: 'r', expiresAt: Date.now() + 3_600_000 } }));
   credentialGrantsDb.grant(B, A, 'claude');
   try {
     const granted = nextId();

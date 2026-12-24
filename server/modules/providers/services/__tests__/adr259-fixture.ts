@@ -120,16 +120,16 @@ export function openCodeHas(id: string): boolean {
 export const openCodeDeletePrelude = `#!${process.execPath}
 const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === '--version') {
-  console.log('1.17.0');
+  console.log('2.6.4');
   process.exit(0);
 }
-if (args.length !== 4 || args.slice(0, 3).join(' ') !== 'session delete --pure'
+if (args.length !== 4 || args.slice(0, 3).join(' ') !== 'session delete --standalone'
     || !/^ses_[A-Za-z0-9]+$/.test(args[3])) process.exit(64);
 `;
 
 /**
  * A fake OpenCode CLI that really removes the session from opencode.db
- * (`session delete --pure <id>`). It is a Node script on better-sqlite3, not a sqlite3
+ * (`session delete --standalone <id>`). It is a Node script on better-sqlite3, not a sqlite3
  * CLI at a fixed path, and exits non-zero when the delete fails.
  */
 export function installFakeOpenCode(work: string): string {
@@ -175,7 +175,8 @@ export function resetWorld(): void {
   // ADR-241-EXEMPT: test fixture reset, not a product delete path.
   db.exec(`DELETE FROM scheduled_messages; DELETE FROM starred_sessions; DELETE FROM turn_supervisor_turns;
     DELETE FROM sessions; DELETE FROM session_tombstones; DELETE FROM audit_log;
-    DELETE FROM app_config WHERE key IN ('retention_sweep_state', 'session_retention_days')`);
+    DELETE FROM closed_sessions;
+    DELETE FROM app_config WHERE key IN ('retention_sweep_state', 'session_retention_days', 'closed_session_retention_days')`);
 }
 
 /** Audit rows of `action`, metadata parsed. */

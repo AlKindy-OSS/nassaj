@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { FAKE_OPENCODE_PARITY_PRELUDE, installManagedClaudePlugins } from '@/shared/__tests__/fake-opencode-parity.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { after, before, beforeEach, describe, it } from 'node:test';
+import { after, before, beforeEach, describe, it, mock } from 'node:test';
 
 // ADR-152 A1 §3.4: an opencode run needs a signed-in member (id 7), recorded
 // against a real schema.
@@ -68,6 +68,10 @@ async function run(cwd: string, extra: Record<string, unknown> = {}) {
   return { frames, spawned, rejected };
 }
 
+// The fake executable speaks the single-child protocol. Keep the real version gate.
+mock.module(new URL('./modules/providers/list/opencode/adapter/gen2/index.js', import.meta.url).href, {
+  namedExports: { OPENCODE_GEN2_ADAPTER: (await import('./modules/providers/list/opencode/adapter/__tests__/single-child.js')).fixtureAdapter },
+});
 before(async () => {
   fs.writeFileSync(fakeBin, `#!${process.execPath}
 ${FAKE_OPENCODE_PARITY_PRELUDE}

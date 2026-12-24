@@ -57,6 +57,7 @@ describe('ADR-226 H4: a granted member gets the grantor\'s Claude rules on OpenC
     }
     mod = {
       ...(await import('@/services/isolation/claude-spawn-env.js')),
+      ...(await import('@/services/isolation/credential-choice.js')),
       ...(await import('@/services/permission-parity/claude-parity-engine.js')),
       ...(await import('@/services/permission-parity/opencode-claude-tools.js')),
       ...(await import('@/modules/providers/list/dsh/dsh-permission-parity.js')),
@@ -80,7 +81,8 @@ describe('ADR-226 H4: a granted member gets the grantor\'s Claude rules on OpenC
 
   it('with the grant: the grantor\'s deny rule denies the probe on OpenCode and on dsh', async () => {
     db.credentialGrantsDb.grant(OWNER, MEMBER, 'claude');
-    const env = mod.claudeSpawnEnvFor(MEMBER, { PATH: '/usr/bin:/bin', HOME: process.env.HOME });
+    const env = mod.claudeSpawnEnvFor(MEMBER, { PATH: '/usr/bin:/bin', HOME: process.env.HOME },
+      { credential: mod.resolveCredentialChoice({ user: MEMBER, unit: 'claude' }) });
     assert.ok(env.CLAUDE_CONFIG_DIR.endsWith(path.join(String(OWNER), '.claude')), `grantor's config dir: ${env.CLAUDE_CONFIG_DIR}`);
     for (const [name, verdict] of [['OpenCode', await onOpenCode()], ['dsh', await onDsh()]] as const) {
       assert.equal(verdict.decision, 'deny', `${name}: ${verdict.reason}`);

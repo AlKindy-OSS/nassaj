@@ -5,12 +5,15 @@ import { getConnection } from '@/modules/database/connection.js';
 import {
     canAccessProject,
     invalidateProjectFormsCache,
+    isActiveUser,
+    isAddedToProject,
     isProjectMembershipEnforced,
     listAccessibleProjectPaths,
     rotateProjectStructureForPath,
     rotateProjectSubjectAccess,
-    userIsActivePlatformOwner,
+    unaddedRoleMayWrite,
 } from '@/modules/database/repositories/project-access.js';
+import type { ProjectWriteAct } from '@/modules/database/repositories/project-access.js';
 import type { CreateProjectPathResult, ProjectRepositoryRow, ProjectVisibility } from '@/shared/types.js';
 import { normalizeProjectPath } from '@/shared/utils.js';
 import { guardSchemaGroup } from '@/modules/database/schema-catchup-registry.js';
@@ -488,71 +491,42 @@ const projectsDbUnguarded = {
      * replace or plant files in another user's public project. The write gate is
      * therefore membership-based, NOT visibility-based:
      *   - created_by === userId  (the creator), OR
-     *   - an explicit project_members row (any role), OR
-     *   - an active session participant on the project, OR
-     *   - the ACTIVE platform owner (B-1902). Admin gains nothing here (ADR-089).
+     *   - an explicit project_members row (any role), or, for a folder registered with
+     *     nobody, being added to the project around it (isAddedToProject), OR
+     *   - what `unaddedRoleMayWrite` still allows a platform owner or admin.
+     * It is the one write rule: files, git, chats, terminals, API runs, scheduled
+     * messages and project creation all end here (paths through project-path-write).
      * The public bypass is intentionally ABSENT — 'public' confers read, never
-     * write. The participant arm counts attribution='spawn' rows ONLY (ADR-104):
-     * an inferred row means the server associated a conversation with someone,
-     * not that they joined it, and this arm turns any single session inside a
-     * project into write access over ALL of its files — the widest thing a
-     * mis-attributed row could grant (B-476). These three routes are the exact NON-public routes of
-     * isProjectVisibleToUser, so the read and write gates cannot silently diverge.
+     * write. Having started a chat grants nothing either (ADR-282, owner rule
+     * 2026-12-23: whoever was not added cannot write); it grants reading only.
      *
      * Because writable ⊂ visible, a caller who passes this gate always also passed
      * the visibility gate; a caller who fails it may still SEE the project (public)
-     * but is refused the mutation. Callers answer 404 (not 403) on false so a
-     * PRIVATE project the user cannot see is never disclosed via a write attempt —
-     * the B-PRIV non-disclosure guarantee is preserved on the mutating paths too.
+     * but is refused the mutation. Callers answer false through projectIdWriteRefusal:
+     * 403 with the reason to someone who sees the project, 404 to anyone else, so a
+     * PRIVATE project is never disclosed via a write attempt (B-PRIV).
      *
      * Fail-closed: a non-integer userId (anonymous/unresolved) or an unknown
      * projectId returns false. Archived state does NOT affect the answer (matching
      * isProjectVisibleToUser, so management/restore paths on archived rows are
      * unaffected). Prepared statements only — the caller id is never interpolated.
      */
-    isProjectWritableByUser(projectId: string, userId: number | null): boolean {
+    isProjectWritableByUser(
+        projectId: string,
+        userId: number | null,
+        act: ProjectWriteAct = 'write',
+    ): boolean {
         if (!Number.isInteger(userId)) {
             return false;
         }
-        // ADR-172: every member may act in the project, so write == access, and
-        // the session-participant arm is dropped (replaced by initial seeding).
-        if (isProjectMembershipEnforced()) {
-            return canAccessProject(projectId, userId);
-        }
-
-        const db = getConnection();
-        const row = db.prepare(`
-            SELECT
-                p.created_by AS created_by,
-                EXISTS (
-                    SELECT 1 FROM project_members pm
-                    WHERE pm.project_id = p.project_id AND pm.user_id = ?
-                ) AS isMember,
-                EXISTS (
-                    SELECT 1
-                    FROM session_participants sp
-                    JOIN sessions s ON s.session_id = sp.session_id
-                    WHERE sp.user_id = ?
-                      AND sp.attribution = 'spawn'
-                      AND s.project_path = p.project_path
-                ) AS isParticipant
-            FROM projects p
-            WHERE p.project_id = ?
-        `).get(
-            userId,
-            userId,
-            projectId,
-        ) as { created_by: number | null; isMember: number; isParticipant: number } | undefined;
-
-        if (!row) {
+        if (!getConnection().prepare('SELECT 1 FROM projects WHERE project_id = ?').get(projectId)) {
             return false;
         }
-        if (row.created_by === userId || row.isMember === 1 || row.isParticipant === 1) {
+        // ADR-172: under enforcement a disabled account loses its memberships too.
+        if (isAddedToProject(projectId, userId) && (!isProjectMembershipEnforced() || isActiveUser(userId))) {
             return true;
         }
-        // B-1902: the ACTIVE platform owner writes every project in both modes
-        // (members mode grants it through canAccessProject above).
-        return userIsActivePlatformOwner(userId);
+        return unaddedRoleMayWrite(projectId, userId, act);
     },
 
     /**

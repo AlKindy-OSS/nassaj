@@ -20,14 +20,18 @@ export { configureClaudeResumeBridge, ensureClaudeResumeReachable } from './list
 export { configureClaudeSharedTurnAuthority } from './list/claude/claude-shared-turn-authority.js';
 export { isSessionTurnStopPrivileged } from './services/session-access.js';
 export { providerModelsService } from './services/provider-models.service.js';
+// B-2133: a member moved to another account; their cached model list goes with the old one.
+export { memberAccountChanged, providerOfCredentialUnit } from './services/provider-account-switch.service.js';
 export { providerAuthService } from './services/provider-auth.service.js';
 export { harnessLinkModeService } from './services/harness-link-mode.runtime.js';
 export { providerSecretsService } from './services/provider-secrets.service.js';
+// ADR-273 P2: named credentials, each shared on its own (`/api/credentials`).
+export { namedCredentialsService } from './services/named-credentials.service.js';
 
 // ج1: composition-root seam for the read-only session-activity route. The app
 // entry injects the provider liveness probes it already owns; nothing else in
 // the module may set them.
-export { isSessionRunningInMemory, setSessionLivenessProbes } from './services/session-activity.service.js';
+export { isSessionRunningInMemory, probeSessionLiveness, setSessionLivenessProbes } from './services/session-activity.service.js';
 // B-213: the durable run ledger (a reply that outlived a restart): websocket control + boot watcher.
 export { orphanRunControl, startOrphanRunWatcher, type OrphanRunControl } from './services/run-liveness-ledger.service.js';
 
@@ -134,7 +138,8 @@ export {
 } from './shared/session-transcript-removal.js';
 // ADR-241 (B-1880): the hard-delete pre-flight, preview, OpenCode delete and busy registry.
 export {
-  assertHardDeleteReady, assertProjectDeleteConfirmed, assertSessionsIdle, assertStillDeletable, buildProjectDeletePreview,
+  assertHardDeleteReady, assertProjectDeleteConfirmed, assertSessionsIdle, assertStillDeletable,
+  assertTranscriptRemovalSupported, buildProjectDeletePreview,
   buildSessionDeletePreview, mapDeleteTransactionError,
   readDeleteConfirm,
 } from './services/session-hard-delete.service.js';
@@ -155,3 +160,4 @@ export {
   sendSessionAgentsSnapshot,
 } from './services/session-agents/session-agents.service.js';
 export { readSessionWorkflowAgents } from './services/session-agents/workflow-agents.adapter.js';
+export { isSupportedOpenCodeVersion, admitOpenCodeTerminal } from './list/opencode/opencode-version-gate.js';

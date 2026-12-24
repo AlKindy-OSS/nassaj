@@ -66,7 +66,6 @@ export const BODY_AXIS_IDS = Object.freeze([
   'opencode',
   'codex',
   'antigravity',
-  'cursor',
   'dsh',
 ] as const);
 
@@ -265,10 +264,6 @@ export const BODY_ENGINE_MATRIX: Readonly<Record<BodyAxisId, readonly BodyEngine
       cell('local', 'closed_at_vendor', 'inferred', 'agyLocal',
         'Antigravity exposes no base-URL or provider override, so it cannot be pointed at a local server.'),
     ],
-    cursor: [
-      cell('anthropic', 'closed_at_vendor', 'inferred', 'cursorClosed',
-        'Cursor resolves its own model server-side and accepts no external engine.'),
-    ],
     // T-2107: DeepSeek Harness. Its own engine is not declared here on purpose (a
     // `native` cell is outside these tasks). T-2108 (ADR-227 "DSH local corrector"):
     // measured with the real dsh through the corrector (sealed header-echo proof, and a
@@ -313,7 +308,7 @@ export function actionableEngineCells(body: string): readonly BodyEngineCell[] {
  * Reads the SAME predicate the panel renders from, deliberately: gating the tab
  * on "any declared cell" while the panel draws "any actionable cell" is two
  * answers to one question, and it shows up as a tab that opens onto nothing —
- * which is exactly what codex, cursor and antigravity would do, since
+ * which is exactly what codex and antigravity would do, since
  * every cell they declare is a barrier.
  */
 export function bodyHasEngineAxis(body: string): boolean {

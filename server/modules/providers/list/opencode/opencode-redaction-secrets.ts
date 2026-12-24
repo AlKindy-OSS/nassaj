@@ -20,7 +20,7 @@ import path from 'node:path';
 
 import { messageAuthorsDb } from '@/modules/database/index.js';
 import { providerSecretsService } from '@/modules/providers/services/provider-secrets.service.js';
-import { resolveCredentialPrincipal } from '@/services/isolation/credential-principal.js';
+import { credentialChoiceOf } from '@/services/isolation/credential-choice.js';
 
 import { resolveOpenCodeDataHomeForUser } from './opencode-home.js';
 
@@ -68,7 +68,7 @@ function ownSecrets(userId: MemberId): string[] {
 /** The grantor whose opencode data home this member's turns run on, if any. */
 function grantorOf(userId: MemberId): MemberId | null {
   try {
-    const grantedBy = resolveCredentialPrincipal(userId, 'opencode').grantedBy as unknown;
+    const grantedBy = credentialChoiceOf(userId, 'opencode').grantedBy as unknown;
     return isMemberId(grantedBy) && String(grantedBy) !== String(userId) ? grantedBy : null;
   } catch {
     return null;

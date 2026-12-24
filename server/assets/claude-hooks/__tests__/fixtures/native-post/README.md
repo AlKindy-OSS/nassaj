@@ -49,7 +49,18 @@ string by string after decoding.
   with that JSON.
 - **agy tools outside the matcher (L2).** `write_file` → `Created file.`; `edit_file` → `Made 1
   replacement in <path> …`; `list_resources` → metadata only (uri, name, mimeType). None carries
-  file content. `send_message`, `swarm` and `manage_subagents` were not measured.
+  file content. Superseded: the matcher is `.*` since B-2137.
+
+## `agy-1.6.3-clean-results.json` (B-2137, 2026-12-23)
+
+`[tool, result]` as a `.*` PostToolUse hook of **agy 1.6.3** received them (`-p`; the ACP run gave the
+same shapes), API key mode, same sealed method: one ordinary call per declared tool. Edit: the throwaway
+paths were shortened. `send_message` and `generate_image` are absent because their calls failed.
+- `result` is a string for every tool; on a failed call it is `""` and `error` is set.
+- The matcher must match the whole tool name (`file` fires for none of `read_file`, `write_file` …), and
+  `(?!write_file$).*` fires for no tool at all, without a message.
+- `view_file`, `grep_search`, `find_by_name`, `list_dir`, `read_url_content` and nine more names answer
+  `unknown tool`, also in a sub-agent whose card lists the first five: that catalog needs an account.
 
 ## What the model received (wire verdicts, same runs)
 

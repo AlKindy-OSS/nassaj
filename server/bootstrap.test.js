@@ -55,7 +55,14 @@ test('handoff rejects group-readable descriptors', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('a non-OPEN gate serves maintenance instead of exiting, and imports nothing until it opens', async () => {
+/*
+ * The next three pins changed on purpose (ADR-283 §3.3). Once the gate opened, bootstrap used to
+ * import the application in this same process; recovery may have put another release on disk, so
+ * the process now ends instead and the next start loads one release whole.
+ */
+const ENDS_FOR_RESTART = /update_recovery_restart_required/;
+
+test('a non-OPEN gate serves maintenance instead of exiting, and imports nothing even once it opens', async () => {
     const events = [];
     let status = { state: 'MANUAL', gateClosed: true, phase: 'BOOTSTRAP_CLAIMED' };
     let recoveries = 0;
@@ -72,8 +79,8 @@ test('a non-OPEN gate serves maintenance instead of exiting, and imports nothing
     assert.deepEqual(events, ['serve'], 'no application import while the gate is closed');
     assert.equal(recoveries, 1, 'MANUAL is not re-recovered on every poll');
     status = { state: 'OPEN', gateClosed: false, phase: null };
-    assert.equal((await booted).loaded, true);
-    assert.deepEqual(events, ['serve', 'close', 'load']);
+    await assert.rejects(booted, ENDS_FOR_RESTART);
+    assert.deepEqual(events, ['serve', 'close'], 'the port is released, and nothing is imported');
 });
 
 test('a throwing recovery is a closed gate, not a process exit', async () => {
@@ -90,8 +97,8 @@ test('a throwing recovery is a closed gate, not a process exit', async () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
     status = { state: 'OPEN', gateClosed: false, phase: null };
-    await booted;
-    assert.deepEqual(events, ['serve', 'load']);
+    await assert.rejects(booted, ENDS_FOR_RESTART);
+    assert.deepEqual(events, ['serve']);
 });
 
 test('a refused (MANUAL) handoff is not claimed again on the next pm2 restart', async () => {
@@ -109,8 +116,8 @@ test('a refused (MANUAL) handoff is not claimed again on the next pm2 restart', 
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
     status = { state: 'OPEN', gateClosed: false, phase: null };
-    await booted;
-    assert.deepEqual(events, ['serve', 'load']);
+    await assert.rejects(booted, ENDS_FOR_RESTART);
+    assert.deepEqual(events, ['serve']);
 });
 
 test('the maintenance server answers 503 everywhere and names the reason on /health', async () => {

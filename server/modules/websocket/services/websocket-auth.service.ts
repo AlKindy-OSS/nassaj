@@ -34,6 +34,8 @@ type AuthRejectionRecord = {
 
 type WebSocketAuthDependencies = {
   isPlatform: boolean;
+  /** ADR-276: exact Host check of the desktop profile; every other profile accepts. */
+  isHostAccepted?: (req: IncomingMessage) => boolean;
   canAcceptApplications?: () => boolean;
   authenticateWebSocket: (token: string | null) => {
     id?: string | number;
@@ -123,6 +125,7 @@ export function verifyWebSocketClient(
   info: Parameters<VerifyClientCallbackSync<AuthenticatedWebSocketRequest>>[0],
   dependencies: WebSocketAuthDependencies
 ): boolean {
+  if (dependencies.isHostAccepted?.(info.req) === false) return false;
   try {
     const admission = requireStartupAdmission();
     if (process.env.NASSAJ_UPDATE_MODE === 'local-main' && dependencies.canAcceptApplications?.() !== true) return false;

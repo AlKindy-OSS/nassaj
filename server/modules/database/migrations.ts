@@ -15,9 +15,10 @@ import { isForeignTempRootPath } from '@/modules/database/temp-root-guard.js';
 import {
   assertSecureBackupDirectory as assertSecureBackupDirectoryIn,
   assertSecureBackupFile as assertSecureBackupFileIn,
-  fsyncPath,
   verifySqliteIntegrity,
 } from '@/modules/database/sqlite-backup-core.js';
+import { PARTIAL_BACKUP_SUFFIX, looksUnfinished, removeUnfinishedBackups } from '@/modules/database/unfinished-backups.js';
+import { fsyncPath, ownerUid } from '@/platform/owner-only.js';
 import {
   createUsageStatisticsV3Fresh,
   USAGE_STATISTICS_V3_COLUMN_TOPUPS,
@@ -95,6 +96,7 @@ import { migrateLocalModelServers } from './local-model-servers.migration.js';
 import { retireProviderSharing } from './provider-sharing-retirement.migration.js';
 import { migrateSsoOidc } from './sso-oidc-config.migration.js';
 import { migrateUserIdentities } from './user-identities.migration.js';
+import { credentialRegistrySnapshotDue, runCredentialRegistryBoot } from './credential-registry.migration.js';
 import { migrateUsernameLowerUniqueIndex } from './users-username-lower.migration.js';
 import { migrateWebAuthnStepUpEligible } from './webauthn-step-up.migration.js';
 import { addColumnSql, type ColumnSpec } from './schema-statements.js';
@@ -110,6 +112,10 @@ export const migrateScheduledMessages = (db: Database): void => {
     if (!columns.includes('available_at')) {
       db.exec('ALTER TABLE scheduled_messages ADD COLUMN available_at TEXT');
       db.exec('UPDATE scheduled_messages SET available_at = scheduled_for WHERE available_at IS NULL');
+    }
+    // ADR-273 M5: the credential decided when the message was scheduled; NULL on legacy rows.
+    if (!columns.includes('credential_id')) {
+      db.exec('ALTER TABLE scheduled_messages ADD COLUMN credential_id TEXT');
     }
     db.exec(`CREATE INDEX IF NOT EXISTS idx_scheduled_messages_user_status
       ON scheduled_messages(user_id, status, scheduled_for DESC)`);
@@ -486,6 +492,7 @@ const MIGRATION_BACKUP_LABELS = new Set([
   'session-agents-cascade',
   'legacy-workspace-original-paths',
   'rebuild-source-update-deferral',
+  'credential-registry',
 ]);
 let migrationBackupSequence = 0;
 
@@ -508,6 +515,7 @@ const pruneMigrationBackups = (directory: string, preserve: string, expectedUid:
   const candidates = fs.readdirSync(directory)
     .filter((name) => name.endsWith('.sqlite') && name.includes('-pre-'))
     .map((name) => path.join(directory, name))
+    .filter((candidate) => !looksUnfinished(candidate))
     .filter((candidate) => {
       assertSecureBackupFile(candidate, directory, expectedUid);
       return true;
@@ -537,10 +545,11 @@ const pruneMigrationBackups = (directory: string, preserve: string, expectedUid:
  *
  * The directory is owner-only before creation and SQLite creates the file under
  * a synchronous 0077 umask, so there is no world-readable chmod window. The
- * snapshot is fsynced, reopened read-only for integrity_check, and only then
- * counted as the newest known-good backup. Retention is bounded to five and is
- * pruned only after that verification, preserving the last known-good file when
- * a later attempt fails.
+ * snapshot is written under a `.partial` name, fsynced, reopened read-only for
+ * integrity_check, and only then renamed and counted as the newest known-good
+ * backup. Copies a killed start left unfinished are deleted first. Retention is
+ * bounded to five and is pruned only after that verification, preserving the
+ * last known-good file when a later attempt fails.
  *
  * Failure is fatal for persistent databases: every caller invokes this before
  * its first destructive statement, so a disk/permission/integrity failure stops
@@ -559,14 +568,14 @@ export const backupDatabaseBeforeRebuild = (
     throw new Error('migration_backup_label_invalid');
   }
 
-  const resolvedExpectedUid = dependencies.expectedUid ?? (process.geteuid?.() ?? process.getuid?.());
+  const resolvedExpectedUid = dependencies.expectedUid ?? ownerUid();
   if (typeof resolvedExpectedUid !== 'number' || !Number.isInteger(resolvedExpectedUid)) {
     throw new Error('migration_backup_owner_unavailable');
   }
   const expectedUid = resolvedExpectedUid;
   const sourceDirectory = fs.realpathSync(path.dirname(path.resolve(sourcePath)));
   const directory = path.join(sourceDirectory, MIGRATION_BACKUP_DIR_NAME);
-  let target: string | null = null;
+  let partial: string | null = null;
   try {
     try {
       fs.mkdirSync(directory, { mode: 0o700 });
@@ -574,35 +583,39 @@ export const backupDatabaseBeforeRebuild = (
       if (error?.code !== 'EEXIST') throw error;
     }
     assertSecureBackupDirectory(directory, sourceDirectory, expectedUid);
+    removeUnfinishedBackups(directory, expectedUid);
 
     const stamp = (dependencies.now?.() ?? new Date()).toISOString().replace(/[:.]/g, '-');
     migrationBackupSequence += 1;
     const random = crypto.randomBytes(8).toString('hex');
-    target = path.join(directory, `${stamp}-${process.pid}-${migrationBackupSequence}-${random}-pre-${label}.sqlite`);
+    const target = path.join(directory, `${stamp}-${process.pid}-${migrationBackupSequence}-${random}-pre-${label}.sqlite`);
+    partial = `${target}${PARTIAL_BACKUP_SUFFIX}`;
 
     const previousUmask = process.umask(0o077);
     try {
       (dependencies.vacuumInto ?? ((database, destination) => {
         database.prepare('VACUUM INTO ?').run(destination);
-      }))(db, target);
+      }))(db, partial);
     } finally {
       process.umask(previousUmask);
     }
 
-    assertSecureBackupFile(target, directory, expectedUid);
-    (dependencies.fsyncFile ?? fsyncPath)(target);
-    if (!(dependencies.verifyIntegrity ?? verifyBackupIntegrity)(target)) {
+    assertSecureBackupFile(partial, directory, expectedUid);
+    (dependencies.fsyncFile ?? fsyncPath)(partial);
+    if (!(dependencies.verifyIntegrity ?? verifyBackupIntegrity)(partial)) {
       throw new Error('migration_backup_integrity_failed');
     }
+    fs.renameSync(partial, target);
+    partial = null;
     fsyncPath(directory);
     pruneMigrationBackups(directory, target, expectedUid);
 
     console.log('Created pre-migration database snapshot', { label, target });
     return target;
   } catch (err: any) {
-    if (target) {
+    if (partial) {
       try {
-        if (fs.existsSync(target)) fs.unlinkSync(target);
+        fs.rmSync(partial, { force: true });
         if (fs.existsSync(directory)) fsyncPath(directory);
       } catch {
         // Preserve the primary backup failure below.
@@ -3061,6 +3074,52 @@ export const migrateProviderCredentialSelections = (db: Database): void => {
   db.exec(PROVIDER_CREDENTIAL_SELECTIONS_BACKFILL_SQL);
 };
 
+const MEBIBYTE = 1024 * 1024;
+
+/** Refuses a database copy the disk cannot hold, in words an operator can act on. */
+const assertRoomForDatabaseCopy = (db: Database): void => {
+  const directory = path.dirname(path.resolve(db.name));
+  const needed = Number(db.pragma('page_count', { simple: true })) * Number(db.pragma('page_size', { simple: true }));
+  const { bavail, bsize } = fs.statfsSync(directory);
+  const free = bavail * bsize;
+  if (free >= needed) return;
+  throw new Error(`Not enough disk space to copy the database before this update: ${Math.ceil(needed / MEBIBYTE)} MB needed in `
+    + `${directory}, ${Math.floor(free / MEBIBYTE)} MB free. Free some space and start again. The database was not changed.`);
+};
+
+/** Gives back the room a killed start's snapshot took; an unsafe directory is reported by the snapshot itself. */
+const reclaimUnfinishedBackups = (db: Database): void => {
+  const parent = fs.realpathSync(path.dirname(path.resolve(db.name)));
+  const directory = path.join(parent, MIGRATION_BACKUP_DIR_NAME);
+  const uid = ownerUid();
+  if (typeof uid !== 'number' || !fs.existsSync(directory)) return;
+  try {
+    assertSecureBackupDirectory(directory, parent, uid);
+  } catch {
+    return;
+  }
+  removeUnfinishedBackups(directory, uid);
+};
+
+/**
+ * ADR-273 §6.3: the one snapshot before the credential registry is first built from existing
+ * shares. Called before the connector fence opens its transaction, where VACUUM INTO is illegal
+ * (review C1); the root-admitted start relies on the copy its own update took. A failure stops the
+ * start with nothing written, so the previous version still opens the database.
+ */
+export const snapshotBeforeCredentialRegistry = (db: Database): void => {
+  if (!db.name || db.name === ':memory:' || !credentialRegistrySnapshotDue(db)) return;
+  reclaimUnfinishedBackups(db);
+  assertRoomForDatabaseCopy(db);
+  backupDatabaseBeforeRebuild(db, 'credential-registry');
+};
+
+/**
+ * ADR-273 §6.1: the credential registry boot (schema, primary rows, reconcile with the legacy
+ * tables, parity). Runs after migrateProviderCredentialSelections on both boot paths.
+ */
+export const migrateCredentialRegistry = (db: Database): void => { runCredentialRegistryBoot(db); };
+
 export const runMigrations = (db: Database) => {
   try {
     const usersTableInfo = db.prepare('PRAGMA table_info(users)').all() as { name: string }[];
@@ -3232,6 +3291,7 @@ export const runMigrations = (db: Database) => {
     // owner/grantee FKs resolve. Idempotent; no backfill (empty = all isolated).
     migrateProviderCredentialGrants(db);
     migrateProviderCredentialSelections(db);
+    migrateCredentialRegistry(db);
 
     // Per-user shared/private skills choice (ADR-203, T-2003) — after users
     // exists so the CASCADE FK resolves. Idempotent; no backfill (no row = shared).
@@ -3312,6 +3372,15 @@ export const RETAINED_AUDIT_ACTIONS: readonly string[] = Object.freeze([
   'credential_grant_accepted',
   // T-2159: which grantee ran on whose credential, per session (ids only).
   'credential_grant_used',
+  // ADR-273 S9: the life of a named credential (ids and counts only).
+  'credential_created',
+  'credential_renamed',
+  'credential_linked',
+  'credential_unlinked',
+  'credential_removed',
+  'credential_default_set',
+  'credential_migration_reconciled',
+  'session_credential_pinned',
   // B-1915: evidence that a rotated Claude refresh token was set aside.
   'claude_refresh_token_preserved',
   ...(RETAIN_DELETE_AUDIT ? DELETE_AUDIT_ACTIONS : []),

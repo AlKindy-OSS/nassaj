@@ -8,6 +8,8 @@ import { useGrantUsageLog, type GrantUsageEntry } from '../../../../../hooks/use
 type GrantUsageLogProps = {
   /** Grant unit (`claude`, `codex`, …), as the grants API names it. */
   provider: string;
+  /** ADR-273: the log of this one named credential instead of the whole grant. */
+  credentialId?: string;
 };
 
 function formatWhen(iso: string | null, locale: string): string {
@@ -56,17 +58,17 @@ function UsageTable({ items, locale }: { items: GrantUsageEntry[]; locale: strin
  * never returns turn content. Members whose grant was since removed stay listed
  * because this is history.
  */
-export default function GrantUsageLog({ provider }: GrantUsageLogProps) {
+export default function GrantUsageLog({ provider, credentialId }: GrantUsageLogProps) {
   const { t, i18n } = useTranslation('settings');
   const locale = westernDigitsLocale(i18n?.language);
-  const { items, total, loading, error, loadMore } = useGrantUsageLog(provider, true);
+  const { items, total, loading, error, loadMore } = useGrantUsageLog(provider, true, credentialId);
   const titleId = useId();
 
   return (
     <section className="space-y-2" aria-labelledby={titleId} aria-busy={loading}>
       <div className="flex items-center gap-2">
         <h4 id={titleId} className="text-[15px] font-medium leading-relaxed text-foreground">
-          {t('credentialGrants.usageLog.title')}
+          {t(credentialId ? 'credentialGrants.named.usageTitle' : 'credentialGrants.usageLog.title')}
         </h4>
         {loading && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-hidden="true" />}
       </div>

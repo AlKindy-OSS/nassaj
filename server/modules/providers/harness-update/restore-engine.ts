@@ -4,10 +4,10 @@
  * rollback, owner recovery retries and boot reconcile.
  *
  * A restore completes in a fixed order, each step resumable after a crash:
- *   1. data   — journaled store restore (auto: only when the stores changed
- *               since the backup; manual: only for scope `binary+data`);
- *               an interrupted journal is reverted before `swapping` and
- *               rolled forward from `swapping`;
+ *   1. data   — journaled store restore, only for a manual scope `binary+data`
+ *               (ADR-275: an automatic rollback returns the program and never
+ *               touches conversations, the OpenCode 2 crossing included). An
+ *               interrupted journal is settled first (`resumeStoreRestore`);
  *   2. binary — verified snapshot re-materialized / symlinks swapped;
  *   3. proof  — `--version` must equal `from.version` AND the live binary
  *               sha256 must equal `from.binarySha256`.
@@ -18,14 +18,16 @@
 import fs from 'node:fs';
 
 import { parseVersionOutput, type HarnessDescriptor } from './descriptors.js';
+import { crossingDataRestoreRecord } from './opencode-crossing/crossing-rollback.js';
 import { restoreBinary } from './snapshot/binary-snapshot.js';
 import { hashFile } from './snapshot/durable-fs.js';
 import {
+  loadManifest,
   persistRestore,
   transitionManifest,
   type HarnessSnapshotManifest,
 } from './snapshot/manifest.js';
-import { restoreStores, resumeStoreRestore, storesFingerprint } from './snapshot/store-backup.js';
+import { restoreStores, resumeStoreRestore, returnLostAsides, type SetAsideListener } from './snapshot/store-backup.js';
 import { resolveDescriptorBinary, type SnapshotRuntime } from './snapshot-runtime.js';
 import { invalidateInstalledVersion } from './version-status.service.js';
 
@@ -34,22 +36,25 @@ export type RestoreKind = 'auto' | 'manual';
 const UNSETTLED = new Set(['staging', 'asiding', 'swapping']);
 
 /**
- * True when this restore must (re)apply the store backup. A crossing's data restore runs even
+ * True when the owner asked for this restore with its data. A crossing's data restore runs even
  * with no database in the snapshot: a store OpenCode 2 created since must still go aside (B-2083).
  */
 function needsDataRestore(m: HarnessSnapshotManifest, kind: RestoreKind): boolean {
-  if (!m.stores) return false;
-  if (kind === 'manual' && m.kind === 'crossing') return m.restore?.scope === 'binary+data';
-  if (m.stores.sets.length === 0) return false;
-  if (kind === 'manual') return m.restore?.scope === 'binary+data';
-  return storesFingerprint(m.stores.coverage) !== m.stores.preFingerprint;
+  if (kind !== 'manual' || m.restore?.scope !== 'binary+data' || !m.stores) return false;
+  return m.kind === 'crossing' || m.stores.sets.length > 0;
+}
+
+/** Audits (count only) that files created since an interrupted restore were moved aside. */
+export function storeSetAsideAudit(rt: SnapshotRuntime, m: HarnessSnapshotManifest): SetAsideListener {
+  return (count) => rt.audit('harness_store_set_aside', { provider: m.harness, jobId: m.jobId, count }, m.userId);
 }
 
 /** Step 1: finish an interrupted journal, then restore the stores if still needed. */
 function restoreData(rt: SnapshotRuntime, dir: string, m: HarnessSnapshotManifest, kind: RestoreKind): HarnessSnapshotManifest {
+  returnLostAsides(m);
   let next = m;
   if (next.restore && UNSETTLED.has(next.restore.phase) && next.restore.files.length > 0) {
-    next = resumeStoreRestore(dir, next);
+    next = resumeStoreRestore(dir, next, storeSetAsideAudit(rt, next));
   }
   if (next.restore?.phase === 'committed' && next.restore.scope === 'binary+data') return next;
   if (!needsDataRestore(next, kind)) return next;
@@ -57,6 +62,8 @@ function restoreData(rt: SnapshotRuntime, dir: string, m: HarnessSnapshotManifes
     now: rt.now(),
     dataLossAck: next.restore?.dataLossAck ?? false,
     assertNoHolders: rt.assertNoHolders,
+    onSetAside: storeSetAsideAudit(rt, next),
+    record: next.kind === 'crossing' ? crossingDataRestoreRecord(next, dir, rt.home) ?? undefined : undefined,
   });
 }
 
@@ -77,6 +84,15 @@ function settleRestoreRecord(dir: string, m: HarnessSnapshotManifest): HarnessSn
   return persistRestore(dir, m, { ...m.restore, phase: 'committed' });
 }
 
+/** The manifest on disk: a restore that threw left its journal of moved files there, not in memory. */
+function persistedManifest(dir: string): HarnessSnapshotManifest | null {
+  try {
+    return loadManifest(dir);
+  } catch {
+    return null;
+  }
+}
+
 /** Terminal failure: fence kept (only this harness), manifest `rollback_failed`, owner alert. */
 export function markRollbackFailed(rt: SnapshotRuntime, d: HarnessDescriptor, dir: string, m: HarnessSnapshotManifest): void {
   try {
@@ -85,7 +101,8 @@ export function markRollbackFailed(rt: SnapshotRuntime, d: HarnessDescriptor, di
     /* the retained in-memory lease still blocks this harness */
   }
   try {
-    if (m.state !== 'rollback_failed') transitionManifest(dir, m, 'rollback_failed', rt.now());
+    const current = persistedManifest(dir) ?? m;
+    if (current.state !== 'rollback_failed') transitionManifest(dir, current, 'rollback_failed', rt.now());
   } catch {
     /* boot reconcile resumes from the last persisted state */
   }

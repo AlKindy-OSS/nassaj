@@ -15,7 +15,9 @@ import { isUnifiedVendorKeysEnabled } from './provider-secrets-store.js';
  * passes.
  * @param {string|number|null|undefined} userId the run's caller
  * @param {string} provider 'claude' | 'codex' (others pass)
- * @param {{ honorGrants?: boolean }} [options] `honorGrants: false` for an env built on the caller's own tree
+ * @param {{ honorGrants?: boolean, credential?: import('./credential-choice.js').CredentialHandle|null }} [options]
+ *   `honorGrants: false` for an env built on the caller's own tree; `credential` the admitted
+ *   handle, whose own kind is then what is checked (ADR-273 M1)
  * @returns {Promise<void>}
  */
 export async function assertLinkModeRunAllowed(userId, provider, options = {}) {

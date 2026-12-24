@@ -29,9 +29,10 @@ function readItems(value: unknown): GrantUsageEntry[] {
 /**
  * T-2159: who used the caller's grant of one provider (GET
  * /api/credential-grants/:provider/usage-log), one page at a time. Grantor-facing
- * and self-scoped on the server; `loadMore` appends the next page.
+ * and self-scoped on the server; with `credentialId`, the log of that one named
+ * credential (GET /api/credentials/:id/usage-log, ADR-273); `loadMore` appends the next page.
  */
-export function useGrantUsageLog(provider: string | null, enabled: boolean) {
+export function useGrantUsageLog(provider: string | null, enabled: boolean, credentialId?: string) {
   const [items, setItems] = useState<GrantUsageEntry[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -44,20 +45,23 @@ export function useGrantUsageLog(provider: string | null, enabled: boolean) {
     setLoading(true);
     setError(false);
     try {
-      const res = await api.credentialGrants.usageLog(provider, { limit: PAGE, offset });
+      const page = { limit: PAGE, offset };
+      const res = credentialId
+        ? await api.credentials.usageLog(credentialId, page)
+        : await api.credentialGrants.usageLog(provider, page);
       if (id !== requestRef.current) return;
       if (!res.ok) { setError(true); return; }
       const payload = (await res.json()) as { data?: { items?: unknown; total?: unknown } };
       if (id !== requestRef.current) return;
-      const page = readItems(payload?.data?.items);
-      setItems((prev) => (offset === 0 ? page : [...prev, ...page]));
-      setTotal(typeof payload?.data?.total === 'number' ? payload.data.total : page.length);
+      const rows = readItems(payload?.data?.items);
+      setItems((prev) => (offset === 0 ? rows : [...prev, ...rows]));
+      setTotal(typeof payload?.data?.total === 'number' ? payload.data.total : rows.length);
     } catch {
       if (id === requestRef.current) setError(true);
     } finally {
       if (id === requestRef.current) setLoading(false);
     }
-  }, [provider]);
+  }, [provider, credentialId]);
 
   useEffect(() => {
     if (enabled) void load(0);

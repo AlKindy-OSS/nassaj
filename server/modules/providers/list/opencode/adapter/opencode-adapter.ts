@@ -15,11 +15,10 @@ import type { NormalizedMessage } from '@/shared/types.js';
 import type { applyOpenCodeParityEnv, configuredOpenCodeMcpServers, ensureParityPluginDir, parityToolErrorCode }
   from '../opencode-parity-launch.js';
 import type {
-  OpenCodeParityPrepared, OpenCodeParityTurnInput, prepareOpenCodeParityTurn, startOpenCodeParityTurn,
+  OpenCodeParityPrepared, ParityTurnInput, prepareOpenCodeParityTurn, startParityTurnWith,
 } from '../opencode-parity-runtime.js';
 import type { createOpenCodeStderrReader, resolveOpenCodePermissionParity } from '../opencode-run-permissions.js';
 
-import { OPENCODE_GEN1_ADAPTER } from './gen1/index.js';
 import { OPENCODE_GEN2_ADAPTER } from './gen2/index.js';
 
 /** The highest OpenCode major this release launches. */
@@ -41,8 +40,10 @@ export interface OpenCodeTurnProcess extends EventEmitter {
   readonly pid?: number;
   readonly stdout: Readable;
   readonly stderr: Readable;
-  /** Every pid this turn started (gen 1: `run`; gen 2: `serve` and `run`). */
+  /** Every pid this turn started (`serve` and `run`). */
   turnPids(): number[];
+  /** Ends the turn and its attached server. */
+  kill(signal?: NodeJS.Signals): boolean;
 }
 
 /** One turn's process start: the spawn, the binary, argv, env and the parity side. */
@@ -54,14 +55,16 @@ export type OpenCodeSpawnTurnInput = {
   cwd: string;
   env: NodeJS.ProcessEnv;
   prepared: OpenCodeParityPrepared;
-  turn: Omit<OpenCodeParityTurnInput, 'child'>;
+  turn: ParityTurnInput;
 };
 
 /** A started turn: the process the launcher reads, and its parity side. */
-export type OpenCodeStartedTurn = { process: OpenCodeTurnProcess; parityTurn: ReturnType<typeof startOpenCodeParityTurn> };
+export type OpenCodeStartedTurn = { process: OpenCodeTurnProcess; parityTurn: ReturnType<typeof startParityTurnWith> };
 
 /** Process start: argv, env, and the fd-3 parity channel. */
 export interface OpenCodeLaunch {
+  /** ADR-280: this generation's plugin can add the session relay to OpenCode in memory. */
+  readonly offersRelay: boolean;
   buildRunArgs(input: OpenCodeRunArgsInput): string[];
   /** Throws when argv carries a flag that bypasses the parity plugin. */
   assertArgsAllowed(args: readonly string[]): void;
@@ -160,7 +163,6 @@ export interface OpenCodeAdapter {
 
 /** Select the installed generation, refusing unknown or unsupported versions. */
 export function openCodeAdapterFor(major: number | null): OpenCodeAdapter | null {
-  if (major === 1) return OPENCODE_GEN1_ADAPTER;
   if (major === OPENCODE_SUPPORTED_MAJOR) return OPENCODE_GEN2_ADAPTER;
   return null;
 }

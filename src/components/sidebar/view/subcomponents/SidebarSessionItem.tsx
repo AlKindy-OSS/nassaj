@@ -969,22 +969,19 @@ export default function SidebarSessionItem({
           </span>
         </button>
         <div role="separator" className="mx-1 my-0.5 border-t border-border" />
-        {/* الحذف آخر بند وبلونه: فعل لا رجعة فيه، ونافذة التأكيد خلفه. جلسات
-            Cursor لا تُحذف من هنا (كما كان في عنقود الصفّ). */}
-        {!sessionView.isCursorSession && (
-          <button
-            role="menuitem"
-            type="button"
-            className="flex min-h-7 w-full items-center gap-1 rounded-md px-2 py-1 text-start text-xs text-red-600 transition-colors hover:bg-red-50 focus:bg-red-50 focus:outline-none dark:text-red-400 dark:hover:bg-red-900/20 dark:focus:bg-red-900/20 [@media(pointer:coarse)]:min-h-8"
-            onClick={deleteSessionFromMenu}
-            title={t('tooltips.deleteSessionOptions', 'Archive or permanently delete this session')}
-          >
-            <Trash2 className="h-3.5 w-3.5 flex-shrink-0" />
-            <span className="flex-1 whitespace-nowrap">
-              {t('tooltips.deleteSessionShort', { defaultValue: 'Delete' })}
-            </span>
-          </button>
-        )}
+        {/* الحذف آخر بند وبلونه: فعل لا رجعة فيه، ونافذة التأكيد خلفه. */}
+        <button
+          role="menuitem"
+          type="button"
+          className="flex min-h-7 w-full items-center gap-1 rounded-md px-2 py-1 text-start text-xs text-red-600 transition-colors hover:bg-red-50 focus:bg-red-50 focus:outline-none dark:text-red-400 dark:hover:bg-red-900/20 dark:focus:bg-red-900/20 [@media(pointer:coarse)]:min-h-8"
+          onClick={deleteSessionFromMenu}
+          title={t('tooltips.deleteSessionOptions', 'Archive or permanently delete this session')}
+        >
+          <Trash2 className="h-3.5 w-3.5 flex-shrink-0" />
+          <span className="flex-1 whitespace-nowrap">
+            {t('tooltips.deleteSessionShort', { defaultValue: 'Delete' })}
+          </span>
+        </button>
       </div>,
       document.body,
     )}

@@ -605,30 +605,82 @@ export function transcriptByteSize(jsonlPath: string): number | null {
 /** Upper bound of bytes a proof scan reads after its offset (a turn is USD-capped). */
 const PROOF_SCAN_MAX_BYTES = 64 * 1024 * 1024;
 
+/** `cutHead`: the first line may be the end of one that began before; `whole`: the file was read from its start to its end. */
+type TranscriptPart = { buffer: Buffer; cutHead: boolean; whole: boolean };
+
 /**
- * ADR-219 م-7/م-8: the proof scan over ONLY what was appended since `fromOffset`
- * (the size at claim), so a large history is never re-read. A line cut by the
- * offset is skipped; a torn last line never parses. Missing file → false.
+ * The bytes from `fromOffset` on. When it says nothing about this file (null: unknown, or beyond its
+ * end: the file was replaced), the whole file, or only the last ones of a larger one. Throws when it cannot be read.
  */
-export function scanJsonlForProofFrom(jsonlPath: string, fromOffset: number, isProof: (row: unknown) => boolean): boolean {
-  let pinned;
-  try {
-    pinned = pinnedTranscriptSync(jsonlPath);
-  } catch {
-    return false;
-  }
+function readTranscriptPart(jsonlPath: string, fromOffset: number | null): TranscriptPart {
+  const pinned = pinnedTranscriptSync(jsonlPath);
   try {
     const size = Number(pinned.stat.size);
-    const start = Math.max(0, Math.min(fromOffset, size));
-    const length = Math.min(size - start, PROOF_SCAN_MAX_BYTES);
-    const buffer = Buffer.alloc(length);
-    fs.readSync(pinned.fd, buffer, 0, length, start);
-    const lines = buffer.toString('utf8').split('\n');
-    if (start > 0 && !atLineStart(pinned.fd, start)) lines.shift();
-    return lines.some((line) => line !== '' && parsesAsProof(line, isProof));
+    const known = fromOffset !== null && fromOffset <= size;
+    const start = Math.max(0, known ? fromOffset : size - PROOF_SCAN_MAX_BYTES);
+    const buffer = Buffer.alloc(Math.min(size - start, PROOF_SCAN_MAX_BYTES));
+    fs.readSync(pinned.fd, buffer, 0, buffer.length, start);
+    return { buffer, cutHead: start > 0 && !atLineStart(pinned.fd, start),
+      whole: start === 0 && buffer.length === size };
   } finally {
     fs.closeSync(pinned.fd);
   }
+}
+
+function hasProofLine({ buffer, cutHead }: TranscriptPart, isProof: (row: unknown) => boolean): boolean {
+  const lines = buffer.toString('utf8').split('\n');
+  if (cutHead) lines.shift();
+  return lines.some((line) => line !== '' && parsesAsProof(line, isProof));
+}
+
+/**
+ * ADR-219 م-7/م-8: the scan over ONLY what was appended since `fromOffset`
+ * (the size at claim), so a large history is never re-read. A line cut by the
+ * offset is skipped; a torn last line never parses. Unreadable file → false: whoever
+ * must tell that from "not there" asks findJsonlProof.
+ */
+export function scanJsonlForProofFrom(jsonlPath: string, fromOffset: number | null, isProof: (row: unknown) => boolean): boolean {
+  try {
+    return hasProofLine(readTranscriptPart(jsonlPath, fromOffset), isProof);
+  } catch {
+    return false;
+  }
+}
+
+/** `unknown`: the record could not be read, or not all of it, so nothing says the message is not there. */
+export type ProofState = 'proven' | 'absent' | 'unknown';
+
+/**
+ * Whether the record holds the line `isProof` accepts. Looked for since `fromOffset` first (null:
+ * unknown where to start), then in the whole record: a record rewritten since the offset was taken
+ * (B-421 repairs one when it resumes it) may hold the proof before it. `ref` is random and leaves the
+ * server only inside its message, so a proof is that message wherever it stands. `absent` is said
+ * only of a record read whole. Lines are parsed only after a cheap look for `ref`, which every proof carries.
+ */
+export function findJsonlProof(jsonlPath: string, fromOffset: number | null, ref: string, isProof: (row: unknown) => boolean): ProofState {
+  const holds = (part: TranscriptPart): boolean => part.buffer.includes(ref) && hasProofLine(part, isProof);
+  try {
+    if (fromOffset !== null && holds(readTranscriptPart(jsonlPath, fromOffset))) return 'proven';
+    const record = readTranscriptPart(jsonlPath, null);
+    if (holds(record)) return 'proven';
+    return record.whole ? 'absent' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/** Gives `visit` the lines after the proof, until it answers true; the proof is looked for as findJsonlProof does. */
+export function scanJsonlAfterProof(
+  jsonlPath: string, fromOffset: number | null, isProof: (row: unknown) => boolean, visit: (row: unknown) => boolean,
+): void {
+  let proven = false;
+  const step = (row: unknown): boolean => {
+    if (proven) return visit(row);
+    proven = isProof(row);
+    return false;
+  };
+  scanJsonlForProofFrom(jsonlPath, fromOffset, step);
+  if (!proven && fromOffset !== null) scanJsonlForProofFrom(jsonlPath, null, step);
 }
 
 function atLineStart(fd: number, offset: number): boolean {

@@ -40,6 +40,7 @@
     "invalidTitle": "Nama terminal tidak valid.",
     "invalidCwd": "Direktori kerja tidak valid.",
     "invalidInitialCommand": "Perintah awal tidak valid.",
+    "sandboxRefused": "Terminal tidak dibuka karena sandbox tidak dapat menyembunyikan basis data server. Jika folder ini berisi basis data tersebut, buka folder lain. Jika tidak, minta administrator memeriksa folder basis data dan memulai ulang server.",
     "createFailed": "Terminal tidak dapat dibuat. Silakan coba lagi.",
     "renameFailed": "Nama terminal tidak dapat diganti. Silakan coba lagi.",
     "deleteFailed": "Terminal tidak dapat dihapus. Silakan coba lagi.",

@@ -24,6 +24,8 @@
     "tryDifferentSearch": "Try adjusting your search term",
     "runClaudeCli": "Run Claude CLI in a project directory to get started",
     "noMatchingConversations": "No matching conversations",
+    "conversationSearchUnavailable": "Search inside conversations is not available on Windows yet",
+    "conversationSearchNamesOnly": "Project and conversation names are still searched.",
     "searchingConversations": "Searching conversations…",
     "matchedSessions": "Matching conversations"
   },
@@ -414,7 +416,11 @@
       "makeMember": "Make member",
       "role": "Project role",
       "saving": "Saving membership change",
-      "noAddPermission": "You don't have permission to add members"
+      "noAddPermission": "You don't have permission to add members",
+      "unadded": "Started chats here, not added",
+      "unaddedHint": "They can no longer write here. Add whoever should.",
+      "removedEarlier": "Removed from this project earlier",
+      "addPerson": "Add {{name}}"
     },
     "agentKinds": {
       "model": "Base model",

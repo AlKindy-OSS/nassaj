@@ -26,7 +26,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import * as database from '@/modules/database/index.js';
-import { canonicalFileSync, openPinnedSync } from '@/modules/providers/shared/pinned-fd.js';
+import { canonicalFileSync, openEverydaySync } from '@/modules/providers/shared/pinned-fd.js';
 
 import { encodeClaudeProjectDir } from './claude-project-dir.js';
 import { auditLinkReplaced, repairStrayBeforeTurn, type LinkRepairAudit } from './claude-resume-bridge-turn-check.js';
@@ -117,7 +117,7 @@ function readRecordedTranscript(input: ResumeBridgeInput): Recorded | null {
   const projects = path.dirname(dir);
   if (path.basename(dir) !== encodeClaudeProjectDir(runCwd) || path.basename(projects) !== 'projects') return null;
   try {
-    fs.closeSync(openPinnedSync(file).fd);
+    fs.closeSync(openEverydaySync(file).fd);
   } catch {
     return null;
   }

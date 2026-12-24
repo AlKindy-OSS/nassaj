@@ -25,7 +25,14 @@ type SdkOptions = Record<string, unknown> & {
 };
 
 const chatQueries: SdkOptions[] = [];
+/** The credential the mocked run profile says it built the env on (ADR-273). */
+let profileCredential: object | null = null;
 let speakAs: ((options: SdkOptions) => string) | null = null;
+/** What the CLI says between its init and its result; `pulled` counts what the run read of it. */
+let script: Payload[] = [];
+let pulled = 0;
+/** The error the CLI process ends with, after the script. */
+let dies: string | null = null;
 
 mock.module('@anthropic-ai/claude-agent-sdk', {
   namedExports: {
@@ -37,7 +44,9 @@ mock.module('@anthropic-ai/claude-agent-sdk', {
           if (!isChat) return;
           const sid = speakAs ? speakAs(options) : (options.sessionId ?? options.resume ?? '');
           yield { type: 'system', subtype: 'init', session_id: sid };
-          yield { type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: sid };
+          for (const line of script) { pulled += 1; yield { ...line, session_id: sid }; }
+          if (dies) throw new Error(dies);
+          yield { type: 'result', subtype: 'success', is_error: script.length > 0, result: 'done', session_id: sid };
         },
         interrupt: async () => {},
         supportedCommands: async () => [],
@@ -52,7 +61,7 @@ mock.module('@anthropic-ai/claude-agent-sdk', {
 mock.module('./services/isolation/resolve-claude-run-profile.js', {
   namedExports: {
     resolveClaudeRunProfileOrThrow: async ({ baseEnv = process.env } = {}) => ({
-      env: { ...baseEnv }, effectiveEngine: null, engineHosts: null, pin: {},
+      env: { ...baseEnv }, effectiveEngine: null, engineHosts: null, pin: {}, credential: profileCredential,
     }),
   },
 });
@@ -101,6 +110,9 @@ function bindingPermission(trace: string[], options: { bindCommits?: boolean } =
 beforeEach(() => {
   chatQueries.length = 0;
   speakAs = null;
+  script = [];
+  pulled = 0;
+  dies = null;
   savedConfigDir = process.env.CLAUDE_CONFIG_DIR;
   tmpConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 't1910-cfg-'));
   process.env.CLAUDE_CONFIG_DIR = tmpConfigDir;
@@ -170,4 +182,72 @@ test('a new chat refuses a handle that cannot bind; a resume never binds', async
   assert.equal(resumeTrace.includes('bind'), false);
   assert.equal(chatQueries[0]?.sessionId, undefined);
   assert.equal(chatQueries[0]?.resume, RESUMED);
+});
+
+test('ADR-273 P3: a chat is pinned to the credential its env was built on, once, and only with the flag on', async () => {
+  const { credentialRegistryDb } = await import('@/modules/database/index.js');
+  const { ownCredentialHandle } = await import('@/services/isolation/credential-choice.js');
+  const pins = (id: string) => ['claude', 'glm'].map((unit) => credentialRegistryDb.getPin(id, 1, unit));
+  const newChat = async () => {
+    const permission = bindingPermission([]);
+    const noted: string[][] = [];
+    await sdk.queryClaudeSDK('hello', { cwd: tmpCwd, permissionExecution: permission },
+      { ...makeWs(), noteTurnCredential: (sid: string, report: { ranOnCredentialId: string }) => { noted.push([sid, report.ranOnCredentialId]); } });
+    return { id: permission.boundSessionId as string, noted };
+  };
+  assert.deepEqual(pins((await newChat()).id), [null, null], 'flag off');
+  process.env.NASSAJ_MULTI_CREDENTIALS = '1';
+  try {
+    const official = await newChat();
+    assert.deepEqual(pins(official.id), ['p1-claude', null]);
+    assert.deepEqual(official.noted, [[official.id, 'p1-claude']], 'the final frame can name it');
+    profileCredential = ownCredentialHandle(1, 'glm');
+    assert.deepEqual(pins((await newChat()).id), [null, 'p1-glm'], 'a vendor-engine chat pins that vendor');
+  } finally { delete process.env.NASSAJ_MULTI_CREDENTIALS; profileCredential = null; }
+});
+
+test('T-2260: a refused API key ends the turn at the first retry; a subscription and the flag off are left alone', async () => {
+  const { credentialExtrasDb } = await import('@/modules/database/index.js');
+  const { ownCredentialHandle } = await import('@/services/isolation/credential-choice.js');
+  const retry = { type: 'system', subtype: 'api_retry', error: 'authentication_failed', error_status: 401, attempt: 1, max_retries: 10 };
+  const run = async () => {
+    script = [retry, retry, retry];
+    pulled = 0;
+    const ws = makeWs();
+    await sdk.queryClaudeSDK('hello', { cwd: tmpCwd, permissionExecution: bindingPermission([]) }, ws).catch(() => {});
+    const { code, reason } = ws.sent.find((frame) => frame.kind === 'error') ?? {};
+    return { pulled, code, reason };
+  };
+  assert.equal((await run()).pulled, 3, 'flag off');
+  process.env.NASSAJ_MULTI_CREDENTIALS = '1';
+  try {
+    assert.equal((await run()).pulled, 3, 'the CLI may renew a subscription token between two tries');
+    const id = credentialExtrasDb.createExtraKey(1, 'vendor:anthropic', 'Office').id;
+    profileCredential = { ...ownCredentialHandle(1, 'claude'), credentialId: id };
+    assert.deepEqual(await run(), { pulled: 1, code: 'credential_rejected', reason: undefined });
+  } finally { delete process.env.NASSAJ_MULTI_CREDENTIALS; profileCredential = null; }
+});
+
+test('T-2260: only the provider\'s own refusal is told as one; its words are kept', async () => {
+  const text = (value: string, extra: object = {}) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: value }] }, ...extra });
+  const toolResult = (value: string) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', is_error: true, content: value }] } });
+  const run = async (lines: Payload[], end: string) => {
+    script = lines;
+    dies = end;
+    const ws = makeWs();
+    await sdk.queryClaudeSDK('hello', { cwd: tmpCwd, permissionExecution: bindingPermission([]) }, ws).catch(() => {});
+    const { code, reason } = ws.sent.find((frame) => frame.kind === 'error') ?? {};
+    return { code, reason };
+  };
+  const other = { code: 'spawn_failed', reason: undefined };
+  process.env.NASSAJ_MULTI_CREDENTIALS = '1';
+  try {
+    assert.deepEqual(await run([], 'MCP server "github" failed to connect: 401 Unauthorized'), other, 'an MCP server');
+    assert.deepEqual(await run([toolResult('curl: (22) The requested URL returned error: 401')], 'Claude Code process exited with code 1'), other, 'a tool');
+    assert.deepEqual(await run([text('The log says "Invalid API key · Fix external API key".')], 'Claude Code process exited with code 1'), other, 'the model quoting it');
+    const refusal = text('Invalid API key · Fix external API key', { error: 'authentication_failed' });
+    assert.deepEqual(await run([refusal], 'Claude Code process exited with code 1'),
+      { code: 'credential_rejected', reason: 'Invalid API key · Fix external API key' });
+    assert.deepEqual(await run([{ ...refusal, parent_tool_use_id: 't1' }], 'Claude Code process exited with code 1'), other, 'a sub-agent');
+  } finally { delete process.env.NASSAJ_MULTI_CREDENTIALS; }
 });

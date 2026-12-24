@@ -13,6 +13,10 @@ import {
 import { AntigravitySessionSynchronizer } from '@/modules/providers/list/antigravity/antigravity-session-synchronizer.provider.js';
 import { normalizeSessionName } from '@/shared/utils.js';
 
+import { withRuntimeInstructions } from '../../../../../../shared/documentSharingInstructions.js';
+
+import { agyStep, cutText, toJsonl, wrapRequest, writeBrain } from './agy-transcript-fixture.js';
+
 const SESSION_UUID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const ANTIGRAVITY_PLACEHOLDER_PROJECT_PATH = '/__antigravity__';
 
@@ -759,6 +763,77 @@ test('B-227 (opt-in): per-file events reuse the brain-dir enumeration until it e
       } finally {
         (userDb as { listUsers: typeof original }).listUsers = original;
       }
+    },
+  );
+});
+
+const TYPED = `صمّم صفحة هبوط للمتجر ${'مع تفاصيل كثيرة جدا '.repeat(300)}النهاية`;
+
+/** The stored title after indexing a first prompt cut with `tail` characters kept. */
+async function titleOf(typed: string, tail: number, options: { full: boolean; head?: number; renamed?: string }) {
+  let title: string | null | undefined;
+  const step = agyStep(0, 'USER_INPUT', { content: wrapRequest(withRuntimeInstructions(typed, 'delegate')) });
+  const cut = { ...step, content: cutText(String(step.content), options.head ?? 300, tail), truncated_fields: ['content'] };
+  await withSyncFixture(() => undefined, async (sync, brainDir) => {
+    const { cutPath } = await writeBrain(brainDir, SESSION_UUID, toJsonl([cut]), options.full ? toJsonl([step]) : null);
+    if (options.renamed) {
+      sessionsDb.createSession(SESSION_UUID, 'antigravity', ANTIGRAVITY_PLACEHOLDER_PROJECT_PATH, options.renamed);
+    }
+    await sync.synchronizeFile(cutPath);
+    title = sessionsDb.getSessionById(SESSION_UUID)?.custom_name;
+  });
+  return title;
+}
+
+test('B-2131: a long first prompt is titled from its beginning, never from the middle', async () => {
+  const start = /^صمّم صفحة هبوط للمتجر/;
+  assert.match(await titleOf(TYPED, 400, { full: true }) ?? '', start);
+  assert.equal(await titleOf(TYPED, 400, { full: false }), null, 'the beginning is lost, so no title');
+  const typedAt = wrapRequest(withRuntimeInstructions(TYPED, 'delegate')).indexOf(TYPED);
+  assert.match(await titleOf(TYPED, 400, { full: false, head: typedAt + 200 }) ?? '', start, 'the beginning was kept');
+  assert.equal(await titleOf('سؤال قصير', 60, { full: false }), 'سؤال قصير', 'the whole text was kept');
+});
+
+test('B-2131: a cut first prompt never replaces the name a user gave', async () => {
+  for (const full of [true, false]) {
+    assert.equal(await titleOf(TYPED, 400, { full, renamed: 'my name' }), 'my name');
+  }
+});
+
+/** The first step of a conversation another one started, as agy 1.6.3 writes it. */
+const messageFrom = (sender: string) => agyStep(0, 'SYSTEM_MESSAGE', { content: 'The following is a <SYSTEM_MESSAGE> not actually sent by the user.'
+  + ` It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-23T16:19:18Z sender=${sender} priority=MESSAGE_PRIORITY_HIGH content=do it\n</SYSTEM_MESSAGE>` });
+
+test('B-2183: a sub-agent\'s conversation is not listed as a chat of its own, by a scan or by the watcher', async () => {
+  const kid = '21830000-0000-4000-8000-00000000000a';
+  const nested = '21830000-0000-4000-8000-00000000000b';
+  await withSyncFixture(
+    async (brainDir) => {
+      await writeTranscriptLines(brainDir, SESSION_UUID, [agyStep(0, 'USER_INPUT', { content: wrapRequest('ask') }), messageFrom(kid)]);
+      await writeTranscriptLines(brainDir, kid, [messageFrom(SESSION_UUID)]);
+      await writeTranscriptLines(brainDir, nested, [messageFrom(kid)]);
+    },
+    async (sync, brainDir) => {
+      assert.equal(await sync.synchronize(), 1);
+      assert.equal(await sync.synchronizeFile(path.join(brainDir, kid, '.system_generated', 'logs', 'transcript.jsonl')), null);
+      assert.ok(sessionsDb.getSessionById(SESSION_UUID));
+      assert.deepEqual([sessionsDb.getSessionById(kid), sessionsDb.getSessionById(nested)], [null, null]);
+    },
+  );
+});
+
+test('B-2183: a sub-agent conversation already in the list stays there and is kept up to date', async () => {
+  const kid = '21830000-0000-4000-8000-00000000000a';
+  await withSyncFixture(
+    async (brainDir) => {
+      await writeTranscriptLines(brainDir, kid, [messageFrom(SESSION_UUID)]);
+      sessionsDb.createSession(kid, 'antigravity', '/srv/real-project');
+    },
+    async (sync, brainDir) => {
+      assert.equal(await sync.synchronize(), 1);
+      const row = sessionsDb.getSessionById(kid);
+      assert.deepEqual([row?.project_path, row?.jsonl_path],
+        ['/srv/real-project', path.join(brainDir, kid, '.system_generated', 'logs', 'transcript.jsonl')]);
     },
   );
 });

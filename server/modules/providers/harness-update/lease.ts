@@ -20,6 +20,7 @@
  * this adds no import cycle.
  */
 
+import { requirePlatformCapability } from '../../../platform/capabilities.js';
 import { drainProvider } from '../shared/acp/acp-process-pool.js';
 
 export interface HarnessLease {
@@ -39,6 +40,7 @@ export function acquireHarnessLease(
   jobId: string,
   now: () => number = Date.now,
 ): { lease: HarnessLease } | { conflict: string } {
+  requirePlatformCapability('harness-install');
   const existing = leases.get(provider);
   if (existing) {
     return { conflict: existing.jobId };

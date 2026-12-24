@@ -43,6 +43,15 @@ it('hides provider-attested goal-only messages anywhere in history before pagina
   assert.equal(result.hasMore, false);
 });
 
+it('ADR-275 S13c: hides what a Stop hook sent the model back with; the same text typed by the member stays', async () => {
+  // Shape recorded from codex-cli 0.179.0.
+  const words = '<hook_prompt hook_run_id="stop:8:/&lt;session-flags&gt;/config.toml">run the tests</hook_prompt>';
+  const hook = native('hook', [text(words)], ['unknown']);
+  Object.assign(hook.payload.internal_chat_message_metadata_passthrough, { content_item_metadata: [{ provenance: { type: 'harness', hook: true } }] });
+  const result = await history([native('human', [text('request')]), hook, native('typed', [text(words)])]);
+  assert.deepEqual(result.messages.map(row => row.content), ['request', words]);
+});
+
 it('preserves literal, quoted, fenced and mixed user prompts without internal provenance', async () => {
   const prompts = [goal, `> ${goal}`, `\`\`\`xml\n${goal}\n\`\`\``, `${goal}\nايش الموضوع`, `ايش الموضوع\n${goal}`];
   const result = await history(prompts.map((prompt, index) => native(`human-${index}`, [text(prompt)])));

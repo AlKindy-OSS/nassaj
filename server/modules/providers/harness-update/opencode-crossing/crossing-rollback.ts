@@ -20,35 +20,55 @@ import { isOpenCodeStoreMigrated } from '@/modules/providers/list/opencode/adapt
 
 import type { MemberDataRestoreFacts } from '../confirmation.js';
 import { snapshotError } from '../snapshot/errors.js';
-import type { HarnessSnapshotManifest, StoreCoverageEntry } from '../snapshot/manifest.js';
+import type { HarnessSnapshotManifest, StoreBackupRecord, StoreSet } from '../snapshot/manifest.js';
 import { enumerateStoreCoverage, OPENCODE_STORE } from '../snapshot/store-backup.js';
 
 import { serverDataHomeOverridden } from './crossing-deps.js';
 
-/** OpenCode database paths in the snapshot and live now (every coverage home), judged once. */
-function storeGroups(m: HarnessSnapshotManifest, home: string): { snapshot: string[]; live: string[] } {
-  const pathOf = (s: { dir: string; base: string }): string => path.join(s.dir, s.base);
-  const snapshot = (m.stores?.sets.filter((s) => s.storeId === OPENCODE_STORE.id) ?? []).map(pathOf);
-  const live = enumerateStoreCoverage([OPENCODE_STORE], home).sets.map(pathOf);
-  return { snapshot, live };
-}
+/** These checks are synchronous and run per store, so a locked one may not hold the server for long. */
+const LOCK_WAIT_MS = 200;
 
-/** Every OpenCode database path to judge: the snapshot's sets plus every live store now. */
-function storePaths(m: HarnessSnapshotManifest, home: string): string[] {
-  const { snapshot, live } = storeGroups(m, home);
-  return [...new Set([...snapshot, ...live])];
-}
+const isMigrated = (file: string): boolean => isOpenCodeStoreMigrated(file, true, LOCK_WAIT_MS);
 
-/** Live stores the snapshot lacks (created after the crossing): the restore moves them aside. */
-function newStoreCount(m: HarnessSnapshotManifest, home: string): number {
-  const { snapshot, live } = storeGroups(m, home);
-  const taken = new Set(snapshot);
-  return new Set(live.filter((file) => !taken.has(file))).size;
-}
+/**
+ * Whether a data restore should replace this live store. A locked or forbidden store tells nothing
+ * about its content, so the restore is refused: it may hold a conversation newer than the copy (L1).
+ */
+const isConvertedOrDamaged = (file: string): boolean => isOpenCodeStoreMigrated(file, (error) => {
+  if (/^SQLITE_(NOTADB|CORRUPT)/u.test(String((error as { code?: unknown }).code ?? ''))) return true;
+  throw snapshotError('STORE_IN_USE');
+}, LOCK_WAIT_MS);
+
+const databaseSets = (m: HarnessSnapshotManifest): StoreSet[] => m.stores?.sets.filter((s) => s.storeId === OPENCODE_STORE.id) ?? [];
+const pathOf = (s: StoreSet): string => path.join(s.dir, s.base);
 
 /** Live OpenCode stores (snapshot coverage and every home now) migrated by OpenCode 2; unreadable counts. */
 export function migratedStoreCount(m: HarnessSnapshotManifest, home: string): number {
-  return storePaths(m, home).filter((file) => isOpenCodeStoreMigrated(file, true)).length;
+  const live = enumerateStoreCoverage([OPENCODE_STORE], home).sets;
+  return [...new Set([...databaseSets(m), ...live].map(pathOf))].filter(isMigrated).length;
+}
+
+/**
+ * ADR-275 I2: a crossing that failed and still holds what the owner may need: the copy of converted
+ * data, or, when he acknowledged a failed rollback, the way back from the program left installed.
+ */
+export function keepsFailedCrossing(m: HarnessSnapshotManifest, home: string): boolean {
+  if (m.kind !== 'crossing') return false;
+  return m.state === 'abandoned' || (m.state === 'rolled_back' && mayHoldMigratedStore(m, home));
+}
+
+/** True when a failed crossing holds the copy of converted data, returned only on the owner's word. */
+export function offersCrossingData(m: HarnessSnapshotManifest, home: string): boolean {
+  return keepsFailedCrossing(m, home) && mayHoldMigratedStore(m, home);
+}
+
+/** True when a live store is migrated, or when the stores cannot be read to rule it out. */
+export function mayHoldMigratedStore(m: HarnessSnapshotManifest, home: string): boolean {
+  try {
+    return migratedStoreCount(m, home) > 0;
+  } catch {
+    return true;
+  }
 }
 
 /** Refuse uncovered server stores for either scope, and migrated stores for binary-only rollback. */
@@ -57,24 +77,53 @@ export function assertCrossingRollbackScope(m: HarnessSnapshotManifest, scope: '
   if (scope === 'binary' && migratedStoreCount(m, home) > 0) throw snapshotError('CROSSING_ROLLBACK_NEEDS_DATA');
 }
 
-/** Facts of the member-store restore a `binary+data` crossing rollback performs. */
-export function memberDataRestoreFacts(m: HarnessSnapshotManifest, home: string): MemberDataRestoreFacts {
-  const storeCount = m.stores?.sets.filter((s) => s.storeId === OPENCODE_STORE.id).length ?? 0;
-  return { storeCount, newStores: newStoreCount(m, home), migratedStores: migratedStoreCount(m, home), backupAt: m.createdAt };
+/** What a data restore of a crossing does now, judged store by store. */
+interface CrossingDataPlan {
+  /** Converted (or damaged) stores with a copy OpenCode 1 can open: replaced. */
+  replaced: StoreSet[];
+  /** Converted (or damaged) stores the snapshot has no copy of: moved aside, since OpenCode 1 would refuse them. */
+  created: StoreSet[];
+  /** Converted stores whose copy was already converted (an earlier failed crossing): left alone. */
+  alreadyMigrated: number;
 }
 
 /**
- * The manifest a crossing data restore runs on: the snapshot's database sets only (auth.json
- * stays live), and the database coverage of the snapshot joined with every home that exists now,
- * so a store created after the crossing is moved aside (gen 1 would refuse it).
+ * A store OpenCode 1 can still open is in neither list: its member may have kept writing (N1).
+ * Throws STORE_IN_USE when a live store cannot be judged (L1).
  */
-export function crossingDataRestoreManifest(m: HarnessSnapshotManifest, home: string): HarnessSnapshotManifest {
-  if (!m.stores) return m;
-  const coverage = new Map<string, StoreCoverageEntry>();
-  const live = enumerateStoreCoverage([OPENCODE_STORE], home).coverage;
-  for (const entry of [...m.stores.coverage, ...live]) {
-    if (entry.storeId === OPENCODE_STORE.id && !coverage.has(entry.dir)) coverage.set(entry.dir, entry);
-  }
-  const sets = m.stores.sets.filter((s) => s.storeId === OPENCODE_STORE.id);
-  return { ...m, stores: { ...m.stores, coverage: [...coverage.values()], sets } };
+function planCrossingData(m: HarnessSnapshotManifest, dir: string, home: string): CrossingDataPlan {
+  const sets = databaseSets(m);
+  const converted = sets.filter((set) => isConvertedOrDamaged(pathOf(set)));
+  const replaced = converted.filter((set) => {
+    const copy = set.members[0].backupRel;
+    return copy !== null && !isMigrated(path.join(dir, copy));
+  });
+  const covered = new Set(sets.map(pathOf));
+  const created = enumerateStoreCoverage([OPENCODE_STORE], home).sets.filter((set) => !covered.has(pathOf(set)) && isConvertedOrDamaged(pathOf(set)));
+  return { replaced, created, alreadyMigrated: converted.length - replaced.length };
 }
+
+/** Facts of the member-store restore a `binary+data` crossing rollback of the snapshot in `dir` performs. */
+export function memberDataRestoreFacts(m: HarnessSnapshotManifest, dir: string, home: string): MemberDataRestoreFacts {
+  const plan = planCrossingData(m, dir, home);
+  return {
+    storeCount: plan.replaced.length, newStores: plan.created.length, alreadyMigrated: plan.alreadyMigrated, backupAt: m.createdAt,
+  };
+}
+
+/**
+ * The stores a crossing data restore touches: only the folders of replaced and newly created
+ * converted stores. auth.json stays live. The manifest keeps the whole record, so a later attempt
+ * judges every store again.
+ */
+export function crossingDataRestoreRecord(m: HarnessSnapshotManifest, dir: string, home: string): StoreBackupRecord | null {
+  if (!m.stores) return null;
+  const { replaced, created } = planCrossingData(m, dir, home);
+  const coverage = [...replaced, ...created].map((set) => ({
+    home: homeOf(set.dir), storeId: OPENCODE_STORE.id, dir: set.dir, status: 'present' as const,
+  }));
+  return { ...m.stores, coverage, sets: replaced };
+}
+
+/** The home a store folder belongs to. */
+const homeOf = (dir: string): string => dir.slice(0, -(OPENCODE_STORE.relDir.length + 1));

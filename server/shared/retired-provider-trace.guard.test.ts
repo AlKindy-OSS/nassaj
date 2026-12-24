@@ -33,14 +33,34 @@ const AGY_GOVERNANCE = 'agy governance file GEMINI.md';
 const THEME = "the 'gemini' colour theme preset, unrelated to the provider";
 const CREDENTIAL_UNIT = "'gemini' is agy's credential unit (credential-principal.js)";
 
+// B-2227: these files name the credential, model or plugin directory in specific contexts.
+const AGY_MENTIONS = {
+  'server/modules/providers/list/antigravity/__tests__/antigravity-catalog-credential.test.ts': /unit: 'gemini'|Gemini 3\.5 Flash \(Medium\)/g,
+  'server/modules/providers/services/provider-models.service.ts': /Gemini as its storage unit/g,
+  'server/services/model-redaction/agy-redaction-plugin.js': /'\.gemini(?:'|\/config\/)/g,
+  'server/services/model-redaction/agy-redaction-plugin.test.js': /'\.gemini\/config\/plugins'/g,
+  'server/services/model-redaction/redaction-bundle-deploy.js': /'\.gemini\/config\/plugins\/nassaj-redaction\/hooks\.json'/g,
+};
+
 /** Relative path → one-line reason it keeps the word. */
 const ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
   'server/agy-cli.js': AGY_HOME,
+  'server/modules/providers/list/antigravity/__tests__/antigravity-catalog-credential.test.ts': `${CREDENTIAL_UNIT} and ${AGY_MODELS}`,
+  'server/modules/providers/services/provider-models.service.ts': CREDENTIAL_UNIT,
+  'server/services/model-redaction/agy-redaction-plugin.js': AGY_HOME,
+  'server/services/model-redaction/agy-redaction-plugin.test.js': AGY_HOME,
+  'server/services/model-redaction/redaction-bundle-deploy.js': AGY_HOME,
   'scripts/diagnostics/session-source-audit.mjs': `${AGY_HOME}; ${CREDENTIAL_UNIT}`,
   'scripts/diagnostics/session-source-audit.test.mjs': `${AGY_HOME}; ${CREDENTIAL_UNIT}`,
   'scripts/repair-agy-orphan-workspaces.mjs': AGY_HOME,
   'scripts/repair-agy-orphan-workspaces.test.mjs': AGY_HOME,
   'server/agy-cli.handover.test.ts': AGY_HOME,
+  'server/agy-cli.peer-relay.acceptance.test.ts': AGY_HOME,
+  'scripts/smoke/peer-relay-cross-harness.live.mjs': `${AGY_HOME}; a scripted Gemini API stands in for the model`,
+  'scripts/smoke/peer-relay-cross-harness/models.mjs': 'the scripted Gemini API the real agy talks to',
+  'server/modules/peer-relay/__tests__/agy-transcript.test.fixture.ts': AGY_HOME,
+  'server/modules/peer-relay/__tests__/peer-r4-receive.acceptance.test.ts': CREDENTIAL_UNIT,
+  'server/modules/providers/list/antigravity/__tests__/agy-peer-relay.real-binary.test.ts': `${AGY_HOME}; a scripted Gemini API stands in for the model`,
   'server/services/isolation/provider-sharing-retired.test.ts': `${AGY_HOME}: the operator agy tree a member must never reach`,
   'server/modules/providers/harness-update/descriptors.ts': AGY_HOME,
   // ADR-215 install cleanup and installer env: protections, not leftovers.
@@ -58,6 +78,9 @@ const ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
   'server/agy-cli.lifecycle.test.ts': AGY_HOME,
   'server/removed-harness-hidden.acceptance.test.ts': "ADR-229 acceptance: retired 'gemini' rows must stay visible, not hidden",
   'server/agy-cli.model.test.ts': AGY_MODELS,
+  'server/agy-cli.session-model.acceptance.test.ts': AGY_MODELS,
+  'src/components/chat/utils/modelLevels.test.ts': AGY_MODELS,
+  'src/components/chat/view/antigravityThinkingLevel.acceptance.test.tsx': AGY_MODELS,
   'server/agy-cli.registry-integration.test.ts': AGY_HOME,
   'server/agy-cli.stderr-surface.test.ts': 'recorded agy stderr for a Gemini model quota error',
   'server/agy-cli.utf8-chunk.test.ts': AGY_HOME,
@@ -80,7 +103,6 @@ const ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
   'server/modules/providers/list/antigravity/__tests__/antigravity-models-cli.test.ts': AGY_MODELS,
   'server/modules/providers/list/antigravity/__tests__/antigravity-sync.test.ts': AGY_HOME,
   'server/modules/providers/list/catalog-isolation.test.ts': 'fake agy CLI catalog prints a Google gemini-* model id',
-  'server/modules/providers/list/cursor/cursor-models.provider.ts': 'Cursor offers Google gemini-* models',
   'server/modules/providers/list/opencode/glm-carrier.integration.test.ts': 'asserts GEMINI_API_KEY is stripped',
   'server/modules/providers/list/opencode/opencode-models.provider.ts': 'OpenCode offers google/gemini-* models',
   'server/modules/providers/provider.routes.governance-link.test.ts': AGY_GOVERNANCE,
@@ -118,9 +140,27 @@ const ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
   'server/services/session-share-live-projection.test.ts': 'provider-name guard regex asserts no provider names in live-share code',
   'server/services/session-share-live.fixtures.integration.test.ts': 'places the agy transcript fixture under ~/.gemini',
   'server/services/session-share-snapshot.fixtures.integration.test.ts': 'places the agy transcript fixture under ~/.gemini',
+  'server/services/permission-parity/__tests__/fixtures/claude-live/unprompted-2.1.355.json': 'measured Claude answers for touching a .gemini path (fixture data)',
+  'scripts/agy-owner-check.mjs': AGY_HOME,
+  'scripts/agy-owner-check.test.mjs': AGY_HOME,
+  'scripts/lib/agy-guarded-check.mjs': AGY_HOME,
+  'scripts/lib/agy-guarded-check.test.mjs': AGY_HOME,
+  'server/agy-cli.claude-rules.real-cli.test.ts': AGY_HOME,
+  'server/agy-cli.claude-rules.test.ts': AGY_HOME,
+  'server/modules/providers/list/antigravity/__tests__/agy-run-policy.test.ts': AGY_HOME,
+  'server/modules/providers/list/antigravity/agy-policy-probe.ts': AGY_HOME,
+  'server/services/permission-parity/__tests__/agy-claude-tools.test.ts': AGY_HOME,
+  'server/services/permission-parity/agy-claude-tools.js': AGY_HOME,
+  'server/services/permission-parity/__tests__/agy-member-hooks.test.ts': AGY_HOME,
+  'server/services/permission-parity/agy-policy-files.js': AGY_HOME,
   'server/services/isolation/agy-onboarding.service.js': AGY_HOME,
   'server/services/isolation/agy-onboarding.test.ts': AGY_HOME,
+  'server/modules/database/credential-registry.migration.test.ts': CREDENTIAL_UNIT,
+  'server/modules/database/credential-registry.migration.ts': CREDENTIAL_UNIT,
+  'server/modules/providers/services/named-credentials.view.ts': CREDENTIAL_UNIT,
+  'server/services/isolation/credential-choice.js': CREDENTIAL_UNIT,
   'server/services/isolation/credential-principal.js': CREDENTIAL_UNIT,
+  'server/services/isolation/multi-credentials.p1.acceptance.test.ts': CREDENTIAL_UNIT,
   'server/services/isolation/engine-carrier-survival.isolation.test.ts': 'asserts GEMINI_API_KEY is stripped',
   'server/services/isolation/gemini-governance-material.js': AGY_GOVERNANCE,
   'server/services/isolation/grant-home.js': 'grants link .gemini for the agy unit',
@@ -141,7 +181,6 @@ const ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
   'server/shared/secret-path-guard.ts': "lists agy's ~/.gemini home among harness transcript homes",
   'server/shared/retired-provider-trace.guard.test.ts': 'this guard',
   'shared/retiredProviders.ts': 'the one place the retired id is named, for typed refusals',
-  'public/modelConstants.js': 'cursor/agy/opencode catalogs list Google gemini-* models',
   'src/components/chat/hooks/useProviderGovernance.ts': 'agy gemini-md governance mechanism id',
   'src/components/chat/view/ChatInterface.tsx': 'lists gemini among retired bodies never shown as an active provider',
   'src/components/chat/view/subcomponents/InlineModelSwitcher.local.test.tsx': AGY_MODELS,
@@ -153,7 +192,7 @@ const ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
   'src/components/settings/view/tabs/agents-settings/governanceToneNeutrality.test.tsx': AGY_GOVERNANCE,
   'src/components/settings/view/tabs/agents-settings/instructionSources.test.tsx': AGY_GOVERNANCE,
   'src/components/settings/view/tabs/ThemePresetPicker.tsx': THEME,
-  'src/constants/providerModelFallbacks.ts': 'cursor/agy/opencode catalogs list Google gemini-* models',
+  'src/constants/providerModelFallbacks.ts': 'agy/opencode catalogs list Google gemini-* models',
   'src/i18n/locales/ar/settings.json': 'agy GEMINI.md governance channel text',
   'src/i18n/locales/de/settings.json': THEME,
   'src/i18n/locales/en/settings.json': 'agy GEMINI.md governance channel text',
@@ -186,6 +225,8 @@ const ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
   'server/shared/__tests__/real-credential-guard.test.ts': `${AGY_HOME}: asserts ~/.gemini credentials stay untouched`,
   // T-2094 agy over ACP: agy's own home, brain path and ACP auth method ids.
   'scripts/agy-acp-live-check.mjs': `${AGY_HOME}: live check reads the agy OAuth token and brain transcript`,
+  'server/agy-cli.acp.acceptance.test.ts': CREDENTIAL_UNIT,
+  'server/modules/database/repositories/sessions.adopt-runtime-id.test.ts': CREDENTIAL_UNIT,
   'server/agy-cli.acp.guards.test.ts': `${AGY_HOME}: member-home .gemini fixtures for the ACP guards`,
   // T-1801 M7: agy hook payloads recorded on the wire (home paths, model names, request body).
   'server/assets/claude-hooks/__tests__/fixtures/native-post/README.md': `${AGY_HOME}; ${AGY_MODELS}: documents the recorded agy payloads`,
@@ -205,6 +246,9 @@ const ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
   'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/run_workflow.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
   'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/search_web-acp.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
   'server/assets/claude-hooks/__tests__/fixtures/native-post/agy/search_web.json': `${AGY_HOME}; ${AGY_MODELS}: a recorded agy hook payload`,
+  // B-2137: agy 1.6.3 tool results with no secret in them, which the redaction must leave as they are.
+  'server/assets/claude-hooks/__tests__/fixtures/native-post/agy-1.6.3-clean-results.json':
+    `${AGY_HOME}: the transcript paths agy names in its invoke_subagent and manage_subagents results`,
   // T-1801 M5/M7: the agy redaction plugin lives under the member's ~/.gemini.
   'server/services/model-redaction/native-redact-status.js': `${AGY_HOME}: reads the member's agy plugin hooks file`,
   'server/services/model-redaction/native-redact-status.test.js': `${AGY_HOME}: lays out the member's agy plugin`,
@@ -213,6 +257,43 @@ const ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
     `${AGY_HOME}; agy ACP auth method ids (oauth-personal, gemini-api-key) and GEMINI_API_KEY`,
   'server/modules/providers/shared/acp/__tests__/fake-acp-agent.mjs':
     `${AGY_HOME}: fake agy ACP agent mirrors its brain path and auth method ids`,
+  // B-2130: the member's nassaj plugin for agy lives under ~/.gemini/config.
+  'server/services/isolation/agy-member-plugin.js': `${AGY_HOME}: keeps the member's nassaj plugin there current`,
+  'server/services/isolation/agy-member-plugin.acceptance.test.ts': `${AGY_HOME}: member-home fixtures for the plugin sync`,
+  'server/modules/websocket/services/shell-websocket.pty-isolation.test.ts':
+    `${AGY_HOME}: asserts an agy terminal starts with the plugin current`,
+  'server/services/isolation/agy-member-plugin.real-cli.test.ts': `${AGY_HOME}: member-home fixtures for the real agy`,
+  'scripts/run-agy-real-test.sh': `${AGY_HOME}: hides the real agy homes from the sealed run`,
+  // Antigravity weekly quota: 'gemini' names the grantable unit its readings are resolved by.
+  'server/modules/providers/list/antigravity/antigravity-usage.client.ts':
+    `${CREDENTIAL_UNIT}: \`agy usage\` refuses a handle of any other unit`,
+  'server/modules/providers/services/usage/provider-quota.service.ts':
+    `${CREDENTIAL_UNIT}: the unit the antigravity quota reader resolves`,
+  'server/modules/providers/services/usage/usage-host-credential.b1744.test.ts':
+    `${CREDENTIAL_UNIT}: grants and revokes it to prove whose home the quota read uses`,
+  'server/modules/providers/tests/provider-quota.routes.test.ts':
+    `${AGY_MODELS}; asserts the retired 'gemini' provider id still has no quota`,
+  // B-2133: an account switch of the 'gemini' unit replaces Antigravity's model list.
+  'server/modules/providers/services/provider-account-switch.service.ts':
+    `${CREDENTIAL_UNIT}: maps the unit to the antigravity provider whose list it decides`,
+  'server/modules/providers/tests/provider-account-changed.test.ts':
+    `${CREDENTIAL_UNIT}: asserts that unit resolves to the antigravity provider`,
+  'server/modules/providers/tests/provider-models-explicit-refresh.test.ts':
+    `${AGY_HOME}: writes a member's fake agy credential there`,
+  'server/routes/credential-grants.model-catalog.acceptance.test.ts':
+    `${CREDENTIAL_UNIT}: the grant routes under test are /gemini/use and /gemini/grantees`,
+  'server/routes/credentials.picker.acceptance.test.ts':
+    `${CREDENTIAL_UNIT}: chooses a default credential of that unit`,
+  'src/components/chat/hooks/useChatProviderState.modelCatalog.acceptance.test.ts':
+    `${AGY_MODELS} in the served lists; ${CREDENTIAL_UNIT}, announced as the switched account`,
+  'src/components/chat/view/subcomponents/InlineModelSwitcher.modelStatus.test.tsx': AGY_MODELS,
+  'src/components/provider-auth/modelListStatus.acceptance.test.tsx':
+    `${AGY_MODELS} in the shown lists; ${CREDENTIAL_UNIT}, whose grant the test selects`,
+  'src/components/provider-auth/providerAccountEvents.ts':
+    `${CREDENTIAL_UNIT}: maps the unit to the antigravity provider in the account-changed event`,
+  // T-2267: the first boot creates ~/.gemini/sessions (sessionManager.js).
+  'scripts/public-installer/finish-install.mjs':
+    'a failed install removes the empty ~/.gemini folders the first boot made for the agy/kimi session store',
   // T-2179: vendored upstream tree, pinned by scripts/design-skill-tree-check.mjs; never edit it.
   'server/assets/design-tools/impeccable/reference/hooks.md':
     'vendored upstream design-tool doc (pinned tree) naming the Gemini CLI hook path, not a provider trace',
@@ -240,6 +321,13 @@ function collectMatchingFiles(): string[] {
 test('every gemini mention in the scanned roots is allowlisted with a reason', () => {
   const unlisted = collectMatchingFiles().filter((file) => !Object.hasOwn(ALLOWLIST, file));
   assert.deepEqual(unlisted, [], 'remove the leftover, or allowlist it with a one-line reason');
+});
+
+test('the agy catalog and redaction references stay within the recorded uses', () => {
+  for (const [file, allowed] of Object.entries(AGY_MENTIONS)) {
+    const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
+    assert.doesNotMatch(source.replace(allowed, ''), PATTERN, file);
+  }
 });
 
 test('no allowlist entry is stale (a missing mention may be a wrong agy deletion)', () => {

@@ -5,7 +5,8 @@
  * first unused step whose `for` text appears in the request's first user message, else the
  * first unused step without `for`, else the last step again. A step with `status` answers that
  * HTTP error instead of a stream (it repeats while it is the last step, so a retry loop sees the
- * same error); `reasoning` streams reasoning text first; `split` streams the text in three deltas.
+ * same error); `reasoning` streams reasoning text first; `split` streams the text in three deltas;
+ * `tokens` is the size of the request that the answer reports.
  */
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -13,7 +14,7 @@ import type { AddressInfo } from 'node:net';
 /** One scripted model turn: a tool call, a text answer (optionally with reasoning), or an HTTP error. */
 export type FakeStep = {
   for?: string; tool?: string; args?: Record<string, unknown>; text?: string;
-  reasoning?: string; split?: boolean; status?: number;
+  reasoning?: string; split?: boolean; status?: number; tokens?: number;
 };
 
 /** One recorded request body. */
@@ -27,20 +28,20 @@ export type FakeProvider = {
 };
 
 const BASE = { id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'm1' };
-const USAGE = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
+const usageOf = ({ tokens = 10 }: FakeStep) => ({ prompt_tokens: tokens, completion_tokens: 5, total_tokens: tokens + 5 });
 
 function chunksOf(step: FakeStep, index: number): object[] {
   if (step.tool) {
     const call = { index: 0, id: `call_${index}`, type: 'function', function: { name: step.tool, arguments: JSON.stringify(step.args ?? {}) } };
     return [{ ...BASE, choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [call] } }] },
-      { ...BASE, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: USAGE }];
+      { ...BASE, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: usageOf(step) }];
   }
   const delta = (fields: object) => ({ ...BASE, choices: [{ index: 0, delta: { role: 'assistant', ...fields } }] });
   const text = step.text ?? '';
   const pieces = step.split ? [text.slice(0, 3), text.slice(3, 7), text.slice(7)] : [text];
   return [...(step.reasoning ? [delta({ reasoning_content: step.reasoning })] : []),
     ...pieces.map((content) => delta({ content })),
-    { ...BASE, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: USAGE }];
+    { ...BASE, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: usageOf(step) }];
 }
 
 function writeError(res: http.ServerResponse, status: number): void {

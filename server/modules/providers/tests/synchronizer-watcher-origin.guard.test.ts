@@ -64,7 +64,6 @@ test('every synchronizer discovery write passes origin: watcher (B-1620)', () =>
     'modules/providers/list/antigravity/antigravity-session-synchronizer.provider.ts',
     'modules/providers/list/claude/claude-session-synchronizer.provider.ts',
     'modules/providers/list/codex/codex-session-synchronizer.provider.ts',
-    'modules/providers/list/cursor/cursor-session-synchronizer.provider.ts',
     'modules/providers/list/opencode/opencode-session-synchronizer.provider.ts',
     'modules/providers/shared/vendor/vendor-session-synchronizer.provider.ts',
   ]) {

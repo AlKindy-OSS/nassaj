@@ -219,9 +219,9 @@
       "usingProvidedToken": "Memakai token yang diberikan",
       "noAuthentication": "Tanpa autentikasi",
       "sshKey": "Kunci SSH",
-      "existingInfo": "Ruang kerja akan ditambahkan ke daftar proyek Anda dan tersedia untuk sesi Claude/Cursor.",
+      "existingInfo": "Ruang kerja akan ditambahkan ke daftar proyek Anda dan tersedia untuk sesi Claude.",
       "newWithClone": "Repositori akan diklon dari folder ini.",
-      "newEmpty": "Ruang kerja akan ditambahkan ke daftar proyek Anda dan tersedia untuk sesi Claude/Cursor.",
+      "newEmpty": "Ruang kerja akan ditambahkan ke daftar proyek Anda dan tersedia untuk sesi Claude.",
       "cloningRepository": "Mengklon repositori..."
     },
     "buttons": {
@@ -270,6 +270,13 @@
     }
   },
   "versionUpdate": {
+    "automaticReturn": {
+      "both": "Versi {{failed}} tidak dapat dijalankan di perangkat ini, sehingga Nassaj kembali sendiri ke versi {{returned}}. Data Anda tetap utuh.",
+      "unknownFailed": "Versi baru tidak dapat dijalankan di perangkat ini, sehingga Nassaj kembali sendiri ke versi {{returned}}. Data Anda tetap utuh.",
+      "unknownPrevious": "Versi {{failed}} tidak dapat dijalankan di perangkat ini, sehingga Nassaj kembali sendiri ke versi sebelumnya. Data Anda tetap utuh.",
+      "unknown": "Versi baru tidak dapat dijalankan di perangkat ini, sehingga Nassaj kembali sendiri ke versi sebelumnya. Data Anda tetap utuh.",
+      "dismiss": "Tutup pemberitahuan"
+    },
     "title": "Pembaruan Tersedia",
     "newVersionReady": "Versi baru sudah siap",
     "currentVersion": "Versi Saat Ini",
@@ -369,5 +376,30 @@
     "zoom": "Perbesar diagram",
     "zoomedAria": "Diagram Mermaid yang diperbesar",
     "close": "Tutup"
+  },
+  "notificationCenter": {
+    "title": "Notifikasi",
+    "bellLabel_other": "Notifikasi, {{count}} belum dibaca",
+    "mentions": "Sebutan",
+    "markAllRead": "Tandai semua sudah dibaca",
+    "close": "Tutup notifikasi",
+    "loading": "Memuat notifikasi…",
+    "empty": "Belum ada notifikasi. Pengingat Anda dan sebutan dari rekan tim muncul di sini.",
+    "error": "Notifikasi tidak dapat dimuat.",
+    "retry": "Coba lagi",
+    "unread": "Belum dibaca"
+  },
+  "reminders": {
+    "title": "Pengingat",
+    "announce": "Pengingat: {{text}}",
+    "open": "Buka",
+    "dismiss": "Tutup pengingat",
+    "projectLabel": "Pengingat · Proyek",
+    "projectMissing": "Proyek pengingat ini tidak tersedia. Obrolan ini berada di proyek lain.",
+    "storageFull": "Penyimpanan browser penuh, sehingga teks pengingat tidak dapat disimpan."
+  },
+  "chatNotice": {
+    "agyConversationUnidentified": "Percakapan Antigravity yang menjawab di sini tidak dapat dikenali, sehingga obrolan ini tidak bisa dilanjutkan. Jawabannya sendiri tidak bermasalah. Kirim pesan berikutnya di obrolan baru, yang tidak akan mengingat obrolan ini.",
+    "agyUncheckedSubagent": "Ini adalah obrolan subagen Antigravity yang dimulai tanpa pemeriksaan izin, sehingga tidak bisa dilanjutkan dan pesan Anda tidak terkirim. Mulai obrolan baru, yang tidak akan mengingat obrolan ini."
   }
 }

@@ -104,7 +104,7 @@ for (const layout of ['valid', 'outside', 'symlink', 'missing'] as const) {
     });
     assertNoForeignRead(opened);
     if (layout === 'valid') {
-      assert.ok(JSON.stringify(messages).includes('كيف استفيد من هذي وانا داخل نساج'), 'the valid transcript still reads');
+      assert.ok(JSON.stringify(messages).includes('كيف أرتّب هذه الصور في صفحة واحدة'), 'the valid transcript still reads');
     } else {
       assert.equal(messages.length, 0, 'an uncontained or missing transcript reads as empty');
     }
@@ -163,7 +163,7 @@ for (const layout of ['valid', 'outside', 'symlink', 'missing'] as const) {
     });
     assertNoForeignRead(opened);
     if (layout === 'valid') {
-      assert.ok(JSON.stringify(messages).includes('ليش ماني قادر ابدأ محادثة'), 'the valid rollout still reads');
+      assert.ok(JSON.stringify(messages).includes('لماذا لا يعمل المثال'), 'the valid rollout still reads');
     } else {
       assert.equal(messages.length, 0, 'an uncontained or missing rollout reads as empty');
     }

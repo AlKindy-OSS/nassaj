@@ -45,7 +45,7 @@ const skill = (name: string, extra: Record<string, unknown> = {}) => ({
   name, description: `${name} description`, command: `/${name}`, scope: 'user', sourcePath: `${name}/SKILL.md`, ...extra,
 });
 
-type Provider = 'claude' | 'codex' | 'cursor' | 'antigravity';
+type Provider = 'claude' | 'codex' | 'antigravity';
 // The skills cache is module-level, keyed by provider, mode and projects: each test uses its own key.
 const renderSkills = (filesMode: 'shared' | 'private', provider: Provider, projects: never[] = []) => (
   render(<ProviderSkills selectedProvider={provider} currentProjects={projects} filesMode={filesMode} />)
@@ -92,7 +92,7 @@ describe('ProviderSkills shared skills', () => {
   it('turns a 409 PROVIDER_SKILL_READ_ONLY answer into a plain message', async () => {
     skills = [skill('stale')];
     deleteReply = { status: 409, body: { success: false, error: { code: 'PROVIDER_SKILL_READ_ONLY', message: 'raw' } } };
-    renderSkills('shared', 'cursor');
+    renderSkills('private', 'codex');
     fireEvent.click(await screen.findByRole('button', { name: 'skills.delete: stale' }));
     fireEvent.click(screen.getByRole('button', { name: 'skills.confirmYes' }));
     expect((await screen.findByRole('alert')).textContent).toBe('skills.errors.readOnly');

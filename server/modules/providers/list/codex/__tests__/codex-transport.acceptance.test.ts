@@ -33,6 +33,7 @@ fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
 fs.mkdirSync(cwd, { recursive: true });
 fs.writeFileSync(path.join(home, '.claude', 'AGENTS.md'), '# AGENTS.md — neutral nassaj governance\n');
 process.env.HOME = home;
+delete process.env.CODEX_ALLOW_FULL_ACCESS; // the fleet default, whatever the host sets
 process.env.DATABASE_PATH = path.join(sandbox, 'db.sqlite');
 
 const realSetInterval = globalThis.setInterval;
@@ -73,6 +74,8 @@ let fake: FakeRun;
 const { setCodexRuntimeEvaluatorForTests } = await import('@/shared/codex-runtime-compat.js');
 const { acquireCodexLaunchIdentity } = await import('@/shared/codex-executable.js');
 const database = await import('@/modules/database/index.js');
+const { setCodexRunPolicyForTests } = await import('../codex-run-policy.js');
+const { CODEX_POLICY_MODE } = await import('@/services/permission-parity/codex-policy-mode.js');
 // eslint-disable-next-line boundaries/no-unknown -- the real run path under test.
 const { queryCodex } = await import('@/openai-codex.js');
 const { codexAppServerRuntime } = await import('../codex-app-server-run.js');
@@ -94,6 +97,8 @@ const verdict = (appServerTurn?: string) => setCodexRuntimeEvaluatorForTests(asy
 }));
 
 before(async () => {
+  // The stand-in cannot prove the permission hook (ADR-275 S6); codex-claude-rules.real-cli.test.ts does.
+  setCodexRunPolicyForTests(async () => null);
   fake = await createFakeRun('b2038-accept-fake');
   verdict('verified');
   Object.assign(process.env, { FAKE_CODEX_DIR: fake.dir, FAKE_CODEX_SCRIPT: fake.writeScript(APP_SERVER_TURN_STEPS) });
@@ -119,6 +124,7 @@ after(() => {
   database.closeConnection();
   Object.assign(codexAppServerRuntime, savedRuntime);
   setCodexRuntimeEvaluatorForTests(null);
+  setCodexRunPolicyForTests(null);
   for (const key of Object.keys(process.env)) if (!(key in ORIGINAL)) delete process.env[key];
   Object.assign(process.env, ORIGINAL);
   fake.cleanup();
@@ -212,11 +218,15 @@ describe('B-2038: the owner\'s Codex transport switch', () => {
     assert.equal((await call('GET', member)).json.transport, 'sdk');
   });
 
-  it('with it off nothing changed (codex exec), and the user sees the same conversation and cost', async () => {
+  it('SDK without member tools keeps conversation and cost, and reports its distinct protection warning', async () => {
     const sdkChat = await chat('hello');
     assert.equal(sdkChat.appServerStarts.length, 0, 'no App Server child');
     assert.equal(sdkChat.sdkRuns, 1);
-    assert.deepEqual(userView(appServerChat.sent), userView(sdkChat.sent));
+    const appView = userView(appServerChat.sent);
+    const sdkView = userView(sdkChat.sent);
+    assert.ok(appView.some(frame => frame.noticeReason === 'unprotected' && frame.noticeLevel === 'warning'));
+    assert.deepEqual(sdkView, appView.map(frame => frame.noticeReason === 'unprotected'
+      ? { ...frame, noticeReason: 'codex_transport' } : frame));
     assert.ok(userView(sdkChat.sent).some(frame => frame.kind === 'status' && frame.text === 'token_budget'), 'cost frames compared too');
   });
 
@@ -226,5 +236,62 @@ describe('B-2038: the owner\'s Codex transport switch', () => {
     const unverified = await chat('hello');
     verdict('verified');
     assert.deepEqual([unverified.appServerStarts.length, unverified.sdkRuns], [0, 1]);
+  });
+
+  it('only server code can give the rules another mode than the sandbox: no JSON option does', async () => {
+    const judged: unknown[] = [];
+    setCodexRunPolicyForTests(async (input) => { judged.push(input.request?.permissionMode); return null; });
+    const ws = { userId: owner.id, isRunOutputRevoked: () => false, sendViewerFrames: () => {}, send: () => {} };
+    const run = async (extra: Record<string | symbol, unknown>) => {
+      await queryCodex('hello', { cwd, permissionMode: 'acceptEdits', ...extra }, ws);
+      return threadOptions.at(-1)?.sandboxMode;
+    };
+    try {
+      const fromServer = await run({ [CODEX_POLICY_MODE]: 'bypassPermissions' });
+      const sent = JSON.parse(JSON.stringify({ codexPolicyMode: 'bypassPermissions', CODEX_POLICY_MODE: 'bypassPermissions',
+        'nassaj.codexPolicyMode': 'bypassPermissions', 'Symbol(nassaj.codexPolicyMode)': 'bypassPermissions', [CODEX_POLICY_MODE]: 'bypassPermissions' }));
+      const fromBody = await run(sent);
+      assert.deepEqual(judged, ['bypassPermissions', 'acceptEdits']);
+      assert.deepEqual([fromServer, fromBody], ['workspace-write', 'workspace-write'], 'the sandbox is the same either way');
+    } finally { setCodexRunPolicyForTests(async () => null); }
+  });
+
+  it('a chat that starts without some of the member\'s hooks says so once, under its own id', async () => {
+    setCodexRunPolicyForTests(async (input) => { input.notice?.('HOOKS-DID-NOT-RUN'); return null; });
+    const sent: any[] = [];
+    const ws = { userId: owner.id, isRunOutputRevoked: () => false, sendViewerFrames: () => {}, send: (m: any) => sent.push(typeof m === 'string' ? JSON.parse(m) : m) };
+    try {
+      assert.equal((await call('PUT', owner, { transport: 'sdk' })).status, 200);
+      await queryCodex('hello', { cwd, permissionMode: 'bypassPermissions' }, ws);
+      const lines = sent.filter((frame) => frame.kind === 'status' && frame.text === 'HOOKS-DID-NOT-RUN');
+      assert.deepEqual(lines.map((frame) => frame.sessionId), [sent.find((frame) => frame.kind === 'complete')?.sessionId]);
+    } finally { setCodexRunPolicyForTests(async () => null); }
+  });
+
+  it('«إذا كان البحث يحتاج إذني في كلود فلا يعمل في Codex دون إذن»: decided for each turn, said once (ADR-275 S9a)', async () => {
+    let unasked = false;
+    // The verdict alone; the fake cannot prove the hook, so the policy adds nothing to the launch.
+    setCodexRunPolicyForTests(async () => ({
+      configLines: [], env: {}, expectedHook: { key: 'k', hash: 'h' }, unrestricted: true, confirm() {}, setSession() {}, endTurn() {}, end() {},
+      webSearch: () => ({ unasked, reason: unasked ? null : 'asks' as const }),
+    }));
+    assert.equal((await call('PUT', owner, { transport: 'sdk' })).status, 200);
+    const turn = async (sessionId?: string) => {
+      const sent: any[] = [];
+      const ws = { userId: owner.id, isRunOutputRevoked: () => false, sendViewerFrames: () => {}, send: (m: any) => sent.push(typeof m === 'string' ? JSON.parse(m) : m) };
+      // A client cannot turn it on itself.
+      await queryCodex('hello', { cwd, sessionId, permissionMode: 'default', webSearchEnabled: true, webSearchMode: 'live' }, ws);
+      return { mode: threadOptions.at(-1)?.webSearchMode, told: sent.filter((frame) => frame.kind === 'status' && /Web search is off/u.test(frame.text)).length,
+        sessionId: sent.find((frame) => frame.kind === 'complete')?.sessionId as string };
+    };
+    try {
+      const first = await turn();
+      assert.deepEqual([first.mode, first.told], ['disabled', 1]);
+      const second = await turn(first.sessionId);
+      assert.deepEqual([second.mode, second.told], ['disabled', 0], 'not said again');
+      unasked = true;
+      const third = await turn(first.sessionId);
+      assert.deepEqual([third.mode, third.told], ['live', 0]);
+    } finally { setCodexRunPolicyForTests(async () => null); }
   });
 });

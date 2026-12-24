@@ -19,17 +19,16 @@
  * (B-1483). The frame actually SENT to start the turn is unaffected (it reads
  * `claudeModel` directly, untouched by this race); this is a display-only bug.
  *
- * ## The fix
- * Record the exact model being sent in a one-shot sessionStorage slot right
- * before dispatch (mirroring writePendingEngineStamp). `useSessionActiveModel`
- * consumes it the first time it sees a brand-new session id (previous id was
- * empty) and, if present, seeds the display directly from the stamp —
- * skipping the network fetch for that one transition entirely, so there is no
- * race for the GET response to lose. Opening an EXISTING session never writes
- * this stamp, so the consumer naturally falls through to the normal fetch.
+ * Bind Claude's pending pick to the confirmed id in session_created.
+ * Navigation alone cannot identify the chat created by this send.
  */
 
 const PENDING_MODEL_STAMP_KEY = '__nassaj_pending_model_stamp';
+
+/** T-2274: Antigravity has a slot of its own, so its stamp may wait without another harness reading it. */
+const slotOf = (provider?: 'antigravity') => (
+  provider ? `${PENDING_MODEL_STAMP_KEY}:${provider}` : PENDING_MODEL_STAMP_KEY
+);
 
 /**
  * Records the model about to be sent in a brand-new claude-command
@@ -37,12 +36,13 @@ const PENDING_MODEL_STAMP_KEY = '__nassaj_pending_model_stamp';
  * writePendingEngineStamp, so useSessionActiveModel can consume it instead of
  * racing the server's GET for a session that was just minted.
  */
-export function writePendingModelStamp(model: string | null | undefined): void {
+export function writePendingModelStamp(model: string | null | undefined, provider?: 'antigravity'): void {
+  if (!provider) sessionStorage.removeItem(CLAUDE_TARGET);
   const trimmed = typeof model === 'string' ? model.trim() : '';
   if (trimmed) {
-    sessionStorage.setItem(PENDING_MODEL_STAMP_KEY, trimmed);
+    sessionStorage.setItem(slotOf(provider), trimmed);
   } else {
-    sessionStorage.removeItem(PENDING_MODEL_STAMP_KEY);
+    sessionStorage.removeItem(slotOf(provider));
   }
 }
 
@@ -51,8 +51,22 @@ export function writePendingModelStamp(model: string | null | undefined): void {
  * consumePendingEngineStamp). Returns null when nothing was written — the
  * normal case when opening an existing session rather than starting a new one.
  */
-export function consumePendingModelStamp(): string | null {
-  const val = sessionStorage.getItem(PENDING_MODEL_STAMP_KEY);
-  sessionStorage.removeItem(PENDING_MODEL_STAMP_KEY);
+export function consumePendingModelStamp(provider?: 'antigravity'): string | null {
+  const val = sessionStorage.getItem(slotOf(provider));
+  sessionStorage.removeItem(slotOf(provider));
   return val && val.trim() ? val.trim() : null;
+}
+
+const CLAUDE_TARGET = `${PENDING_MODEL_STAMP_KEY}:target`;
+
+/** Called only after the realtime handler accepts this tab's new Claude session. */
+export function bindPendingClaudeModel(sessionId: string): void {
+  if (sessionStorage.getItem(PENDING_MODEL_STAMP_KEY)) sessionStorage.setItem(CLAUDE_TARGET, sessionId);
+}
+
+/** A saved chat opened while creation is pending must read its own persisted model. */
+export function consumeCreatedClaudeModel(sessionId: string): string | null {
+  if (sessionStorage.getItem(CLAUDE_TARGET) !== sessionId) return null;
+  sessionStorage.removeItem(CLAUDE_TARGET);
+  return consumePendingModelStamp();
 }

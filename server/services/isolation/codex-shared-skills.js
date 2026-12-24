@@ -81,10 +81,10 @@ export function resolveCoreRoot(opts = {}) {
   return real ? path.dirname(real) : null;
 }
 
-/** True iff every segment of a skills-relative path is a plain, safe name. */
-function isSafeRel(rel) {
+/** True iff a tree-relative path has enough segments and each is a plain, safe name. */
+function isSafeRel(rel, minSegments) {
   const parts = rel.split('/');
-  return parts.length >= 2 && parts.every((p) => SAFE_SEGMENT_RE.test(p) && p !== '..');
+  return parts.length >= minSegments && parts.every((p) => SAFE_SEGMENT_RE.test(p) && p !== '..');
 }
 
 /** Verifies one manifest entry; returns {bytes, mode} or a problem string. */
@@ -114,13 +114,16 @@ function verifyEntry(coreRoot, rel, meta) {
 }
 
 /**
- * Loads and verifies every portable-skill file listed in the core manifest.
+ * Loads every file the core manifest lists under `prefix`, each verified on its own.
  *
  * @param {string} coreRoot nassaj-core root
- * @returns {{ok: true, files: Map<string, {bytes: Buffer, mode: number}>} |
- *           {ok: false, reason: string, problems?: string[]}}
+ * @param {string} prefix manifest path prefix, with its trailing slash
+ * @param {number} minSegments fewest path segments an entry has below `prefix`
+ * @returns {{ok: true, files: Map<string, {bytes: Buffer, mode: number}>, problems: string[]} |
+ *           {ok: false, reason: string}} `files` by prefix-relative path; a file that does not
+ *           match the manifest is named in `problems` ("<why> <manifest path>") instead
  */
-export function loadVerifiedSkillSources(coreRoot) {
+export function loadVerifiedTree(coreRoot, prefix, minSegments) {
   let entries;
   try {
     entries = JSON.parse(fs.readFileSync(path.join(coreRoot, MANIFEST_REL), 'utf8')).files;
@@ -133,11 +136,11 @@ export function loadVerifiedSkillSources(coreRoot) {
   const files = new Map();
   const problems = [];
   for (const rel of Object.keys(entries).sort()) {
-    if (!rel.startsWith(SOURCE_PREFIX)) {
+    if (!rel.startsWith(prefix)) {
       continue;
     }
-    const skillRel = rel.slice(SOURCE_PREFIX.length);
-    if (!isSafeRel(skillRel)) {
+    const treeRel = rel.slice(prefix.length);
+    if (!isSafeRel(treeRel, minSegments)) {
       problems.push(`unsafe_path ${rel}`);
       continue;
     }
@@ -145,9 +148,25 @@ export function loadVerifiedSkillSources(coreRoot) {
     if (typeof verified === 'string') {
       problems.push(verified);
     } else {
-      files.set(skillRel, verified);
+      files.set(treeRel, verified);
     }
   }
+  return { ok: true, files, problems };
+}
+
+/**
+ * Loads and verifies every portable-skill file listed in the core manifest.
+ *
+ * @param {string} coreRoot nassaj-core root
+ * @returns {{ok: true, files: Map<string, {bytes: Buffer, mode: number}>} |
+ *           {ok: false, reason: string, problems?: string[]}}
+ */
+export function loadVerifiedSkillSources(coreRoot) {
+  const tree = loadVerifiedTree(coreRoot, SOURCE_PREFIX, 2);
+  if (!tree.ok) {
+    return tree;
+  }
+  const { files, problems } = tree;
   if (problems.length > 0) {
     return { ok: false, reason: 'source_verification_failed', problems };
   }
@@ -169,7 +188,7 @@ function readOwnedSkills(skillsRoot) {
 }
 
 /** Atomic write via a unique sibling tmp name, then rename over the target. */
-function writeAtomic(target, bytes, mode) {
+export function writeAtomic(target, bytes, mode) {
   const tmp = path.join(
     path.dirname(target),
     `.${path.basename(target)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`,
@@ -185,7 +204,7 @@ function writeAtomic(target, bytes, mode) {
 }
 
 /** Ensures every dir from `base` down to `dir` is a real directory (symlinks replaced). */
-function ensureRealDirChain(base, dir) {
+export function ensureRealDirChain(base, dir) {
   const rel = path.relative(base, dir);
   let cur = base;
   for (const seg of rel ? rel.split(path.sep) : []) {
@@ -201,7 +220,7 @@ function ensureRealDirChain(base, dir) {
 }
 
 /** True iff the target already holds the exact bytes with a matching exec bit. */
-function fileMatches(target, bytes, mode) {
+export function fileMatches(target, bytes, mode) {
   const st = lstatOrNull(target);
   if (!st || !st.isFile() || Boolean(st.mode & 0o111) !== Boolean(mode & 0o111)) {
     return false;

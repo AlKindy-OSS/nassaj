@@ -33,7 +33,7 @@ import {
   codexThreadParams,
   remoteControlVerdict,
 } from '../codex-app-server-launch.js';
-import { composeCodexLaunchConfig } from '../codex-launch-config.js';
+import { codexEffectivePermissionMode, codexRelayServerName, composeCodexLaunchConfig, composeCodexRelayThreadConfig } from '../codex-launch-config.js';
 import { codexMultiAgentConfig } from '../codex-multi-agent.js';
 
 // eslint-disable-next-line boundaries/no-unknown -- the run's own mappers, as queryCodex calls them.
@@ -97,6 +97,7 @@ describe('I-2: the App Server child is launched as `codex exec` is', () => {
         [valuesAfter(sdk.argv, '--sandbox')[0], valuesAfter(sdk.argv, '--model')[0], valuesAfter(sdk.argv, '--cd')[0]]);
       assert.equal(params.approvalPolicy, run.threadOptions.approvalPolicy, 'the mapped approval policy, unchanged');
       assert.equal(params.threadId ?? null, resumeId);
+      assert.equal('config' in params, false, 'nothing is added to the thread unless the run has the relay');
       const { CODEX_INTERNAL_ORIGINATOR_OVERRIDE: originator, ...sdkEnv } = sdk.env;
       assert.equal(originator, 'codex_sdk_ts', 'the only env key the SDK adds itself');
       assert.deepEqual(codexAppServerEnv(run.runEnv), { ...sdkEnv, ...CODEX_REMOTE_CONTROL_LEVER });
@@ -127,6 +128,27 @@ describe('entry rules', () => {
     assert.match(codexHookTrustProblem(list(), home, expected) ?? '', /not loaded/u);
     assert.match(codexHookTrustProblem(list(hook('a', 'trusted'), hook('b', 'untrusted')), home, expected) ?? '', /\(b\)/u);
     assert.equal(codexHookTrustProblem(list(hook('b', 'untrusted', 'true # member-own')), home, []), null, 'a member hook is the member\'s');
+  });
+
+  it('ADR-134 A2: the thread config is exactly one server with exactly two tools; argv keeps mcp_servers={}', () => {
+    const relay = { url: 'http://127.0.0.1:4100/mcp', token: 'nprt_x', toolNames: ['list_sessions', 'send_message'] };
+    assert.deepEqual(composeCodexRelayThreadConfig(relay, codexRelayServerName(['private_one'])), { mcp_servers: { nassaj_relay: {
+      url: relay.url, http_headers: { Authorization: 'Bearer nprt_x' }, enabled_tools: ['list_sessions', 'send_message'],
+      default_tools_approval_mode: 'approve', startup_timeout_sec: 5, tool_timeout_sec: 30, required: false,
+    } } });
+    const { config, threadOptions } = runFor('default', undefined, undefined, 'cloud');
+    const lines = valuesAfter(codexAppServerArgs(config, threadOptions), '--config').filter(line => line!.startsWith('mcp_servers'));
+    assert.deepEqual(lines, ['mcp_servers={}']);
+  });
+
+  it('ADR-280 §5: the effective mode is read from the sandbox and approval values', () => {
+    const mode = (name: string, full?: string) => {
+      const { sandboxMode, approvalPolicy } = mapPermissionModeToCodexOptions(name, full ? { CODEX_ALLOW_FULL_ACCESS: full } : {});
+      return codexEffectivePermissionMode(sandboxMode, approvalPolicy);
+    };
+    assert.deepEqual(MODES.map(name => mode(name)), ['default', 'acceptEdits', 'acceptEdits'], 'without the flag bypass is capped');
+    assert.deepEqual(MODES.map(name => mode(name, 'true')), ['default', 'bypassPermissions', 'bypassPermissions']);
+    assert.equal(codexEffectivePermissionMode('read-only', 'never'), 'default');
   });
 
   it('input: text joins as the SDK prompt does; images are native local images', () => {

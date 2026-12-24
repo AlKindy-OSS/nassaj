@@ -85,7 +85,7 @@ export function readCredentialNotLinked(source: unknown): CredentialNotLinkedInf
   if (!payload) return null;
   const provider = typeof payload.provider === 'string' && PROVIDER_ID.test(payload.provider)
     ? payload.provider : null;
-  const unavailable = payload.reason === 'selected_grant_unavailable';
+  const unavailable = payload.reason === 'selected_grant_unavailable' || payload.reason === 'selected_credential_unavailable';
   const grantorUsername = payload.reason === 'grantor_not_linked' || unavailable
     ? readUsername(payload.grantorUsername) : null;
   const anchorAgent = readAnchorAgent(payload.settingsAnchor);
@@ -131,7 +131,6 @@ const PROVIDER_NAMES: Readonly<Record<string, string>> = {
   antigravity: 'Antigravity',
   agy: 'Antigravity',
   opencode: 'OpenCode',
-  cursor: 'Cursor',
   qwen: 'Qwen',
   kimi: 'Kimi',
   deepseek: 'DeepSeek',

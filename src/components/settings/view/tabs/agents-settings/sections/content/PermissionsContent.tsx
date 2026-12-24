@@ -460,7 +460,7 @@ type AntigravityPermissionsProps = {
 
 /*
  * agy (Antigravity CLI) does not expose configurable allow/deny tool lists or a
- * selectable permission mode the way Claude/Cursor/Codex do. The server
+ * selectable permission mode the way Claude/Codex do. The server
  * always spawns agy with `--dangerously-skip-permissions` and the agent's
  * autonomy is governed inside agy's own CLI settings, not from this UI. We
  * surface that reality here so the Permissions tab is never blank and matches

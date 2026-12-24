@@ -13,6 +13,7 @@ import { spawnOpenCode2Turn } from './turn.js';
 
 /** Gen-2 process start. */
 export const OPENCODE_GEN2_LAUNCH: OpenCodeLaunch = Object.freeze({
+  offersRelay: false,
   buildRunArgs: gen2RunArgs,
   assertArgsAllowed: assertGen2RunArgs,
   applyParityEnv: applyOpenCode2ParityEnv,

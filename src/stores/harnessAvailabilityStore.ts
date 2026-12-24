@@ -49,6 +49,8 @@ export type HarnessAvailabilitySnapshot = Readonly<{
    * yet (T-2237). An answer without the field reads as true: nothing to ask.
    */
   defaultConfirmed: boolean;
+  /** Harnesses a server on Windows cannot start yet; absent elsewhere. */
+  notReadyOnWindows?: readonly BodyAxisId[];
   /** `initial` = no answer yet; `cached` = last answer from a previous load. */
   source: HarnessAvailabilitySource;
   /** Code of the last failed read, null after a good one. */
@@ -75,7 +77,7 @@ const isToggleable = (value: unknown): value is BodyAxisId =>
  */
 export function parseHarnessAvailabilityResponse(body: unknown): HarnessAvailabilityResponse | null {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) return null;
-  const { enabled, default: fallback, revision, defaultConfirmed } = body as Record<string, unknown>;
+  const { enabled, default: fallback, revision, defaultConfirmed, notReadyOnWindows } = body as Record<string, unknown>;
   if (!Array.isArray(enabled) || enabled.length === 0 || !enabled.every(isToggleable)) return null;
   if (fallback !== null && !(isToggleable(fallback) && enabled.includes(fallback))) return null;
   if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) return null;
@@ -84,6 +86,7 @@ export function parseHarnessAvailabilityResponse(body: unknown): HarnessAvailabi
     default: fallback,
     revision,
     defaultConfirmed: defaultConfirmed !== false,
+    ...(Array.isArray(notReadyOnWindows) ? { notReadyOnWindows: notReadyOnWindows.filter(isToggleable) } : {}),
   };
 }
 
@@ -132,13 +135,18 @@ async function errorCode(response: Response): Promise<string> {
 }
 
 async function fetchOnce(): Promise<HarnessAvailabilitySnapshot> {
+  // A save or conflict may publish while either the request or its body is
+  // pending. Compare identities, not revisions: a fresh GET must still be
+  // able to replace a higher cache revision after a server reset.
+  const startedWith = snapshot;
   try {
     const response = await authenticatedFetch(HARNESS_AVAILABILITY_PATH);
-    if (response.ok && applyHarnessAvailabilityResponse(await response.json())) return snapshot;
+    const body = response.ok ? await response.json() : null;
+    if (snapshot !== startedWith || applyHarnessAvailabilityResponse(body)) return snapshot;
     const error = response.ok ? 'invalid_response' : await errorCode(response);
-    publish({ ...snapshot, error });
+    if (snapshot === startedWith) publish({ ...snapshot, error });
   } catch {
-    publish({ ...snapshot, error: 'network' });
+    if (snapshot === startedWith) publish({ ...snapshot, error: 'network' });
   }
   return snapshot;
 }
@@ -165,7 +173,13 @@ function readFrame(raw: unknown): { kind?: unknown; revision?: unknown } | null 
 export function ingestHarnessAvailabilityFrame(raw: unknown): boolean {
   const frame = readFrame(raw);
   if (frame?.kind !== HARNESS_AVAILABILITY_CHANGED_KIND) return false;
-  if (frame.revision !== snapshot.revision || snapshot.source !== 'live') void refreshHarnessAvailability();
+  // A read started before this frame can miss its update. Recheck after
+  // that read settles; a burst of frames shares the follow-up request.
+  const refreshIfChanged = () => {
+    if (frame.revision !== snapshot.revision || snapshot.source !== 'live') void refreshHarnessAvailability();
+  };
+  if (inFlight) void inFlight.then(refreshIfChanged);
+  else refreshIfChanged();
   return true;
 }
 

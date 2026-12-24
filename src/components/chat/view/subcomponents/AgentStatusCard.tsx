@@ -54,7 +54,6 @@ import {
 const PROVIDER_LABEL_KEYS: Record<string, string> = {
   claude: 'messageTypes.claude',
   codex: 'messageTypes.codex',
-  cursor: 'messageTypes.cursor',
   opencode: 'messageTypes.opencode',
   deepseek: 'messageTypes.deepseek',
   glm: 'messageTypes.glm',

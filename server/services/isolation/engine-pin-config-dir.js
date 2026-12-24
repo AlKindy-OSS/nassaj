@@ -134,11 +134,12 @@ export function stripSettingsCredentials(settings) {
 /**
  * A copy of a global config (.claude.json) without its stored API key.
  * @param {Record<string, unknown>} config
+ * @param {readonly string[]} [extraKeys] further top-level keys to drop (ADR-273 M2)
  * @returns {Record<string, unknown>}
  */
-export function stripGlobalConfigCredentials(config) {
+export function stripGlobalConfigCredentials(config, extraKeys = []) {
   const next = { ...config };
-  for (const key of GLOBAL_CONFIG_FORBIDDEN) delete next[key];
+  for (const key of [...GLOBAL_CONFIG_FORBIDDEN, ...extraKeys]) delete next[key];
   return next;
 }
 
@@ -283,9 +284,10 @@ function stripDerivedSettingsEnv(derivedDir, stripEnvKeys) {
  * Rebuilds the derived dir from the source layout. Caller holds the lock.
  * @param {{configDir: string, globalConfig: string}} source
  * @param {string} derivedDir
- * @param {{operatorHome?: string, stripEnvKeys?: readonly string[], privateEntries?: readonly string[]}} opts
+ * @param {{operatorHome?: string, stripEnvKeys?: readonly string[], privateEntries?: readonly string[],
+ *   stripGlobalKeys?: readonly string[]}} opts
  */
-function rebuildDerivedConfigDir(source, derivedDir, { operatorHome, stripEnvKeys = [], privateEntries = [] }) {
+function rebuildDerivedConfigDir(source, derivedDir, { operatorHome, stripEnvKeys = [], privateEntries = [], stripGlobalKeys = [] }) {
   ensurePrivateDir(derivedDir);
   for (const name of DERIVED_FORBIDDEN_FILES) fs.rmSync(path.join(derivedDir, name), { force: true });
   const settings = readJsonObject(path.join(source.configDir, 'settings.json'), 'user settings') ?? {};
@@ -293,7 +295,7 @@ function rebuildDerivedConfigDir(source, derivedDir, { operatorHome, stripEnvKey
   applyOperatorPolicy(derivedDir, operatorHome);
   stripDerivedSettingsEnv(derivedDir, stripEnvKeys);
   const config = readJsonObject(source.globalConfig, 'global config', { retryOnce: true }) ?? {};
-  writeJsonAtomic(path.join(derivedDir, '.claude.json'), stripGlobalConfigCredentials(config));
+  writeJsonAtomic(path.join(derivedDir, '.claude.json'), stripGlobalConfigCredentials(config, stripGlobalKeys));
   linkSharedEntries(source.configDir, derivedDir, privateEntries);
   verifyDerivedConfigDir(derivedDir, stripEnvKeys);
 }
@@ -389,12 +391,13 @@ export async function withDerivedDirLock(derivedDir, operation) {
  * Throws a typed refusal (never degrades to the source dir).
  * @param {NodeJS.ProcessEnv} env the spawn env, before CLAUDE_CONFIG_DIR is replaced
  * @param {{operatorHome?: string, derivedName?: string, stripEnvKeys?: readonly string[],
- *   privateEntries?: readonly string[]}} [opts]
+ *   privateEntries?: readonly string[], stripGlobalKeys?: readonly string[]}} [opts]
  *   operatorHome is a test seam; derivedName selects the sibling dir (ADR-227:
  *   one per local server, see localEngineDerivedDirName); stripEnvKeys are
  *   settings env keys the spawn env must win over (the CLI applies settings env
  *   after the spawn env); privateEntries get the derived dir's own directory
- *   instead of a link into the member tree
+ *   instead of a link into the member tree; stripGlobalKeys are extra `.claude.json`
+ *   keys to drop (the account identity, ADR-273 §3.4 assertion 3)
  * @returns {Promise<string>}
  */
 export async function prepareEnginePinConfigDir(env, opts = {}) {

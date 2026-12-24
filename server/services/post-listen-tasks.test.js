@@ -109,11 +109,15 @@ setTimeout(() => {}, 200); // the only referenced handle: exits long before the 
 
 const INDEX = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 /** ADR-257 §6: what may run after listen; `prune_orphan_session_refs` is never on this list. */
-const DEFERRABLE = new Set(['prewarm_codex_identity', 'record_live_generation', 'prune_audit_log', 'audit_participant_ownership']);
+const DEFERRABLE = new Set([
+    'prewarm_codex_identity', 'record_live_generation', 'prune_audit_log', 'audit_participant_ownership',
+    // Every agy launch does the same work itself: ADR-275 S7 (the policy proof), ADR-278 (the member plugin).
+    'prewarm_agy_policy', 'sync_agy_plugins',
+]);
 
-test('server/index.js defers only ADR-257 §6 work, and starts the queue after normal admission', () => {
+test('server/index.js defers only work activation does not need, and starts the queue after normal admission', () => {
     const deferred = [...INDEX.matchAll(/postListenTasks\.add\('([a-z_]+)'/g)].map((match) => match[1]);
-    assert.deepEqual(deferred.sort(), ['prewarm_codex_identity', 'record_live_generation']);
+    assert.deepEqual(deferred.sort(), ['prewarm_agy_policy', 'prewarm_codex_identity', 'record_live_generation', 'sync_agy_plugins']);
     assert.ok(deferred.every((name) => DEFERRABLE.has(name)));
     assert.doesNotMatch(INDEX, /startupTimer\.step\('prewarm_codex_identity'/, 'the prewarm is no longer a pre-listen step');
     assert.doesNotMatch(INDEX, /LIVE_GENERATION_RECORD_DELAY_MS/, 'the record has no timer of its own');

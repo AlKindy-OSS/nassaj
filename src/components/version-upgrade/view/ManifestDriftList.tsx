@@ -9,7 +9,7 @@ import { DETAIL_TEXT } from './updateStyles';
  *
  * They arrive as a structured field and not inside `message` on purpose: the
  * server sanitizes that message and folds every `a/b/c` to `c`, which turned
- * `uqud-x/lifetrip/logo.svg` into a filename the operator could not find
+ * `uqud-x/sitedemo/logo.svg` into a filename the operator could not find
  * (T-1804). Paths are dist-relative and rendered as plain text; `<bdi>` keeps
  * a Latin path readable inside the Arabic dialog.
  */

@@ -1,17 +1,21 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { onProviderAccountChanged, type ProviderAccountChange } from '../../provider-auth/providerAccountEvents';
+import { noteAccountsChanged, noteMainAccountChanged } from '../../credential-switch/credentialTurns';
+
 import { useSettingsController } from './useSettingsController';
 
 let identity = new AbortController();
 vi.mock('../../auth/accountIdentityBarrier', () => ({ identityRequestSignal: () => identity.signal }));
 const fetchSettings = vi.hoisted(() => vi.fn());
 const refreshProviderAuthStatuses = vi.hoisted(() => vi.fn());
+const checkProviderAuthStatus = vi.hoisted(() => vi.fn());
 vi.mock('../../../contexts/ThemeContext', () => ({ useTheme: () => ({}) }));
 vi.mock('../../../stores/connectorsStore', () => ({ loadConnectors: vi.fn() }));
 vi.mock('../../../utils/api', () => ({ authenticatedFetch: fetchSettings }));
 vi.mock('../../provider-auth/hooks/useProviderAuthStatus', () => ({
-  useProviderAuthStatus: () => ({ refreshProviderAuthStatuses }),
+  useProviderAuthStatus: () => ({ refreshProviderAuthStatuses, checkProviderAuthStatus }),
 }));
 
 const prefs = {
@@ -34,6 +38,21 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   localStorage.clear();
+});
+
+it('B-2133: a finished agent sign-in tells the open chats, a failed one does not', async () => {
+  const changes: ProviderAccountChange[] = [];
+  const stop = onProviderAccountChanged((change) => changes.push(change));
+  const { result } = open();
+  await settle();
+  act(() => result.current.openLoginForProvider('codex'));
+  checkProviderAuthStatus.mockResolvedValue({ authenticated: false });
+  await act(async () => result.current.handleLoginComplete(1));
+  expect(changes).toEqual([]);
+  checkProviderAuthStatus.mockResolvedValue({ authenticated: true });
+  await act(async () => result.current.handleLoginComplete(0));
+  stop();
+  expect(changes).toEqual([{ provider: 'codex', bypassCache: true }]);
 });
 
 describe('settings persistence across immediate close', () => {
@@ -193,4 +212,17 @@ describe('settings persistence across immediate close', () => {
     await act(async () => { finish(response()); });
     expect(writes()).toEqual([{ events: { stop: false } }, { events: { stop: true } }]);
   });
+});
+
+it('a saved main key probes the accounts again, a change to the extra ones does not', async () => {
+  const view = open();
+  await settle();
+  refreshProviderAuthStatuses.mockClear();
+  noteAccountsChanged();
+  expect(refreshProviderAuthStatuses).not.toHaveBeenCalled();
+  noteMainAccountChanged();
+  expect(refreshProviderAuthStatuses).toHaveBeenCalledOnce();
+  view.unmount();
+  noteMainAccountChanged();
+  expect(refreshProviderAuthStatuses).toHaveBeenCalledOnce();
 });

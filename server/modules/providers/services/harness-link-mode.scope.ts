@@ -10,17 +10,21 @@ import {
   isUnifiedVendorKeysEnabled,
   readLinkModeRecordState,
 } from '@/services/isolation/provider-secrets-store.js';
-import { credentialPrincipalId } from '@/services/isolation/credential-principal.js';
+import { credentialOwnerId, resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
+import { extraHandleKey, isExtraHandle } from '@/services/isolation/credential-extras.js';
 
 import { readHarnessCredentialInventory, type LinkHarness } from './harness-credential-inventory.js';
 import { normalizeLinkModeRecord } from './harness-link-mode.policy.js';
 import {
   assertLinkModeRunAllowed as assertRunAllowedWith,
   isLinkModeHarness,
+  linkModeKeyMissingError,
   type LinkModeRecordState,
   type LinkModeRunDeps,
   type LinkModeRunOptions,
 } from './harness-link-mode.service.js';
+
+type CredentialHandle = NonNullable<ReturnType<typeof resolveCredentialChoice>>;
 
 /**
  * G1 H-1: the tree a member's writer lands in, which owns the link mode, its lock
@@ -34,7 +38,7 @@ function treeOwner(userId: string | number | null | undefined): string | number 
 
 /** A run honours credential grants (T-1675): a grantee runs on the grantor's tree. */
 function runPrincipal(userId: string | number | null | undefined, harness: LinkHarness): string | number | null | undefined {
-  return credentialPrincipalId(userId, harness);
+  return credentialOwnerId(userId, harness);
 }
 
 /**
@@ -64,12 +68,23 @@ export const linkModeScopeDeps: LinkModeRunDeps = {
  * (409 `LINK_MODE_RECORD_UNREADABLE`, B-1547). Any other provider, and the flag
  * off, pass through untouched. Synchronous and read-only. Pass
  * `honorGrants: false` only for a spawn whose env was built with grants off.
+ *
+ * ADR-273 M1: the gate reads the SELECTED credential's kind. An extra is an API key by
+ * itself, so only its own key counts and the owner's link mode says nothing about it. A
+ * primary is judged by its owner's link mode, as before. `credential` is the admitted
+ * handle; without one the member's current choice is read.
  */
 export function assertLinkModeRunAllowed(
   userId: string | number | null | undefined,
   provider: string,
-  options: LinkModeRunOptions = {},
+  options: LinkModeRunOptions & { credential?: CredentialHandle | null } = {},
 ): void {
   if (!isLinkModeHarness(provider)) return;
-  assertRunAllowedWith(linkModeScopeDeps, userId, provider, options);
+  const { credential, ...rest } = options;
+  const handle = rest.honorGrants === false ? null : credential ?? resolveCredentialChoice({ user: userId, unit: provider });
+  if (handle && isExtraHandle(handle)) {
+    if (extraHandleKey(handle) === null) throw linkModeKeyMissingError(provider);
+    return;
+  }
+  assertRunAllowedWith(linkModeScopeDeps, userId, provider, credential && handle ? { ...rest, treeOwnerId: handle.ownerId } : rest);
 }

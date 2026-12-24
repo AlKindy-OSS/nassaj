@@ -488,3 +488,67 @@ describe('T-2225: each incoming grant shows its own weekly and current usage', (
     assert.deepEqual((await call('GET', route, m3)).json, { options: [] });
   });
 });
+
+describe('Confirm my Claude subscription after the last grant disappears', () => {
+  const endpoint = '/api/credential-grants/claude/confirm-lost';
+  const body = { ownerUserId: null, confirmLostOwnerUserId: m1.id };
+  const confirm = (member: Member) => call('PUT', endpoint, member, body);
+
+  async function lostGrant(name: string) {
+    const { credentialGrantsDb, credentialRegistryDb } = await import('@/modules/database/index.js');
+    const member = asMember(userDb.createUser(name, 'hash', 'user'));
+    linkClaude(member, 25);
+    credentialGrantsDb.grant(m1.id, member.id, 'claude');
+    credentialGrantsDb.revoke(m1.id, member.id, 'claude');
+    return { member, grants: credentialGrantsDb, registry: credentialRegistryDb };
+  }
+
+  it('remembers my explicit confirmation after reopening, leaving other grants and chat pins intact', async () => {
+    const { member, grants, registry } = await lostGrant('confirm-own');
+    grants.grant(m1.id, member.id, 'codex');
+    registry.pinSession('pinned-chat', member.id, 'claude', `p${m1.id}-claude`);
+    const before = grants.listByGrantee(member.id);
+    const overview = async () => (await call('GET', '/api/credential-grants/', member)).json.data.selections.claude;
+    assert.equal((await overview()).lost, true);
+    const saved = await confirm(member);
+    assert.equal(saved.status, 200);
+    const own = { ownerUserId: null, lost: false, reason: null };
+    assert.deepEqual(saved.json.data.selections.claude, own);
+    assert.deepEqual(await overview(), own);
+    assert.deepEqual(grants.listByGrantee(member.id), before);
+    assert.equal(registry.getPin('pinned-chat', member.id, 'claude'), `p${m1.id}-claude`);
+  });
+
+  it('does not overwrite another choice, a restored or new grant, or an unlinked personal account', async () => {
+    const { member, grants } = await lostGrant('confirm-stale');
+    for (const owner of [m1, m4]) {
+      grants.grant(owner.id, member.id, 'claude');
+      const before = grants.listByGrantee(member.id);
+      assert.equal((await confirm(member)).status, 409);
+      assert.deepEqual(grants.listByGrantee(member.id), before);
+      grants.revoke(owner.id, member.id, 'claude');
+    }
+    grants.select(member.id, 'claude', m4.id);
+    assert.equal((await confirm(member)).status, 409);
+    assert.equal(grants.getSelection(member.id, 'claude')?.ownerUserId, m4.id);
+    grants.select(member.id, 'claude', m1.id);
+    unlinkClaude(member);
+    assert.equal((await confirm(member)).status, 409);
+    assert.equal(grants.getSelection(member.id, 'claude')?.ownerUserId, m1.id);
+  });
+
+  it('requires an explicit valid choice and refuses the named credential path', async () => {
+    const { member, grants } = await lostGrant('confirm-named');
+    assert.equal((await call('PUT', endpoint, member, { confirmLostOwnerUserId: m1.id })).status, 400);
+    assert.equal((await call('PUT', endpoint, member, { ...body, confirmLostOwnerUserId: true })).status, 400);
+    const previous = process.env.NASSAJ_MULTI_CREDENTIALS;
+    try {
+      process.env.NASSAJ_MULTI_CREDENTIALS = '1';
+      assert.equal((await confirm(member)).status, 409);
+      assert.equal(grants.getSelection(member.id, 'claude')?.ownerUserId, m1.id);
+    } finally {
+      if (previous === undefined) delete process.env.NASSAJ_MULTI_CREDENTIALS;
+      else process.env.NASSAJ_MULTI_CREDENTIALS = previous;
+    }
+  });
+});

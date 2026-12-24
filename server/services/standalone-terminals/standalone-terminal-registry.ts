@@ -41,16 +41,14 @@ import { randomUUID } from 'node:crypto';
 import pty, { type IPty } from 'node-pty';
 import type { WebSocket } from 'ws';
 
-// Namespace import (not `import { projectsDb }`): unit tests module-mock this
-// barrel with only the subset they exercise; a namespace binding tolerates a
-// member a mock omits (same rationale as chat-websocket.service.ts).
-import * as databaseModule from '@/modules/database/index.js';
 import {
   isProjectMembershipEnforced,
   resolveWorkspaceProjectAdmission,
   userCanSeeAllProjects,
 } from '@/modules/database/repositories/project-access.js';
+import { projectPathWriteState } from '@/modules/projects/services/project-path-write.service.js';
 import { prioritizeUserNpmGlobalBin } from '@/modules/websocket/services/shell-websocket.service.js';
+import { CageDatabaseRefusal } from '@/services/isolation/provider-cage-refusal.js';
 import { resolveCagedLaunch } from '@/services/isolation/provider-cage-wiring.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
 import { reconcileClaudeSkillsForEnv } from '@/services/isolation/claude-skills-link.js';
@@ -63,6 +61,7 @@ import {
   registerManagedClaudeTerminal,
   revokeManagedClaudeTerminal,
 } from '@/services/isolation/managed-claude-launch-broker.js';
+import { usesWindowsTerminal, windowsTerminalLaunch } from '@/services/isolation/windows-terminal.js';
 
 // ── Constants (ADR-063) ──────────────────────────────────────────────────────
 
@@ -120,6 +119,8 @@ export type StandaloneTerminalWire = {
   lastActivityAt: string;
   attached: boolean;
   hasInitialCommand: boolean;
+  /** T-2255: an agent typed here sends secrets to the model unmasked. Only sent when true (Windows). */
+  secretsNotHidden?: true;
 };
 
 export type StandaloneTerminalFailure = {
@@ -131,6 +132,7 @@ export type StandaloneTerminalFailure = {
     | 'invalid_initial_command'
     | 'invalid_terminal_mode'
     | 'terminal_limit_reached'
+    | 'sandbox_refused'
     | 'not_found';
   error: string;
 };
@@ -283,6 +285,7 @@ function toWire(entry: StandaloneTerminalEntry): StandaloneTerminalWire {
     lastActivityAt: entry.lastActivityAt,
     attached: entry.ws !== null,
     hasInitialCommand: entry.initialCommand !== null,
+    ...(usesWindowsTerminal() ? { secretsNotHidden: true } : {}),
   };
 }
 
@@ -342,35 +345,12 @@ function trimExitedForUser(userId: number): void {
 }
 
 /**
- * B-1411 cwd launch gate — same rule as isProjectPathWritableByUser in
- * chat-websocket.service.ts (re-implemented on the database barrel to keep this
- * service outside the websocket module graph). Enforce off: the previous
- * visibility rule exactly (unregistered directory allowed, registered project
- * must be visible). Enforce on: the cwd resolves (realpath, sub-directory,
- * symlink) to the nearest registered containing project, whose WRITE predicate
- * decides. A UI/API gate, not an OS boundary (one uid). The caller maps a
- * refusal onto the same INVALID_CWD failure as a nonexistent path.
+ * Launch gate of the terminal's folder: the same rule as chats and `/shell` (ADR-282). The caller
+ * maps a refusal onto the same INVALID_CWD failure as a nonexistent path.
  */
 function isCwdWritableByUser(cwd: string, userId: string | number): boolean {
-  const numericUserId =
-    typeof userId === 'number'
-      ? userId
-      : typeof userId === 'string' && userId.trim() !== ''
-        ? Number.parseInt(userId, 10)
-        : null;
-
-  const resolvedUserId = Number.isInteger(numericUserId) ? (numericUserId as number) : null;
-  if (isProjectMembershipEnforced()) {
-    const admission = resolveWorkspaceProjectAdmission(cwd, resolvedUserId);
-    if (!admission.allowed) return false;
-    if (!admission.projectId) return true;
-    return databaseModule.projectsDb.isProjectWritableByUser(admission.projectId, resolvedUserId) === true;
-  }
-  const projectRow = databaseModule.projectsDb.getProjectPath(cwd);
-  if (!projectRow) {
-    return true;
-  }
-  return databaseModule.projectsDb.isProjectVisibleToUser(projectRow.project_id, resolvedUserId);
+  const numericUserId = typeof userId === 'number' ? userId : Number.parseInt(String(userId), 10);
+  return projectPathWriteState(cwd, Number.isInteger(numericUserId) ? numericUserId : null, 'launch') !== 'refused';
 }
 
 /** Clamps a resize dimension to a sane integer range, with a fallback. */
@@ -476,26 +456,16 @@ export function createStandaloneTerminal(
   // B-MU-PTY-ENV: per-user isolated credential env via the central seam — the
   // same resolver and provider key ('claude') as the project shell PTY.
   // T-1675: interactive terminals never run on a delegated credential.
-  const isolatedEnv = resolveProviderEnv(userId, 'claude', process.env, 'chat', { honorGrants: false });
+  const isolatedEnv = resolveProviderEnv(userId, 'claude', process.env);
   // ADR-203: the terminal's claude reads <CLAUDE_CONFIG_DIR>/skills; reconcile first.
   reconcileClaudeSkillsForEnv(isolatedEnv);
 
   // B-90: hoist the user's npm-global binaries to the front of PATH, deriving
   // every candidate from the ISOLATED env so per-user isolation is preserved.
   const prioritizedPath = prioritizeUserNpmGlobalBin(isolatedEnv, cwd);
-  const managedEnv = installManagedClaudeTerminalEnv(
-    { ...isolatedEnv, [prioritizedPath.key]: prioritizedPath.value },
-    { userId, mode, sessionId },
-  );
-  const principal = input.authenticatedPrincipal as { authenticationKind?: unknown; authorizationGeneration?: unknown } | undefined;
-  const broker = principal && typeof principal.authenticationKind === 'string'
-    && Number.isSafeInteger(principal.authorizationGeneration)
-    ? registerManagedClaudeTerminal({
-      authenticatedPrincipal: input.authenticatedPrincipal, userId, mode, sessionId, cwd,
-      realBinary: managedEnv.NASSAJ_MANAGED_CLAUDE_REAL_BIN!, baseEnv: isolatedEnv,
-    })
-    : null;
-
+  const prioritizedEnv = { ...isolatedEnv, [prioritizedPath.key]: prioritizedPath.value };
+  const windows = usesWindowsTerminal() ? windowsTerminalLaunch(prioritizedEnv, initialCommand) : null;
+  const managedEnv = windows?.env ?? installManagedClaudeTerminalEnv(prioritizedEnv, { userId, mode, sessionId });
   // Do not use a login/profile shell here: startup files can reorder PATH and
   // place the real Claude binary ahead of the managed wrapper. Because an
   // rc-free bash otherwise falls back to the unhelpful `bash-<version>$`
@@ -506,13 +476,29 @@ export function createStandaloneTerminal(
 
   // T-897: route the launch through the provider cage (default OFF ⇒ returned
   // unchanged), exactly like the project shell PTY.
-  const ptyLaunch = resolveCagedLaunch({
-    userId,
-    provider: 'claude',
-    cmd: 'bash',
-    args: shellArgs,
-    cwd,
-  });
+  const shell = windows?.cmd ?? 'bash';
+  let ptyLaunch: ReturnType<typeof resolveCagedLaunch>;
+  try {
+    ptyLaunch = resolveCagedLaunch({
+      userId,
+      provider: 'claude',
+      cmd: shell,
+      args: windows?.args ?? shellArgs,
+      cwd,
+    });
+  } catch (error) {
+    if (!(error instanceof CageDatabaseRefusal)) throw error;
+    return { ok: false, status: 409, code: 'sandbox_refused', error: error.message };
+  }
+
+  const principal = input.authenticatedPrincipal as { authenticationKind?: unknown; authorizationGeneration?: unknown } | undefined;
+  const broker = !windows && principal && typeof principal.authenticationKind === 'string'
+    && Number.isSafeInteger(principal.authorizationGeneration)
+    ? registerManagedClaudeTerminal({
+      authenticatedPrincipal: input.authenticatedPrincipal, userId, mode, sessionId, cwd,
+      realBinary: managedEnv.NASSAJ_MANAGED_CLAUDE_REAL_BIN!, baseEnv: isolatedEnv,
+    })
+    : null;
 
   const nowIso = new Date().toISOString();
   const entry: StandaloneTerminalEntry = {

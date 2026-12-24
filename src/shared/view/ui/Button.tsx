@@ -21,6 +21,8 @@ const buttonVariants = cva(
       size: {
         default: 'h-[var(--control-height-default)] px-4 py-2',
         sm: 'h-[var(--control-height-compact)] rounded-md px-3 text-sm',
+        // `sm` for a label too long for one line on a phone: same height until it wraps.
+        smWrap: 'h-auto min-h-[var(--control-height-compact)] whitespace-normal rounded-md px-3 py-1.5 text-start text-sm',
         lg: 'h-[var(--control-height-touch)] rounded-md px-8',
         icon: 'h-[var(--control-height-default)] w-[var(--control-height-default)]',
       },

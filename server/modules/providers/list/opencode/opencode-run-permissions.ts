@@ -20,10 +20,12 @@
 import { resolveClaudeEffectivePermissionMode, resolveClaudeRequestedPermissionMode }
   from '@/services/isolation/claude-permission-mode.js';
 import { claudeSpawnEnvFor } from '@/services/isolation/claude-spawn-env.js';
+import { resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
 import { mapPermissionModeToVendorFlags } from '@/services/isolation/vendor-cli-permissions.js';
 import { createClaudeParityEngine } from '@/services/permission-parity/claude-parity-engine.js';
 import { opencodeParityAdapter } from '@/services/permission-parity/opencode-claude-tools.js';
 
+import { type OpenCodeRelay, withOpenCodeRelayTools } from './opencode-relay.js';
 import { OpenCodeParityRefusal, type OpenCodeRuleIr, PARITY_CODES, prepareOpenCodeL1 } from './opencode-parity-launch.js';
 
 /** Error code for a permission opencode rejected on its own, with no one asked. */
@@ -45,6 +47,8 @@ export type OpenCodeEngineTurn = {
   mcpServers: string[];
   /** The OpenCode child env (XDG_CONFIG_HOME for the harness-config sensitive set). */
   harnessEnv: NodeJS.ProcessEnv;
+  /** ADR-280: the session relay this turn offers, whose own tools never ask. */
+  relay?: OpenCodeRelay | null;
 };
 
 export type OpenCodePermissionParity = {
@@ -101,7 +105,9 @@ export function resolveOpenCodePermissionParity(
   context: { userId: string | number | null; cwd: string },
   deps: LaunchDeps = {},
 ): OpenCodePermissionParity {
-  const readEnv = deps.claudeEnv ?? ((userId) => claudeSpawnEnvFor(userId, process.env));
+  // ADR-273 READ: the tree the member's Claude turn runs on (current choice), never a bearer.
+  const readEnv = deps.claudeEnv
+    ?? ((userId) => claudeSpawnEnvFor(userId, process.env, { credential: resolveCredentialChoice({ user: userId, unit: 'claude' }) }));
   const env = claudeEnvOrRefuse(readEnv, context.userId);
   const claudeMode = resolveClaudeEffectivePermissionMode(options, {
     env, cwd: context.cwd, managedSettingsDir: deps.managedSettingsDir,
@@ -116,11 +122,11 @@ export function resolveOpenCodePermissionParity(
     managedSettingsDir: deps.managedSettingsDir, emit: deps.emitL1,
   });
   const adapter = (deps.adapter ?? OPENCODE_ADAPTER) as EngineInput['adapter'];
-  const createEngine = (turn: OpenCodeEngineTurn) => {
+  const createEngine = ({ relay, ...turn }: OpenCodeEngineTurn) => {
     try {
       return createClaudeParityEngine({
         userId: context.userId, cwd: context.cwd, permissionMode: claudeMode, managedSettingsDir: deps.managedSettingsDir,
-        claudeEnv: () => env, requireClaudeEnv: true, disallowedTools, adapter, ...turn,
+        claudeEnv: () => env, requireClaudeEnv: true, disallowedTools, adapter: relay ? withOpenCodeRelayTools(adapter, relay) : adapter, ...turn,
       });
     } catch (error) {
       const code = (error as { code?: unknown })?.code;

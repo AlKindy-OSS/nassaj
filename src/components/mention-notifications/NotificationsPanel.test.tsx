@@ -52,7 +52,7 @@ function routes(map: Record<string, Route | unknown>) {
   authenticatedFetch.mockImplementation(async (url: string, init?: RequestInit) => {
     const key = `${init?.method ?? 'GET'} ${url}`;
     const hit = Object.entries(map).find(([pattern]) => key.startsWith(pattern));
-    if (!hit) return response({ unreadCount: 0 });
+    if (!hit) return response(url === '/api/reminders' ? { items: [], unreadCount: 0 } : { unreadCount: 0 });
     const value = typeof hit[1] === 'function' ? (hit[1] as Route)(url, init) : hit[1];
     return value instanceof Promise ? value : value;
   });
@@ -60,7 +60,7 @@ function routes(map: Record<string, Route | unknown>) {
 
 async function openPanel() {
   await act(async () => {});
-  const bell = screen.getByRole('button', { name: /bellLabel/ });
+  const bell = screen.getByRole('button', { name: /notificationCenter\.(bellLabel|title)/ });
   await act(async () => { fireEvent.click(bell); });
   return bell;
 }
@@ -86,7 +86,7 @@ describe('NotificationsPanel', () => {
     expect(dialog.getAttribute('aria-modal')).toBeNull();
     expect(dialog.querySelector('[aria-busy="true"]')).not.toBeNull();
     await act(async () => { release(response({ items: [], nextCursor: null, unreadCount: 0 })); });
-    expect(within(dialog).getByText('mentionNotifications.empty')).toBeTruthy();
+    expect(within(dialog).getByText('notificationCenter.empty')).toBeTruthy();
   });
 
   it('renders rows as links with plain-text excerpt in bdi and an sr-only unread marker', async () => {
@@ -99,8 +99,8 @@ describe('NotificationsPanel', () => {
     const links = within(screen.getByRole('dialog')).getAllByRole('link');
     expect(links).toHaveLength(2);
     expect(links[0].getAttribute('href')).toBe(`/session/s1?im=${uuid(1)}`);
-    expect(within(links[0]).getByText('mentionNotifications.unread').className).toContain('sr-only');
-    expect(within(links[1]).queryByText('mentionNotifications.unread')).toBeNull();
+    expect(within(links[0]).getByText('notificationCenter.unread').className).toContain('sr-only');
+    expect(within(links[1]).queryByText('notificationCenter.unread')).toBeNull();
     const excerpt = within(links[0]).getByText('<b>hi 1</b>', { selector: 'bdi' });
     expect(excerpt.tagName).toBe('BDI');
     expect(links[0].querySelector('b')).toBeNull();
@@ -160,10 +160,10 @@ describe('NotificationsPanel', () => {
     render(<Harness />);
     const bell = await openPanel();
     const dialog = screen.getByRole('dialog');
-    expect(within(dialog).getByText('mentionNotifications.error')).toBeTruthy();
-    expect(bell.getAttribute('aria-label')).toBe('mentionNotifications.bellLabel:7');
+    expect(within(dialog).getByText('notificationCenter.error')).toBeTruthy();
+    expect(bell.getAttribute('aria-label')).toBe('notificationCenter.bellLabel:7');
     fail = false;
-    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'mentionNotifications.retry' })); });
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'notificationCenter.retry' })); });
     expect(within(dialog).getAllByRole('link')).toHaveLength(1);
   });
 
@@ -176,13 +176,13 @@ describe('NotificationsPanel', () => {
     });
     render(<Harness />);
     const bell = await openPanel();
-    const button = within(screen.getByRole('dialog')).getByRole('button', { name: 'mentionNotifications.markAllRead' }) as HTMLButtonElement;
+    const button = within(screen.getByRole('dialog')).getByRole('button', { name: 'notificationCenter.markAllRead' }) as HTMLButtonElement;
     expect(button.disabled).toBe(false);
     await act(async () => { fireEvent.click(button); });
     expect(authenticatedFetch).toHaveBeenCalledWith('/api/notifications/read-all', expect.objectContaining({ method: 'POST' }));
     expect(button.disabled).toBe(true);
-    expect(bell.getAttribute('aria-label')).toBe('mentionNotifications.bellLabelNone');
-    expect(within(screen.getByRole('dialog')).queryByText('mentionNotifications.unread')).toBeNull();
+    expect(bell.getAttribute('aria-label')).toBe('notificationCenter.title');
+    expect(within(screen.getByRole('dialog')).queryByText('notificationCenter.unread')).toBeNull();
   });
 
   it('load more appends via nextCursor and focuses the first appended row', async () => {

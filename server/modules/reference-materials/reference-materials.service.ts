@@ -55,7 +55,6 @@ type ListOptions = {
 const PROVIDERS: readonly LLMProvider[] = Object.freeze([
   'claude',
   'codex',
-  'cursor',
   'antigravity',
   'opencode',
   'deepseek',

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'self'; style-src 'self'; img-src file:; font-src file:; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nassaj</title>
+  <link rel="stylesheet" href="screen.css">
+</head>
+<body>
+  <main hidden>
+    <header>
+      <img id="logo" alt="Nassaj">
+      <button type="button" id="language" class="quiet"></button>
+    </header>
+
+    <section data-screen="starting" role="status" hidden>
+      <h1 data-text="startingTitle"></h1>
+      <p data-text="startingBody"></p>
+    </section>
+
+    <section data-screen="component" hidden>
+      <h1 data-text="componentTitle"></h1>
+      <p data-text="componentBody"></p>
+      <dl data-component></dl>
+      <p class="hint" data-text="componentOnce"></p>
+      <p id="component-problem" class="problem" role="alert"></p>
+      <div class="actions"><button type="button" class="main" id="install-component"></button></div>
+    </section>
+
+    <section data-screen="downloading" role="status" hidden>
+      <h1 data-text="downloadingTitle"></h1>
+      <p data-text="downloadingBody"></p>
+    </section>
+
+    <section data-screen="setup" hidden>
+      <h1 data-text="setupTitle"></h1>
+      <p data-text="setupBody"></p>
+      <form id="setup" novalidate>
+        <div class="field">
+          <label for="username" data-text="name"></label>
+          <input id="username" autocomplete="username" spellcheck="false" aria-describedby="username-error" required>
+          <p id="username-error" class="problem" role="alert"></p>
+        </div>
+        <div class="field">
+          <label for="password" data-text="password"></label>
+          <input id="password" type="password" autocomplete="new-password" aria-describedby="password-hint password-error" required>
+          <p id="password-hint" class="hint" data-text="passwordHint"></p>
+          <p id="password-error" class="problem" role="alert"></p>
+          <label class="check"><input type="checkbox" id="reveal"><span data-text="reveal"></span></label>
+        </div>
+        <button type="submit" class="main" data-text="create"></button>
+      </form>
+      <h2 data-text="placesTitle"></h2>
+      <dl data-places></dl>
+      <p class="hint" data-text="placesProjects"></p>
+    </section>
+
+    <section data-screen="rollback" hidden>
+      <h1 data-text="rollbackTitle"></h1>
+      <p data-text="rollbackBody"></p>
+      <button type="button" class="main" id="restore" data-text="restore"></button>
+      <p class="hint" data-text="rollbackOther"></p>
+    </section>
+
+    <section data-screen="error" role="alert" hidden>
+      <h1 data-text="errorTitle"></h1>
+      <p id="reason"></p>
+      <p class="hint" data-text="logLabel"></p>
+      <p class="path"><bdi dir="ltr" id="log"></bdi></p>
+      <div class="actions">
+        <button type="button" class="main" id="retry" data-text="retry"></button>
+        <button type="button" class="quiet" id="show-log" data-text="showLog"></button>
+      </div>
+    </section>
+  </main>
+  <script src="texts.js"></script>
+  <script src="screen.js"></script>
+</body>
+</html>

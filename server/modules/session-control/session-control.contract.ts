@@ -10,7 +10,7 @@ export const SESSION_CONTROL_TOOL_NAME = 'control_sessions';
 export const SESSION_CONTROL_TOOL = `mcp__${SESSION_CONTROL_SERVER_NAME}__${SESSION_CONTROL_TOOL_NAME}`;
 
 /**
- * Server-only mark on the options of a Claude turn the chat dispatch started for a
+ * Server-only mark on the options of a Claude or Codex turn the chat dispatch started for a
  * member (qa I1). Only such a turn gets the tool; git commit messages, /api/agent and
  * every other runner do not. A Symbol key cannot arrive over JSON.
  */

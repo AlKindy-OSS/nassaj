@@ -14,6 +14,10 @@ import { createPeerDeliveryTurn, PEER_DELIVERY_TURN, readPeerDeliveryTurn } from
 import { createPeerTurnRunner, type PeerTurnRunnerDependencies } from '../peer-turn-runner.js';
 
 type Writer = { send(payload: unknown): void };
+/** Claude's row of the adapter table, as far as the runner reads it. */
+const claude = (over: Partial<PeerTurnRunnerDependencies<Writer>['adapters'][string]> = {}) => ({
+  claude: { commandType: 'claude-command', isUnsupportedPath: () => false, abort: () => undefined, ...over },
+});
 const row = { id: 'pm_x', to_user_id: 7, to_session_id: 'sess-b', attempts: 1, updated_at: 123 } as PeerMessageRow;
 const user = { id: 7, role: 'user', authorization_generation: 3, status: 'active' };
 
@@ -31,8 +35,7 @@ function deps(overrides: Partial<PeerTurnRunnerDependencies<Writer>> = {}) {
     },
     acquireWriterLease: async () => ({ release: () => undefined }),
     runOutsideWriterContext: (fn) => fn(),
-    isUnsupportedPath: () => false,
-    abortSession: () => undefined,
+    adapters: claude(),
     ...overrides,
   };
   return { base, calls };
@@ -59,7 +62,7 @@ test('dispatches as the target owner with an internal_service principal bound to
 
 test('refuses before dispatch: unsupported path, inactive owner, missing session (all permanent)', async () => {
   for (const [overrides, code] of [
-    [{ isUnsupportedPath: () => true }, 'unsupported_dispatch_path'],
+    [{ adapters: claude({ isUnsupportedPath: () => true }) }, 'unsupported_dispatch_path'],
     [{ getUser: () => ({ ...user, status: 'disabled' }) }, 'target_owner_inactive'],
     [{ getSession: () => null }, 'session_unavailable'],
   ] as const) {
@@ -81,7 +84,7 @@ test('update maintenance and a not-consumed turn are retryable not-started outco
 
 test('qa م-6: the wall-clock cap stops the turn; qa م-3: peer_delivery_unavailable is permanent', async () => {
   const aborted: string[] = [];
-  const slow = deps({ maxTurnMs: 20, abortSession: (sid) => { aborted.push(sid); },
+  const slow = deps({ maxTurnMs: 20, adapters: claude({ abort: (sid) => { aborted.push(sid); } }),
     dispatchProviderCommand: async (_t, data) => {
       const turn = readPeerDeliveryTurn(data.options);
       if (turn) turn.consumed = true;
@@ -128,8 +131,7 @@ test('a refused launch of the run user is permanent (credential, workspace, shar
       },
       acquireWriterLease: async () => ({ release: () => undefined }),
       runOutsideWriterContext: (fn) => fn(),
-      isUnsupportedPath: () => false,
-      abortSession: () => undefined,
+      adapters: claude(),
     });
     const turn = createPeerDeliveryTurn({ peerMessageId: 'pm_r', chainId: 'pc', hop: 1, ref: 'R', fromMode: 'prompting',
       wrapped: 'W', onResult: () => undefined });
@@ -171,4 +173,28 @@ test('A8: a harness_disabled terminal frame from dispatch is a permanent code', 
   } });
   assert.deepEqual(await createPeerTurnRunner(refused.base)(row, newTurn(), 'bypassPermissions', 7),
     { started: false, code: 'harness_disabled', permanent: true });
+});
+
+test('ADR-280: the message type and the stop are the target harness\'s own; a harness with no adapter is refused', async () => {
+  const seen: string[] = [];
+  const codex = { commandType: 'codex-command', isUnsupportedPath: () => false, abort: (id: string) => { seen.push(`abort ${id}`); } };
+  const { base } = deps({ maxTurnMs: 10, adapters: { ...claude(), codex }, getSession: () => ({ project_path: '/p', provider: 'codex' }),
+    dispatchProviderCommand: async (type, data) => {
+      seen.push(type);
+      readPeerDeliveryTurn(data.options)!.consumed = true;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    } });
+  assert.equal((await createPeerTurnRunner(base)(row, newTurn(), 'default', 7)).code, 'wall_clock_cap');
+  assert.deepEqual(seen, ['codex-command', 'abort sess-b']);
+  const none = deps({ getSession: () => ({ project_path: '/p', provider: 'opencode' }) });
+  assert.deepEqual(await createPeerTurnRunner(none.base)(row, newTurn(), 'default', 7),
+    { started: false, code: 'session_unavailable', permanent: true });
+});
+
+test('ADR-280: viewers of a busy session see no error frame from a message that waits', async () => {
+  const seen: unknown[] = [];
+  const { base } = deps({ createWriter: () => ({ send: (payload) => { seen.push(payload); } }),
+    dispatchProviderCommand: async (_t, _d, writer) => { writer.send({ kind: 'error', code: 'session_busy' }); } });
+  assert.equal((await createPeerTurnRunner(base)(row, newTurn(), 'default', 7)).code, 'session_busy');
+  assert.deepEqual(seen, []);
 });

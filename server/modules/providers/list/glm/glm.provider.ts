@@ -15,7 +15,7 @@ import { GlmSessionsProvider } from './glm-sessions.provider.js';
 import { GlmSkillsProvider } from './glm-skills.provider.js';
 
 /**
- * GLM (Zhipu / Z.ai) provider wrapper. Cursor pattern: inherits shared MCP/Skills
+ * GLM (Zhipu / Z.ai) provider wrapper. Inherits shared MCP/Skills
  * bases and implements models/auth/sessions/sessionSynchronizer concretely via the
  * shared vendor bases. Hosted HTTP API over an independent client; never touches
  * the ANTHROPIC/CLAUDE namespace.

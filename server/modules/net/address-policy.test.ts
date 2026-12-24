@@ -90,12 +90,12 @@ test('addressKey canonicalizes v4, v6 and mapped forms', () => {
 test('hostInterfaceAddresses enumerates every interface address at call time', () => {
   const own = hostInterfaceAddresses(() => ({
     lo: [{ address: '127.0.0.1' }, { address: '::1' }],
-    tailscale0: [{ address: '100.105.15.56' }, { address: 'fd7a:115c:a1e0::1234' }],
+    tailscale0: [{ address: '100.64.15.56' }, { address: 'fd7a:115c:a1e0::1234' }],
     bogus: undefined,
   }) as never);
-  assert.equal(addressBlockCategory('100.105.15.56', 'private_allowed', own), 'own_interface');
+  assert.equal(addressBlockCategory('100.64.15.56', 'private_allowed', own), 'own_interface');
   assert.equal(addressBlockCategory('fd7a:115c:a1e0::1234', 'private_allowed', own), 'own_interface');
-  assert.equal(addressBlockCategory('100.105.15.57', 'private_allowed', own), null);
+  assert.equal(addressBlockCategory('100.64.15.57', 'private_allowed', own), null);
   assert.ok(hostInterfaceAddresses().size > 0, 'the real host has at least a loopback interface');
 });
 

@@ -5,6 +5,8 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { after, test } from 'node:test';
 
 import { readRuntimeProcessIdentity } from '@/modules/execution-permissions/index.js';
@@ -12,7 +14,12 @@ import { readRuntimeProcessIdentity } from '@/modules/execution-permissions/inde
 import { buildCagedSdkSpawn } from './provider-cage-wiring.js';
 
 const ORIGINAL_FLAG = process.env.NASSAJ_PROVIDER_CAGE;
+// The sandbox refuses to start without the configured database (B-2161).
+const databaseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nassaj-cage-group-'));
+process.env.DATABASE_PATH = path.join(databaseDir, 'db.sqlite');
+fs.writeFileSync(process.env.DATABASE_PATH, 'made up');
 after(() => {
+  fs.rmSync(databaseDir, { recursive: true, force: true });
   if (ORIGINAL_FLAG === undefined) delete process.env.NASSAJ_PROVIDER_CAGE;
   else process.env.NASSAJ_PROVIDER_CAGE = ORIGINAL_FLAG;
 });

@@ -24,6 +24,8 @@ export const SERVER_ERROR_CODE_KEYS: Record<string, string> = {
   shared_write_transcript_unavailable: 'serverError.shared_write_transcript_unavailable',
   shared_writing_forbidden: 'serverError.shared_writing_forbidden',
   turn_stop_forbidden: 'serverError.turn_stop_forbidden',
+  // ADR-282: the sender was not added to the project.
+  project_write_required: 'serverError.project_write_required',
   // B-213 (M4): a reply that outlived a restart, on a provider not proven to stop on SIGINT.
   orphan_run_unstoppable: 'serverError.orphan_run_unstoppable',
   // B-1374 / B-1367: قاطعان قبل أي تشغيل، وسببهما في يد المستخدم.
@@ -80,6 +82,10 @@ export const SERVER_ERROR_CODE_KEYS: Record<string, string> = {
   parity_hello_refused: 'serverError.parity_hello_refused',
   // B-1298: رموز أخطاء المزوّد المحلي — تصل مباشرةً على إطار kind:'error' أو
   // في حقل providerErrorCode على إطار message_dispatch_unconfirmed.
+  // ADR-273: the vendor refused the account the turn ran on.
+  credential_rejected: 'serverError.credential_rejected',
+  // T-2255: secrets cannot be hidden from this harness on Windows yet, so it was not started.
+  harness_not_ready_on_windows: 'serverError.harness_not_ready_on_windows',
   provider_auth_failed: 'serverError.provider_auth_failed',
   provider_context_overflow: 'serverError.provider_context_overflow',
   LOCAL_MODELS_AUTH_FAILED: 'serverError.local_models_auth_failed',
@@ -90,7 +96,27 @@ export const SERVER_ERROR_CODE_KEYS: Record<string, string> = {
   effect_scope_fenced: 'outbox.reason.effect_scope_fenced_unknown',
   generation_blocked: 'outbox.reason.generation_blocked',
   generation_transitioning: 'outbox.reason.generation_transitioning',
+  // T-2273: Claude was not started because secrets would not be hidden from the model.
+  claude_redaction_unavailable: 'serverError.claude_redaction_unavailable',
+  // B-2165: in `common`, the one chat text file every locale has.
+  agy_policy_unchecked_subagent: 'common:chatNotice.agyUncheckedSubagent',
 };
+
+/** T-2273: refusals whose `reason` is a cause code with its own sentence, not text to show. */
+const REASON_KEYS: Record<string, Record<string, string>> = {
+  claude_redaction_unavailable: {
+    hooks_disabled: 'serverError.claude_redaction_hooks_disabled',
+    settings_env: 'serverError.claude_redaction_settings_env',
+    claude_outdated: 'serverError.claude_redaction_claude_outdated',
+    callbacks_not_run: 'serverError.claude_redaction_callbacks_not_run',
+  },
+};
+
+/** The i18n key (namespace 'chat') of a server error code; null when the code has none. */
+export function serverErrorKey(code: string, detail: string | null | undefined): string | null {
+  const general = Object.prototype.hasOwnProperty.call(SERVER_ERROR_CODE_KEYS, code) ? SERVER_ERROR_CODE_KEYS[code] : null;
+  return (detail && REASON_KEYS[code]?.[detail]) || general;
+}
 
 /**
  * ADR-173 P8: refusals of the user's own action whose sentence already says
@@ -104,7 +130,12 @@ export const SELF_EXPLAINING_REFUSAL_CODES: ReadonlySet<string> = new Set([
   'shared_write_transcript_unavailable',
   'shared_writing_forbidden',
   'turn_stop_forbidden',
+  'project_write_required',
   'orphan_run_unstoppable',
+  'credential_rejected',
+  'harness_not_ready_on_windows',
+  'claude_redaction_unavailable',
+  'agy_policy_unchecked_subagent',
 ]);
 
 /** نطاق حجب الصلاحية كما يصل من الخادم. */
@@ -254,8 +285,7 @@ export function resolveServerErrorMessage(
     ? safeDisplayErrorCode(msg.providerErrorCode) : null;
   const code = providerCode ?? rawCode;
   const displayCode = code || fallbackCode;
-  const mappedKey = Object.prototype.hasOwnProperty.call(SERVER_ERROR_CODE_KEYS, displayCode)
-    ? SERVER_ERROR_CODE_KEYS[displayCode] : null;
+  const mappedKey = serverErrorKey(displayCode, readServerErrorDetail(msg));
   const trustedMessageKey = !code && typeof structured?.messageKey === 'string'
     && Object.values(SERVER_ERROR_CODE_KEYS).includes(structured.messageKey)
     ? structured.messageKey : null;

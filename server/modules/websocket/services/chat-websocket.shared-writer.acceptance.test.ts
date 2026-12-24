@@ -23,6 +23,7 @@ import type { WebSocketWriter } from '@/modules/websocket/services/websocket-wri
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 import { chatImageStoreDatabaseLinkStubs } from '../../../../tests/helpers/chat-image-store-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
 import { dispatchAuthorizedProviderCommand } from './chat-websocket.permission-test-helper.js';
 
 // Repos live under /var/tmp, never the real home (review, Low).
@@ -40,13 +41,15 @@ type SessionRow = {
 let sessionRow: SessionRow | null = null;
 const registeredPaths = new Set<string>();
 
+const projectAt = (projectPath: string) => registeredPaths.has(projectPath)
+    ? { project_id: 'project-shared', created_by: CREATOR } : null;
+await mockProjectFolders(projectAt);
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
     ...chatImageStoreDatabaseLinkStubs(),
     projectsDb: {
-      getProjectPath: (projectPath: string) => registeredPaths.has(projectPath)
-        ? { project_id: 'project-shared', created_by: CREATOR } : null,
+      getProjectPath: projectAt,
       isProjectVisibleToUser: () => true,
       // Both users are project members with write access.
       isProjectWritableByUser: (_projectPath: string, userId: number) => [CREATOR, MEMBER].includes(userId),

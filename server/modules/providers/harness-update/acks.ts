@@ -16,7 +16,7 @@ import type { HarnessDescriptor } from './descriptors.js';
 import { hashFile } from './snapshot/durable-fs.js';
 import type { HarnessSnapshotManifest, StoreBackupRecord } from './snapshot/manifest.js';
 import { SNAPSHOT_MAX_AGE_MS } from './snapshot/retention.js';
-import { enumerateStoreCoverage, storesFingerprint, type StoreSpec } from './snapshot/store-backup.js';
+import { enumerateStoreCoverage, storesFingerprint, storeSpecsOf } from './snapshot/store-backup.js';
 import type { SnapshotRuntime } from './snapshot-runtime.js';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -26,7 +26,6 @@ const HARNESS_NAMES: Readonly<Record<string, string>> = Object.freeze({
   claude: 'Claude Code',
   codex: 'Codex',
   antigravity: 'Antigravity',
-  cursor: 'Cursor',
   opencode: 'OpenCode',
 });
 
@@ -47,15 +46,10 @@ export function pinBreakFacts(rt: SnapshotRuntime, d: HarnessDescriptor, target:
   return { variant: 'all', target: target ?? 'latest', pin: pin.version };
 }
 
-/** Store kinds of `d` as a mutable list for the store helpers. */
-function storeSpecs(d: HarnessDescriptor): StoreSpec[] {
-  return [...(d.snapshot?.stores ?? [])];
-}
-
 /** Sets whose live bytes differ from the backup, plus sets that appeared since. */
-function changedSetCount(d: HarnessDescriptor, rt: SnapshotRuntime, rec: StoreBackupRecord): number {
+function changedSetCount(rt: SnapshotRuntime, rec: StoreBackupRecord): number {
   const backed = new Map(rec.sets.map((s) => [`${s.dir}\0${s.base}`, s]));
-  const live = enumerateStoreCoverage(storeSpecs(d), rt.home).sets;
+  const live = enumerateStoreCoverage(storeSpecsOf(rec), rt.home).sets;
   let changed = [...backed.keys()].filter((k) => !live.some((s) => `${s.dir}\0${s.base}` === k)).length;
   for (const set of live) {
     const before = backed.get(`${set.dir}\0${set.base}`);
@@ -94,7 +88,7 @@ export function dataLossFacts(rt: SnapshotRuntime, d: HarnessDescriptor, m: Harn
     backupAt: m.createdAt,
     spawnCount: facts.unknown ? null : facts.spawnCount,
     firstSpawnAt: facts.firstSpawnAt,
-    changedStores: changedSetCount(d, rt, m.stores),
+    changedStores: changedSetCount(rt, m.stores),
     asideExpiry: Math.floor((rt.now() + SNAPSHOT_MAX_AGE_MS) / HOUR_MS) * HOUR_MS,
   };
 }

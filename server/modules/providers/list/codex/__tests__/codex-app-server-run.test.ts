@@ -33,6 +33,7 @@ const THREAD_OPTIONS = {
 function makeThread(env: Record<string, string> = {}, extra: Record<string, unknown> = {}) {
   const sdkThread = sdkThreadStub();
   const thread = createCodexAppServerThread({
+    policy: null,
     identity: fake.identity,
     env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '/', FAKE_CODEX_DIR: fake.dir, CCUI_PROCESS_TAG: 'pe-test', ...env },
     config: { mcp_servers: {}, developer_instructions: 'x' },
@@ -85,6 +86,23 @@ describe('B-2038 App Server transport (fake App Server)', () => {
     assert.deepEqual(started?.argv.slice(-3), ['app-server', '--listen', 'stdio://']);
   });
 
+  it('ADR-134 A2: the relay rides thread/start and thread/resume only; without it no config is sent or read', async () => {
+    const relay = { url: 'http://127.0.0.1:9/mcp', token: 'nprt_fixture', toolNames: ['list_sessions', 'send_message'] };
+    for (const [extra, method] of [[{ relay }, 'thread/start'], [{ relay, resumeThreadId: 't-1' }, 'thread/resume']] as const) {
+      const before = fake.trace().length;
+      await collect(makeThread({ FAKE_CODEX_SCRIPT: fake.writeScript([]) }, extra).thread);
+      const trace = fake.trace().slice(before);
+      assert.deepEqual(Object.keys(trace.find(row => row.method === method)?.params.config.mcp_servers), ['nassaj_relay']);
+      const argv = trace.find(row => row.event === 'started')?.argv as string[];
+      assert.ok(argv.includes('mcp_servers={}'));
+      assert.doesNotMatch(argv.join(' '), /nassaj_relay|nprt_/u);
+      assert.ok(trace.filter(row => row.event === 'rpc' && row.params?.config).length === 1);
+    }
+    const before = fake.trace().length;
+    await collect(makeThread({ FAKE_CODEX_SCRIPT: fake.writeScript([]) }).thread);
+    assert.ok(!fake.trace().slice(before).some(row => row.method === 'config/read' || row.params?.config));
+  });
+
   it('I-9: falls back to the SDK when remote control is not disabled (before any thread)', async () => {
     const before = fake.trace().length;
     const { thread, sdkThread } = makeThread({ FAKE_RC_STATUS: 'connecting', FAKE_CODEX_SCRIPT: fake.writeScript(APP_SERVER_TURN_STEPS) });
@@ -103,10 +121,38 @@ describe('B-2038 App Server transport (fake App Server)', () => {
     assert.equal(sdkThread.runs.length, 1);
   });
 
+  it('ADR-275 S13: a late fallback tells the member which hooks he lost, and a guarded run is refused by name', async () => {
+    Object.assign(codexAppServerRuntime, { spawn: (command: string, args: string[], options: object) => fakeSpawn(command, ['nonsense'], options) });
+    let told = 0;
+    const policy = (unrestricted: boolean) => ({ policy: {
+      configLines: [], env: {}, expectedHook: { key: 'k', hash: 'h' }, unrestricted, onTurnStop() {}, end() {}, ranUnguarded() { told += 1; }, lateRefusal: () => new Error('names the Stop hook'),
+    } });
+    const open = makeThread({}, policy(true));
+    await collect(open.thread);
+    assert.deepEqual([open.sdkThread.runs.length, told], [1, 1]);
+    const guarded = makeThread({}, policy(false));
+    await assert.rejects(collect(guarded.thread), /names the Stop hook/u);
+    assert.deepEqual([guarded.sdkThread.runs.length, told], [0, 1]);
+  });
+
   it('I-9: never falls back once turn/start was written (a crash is an error)', async () => {
     const { thread, sdkThread } = makeThread({ FAKE_CODEX_SCRIPT: fake.writeScript([{ exit: 3 }]) });
     await assert.rejects(collect(thread), (error: { code?: string }) => error.code === 'codex_app_server_exited');
     assert.equal(sdkThread.runs.length, 0, 'the turn was not re-run on the SDK');
+  });
+
+  it('reopens without session overrides if the replacement for the home redactor is untrusted', async () => {
+    const start = fake.trace().length;
+    let warnings = 0;
+    const { thread } = makeThread({ FAKE_CODEX_SCRIPT: fake.writeScript([]) }, {
+      redaction: { lines: [], trust: { key: 'replacement', hash: 'new' },
+        homeHook: { key: 'redactor', hash: 'old' }, untrusted: () => { warnings++; } },
+    });
+    await collect(thread);
+    const trace = fake.trace().slice(start);
+    assert.equal(trace.filter(row => row.method === 'hooks/list').length, 2);
+    assert.equal(trace.filter(row => row.method === 'thread/start').length, 1);
+    assert.equal(warnings, 1);
   });
 
   it('I-1: an untrusted nassaj hook refuses the run before any thread (no silent skip, no fallback)', async () => {

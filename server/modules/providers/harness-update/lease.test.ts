@@ -32,11 +32,11 @@ test('different harnesses hold independent leases', () => {
 
 test('release only frees when the holder matches (idempotent)', () => {
   _resetHarnessLeases();
-  acquireHarnessLease('cursor', 'owner');
-  releaseHarnessLease('cursor', 'someone-else');
-  assert.equal(isHarnessLeased('cursor'), true); // not released by a non-owner
-  releaseHarnessLease('cursor', 'owner');
-  assert.equal(isHarnessLeased('cursor'), false);
-  releaseHarnessLease('cursor', 'owner'); // no-op, no throw
-  assert.equal(activeHarnessJobId('cursor'), null);
+  acquireHarnessLease('antigravity', 'owner');
+  releaseHarnessLease('antigravity', 'someone-else');
+  assert.equal(isHarnessLeased('antigravity'), true); // not released by a non-owner
+  releaseHarnessLease('antigravity', 'owner');
+  assert.equal(isHarnessLeased('antigravity'), false);
+  releaseHarnessLease('antigravity', 'owner'); // no-op, no throw
+  assert.equal(activeHarnessJobId('antigravity'), null);
 });

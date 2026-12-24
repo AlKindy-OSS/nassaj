@@ -92,7 +92,7 @@ beforeEach(() => {
   getConnection().prepare('DELETE FROM peer_messages').run();
   fs.writeFileSync(world.transcript(world.b), `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'hi' } })}\n`);
   fs.rmSync(path.join(world.root, 'supervisor'), { recursive: true, force: true });
-  resetPeerRelayForTests({ canWriteSession: () => true });
+  resetPeerRelayForTests({ canReadSession: () => true });
   resetPeerParkForTests();
   peerMessagesDb.setSessionMode(world.b, world.alice, 'bypassPermissions', Date.now());
   peerMessagesDb.setCostTotal(world.b, 3.0, Date.now());
@@ -174,7 +174,7 @@ test('H1: a Stop with nothing waiting survives a restart: a message sent afterwa
   assert.equal(row(id).state, 'delivered');
 });
 
-test('H1: a row in flight at the Stop is parked by the boot repair after a restart, never requeued', async () => {
+test('H1: a row in flight at the Stop is held by the boot repair after a restart, never requeued', async () => {
   humanRun();
   runLive = true;
   const id = queue();

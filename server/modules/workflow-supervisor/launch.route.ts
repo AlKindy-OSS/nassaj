@@ -34,6 +34,7 @@ import { projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { assertNoClaudeGrantForBackgroundTask } from '@/services/isolation/claude-grant-spawn.js';
 import { admitCredentialTurn } from '@/services/isolation/credential-gate.js';
 import { localEngineSpawnRefusal } from '@/services/isolation/local-engine-pin.js';
+import { storedCredentialRequest } from '@/services/isolation/multi-credentials-flag.js';
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
 
 // Reuse the AUDITED shared limiter rather than duplicating security-sensitive
@@ -233,8 +234,11 @@ router.post(
     // (own or granted). None linked => 409 CREDENTIAL_NOT_LINKED, ZERO intent.
     // ADR-248 (qa r1 H2): with the switch on, a background task never runs on a grant.
     assertNoClaudeGrantForBackgroundTask(userId);
-    admitCredentialTurn({ actor: userId, provider: 'claude', mode: 'agent', model, sessionId: conversationId });
+    const admission = admitCredentialTurn({ actor: userId, provider: 'claude', mode: 'agent', model, sessionId: conversationId });
     auditAdmittedLaunch(userId);
+    // ADR-273 M5: the task keeps the credential it was admitted on. Written only
+    // while the flag is on: an older binary's strict validator refuses the key.
+    const credentialId = storedCredentialRequest(admission.ownOnly ? null : admission.credentialId);
 
     // C1 (T-820 audit) — per-user PENDING-intent cap. Reject an (N+1)th launch
     // with 429 BEFORE writing, so a single owner cannot flood the intents dir
@@ -257,6 +261,7 @@ router.post(
       model,
       effort,
       handoffPolicy,
+      credentialId,
     });
 
     if (!result.written) {

@@ -22,17 +22,18 @@ class FakeSocket {
   close() {}
 }
 
-const seen: { latest: unknown[]; counts: unknown[] } = { latest: [], counts: [] };
+const seen: { latest: unknown[]; counts: unknown[]; reminders: number[] } = { latest: [], counts: [], reminders: [] };
 function Probe() {
-  const { latestMessage, notificationsCount } = useWebSocket();
+  const { latestMessage, notificationsCount, remindersSeq } = useWebSocket();
   seen.latest.push(latestMessage);
   seen.counts.push(notificationsCount);
+  seen.reminders.push(remindersSeq);
   return null;
 }
 
 beforeEach(() => {
   FakeSocket.instances = [];
-  seen.latest = []; seen.counts = [];
+  seen.latest = []; seen.counts = []; seen.reminders = [];
   authState.token = token;
   authState.user = { id: 7, username: 'member' };
   localStorage.setItem('auth-token', token);
@@ -108,5 +109,19 @@ describe('notifications.count across an identity change (qa M1)', () => {
     view.rerender(<WebSocketProvider><Probe /></WebSocketProvider>);
     await act(async () => {});
     expect(seen.counts.at(-1)).toBeNull();
+  });
+});
+
+describe('reminders.changed (ADR-281 §5)', () => {
+  it('advances its own slice per frame and never reaches latestMessage', async () => {
+    render(<WebSocketProvider><Probe /></WebSocketProvider>);
+    const socket = FakeSocket.instances[0];
+    await act(async () => { socket.onopen?.(); });
+    const before = seen.reminders.at(-1)!;
+    for (let i = 0; i < 2; i += 1) {
+      await act(async () => { socket.onmessage?.({ data: JSON.stringify({ type: 'reminders.changed' }) }); });
+    }
+    expect(seen.reminders.at(-1)).toBe(before + 2);
+    expect(seen.latest.some((value) => (value as { type?: string } | null)?.type === 'reminders.changed')).toBe(false);
   });
 });

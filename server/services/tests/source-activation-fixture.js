@@ -76,9 +76,12 @@ const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex'
  * its own builder, compact JSON plus a newline, with the optional ninth key.
  * `dependencyKey` (ADR-257 S8) seals that key into the manifest and makes the
  * candidate server declare `dependency-carry/v1`, as a carry-capable release does.
+ * `serverFiles` (ADR-283) adds files to the `previous` and `target` server
+ * generations before they are sealed, so a test can start either for real.
  */
 export function createActivationFixture({
     original = DEFAULT_ORIGINAL, target = DEFAULT_TARGET, previousRuntimeOid = undefined, dependencyKey = undefined,
+    serverFiles = {},
 } = {}) {
     const base = fs.mkdtempSync(path.join(diskTempRoot(), 'nassaj-activation-inject-'));
     const root = path.join(base, 'repo');
@@ -103,6 +106,7 @@ export function createActivationFixture({
     const previous = { commit: originalHead, version: '1.47.0.10', buildId: sha256('previous') };
     writeGeneration(path.join(root, GENERATIONS.client), 'previous-client', { ...previous });
     writeGeneration(path.join(root, GENERATIONS.server), 'previous-server', { ...previous });
+    writeFiles(path.join(root, GENERATIONS.server), serverFiles.previous || {});
     writeGeneration(path.join(root, GENERATIONS.nodeModules), 'previous-node-modules');
 
     const gate = createUpdateMaintenanceGate({ projectPath: root });
@@ -112,6 +116,8 @@ export function createActivationFixture({
     const capabilities = dependencyKey ? { updateCapabilities: ['dependency-carry/v1'] } : {};
     writeGeneration(path.join(candidateRoot, 'client'), 'target-client', provenance(clientBuildId));
     writeGeneration(path.join(candidateRoot, 'server'), 'target-server', { ...provenance(serverBuildId), ...capabilities });
+    // The claim attests exactly this entry, so an owner can be driven past it (CLAIMED below).
+    writeFiles(path.join(candidateRoot, 'server'), { 'server/application.js': 'export {};\n', ...serverFiles.target });
     writeGeneration(path.join(candidateRoot, 'node_modules'), 'target-node-modules');
     const manifestPath = path.join(candidateRoot, 'candidate-manifest.json');
     const manifestBytes = writePrivateJson(manifestPath, {
@@ -195,7 +201,9 @@ export function generationsAt(fixture) {
 /**
  * Child-process body: activate for real up to `stopAt`, then park until killed.
  * `HANDOFF_TORN` reproduces the crash window between the journal's
- * RESTARTING_HANDOFF transition and the descriptor's rename.
+ * RESTARTING_HANDOFF transition and the descriptor's rename. `CLAIMED` and
+ * `MIGRATIONS_STARTED` go on as the new release does: claim the handoff, then
+ * record that its migrations begin (ADR-283).
  */
 export async function driveOwner({ root, identity, stopAt, databasePath, candidateRoot, manifestPath, releaseLeases = false }) {
     const activation = await import('../../../scripts/lib/source-update-activation.mjs');
@@ -235,7 +243,13 @@ export async function driveOwner({ root, identity, stopAt, databasePath, candida
         try { update.prepareBootstrapHandoff(); } catch { /* the journal moved; the descriptor did not */ }
         return park();
     }
-    update.prepareBootstrapHandoff();
+    const { descriptor } = update.prepareBootstrapHandoff();
+    if (!['CLAIMED', 'MIGRATIONS_STARTED'].includes(stopAt)) return park();
+    update.release();
+    process.env.DATABASE_PATH = databasePath;
+    const claim = await gate.claimBootstrapOwnership({ ...descriptor, waitMs: 5_000,
+        applicationPath: path.join(root, 'dist-server', 'server', 'application.js') });
+    if (stopAt === 'MIGRATIONS_STARTED') claim.markMigrationsStarted();
     return park();
 }
 

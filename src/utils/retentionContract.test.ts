@@ -23,6 +23,10 @@ const status = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe('parseRetentionSweepStatus', () => {
+  it.each([0, 366, 1.5, '7'])('rejects invalid closed retention %s', (closedRetentionDays) => {
+    expect(parseRetentionSweepStatus(status({ closedRetentionDays }))).toBeNull();
+  });
+
   it('reads the bare body and the success envelope alike', () => {
     expect(parseRetentionSweepStatus(status())?.preview?.indexed).toBe(10);
     expect(parseRetentionSweepStatus({ success: true, data: status() })?.mode).toBe('dry_run');

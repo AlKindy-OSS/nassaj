@@ -115,7 +115,6 @@ describe('synced key registry', () => {
       'codeEditorTheme',
       'codeEditorFontSize',
       'claude-settings',
-      'cursor-tools-settings',
       'codex-settings',
       'claude-model',
       'antigravity-model',

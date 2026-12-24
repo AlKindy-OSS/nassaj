@@ -13,8 +13,8 @@
 //     installer (`generateEcosystem` of scripts/install-node.mjs);
 //   - a private PM2 daemon (its own PM2_HOME) that runs the candidate under a
 //     unique app name.
-// Shims first on PATH: `npm ci` copies the installed candidate node_modules
-// (lockfile must be byte-identical), `npm ls` is the real npm, anything else is
+// Shims first on PATH: `npm ci` copies the node_modules of an installed tree
+// (its lockfile must be byte-identical), `npm ls` is the real npm, anything else is
 // refused; `pm2` refuses any PM2_HOME but the sandbox's; `ssh` refuses all.
 // Nothing outside the sandbox is written (one short PM2_HOME under /var/tmp is
 // the only exception, when the sandbox path is too long for a unix socket).
@@ -81,16 +81,23 @@ export function resolveExecutable(name, { sandbox, envPath = process.env.PATH ||
     return null;
 }
 
-/** The npm shim: `ci` copies the installed candidate's modules, `ls` is real npm, nothing else. */
-export function npmShimScript({ candidateRoot, npmPath }) {
-    const modules = shQuote(path.join(candidateRoot, 'node_modules'));
-    const lock = shQuote(path.join(candidateRoot, 'package-lock.json'));
+/**
+ * The npm shim: `ci` copies the modules of the installed tree whose lockfile is
+ * byte-identical (a node crossing two releases needs both trees), `ls` is real
+ * npm, nothing else.
+ */
+export function npmShimScript({ candidateRoot, installedRoots = [candidateRoot], npmPath }) {
+    const copies = installedRoots.map((root) => {
+        const file = (name) => shQuote(path.join(root, name));
+        return `    if cmp -s package-lock.json ${file('package-lock.json')}; then `
+            + `rm -rf node_modules && exec cp -a ${file('node_modules')} node_modules; fi`;
+    }).join('\n');
     return `#!/bin/sh
-# upgrade-path gate npm (candidate-leaves): never reaches a registry.
+# upgrade-path gate npm (node legs): never reaches a registry.
 case "$1" in
   ci)
-    cmp -s package-lock.json ${lock} || { echo "upgrade-path gate npm: lockfile differs from the installed candidate" >&2; exit 1; }
-    rm -rf node_modules && exec cp -a ${modules} node_modules ;;
+${copies}
+    echo "upgrade-path gate npm: lockfile differs from every installed tree" >&2; exit 1 ;;
   ls) exec ${shQuote(npmPath)} "$@" ;;
 esac
 echo "upgrade-path gate npm refused: $1" >&2
@@ -108,8 +115,8 @@ exec ${shQuote(pm2Path)} "$@"
 }
 
 /** Write the PATH shims of the leg (npm, pm2, ssh). */
-export function writeLeavesShims(layout, { candidateRoot, npmPath, pm2Path }) {
-    writeFileSync(path.join(layout.bin, 'npm'), npmShimScript({ candidateRoot, npmPath }), { mode: 0o700 });
+export function writeLeavesShims(layout, { candidateRoot, installedRoots, npmPath, pm2Path }) {
+    writeFileSync(path.join(layout.bin, 'npm'), npmShimScript({ candidateRoot, installedRoots, npmPath }), { mode: 0o700 });
     writeFileSync(path.join(layout.bin, 'pm2'), pm2ShimScript({ pm2Home: layout.pm2Home, pm2Path }), { mode: 0o700 });
     writeFileSync(path.join(layout.bin, 'ssh'), '#!/bin/sh\necho "upgrade-path gate: network ssh refused" >&2\nexit 255\n',
         { mode: 0o700 });

@@ -58,6 +58,7 @@ export type RetentionSweepStatus = {
   mode: RetentionSweepMode;
   holdReason: RetentionHoldReason | null;
   retentionDays: number | null;
+  closedRetentionDays?: number | null;
   cutoff: string | null;
   preview: RetentionPreview | null;
   cap: number | null;
@@ -154,6 +155,9 @@ function parseEnginePin(value: unknown): EnginePin | null {
 export function parseRetentionSweepStatus(body: unknown): RetentionSweepStatus | null {
   const data = unwrap(body);
   if (!isRecord(data) || typeof data.mode !== 'string' || !MODES.has(data.mode)) return null;
+  const closedDays = data.closedRetentionDays;
+  if (closedDays != null && (typeof closedDays !== 'number' || !Number.isInteger(closedDays)
+      || closedDays < 1 || closedDays > 365)) return null;
   const holdReason = data.holdReason === null ? null : stringOrNull(data.holdReason);
   if (holdReason !== null && !HOLD_REASONS.has(holdReason)) return null;
   const preview = data.preview === null ? null : parsePreview(data.preview);
@@ -164,6 +168,7 @@ export function parseRetentionSweepStatus(body: unknown): RetentionSweepStatus |
   }
   return {
     mode: data.mode as RetentionSweepMode, holdReason: holdReason as RetentionHoldReason | null,
+    ...(closedDays == null ? {} : { closedRetentionDays: closedDays }),
     retentionDays: countOrNull(data.retentionDays), cutoff: stringOrNull(data.cutoff), preview,
     cap: countOrNull(data.cap), lastRun, enginePin,
   };

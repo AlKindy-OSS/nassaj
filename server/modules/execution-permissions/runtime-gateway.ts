@@ -11,6 +11,8 @@ import {
 // eslint-disable-next-line boundaries/no-unknown
 import { IS_PLATFORM } from '@/constants/config.js';
 
+// Builtins-only runtime profile state, shared with the bootstrap.
+import { desktopProfileActive } from '../../platform/desktop-profile.js';
 // Pure shared resolver outside the module graph (self-contained by contract).
 import { acquireCodexLaunchIdentity } from '../../shared/codex-executable.js';
 
@@ -160,13 +162,18 @@ export const processAlive = (
  */
 export const isPermissionReconciliationFatal = (
   summary: Readonly<{ unknownExternal: number; stillActive: number }>,
-): boolean => summary.unknownExternal > 0 || summary.stillActive > 0;
+  // ADR-276 C3: no process manager retries a desktop start, and the fence is already written.
+  retriedByManager = !desktopProfileActive(),
+): boolean => (retriedByManager && summary.unknownExternal > 0) || summary.stillActive > 0;
 
 export const reconcileRuntimePermissionExecutions = () => {
   const currentBootId = readSmallIdentity('/proc/sys/kernel/random/boot_id', BOOT_ID_UNAVAILABLE);
   // A reboot ends local owners, but cannot establish the outcome of their effects.
   const alive = (identity: PermissionChildIdentity) => processAlive(currentBootId, identity);
-  const summary = reconcileExpiredPermissionExecutions(getConnection(), Date.now(), alive, alive);
+  // ADR-276 C3: this process holds the exclusive data directory lock, so any earlier owner is dead.
+  // Its children are a separate case and keep the ordinary proof (and fence).
+  const ownerAlive = desktopProfileActive() ? () => false : alive;
+  const summary = reconcileExpiredPermissionExecutions(getConnection(), Date.now(), ownerAlive, alive);
   if (summary.orphans.length > 0) {
     console.error('[permission-execution] local effect child processes outlived their dead owner; '
       + 'their scopes stay fenced until an operator lift (kill or wait for them to exit)',

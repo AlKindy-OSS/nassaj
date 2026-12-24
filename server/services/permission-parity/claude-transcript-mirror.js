@@ -43,6 +43,11 @@ export class ClaudeTranscriptMirror {
     this.file = file;
   }
 
+  /** Removes the file of a chat that never got a session id: nothing would find it again. */
+  discard() {
+    try { fs.rmSync(this.file, { force: true }); } catch { /* best effort */ }
+  }
+
   line(type, content) {
     const uuid = crypto.randomUUID();
     const row = { type, uuid, parentUuid: this.parent, sessionId: this.sessionId, cwd: this.cwd,

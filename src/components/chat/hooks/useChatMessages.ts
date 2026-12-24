@@ -611,7 +611,7 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
           id: msg.id,
           type: 'error',
           content: '',
-          serverError: { code: msg.code, error: msg.error },
+          serverError: { code: msg.code, error: msg.error, ...(msg.reason ? { reason: msg.reason } : {}) },
           timestamp: msg.timestamp,
           // Carry the stale-resume signal so the renderer can offer an explicit
           // "start new session" action instead of a plain error bubble.

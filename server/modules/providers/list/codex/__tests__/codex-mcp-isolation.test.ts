@@ -197,6 +197,20 @@ test('Codex MCP rejects project scope because the real CLI does not read workspa
   );
 });
 
+test('ADR-134 A2: the relay entry says nothing about a member\'s own servers and never takes one\'s name', async () => {
+  const { codexRelayServerName, composeCodexLaunchConfig, composeCodexRelayThreadConfig } = await import('../codex-launch-config.js');
+  const provider = new CodexMcpProvider();
+  for (const name of ['private-a', 'nassaj_relay']) {
+    await provider.upsertServer({ name, scope: 'user', transport: 'stdio', command: 'example-mcp', userId: '41' });
+  }
+  const own = (await provider.listServersForScope('user', { userId: '41' })).map(server => server.name);
+  const config = composeCodexRelayThreadConfig({ url: 'http://127.0.0.1:1/mcp', token: 'nprt_x', toolNames: ['list_sessions'] },
+    codexRelayServerName(own));
+  assert.deepEqual(Object.keys(config.mcp_servers as object), ['nassaj_relay_2']);
+  assert.deepEqual(composeCodexLaunchConfig({ multiAgentConfig: {}, developerInstructions: '', sandboxMode: 'read-only',
+    docsWritableRoots: [], localConfig: null }).mcp_servers, {});
+});
+
 test('real Codex reader sees user scope and ignores workspace .codex config', async (t) => {
   try {
     await execFile('codex', ['--version']);

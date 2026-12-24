@@ -229,6 +229,46 @@ test('كتابة مزوّد لا تمحو جيرانه (قراءة-دمج-كتا
   });
 });
 
+test('إعداد مزوّد أُزيل (cursor) يبقى محفوظاً حرفياً بعد حفظ مزوّد آخر، ولا يُعرَض', async () => {
+  await withIsolatedDatabase(async () => {
+    const key = 'provider_subscriptions:1';
+    const cursor = { anchorDay: 14, plan: 'Cursor Pro', hidden: true, legacyField: 'as-is' };
+    appConfigDb.set(key, JSON.stringify({ cursor, codex: { anchorDay: 21, plan: 'Plus', hidden: false } }));
+    subscriptionConfigService._resetCaches();
+
+    const readRaw = () => JSON.parse(appConfigDb.get(key) ?? 'null') as Record<string, unknown>;
+
+    subscriptionConfigService.update('claude', { anchorDay: 9 }, 1);
+    assert.deepEqual(readRaw().cursor, cursor, 'first save');
+    // الحفظ الثاني يقرأ من الكاش، والثالث بعد إسقاطه: لا أحد منهما يمحوه.
+    subscriptionConfigService.update('claude', { plan: 'Max 20x' }, 1);
+    assert.deepEqual(readRaw().cursor, cursor, 'second save, warm cache');
+    subscriptionConfigService._resetCaches();
+    subscriptionConfigService.update('codex', { hidden: true }, 1);
+
+    assert.deepEqual(readRaw(), {
+      cursor,
+      claude: { anchorDay: 9, plan: 'Max 20x', hidden: false },
+      codex: { anchorDay: 21, plan: 'Plus', hidden: true },
+    });
+    assert.deepEqual(Object.keys(subscriptionConfigService.getStored(1)).sort(), ['claude', 'codex']);
+    assert.throws(() => subscriptionConfigService.update('cursor', { plan: 'x' }, 1), AppError);
+  });
+});
+
+test('الحفظ فوق قيمة تالفة أو ليست كائناً ينجح بلا مفاتيح دخيلة', async () => {
+  await withIsolatedDatabase(async () => {
+    for (const stored of ['{ this is not json', '["cursor"]', 'null']) {
+      appConfigDb.set('provider_subscriptions:1', stored);
+      subscriptionConfigService._resetCaches();
+      subscriptionConfigService.update('claude', { anchorDay: 9 }, 1);
+      assert.deepEqual(JSON.parse(appConfigDb.get('provider_subscriptions:1') ?? 'null'), {
+        claude: { anchorDay: 9, plan: null, hidden: false },
+      }, stored);
+    }
+  });
+});
+
 test('التحقّق يرفض ما يُفسد الحساب بدل أن يُطبّعه صامتاً', async () => {
   await withIsolatedDatabase(() => {
     const rejects = (run: () => unknown, code: string) => {

@@ -11,7 +11,7 @@
  *   - a resumed session must belong to the sender (ADR-173 shared writing: the
  *     dsh session lives in its starter's home, so another member is refused);
  *   - Claude's permission parity (dsh-permission-parity.js) and, since T-2089 (ADR-225),
- *     Claude's UserPromptSubmit hooks (a block sends nothing to DeepSeek; additional
+ *     Claude's SessionStart and UserPromptSubmit hooks (a block sends nothing to DeepSeek; additional
  *     context is appended to the prompt as text parts);
  *   - the launch seam (dsh-launch.js): own deepseek key, governance, pinned
  *     Nassaj layers, exact env, verified node;
@@ -42,16 +42,22 @@ import path from 'node:path';
 import { reportDshLaunchCapability, reportDshLaunchSuccess } from '@/modules/providers/harness-update/npm-lock/dsh-pipeline-update.js';
 import { DSH_CAPABILITY_CODES } from '@/modules/providers/harness-update/npm-lock/dsh-update-pipeline.js';
 import { beginHarnessLaunch, refuseSpawnIfHarnessUpdating } from '@/modules/providers/harness-update/spawn-admission.js';
+import { killWindowsChild } from '@/platform/kill-tree.js';
+import { openPluginPipeOnWindows, pipeSpawnOptions } from '@/platform/policy-channel.js';
 
 import { participantsDb } from '../../../database/index.js';
 // eslint-disable-next-line boundaries/no-unknown -- shared sender-only launch display.
 import { sendExecutionLimits } from '../../../../services/execution-limits.js';
+import { carriedCredentialHandle } from '../../../../services/isolation/credential-choice.js';
 import { credentialNotLinkedPayload } from '../../../../services/isolation/credential-gate.js';
+import { refusedByWords } from '../../../../services/isolation/credential-rejection.js';
+import { pinTurnCredential } from '../../../../services/isolation/session-credential-pin.js';
 import { sanitizeVendorAgentEnv } from '../../../../services/isolation/sanitize-vendor-agent-env.js';
 import { recordLocalEnginePinOrThrow } from '../../../../services/isolation/local-engine-pin-writer.js';
 import { GOVERNANCE_MISSING_CODE } from '../../../../services/isolation/vendor-cli-governance.js';
 import { ClaudeTranscriptMirror, claudeTranscriptMirrorPath }
   from '../../../../services/permission-parity/claude-transcript-mirror.js';
+import { createClaudeTurnHooks } from '../../../../services/permission-parity/claude-turn-hooks.js';
 import { DSH_REVIEWED_TOOLS } from '../../../../services/permission-parity/dsh-claude-tools.js';
 import { createParityBroker } from '../../../../services/permission-parity/dsh-parity-broker.js';
 import { serverRedactOutput } from '../../../../services/permission-parity/server-tool-output-redactor.js';
@@ -59,6 +65,7 @@ import { serverRedactOutput } from '../../../../services/permission-parity/serve
 // eslint-disable-next-line boundaries/no-unknown
 import { getRuntimeInstructions } from '../../../../services/runtime-instructions.js';
 import { createNormalizedMessage } from '../../../../shared/utils.js';
+import { selectAbortRun } from '../../services/select-abort-run.js';
 
 import { ACP_PROTOCOL_VERSION, AcpConnection, RPC_METHOD_NOT_FOUND } from './dsh-acp-connection.js';
 import { assertDshOverrideSemantics } from './dsh-dump-config-check.js';
@@ -76,6 +83,8 @@ export const DSH_REASONING_EFFORTS = Object.freeze(['off', 'low', 'high', 'max']
 /** A dsh session id Nassaj will resume (dsh issues UUIDs). */
 export const DSH_SESSION_ID = /^[A-Za-z0-9-]{1,128}$/;
 const STOP_GRACE_MS = 2000;
+/** Longer than a taskkill that hangs (10 s) plus the grace before it. */
+const WINDOWS_EXIT_WAIT_MS = 15_000;
 const MESSAGES = Object.freeze({
   [GOVERNANCE_MISSING_CODE]: 'جلسة DeepSeek محجوبة: حوكمة نسّاج غير مُهيّأة.',
   session_busy: 'هذه المحادثة تعمل الآن في DeepSeek Harness، وهو لا يقبل رسالة ثانية قبل انتهاء الأولى. '
@@ -123,6 +132,13 @@ function refuse(writer, sessionId, code, extra = {}) {
 
 /** Typed local-engine refusals (T-2108) whose message the member must read intact. */
 const LOCAL_REFUSAL_CODES = new Set(['ENGINE_PROVIDER_UNAVAILABLE', 'ENGINE_PIN_WRITE_FAILED']);
+
+/** The end of a turn the member stopped before DeepSeek Harness was started. */
+function endStoppedLaunch(writer, requested) {
+  emit(writer, requested, { kind: 'complete', exitCode: 0, success: false, aborted: true, isNewSession: !requested });
+}
+
+const turnKeyOf = (options) => (typeof options.clientMsgId === 'string' && options.clientMsgId ? options.clientMsgId : null);
 
 /** Maps a pre-spawn error to its refusal; false for an unexpected error. */
 function refuseLaunchError(writer, sessionId, error) {
@@ -174,6 +190,17 @@ const ASK_OPTIONS = Object.freeze([{ optionId: 'allow-once', name: 'Allow once',
 const HANDSHAKE_TIMEOUT_MS = Number(process.env.NASSAJ_DSH_HANDSHAKE_TIMEOUT_MS || 15000);
 const claudeToolName = (title) => DSH_REVIEWED_TOOLS[title]?.claude ?? title;
 
+/**
+ * A tool hook answered `continue: false`: Claude ends the turn there, without Stop hooks. In a sub-agent
+ * (its calls are not in this session's view) it ends only that agent's work: not this turn.
+ */
+function endForHook(run, callId) {
+  if (run.hookStopped || run.aborted || !run.hookStops.has(callId) || !run.toolCalls.has(callId)) return;
+  run.hookStopped = true;
+  if (run.hookStops.get(callId)) say(run, run.hookStops.get(callId));
+  run.connection.notify('session/cancel', { sessionId: run.sessionId });
+}
+
 /** The fd-3 broker of one run: engine decisions, Nassaj ask cards, kill on violation. */
 function attachBroker(run, engine) {
   const askMember = (card) => requestDshPermission({
@@ -189,9 +216,15 @@ function attachBroker(run, engine) {
       run.policyViolation = code && MESSAGES[code] ? code : 'dsh_policy_violation';
       killGroup(run.child, 'SIGKILL');
     },
+    onTurnStop: (reason, callId) => {
+      run.hookStops.set(callId, reason);
+      endForHook(run, callId);
+    },
+    onAgentStop: ({ agent, task, text }) => run.turnHooks.stopAgent(agent, text, `${agent.id} ${task}`),
     onIncident: (incident) => console.warn('[dsh] policy incident', { userId: run.userId, ...incident }),
   });
-  run.broker.attach(run.child.stdio[3]);
+  if (run.pipe) void run.pipe.connected.then((socket) => { run.broker.attach(socket); socket.resume(); });
+  else run.broker.attach(run.child.stdio[3]);
 }
 
 /** Resolves once the policy plugin's handshake was accepted; throws on refusal, exit or timeout. */
@@ -209,8 +242,19 @@ async function awaitHandshake(run) {
   }
 }
 
-/** Kills the child's whole process group; a group already gone is fine. */
+/** Shows the member one line about the running turn; the reply so far is closed first. */
+function say(run, text) {
+  if (!run) return;
+  emit(run.writer, run.sessionId, { kind: 'stream_end' });
+  emit(run.writer, run.sessionId, { kind: 'status', text, canInterrupt: true });
+}
+
+/** Kills the child's whole process group; a group already gone is fine. Windows: its tree, while it still runs. */
 function killGroup(child, signal) {
+  if (process.platform === 'win32') {
+    void killWindowsChild(child);
+    return;
+  }
   try {
     if (child.pid) process.kill(-child.pid, signal);
   } catch {
@@ -221,17 +265,28 @@ function killGroup(child, signal) {
 /**
  * Ends a run: stdin closed, SIGTERM then SIGKILL to the group while the leader
  * lives, and ALWAYS a final SIGKILL to the group once it exited, so a grandchild
- * that outlived its leader dies with the turn.
+ * that outlived its leader dies with the turn. On Windows a kill can fail, so the
+ * turn waits `exitWaitMs` at most and then ends with an error.
  */
-function endChild(run, graceMs = STOP_GRACE_MS) {
+export function endChild(run, graceMs = STOP_GRACE_MS, exitWaitMs = WINDOWS_EXIT_WAIT_MS) {
   const term = setTimeout(() => killGroup(run.child, 'SIGTERM'), graceMs);
   const kill = setTimeout(() => killGroup(run.child, 'SIGKILL'), graceMs * 2);
   try { run.child.stdin?.end(); } catch { /* closed */ }
-  return run.exited.finally(() => {
+  const ended = run.exited.finally(() => {
     clearTimeout(term);
     clearTimeout(kill);
     killGroup(run.child, 'SIGKILL');
   });
+  return process.platform === 'win32' ? withinWait(ended, exitWaitMs) : ended;
+}
+
+/** The exit, or an error in the shape of a failed one after `ms`. */
+function withinWait(ended, ms) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ code: null, error: new Error('dsh did not end') }), ms);
+  });
+  return Promise.race([ended, late]).finally(() => clearTimeout(timer));
 }
 
 /** Forwards one session/update of the run's session to the writer and transcript. */
@@ -239,15 +294,18 @@ function onSessionUpdate(run, params) {
   const update = params?.update;
   if (!run.sessionId || params?.sessionId !== run.sessionId || !update) return;
   if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
+    run.lastReply += update.content.text;
     run.recorder.addText(update.content.text);
     run.mirror?.addText(update.content.text);
     emit(run.writer, run.sessionId, { kind: 'stream_delta', role: 'assistant', content: update.content.text });
   } else if (update.sessionUpdate === 'tool_call' && typeof update.toolCallId === 'string') {
     const toolName = typeof update.title === 'string' ? update.title : 'tool';
+    run.lastReply = '';
     run.toolCalls.set(update.toolCallId, { toolName, input: update.rawInput ?? {} });
     run.recorder.toolUse(update.toolCallId, toolName, update.rawInput);
     run.mirror?.toolUse(update.toolCallId, claudeToolName(toolName), update.rawInput);
     emit(run.writer, run.sessionId, { kind: 'tool_use', toolId: update.toolCallId, toolName, toolInput: update.rawInput ?? {} });
+    endForHook(run, update.toolCallId); // the hook may have answered before this session showed the call
   } else if (update.sessionUpdate === 'tool_call_update' && ['completed', 'failed'].includes(update.status)) {
     const text = (update.content ?? []).map((entry) => entry?.content?.text).filter((t) => typeof t === 'string').join('\n');
     const isError = update.status === 'failed';
@@ -308,6 +366,8 @@ async function openSession(run, { requested, cwd, model, effort, command }, busy
     isNew: !requested, command, ownerUserId: run.userId, localModel: run.local ? dshLocalModelIds(run.local).recorded : null,
   });
   recordParticipant(run, cwd);
+  // ADR-273 §3.3: this chat keeps the key it ran on (null for a local turn).
+  if (run.userId) pinTurnCredential({ sessionId: run.sessionId, credential: run.credential, writer: run.writer });
   // ADR-227 / T-2108: a new local chat's pin must settle, or the run stops.
   if (run.local && !requested) recordLocalEnginePinOrThrow({ newSessionId: run.sessionId, parentSessionId: null, pin: run.local.pin });
   if (model) {
@@ -322,18 +382,32 @@ async function openSession(run, { requested, cwd, model, effort, command }, busy
   }
 }
 
+/** Sends the prompt, then whatever Claude's Stop hooks send the model back with, until they let the turn end. */
+async function promptUntilStop(run, blocks) {
+  for (let prompt = blocks; ;) {
+    run.lastReply = '';
+    const result = await run.connection.request('session/prompt', { sessionId: run.sessionId, prompt });
+    if (run.hookStopped) return;
+    if (result?.stopReason === 'cancelled') run.aborted = true;
+    if (run.aborted) return;
+    run.mirror?.flushText();
+    const next = await Promise.race([run.turnHooks.stop(run.lastReply), run.exited.then(() => null)]);
+    if (run.aborted || next === null) return;
+    run.recorder.flushText();
+    prompt = [{ type: 'text', text: next }];
+  }
+}
+
 /** Runs the ACP exchange of one turn; resolves with the failure, if any. */
 async function exchange(run, input, busySessions) {
   try {
     await openSession(run, input, busySessions);
     // T-2108 qa condition 1: nothing reaches the model unless the policy plugin's hello was accepted.
     if (!run.broker?.state?.hello) throw Object.assign(new Error(MESSAGES.dsh_handshake_missing), { code: 'dsh_cap_channel' });
+    if (run.aborted) return null;
     sendExecutionLimits(run.writer, run, { provider: 'dsh', mode: run.engine.mode });
     const context = (run.promptContext ?? []).map((text) => ({ type: 'text', text }));
-    const result = await run.connection.request('session/prompt', {
-      sessionId: run.sessionId, prompt: [...promptBlocks(input.command, input.coordinationLevel), ...context],
-    });
-    if (result?.stopReason === 'cancelled') run.aborted = true;
+    await promptUntilStop(run, [...promptBlocks(input.command, input.coordinationLevel), ...context]);
     await run.connection.request('session/close', { sessionId: run.sessionId }).catch(() => {});
     return null;
   } catch (error) {
@@ -349,6 +423,12 @@ function stderrSummary(run) {
   return { stderrBytes: run.stderrBytes, stderrLastLine: (lines.at(-1) ?? '').slice(0, 200) };
 }
 
+/** Ends the member's Claude session hooks; a chat dsh never gave an id keeps no transcript under the temporary one. */
+async function endHooks({ turnHooks, mirror }, sessionId, failure) {
+  await turnHooks.finish(failure);
+  if (!sessionId) mirror?.discard();
+}
+
 /** Settles one turn: permissions, process group, transcript, terminal frame. */
 async function finishRun(run, requested, failure) {
   cancelDshPermissionsForRun(run.runId);
@@ -360,7 +440,7 @@ async function finishRun(run, requested, failure) {
   const failed = violation ?? failure ?? (spawnError && !run.aborted ? spawnError : null);
   if (failed && !run.aborted) {
     console.error('[dsh] turn failed', { userId: run.userId, error: failed.message, ...stderrSummary(run) });
-    emit(run.writer, run.sessionId ?? requested, { kind: 'error', code: failed.code ?? 'dsh_turn_failed', content: failed.message });
+    emit(run.writer, run.sessionId ?? requested, { kind: 'error', code: failed.code ?? 'dsh_turn_failed', content: failed.message, ...refusedByWords('dsh', failed.message) });
     // T-2091: a capability failure right after a pipeline switch rolls the update back.
     if (DSH_CAPABILITY_CODES.includes(failed.code)) void reportDshLaunchCapability(failed.code, run.operatorHome ?? os.homedir());
   }
@@ -369,6 +449,8 @@ async function finishRun(run, requested, failure) {
     kind: 'complete', exitCode, success: exitCode === 0 && !run.aborted, isNewSession: !requested,
     ...(run.aborted ? { aborted: true } : {}),
   });
+  // Not awaited: a slow SessionEnd hook must not hold back the member's next message.
+  void endHooks(run, run.sessionId, failed && !run.aborted ? failed.message : null);
 }
 
 /** Validates the turn input that needs no process; returns a refusal code or null. */
@@ -397,31 +479,6 @@ function readTurnInput(options) {
 }
 
 /**
- * T-2093 (ADR-TURN-SCOPED-CONTROL): which live dsh run a stop targets. A named id
- * picks that session's run unless it carries another turn's key (`stale`). An empty
- * id picks a run on `rawWs` only: the one `expectedTurnKey` started (`stale` when the
- * socket's runs all carry other keys), or without a key the newest (legacy race rule).
- * A run recorded without a clientMsgId is never stale.
- *
- * @param {Array<{ sessionId: string|null, clientMsgId?: string|null, writer?: { ws?: unknown } }>} live
- * @param {string} sessionId
- * @param {unknown} rawWs
- * @param {string|null} expectedTurnKey
- * @returns {{ run: object|null, stale: boolean }}
- */
-export function selectDshAbortRun(live, sessionId, rawWs, expectedTurnKey) {
-  const otherTurn = (run) => Boolean(expectedTurnKey && run.clientMsgId && run.clientMsgId !== expectedTurnKey);
-  if (sessionId) {
-    const run = live.find((entry) => entry.sessionId === sessionId) ?? null;
-    return run && otherTurn(run) ? { run: null, stale: true } : { run, stale: false };
-  }
-  const onSocket = rawWs ? live.filter((entry) => entry.writer?.ws === rawWs) : [];
-  if (!expectedTurnKey) return { run: onSocket.at(-1) ?? null, stale: false };
-  const match = onSocket.find((entry) => entry.clientMsgId === expectedTurnKey) ?? null;
-  return { run: match, stale: !match && onSocket.some(otherTurn) };
-}
-
-/**
  * Builds a dsh runtime. The default instance below is what the server uses;
  * tests build their own with their seams.
  * @param {{ claudeEnv?: (userId: unknown) => NodeJS.ProcessEnv|null, managedSettingsDir?: string,
@@ -430,7 +487,7 @@ export function selectDshAbortRun(live, sessionId, rawWs, expectedTurnKey) {
  *   (resolveDshLocalEngineOrThrow) and `localRunsRoot` are the local-turn seams (T-2108)
  */
 export function createDshRuntime(deps = {}) {
-  /** @type {Map<string, any>} live runs by run id */
+  /** @type {Map<string, any>} live runs by run id; one still being launched has no `child` */
   const runs = new Map();
   /** dsh session ids with a turn admitted or running. */
   const busySessions = new Set();
@@ -450,11 +507,12 @@ export function createDshRuntime(deps = {}) {
   /** Spawns the prepared launch (the one dsh spawn site) and wires its ACP connection. */
   function startRun(launch, input, writer, base) {
     const env = assertExactDshEnv(sanitizeVendorAgentEnv(launch.env), base.local ? DSH_LOCAL_ENV_ALLOW_LIST : undefined);
-    // fd 3: the policy plugin's channel (T-2089); the plugin decides nothing on its own.
-    const child = spawn(launch.command, launch.args, {
+    // fd 3: the policy plugin's channel (T-2089); the plugin decides nothing on its own. Windows: a pipe.
+    const pipe = openPluginPipeOnWindows();
+    const child = spawn(launch.command, launch.args, pipeSpawnOptions({
       cwd: input.cwd, env, stdio: ['pipe', 'pipe', 'pipe', 'pipe'], shell: false, detached: true,
-    });
-    const run = { ...base, child, writer, home: launch.home, toolCalls: new Map(), stderrTail: '', stderrBytes: 0 };
+    }, pipe));
+    const run = { ...base, child, pipe, writer, home: launch.home, toolCalls: new Map(), hookStops: new Map(), lastReply: '', stderrTail: '', stderrBytes: 0 };
     attachBroker(run, base.engine);
     run.exited = new Promise((resolve) => {
       child.once('error', (error) => resolve({ code: null, error }));
@@ -470,7 +528,7 @@ export function createDshRuntime(deps = {}) {
       onNotification: (method, params) => { if (method === 'session/update') onSessionUpdate(run, params); },
       onRequest: (method, params) => onAgentRequest(run, method, params),
     });
-    run.exited.then(() => run.connection.close(new Error('dsh exited')));
+    run.exited.then(() => { pipe?.close(); run.connection.close(new Error('dsh exited')); });
     runs.set(run.runId, run);
     return run;
   }
@@ -481,13 +539,20 @@ export function createDshRuntime(deps = {}) {
     const local = localPath ? await prepareDshLocalLaunch({
       userId, storedEngine: localPath.storedEngine, requestedModel: options.model ?? null, recordedModel,
     }, deps) : null;
-    const launch = local?.launch ?? prepareDshLaunch({ userId });
+    const launch = local?.launch ?? prepareDshLaunch({
+      userId, sessionId: input.requested, credential: carriedCredentialHandle(options, userId),
+    });
     if (!local) assertDshOverrideSemantics(launch, deps.serverEnv ?? process.env);
     const sessionId = input.requested ?? `pending-${runId}`;
     const transcriptPath = claudeTranscriptMirrorPath(launch.home, sessionId);
     const engine = parity.createEngine({ home: launch.home, sessionId, transcriptPath });
     const mirror = new ClaudeTranscriptMirror({ file: transcriptPath, sessionId, cwd: input.cwd });
-    return { launch, engine, mirror, resolved: local?.resolved ?? null };
+    const turnHooks = createClaudeTurnHooks({
+      hooks: engine.hooks, resumed: input.requested !== null,
+      say: (text) => say(runs.get(runId), text),
+      log: (event, notice) => console.warn(`[dsh] ${event} hook error`, { notice: String(notice).slice(0, 200) }),
+    });
+    return { launch, engine, mirror, turnHooks, resolved: local?.resolved ?? null };
   }
 
   /** The run's fixed fields; a local turn records its qualified model id and carries its token. */
@@ -497,33 +562,42 @@ export function createDshRuntime(deps = {}) {
     return {
       runId, userId, sessionId: input.requested, local, localToken: token ?? null,
       // T-2093: the clientMsgId that started this turn (its turnKey) for turn-scoped stops.
-      clientMsgId: typeof options.clientMsgId === 'string' && options.clientMsgId ? options.clientMsgId : null,
+      clientMsgId: turnKeyOf(options),
       recorder: new DshTranscriptRecorder({ projectPath: input.projectPath, model }),
-      apiKey: prepared.launch.env.DEEPSEEK_API_KEY, engine: prepared.engine, mirror: prepared.mirror, promptContext,
+      apiKey: prepared.launch.env.DEEPSEEK_API_KEY, credential: prepared.launch.credential, engine: prepared.engine,
+      mirror: prepared.mirror, turnHooks: prepared.turnHooks, promptContext,
     };
   }
 
-  /** Claude's UserPromptSubmit hooks, before any process exists: a block sends nothing to DeepSeek. */
-  async function promptGate(engine, mirror, command, writer, input) {
-    const gate = await engine.userPromptSubmit({ prompt: String(command ?? '') });
+  /** Throws when the member stopped the turn while it was being launched. */
+  const unlessStopped = (launching) => {
+    if (launching.aborted) throw Object.assign(new Error('dsh turn stopped before the launch'), { stopped: true });
+  };
+
+  /** Claude's SessionStart and UserPromptSubmit hooks, before any process exists: a block sends nothing to DeepSeek. */
+  async function promptGate({ turnHooks, mirror }, command, writer, input, launching) {
+    const gate = await turnHooks.open(String(command ?? ''));
+    unlessStopped(launching);
     for (const notice of gate.notices ?? []) console.warn('[dsh] UserPromptSubmit hook error', { notice: String(notice).slice(0, 200) });
     if (gate.blocked) {
       refuse(writer, input.requested, 'dsh_prompt_blocked', { error: gate.reason || MESSAGES.dsh_prompt_blocked });
-      return null;
+      throw Object.assign(new Error('dsh_prompt_blocked'), { refused: true });
     }
     mirror.user(command);
     return gate.additionalContext ?? [];
   }
 
   /** Prepares, gates and spawns an admitted turn; `cleanup` collects what a failure must undo. */
-  async function spawnAdmitted(options, writer, input, command, localPath, cleanup) {
-    const userId = writer?.userId ?? null;
+  async function spawnAdmitted(options, writer, input, command, localPath, cleanup, launching) {
+    const { runId, userId } = launching;
     const record = await sessionRecord(input, userId);
     if (record.refusal) throw Object.assign(new Error(record.refusal), { refusal: record.refusal });
-    const runId = crypto.randomUUID();
     const prepared = await prepare(options, input, userId, runId, localPath, record.model);
-    const promptContext = await promptGate(prepared.engine, prepared.mirror, command, writer, input);
-    if (promptContext === null) throw Object.assign(new Error('dsh_prompt_blocked'), { refused: true });
+    launching.turnHooks = prepared.turnHooks;
+    unlessStopped(launching);
+    const endSession = () => void endHooks(prepared, input.requested, null);
+    cleanup.push(endSession);
+    const promptContext = await promptGate(prepared, command, writer, input, launching);
     if (refuseSpawnIfHarnessUpdating(PROVIDER, writer, { sessionId: input.requested, clientMsgId: options.clientMsgId })) {
       throw Object.assign(new Error('harness_updating'), { refused: true });
     }
@@ -534,9 +608,10 @@ export function createDshRuntime(deps = {}) {
         { serverEnv: deps.serverEnv, runsRoot: deps.localRunsRoot })
       : null;
     if (opened) cleanup.push(() => void opened.close().catch(() => {}));
+    unlessStopped(launching);
     const run = startRun(opened?.launch ?? prepared.launch, input, writer,
       runBase({ runId, userId, input, options, prepared, promptContext, token: opened?.token }));
-    const undo = cleanup.splice(0);
+    const undo = cleanup.splice(0).filter((step) => step !== endSession); // a started run ends it in finishRun
     run.exited.then(() => { for (const step of undo) step(); });
     return run;
   }
@@ -555,11 +630,17 @@ export function createDshRuntime(deps = {}) {
     if (input.requested && busySessions.has(input.requested)) return void refuse(writer, input.requested, 'session_busy');
     if (input.requested) busySessions.add(input.requested);
     const cleanup = [];
+    // Known as a run from here on: a stop during the start hooks finds it.
+    const launching = { runId: crypto.randomUUID(), userId: writer?.userId ?? null, sessionId: input.requested,
+      clientMsgId: turnKeyOf(options), writer, child: null, turnHooks: null, aborted: false };
+    runs.set(launching.runId, launching);
     try {
-      return await spawnAdmitted(options, writer, input, command, localPath, cleanup);
+      return await spawnAdmitted(options, writer, input, command, localPath, cleanup, launching);
     } catch (error) {
+      runs.delete(launching.runId);
       for (const step of cleanup) step();
       if (input.requested) busySessions.delete(input.requested);
+      if (launching.aborted) return void endStoppedLaunch(writer, input.requested);
       if (error?.refusal) return void refuse(writer, input.requested, error.refusal);
       if (error?.refused) return null;
       if (refuseLaunchError(writer, input.requested, error)) return null;
@@ -601,11 +682,13 @@ export function createDshRuntime(deps = {}) {
    * another turn yields `{ aborted: false, staleTarget: true }` (nothing killed).
    */
   function abortDshSession(sessionId, rawWs = null, expectedTurnKey = null) {
-    const { run, stale } = selectDshAbortRun([...runs.values()], sessionId, rawWs, expectedTurnKey);
+    const { run, stale } = selectAbortRun([...runs.values()], sessionId, rawWs, expectedTurnKey);
     if (stale) return { aborted: false, staleTarget: true };
     if (!run) return false;
     run.aborted = true;
     cancelDshPermissionsForRun(run.runId);
+    run.turnHooks?.abort();
+    if (!run.child) return true;
     if (run.sessionId) run.connection.notify('session/cancel', { sessionId: run.sessionId });
     void endChild(run);
     return true;
@@ -625,7 +708,10 @@ export function createDshRuntime(deps = {}) {
     stopDshProcesses: async () => {
       await Promise.all([...runs.values()].map((run) => {
         cancelDshPermissionsForRun(run.runId);
-        return endChild(run, 200);
+        run.turnHooks?.abort();
+        if (run.child) return endChild(run, 200);
+        run.aborted = true;
+        return null;
       }));
     },
   };

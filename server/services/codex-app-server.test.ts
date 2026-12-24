@@ -174,6 +174,7 @@ test('Codex /btw uses an ephemeral read-only native thread fork and streams only
   const fork = requests.find((request) => request.method === 'thread/fork')?.params;
   assert.equal(fork.threadId, 'source-thread');
   assert.equal(fork.ephemeral, true);
+  assert.equal('config' in fork, false, 'ADR-134 A2: a side query never gets the session relay');
   assert.equal('excludeTurns' in fork, false, 'side-query forks must avoid the paginated fork path');
   assert.equal('lastTurnId' in fork, false, 'UI row ids are never misused as Codex turn ids');
   const turn = requests.find((request) => request.method === 'turn/start')?.params;
@@ -183,6 +184,44 @@ test('Codex /btw uses an ephemeral read-only native thread fork and streams only
   assert.deepEqual(chunks, ['Answer']);
   assert.equal(completed, 'Answer');
   assert.equal(child.killed, true);
+});
+
+test('ADR-275 F2: a /btw turn starts with the permission hook, and no thread exists unless Codex trusts it', async () => {
+  const { setCodexRunPolicyForTests } = await import('../modules/providers/list/codex/codex-run-policy.js');
+  const expectedHook = { key: 'k', hash: 'h' };
+  const listed = (trustStatus: string) => ({ data: [{ hooks: [{ key: 'k', currentHash: 'h', enabled: true, source: 'sessionFlags', trustStatus }] }] });
+  const ask = async (trustStatus: string) => {
+    const seen = { methods: [] as string[], args: [] as string[], socket: '', input: null as Record<string, any> | null, confirmed: 0, ended: 0, errors: [] as string[] };
+    setCodexRunPolicyForTests(async (input) => {
+      seen.input = input;
+      return { configLines: ['hooks.a=1'], env: { NASSAJ_CODEX_POLICY_SOCKET: '/s' }, expectedHook, unrestricted: false,
+        confirm: () => { seen.confirmed += 1; }, setSession() {}, endTurn() {}, end: () => { seen.ended += 1; } };
+    });
+    const child = createRpcChild((request) => {
+      seen.methods.push(request.method);
+      if (request.method === 'hooks/list') return listed(trustStatus);
+      if (request.method === 'thread/fork') return { thread: { id: 'f' } };
+      if (request.method !== 'turn/start') return {};
+      setImmediate(() => child.stdout.write(`${JSON.stringify({ method: 'turn/completed', params: { threadId: 'f', turn: { id: 't', status: 'completed' } } })}\n`));
+      return { turn: { id: 't' } };
+    });
+    await spawnCodexSideQuery({ sessionId: 's', question: 'Why?', userId: 17 },
+      { onChunk() {}, onComplete() {}, onError: (_code: string, message: string) => { seen.errors.push(message); } },
+      { spawnImpl: (_command: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
+        Object.assign(seen, { args, socket: options.env.NASSAJ_CODEX_POLICY_SOCKET });
+        return child;
+      }, authorizeImpl: () => ({ project_path: '/authorized/project', provider: 'codex' }), envResolver: () => process.env, governanceImpl: () => ({ ok: true }) });
+    return seen;
+  };
+  try {
+    const guarded = await ask('trusted');
+    assert.deepEqual([guarded.args.slice(0, 2), guarded.socket, guarded.input?.unattended], [['--config', 'hooks.a=1'], '/s', true]);
+    assert.ok(guarded.methods.indexOf('hooks/list') < guarded.methods.indexOf('thread/fork'));
+    assert.deepEqual([guarded.confirmed, guarded.ended > 0], [1, true]);
+    const untrusted = await ask('untrusted');
+    assert.equal(untrusted.methods.includes('thread/fork'), false);
+    assert.deepEqual([untrusted.confirmed, untrusted.errors.length, untrusted.ended > 0], [0, 1, true]);
+  } finally { setCodexRunPolicyForTests(async () => null); }
 });
 
 test('Codex /btw fails closed before spawning for an inaccessible session', async () => {

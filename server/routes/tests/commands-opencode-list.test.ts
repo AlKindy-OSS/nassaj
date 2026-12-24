@@ -62,8 +62,8 @@ test('opencode: /list omits Claude-only built-ins, keeps the universal ones', as
   }
 });
 
-test('cursor: /list returns portable commands and no Claude-only actions', async () => {
-  const { builtIn } = await listFor('cursor');
+test('antigravity: /list returns portable commands and no Claude-only actions', async () => {
+  const { builtIn } = await listFor('antigravity');
   const names = new Set(builtIn.map((c) => c.name));
   assert.ok(!names.has('/memory'));
   assert.ok(!names.has('/compact'));

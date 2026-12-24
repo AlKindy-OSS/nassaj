@@ -6,14 +6,19 @@
  * cause so its code survives. The message carries no credential.
  */
 
+import type { CredentialHandle } from '@/services/isolation/credential-choice.js';
+
 import { TurnAdapterError } from './types.js';
 
-export type LinkModeRunGate = (userId: string | number) => void | Promise<void>;
+type Credential = CredentialHandle | null | undefined;
+
+/** `credential`: the turn's admitted one, whose own kind is then what is checked (ADR-273 M1). */
+export type LinkModeRunGate = (userId: string | number, credential?: Credential) => void | Promise<void>;
 
 /** Runs the gate; any refusal is rethrown as `TurnAdapterError('provider_unavailable')`. */
-export async function admitLinkModeRun(gate: LinkModeRunGate, userId: string | number): Promise<void> {
+export async function admitLinkModeRun(gate: LinkModeRunGate, userId: string | number, credential?: Credential): Promise<void> {
   try {
-    await gate(userId);
+    await gate(userId, credential);
   } catch (error) {
     throw new TurnAdapterError('provider_unavailable',
       error instanceof Error ? error.message : 'The link mode refused this run', { cause: error });

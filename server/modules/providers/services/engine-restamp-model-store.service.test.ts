@@ -13,6 +13,7 @@ import {
   initializeDatabase,
   type EngineRestampIntent,
 } from '@/modules/database/index.js';
+import { acquireProviderSessionModelStoreTurn, writeProviderSessionActiveModelChange } from '@/shared/utils.js';
 
 import {
   EngineRestampStoreError,
@@ -323,4 +324,40 @@ test('persistent temp identity uncertainty retains the blocker and reports the o
   assert.equal(engineRestampIntentsDb.has('persistent-temp'), true);
   assert.equal(fs.readdirSync(path.join(home, '.cloudcli')).filter((name) => name.endsWith('.tmp')).length, 1);
   engineRestampIntentsDb.deleteExact('persistent-temp', canonical); releaseEngineRestamp(reservation!);
+}));
+
+test('ordinary saves and the restamp writer do not lose each other\'s changes', () => fixture(async (home) => {
+  const save = (sessionId: string) => writeProviderSessionActiveModelChange('claude',
+    { sessionId, model: 'ordinary' }, { filePath: target(home) });
+  await save('before');
+  let during: Promise<unknown> = Promise.resolve();
+  await withEngineRestampModelStoreBoundary('session-a', async (boundary) => {
+    const before = boundary.readOrdinary();
+    const reservation = reserveEngineRestamp('session-a'); assert.ok(reservation);
+    const prepared = intent('session-a'); const canonical = engineRestampIntentsDb.prepare(prepared);
+    const owner = boundary.mintOwner(prepared, canonical, reservation);
+    during = Promise.all(['one', 'two', 'three'].map(save));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    boundary.writeOwned(owner, { provider: 'claude', sessionId: 'session-a', entry: {
+      provider: 'claude', sessionId: 'session-a', supported: true, changed: true,
+      model: 'model-a', updatedAt: '2026-09-24T12:00:00.000Z',
+    } }, before.digest);
+    engineRestampIntentsDb.deleteExact('session-a', canonical); releaseEngineRestamp(reservation);
+  });
+  await during;
+  await withEngineRestampModelStoreBoundary('reader', async (boundary) => {
+    assert.deepEqual(Object.keys(boundary.readOrdinary().document.entries).sort(),
+      ['before', 'one', 'session-a', 'three', 'two'].map((id) => `claude:${id}`));
+  });
+}));
+
+test('a stuck ordinary save times the restamp writer out without blocking later writers', () => fixture(async (home) => {
+  const release = await acquireProviderSessionModelStoreTurn(target(home));
+  await assert.rejects(withEngineRestampModelStoreBoundary('blocked', async () => undefined),
+    (error: unknown) => error instanceof EngineRestampStoreError && error.code === 'ENGINE_MODEL_QUEUE_TIMEOUT');
+  release();
+  await writeProviderSessionActiveModelChange('claude', { sessionId: 'later', model: 'opus' }, { filePath: target(home) });
+  await withEngineRestampModelStoreBoundary('later', async (boundary) => {
+    assert.ok(boundary.readOrdinary().document.entries['claude:later']);
+  });
 }));

@@ -21,6 +21,9 @@
  * تستوجب دليلاً — مسحَ ثنائية أو توثيقاً رسمياً أو تجربة — مذكوراً عند موضعها.
  */
 
+/** Wrapper tag of the textual coordination directive. */
+export const COORDINATION_TAG = 'coordination';
+
 export const COORDINATION_LEVELS = ['direct', 'delegate', 'delegate_review'] as const;
 
 export type CoordinationLevel = (typeof COORDINATION_LEVELS)[number];
@@ -86,7 +89,7 @@ export function withCoordinationDirective(command: string | null | undefined, va
   if (!directive) {
     return base;
   }
-  const wrapped = `<coordination>\n${directive}\n</coordination>`;
+  const wrapped = `<${COORDINATION_TAG}>\n${directive}\n</${COORDINATION_TAG}>`;
   return base ? `${wrapped}\n\n${base}` : wrapped;
 }
 
@@ -103,7 +106,7 @@ export function withCoordinationDirective(command: string | null | undefined, va
  *   ومفتاح `agents.max_depth` يُرسل بقيمة 10 (‏T-1601) ويحكم محرّك v1 وحده، ومحرّك v2
  *   يتجاهله (‏ADR-206 F5)؛ ولا يتحرّك مع المستوى ⇒ لا يُعدّ إنفاذاً للمستوى. الضابط
  *   الميكانيكي الوحيد هو مفتاح الخانات لكل جولة (‏ADR-206 §2.2: خانة واحدة حين B = 0).
- * • antigravity/opencode/cursor/qwen/kimi — `textual`: لكلٍّ منها
+ * • antigravity/opencode/qwen/kimi — `textual`: لكلٍّ منها
  *   مُدخَل مطالبة واحد (‏`-p`/`--prompt`/وسيط موضعي) يُحقن فيه التوجيه؛ ولا
  *   مفتاحَ عمقٍ موثَّقاً لأيٍّ منها.
  * • deepseek/glm — `textual`: مسار HTTP، والتوجيه يُرسل في حقل `system` من صيغة
@@ -117,7 +120,6 @@ export const COORDINATION_ENFORCEMENT: Readonly<Record<string, CoordinationEnfor
     opencode: 'textual',
     qwen: 'textual',
     antigravity: 'textual',
-    cursor: 'textual',
     kimi: 'textual',
     deepseek: 'textual',
     glm: 'textual',

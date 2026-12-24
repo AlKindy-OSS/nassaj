@@ -14,6 +14,9 @@
  * has no session id yet and is recorded with `sessionId: null` every time; its
  * next turn (now with an id) is recorded once more. Never throws: auditing must
  * not break a turn.
+ *
+ * ADR-273 §3.8: a use of a shared EXTRA key also records its `credentialId`; it is counted
+ * for that credential only, never for the grantor's primary of the same unit.
  */
 
 // Namespace import on purpose: test files mock the database barrel with a
@@ -34,15 +37,16 @@ function remember(key) {
 }
 
 /**
- * @param {{ granteeUserId: number, ownerUserId: number, unit: string, sessionId: string|null }} use
+ * @param {{ granteeUserId: number, ownerUserId: number, unit: string, sessionId: string|null,
+ *   credentialId?: string|null }} use `credentialId`: only for an extra key
  */
-export function recordCredentialGrantUse({ granteeUserId, ownerUserId, unit, sessionId }) {
+export function recordCredentialGrantUse({ granteeUserId, ownerUserId, unit, sessionId, credentialId = null }) {
   const session = sessionId === null ? null : String(sessionId).slice(0, MAX_SESSION_ID_LENGTH);
-  const key = session === null ? null : `${granteeUserId}:${ownerUserId}:${unit}:${session}`;
+  const key = session === null ? null : `${granteeUserId}:${ownerUserId}:${credentialId ?? unit}:${session}`;
   try {
     const auditLogDb = database.auditLogDb;
     if (!auditLogDb || (key !== null && recorded.has(key))) return;
-    if (key !== null && database.credentialGrantsDb?.hasGrantUse?.(granteeUserId, ownerUserId, unit, session)) {
+    if (key !== null && database.credentialGrantsDb?.hasGrantUse?.(granteeUserId, ownerUserId, unit, session, credentialId)) {
       remember(key);
       return;
     }
@@ -50,7 +54,7 @@ export function recordCredentialGrantUse({ granteeUserId, ownerUserId, unit, ses
     // write is retried at the session's next turn (qa T3).
     auditLogDb.recordStrict('credential_grant_used', {
       userId: granteeUserId,
-      metadata: { provider: unit, ownerUserId, sessionId: session },
+      metadata: { provider: unit, ownerUserId, sessionId: session, ...(credentialId ? { credentialId } : {}) },
     });
     if (key !== null) remember(key);
   } catch (error) {

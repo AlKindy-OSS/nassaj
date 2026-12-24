@@ -20,7 +20,7 @@
  * (`/user/balance`) لا حصّة — والمبالغ ممنوعة في السطوح الدائمة (‏ADR-081)؛
  * وcursor لا واجهة
  * استخدام رسمية (المتاح معكوسٌ هندسياً)؛ وopencode-zen لا نقطة رصيد رسمية
- * (طلب ميزة مفتوح)؛ وantigravity لا يكتب عدّادات أصلاً؛ وhermes/Nous Portal
+ * (طلب ميزة مفتوح)؛ ويُقرأ antigravity الآن بأمر agy usage --json؛ وhermes/Nous Portal
  * لا يوثّق نقطة حصّة (لوحة الويب فقط).
  *
  * **kimi استثناءٌ مُقسَّم**: مسار الاشتراك (‏Kimi Code) له نقطة أصيلة
@@ -55,8 +55,11 @@ import { resolveModelVendor, harnessVendor, type VendorKey } from '@/modules/pro
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
 import { resolvedKnob } from '@/services/isolation/resolved-knob.js';
 import { resolveSlotKey } from '@/services/isolation/provider-slot-key.js';
+import { multiCredentialsEnabled } from '@/services/isolation/multi-credentials-flag.js';
+import { AppError } from '@/shared/utils.js';
 import { isMemberActor } from '@/services/isolation/credential-actor.js';
-import { resolveCredentialPrincipal } from '@/services/isolation/credential-principal.js';
+import { credentialChoiceOf, resolveCredentialChoice, type CredentialHandle } from '@/services/isolation/credential-choice.js';
+import { extraHandleKey, isExtraHandle } from '@/services/isolation/credential-extras.js';
 import { userConfigDir } from '@/services/isolation/provision-user-dirs.js';
 import type {
   ProviderExtraUsageCredits,
@@ -75,12 +78,13 @@ const CACHE_TTL_MS = 180_000;
 const FETCH_TIMEOUT_MS = 8_000;
 
 /** المزوّدات التي تُدار هنا. claude غائب عمداً — له خدمته القائمة. */
-export const QUOTA_WINDOW_PROVIDERS: readonly string[] = Object.freeze(['codex', 'glm', 'kimi']);
+export const QUOTA_WINDOW_PROVIDERS: readonly string[] = Object.freeze(['codex', 'glm', 'kimi', 'antigravity']);
 
 type CacheEntry = { at: number; value: ProviderQuotaWindows | null };
 
 export type ProviderQuotaDeps = {
   /** يُحقَن في الاختبار كي لا يُلمَس قرص الجهاز ولا شبكته. */
+  readAgy?: (actor: string | number | null, handle: CredentialHandle) => Promise<string | null>;
   fetchImpl?: typeof fetch;
   /** التوكن/المفتاح جاهزاً — يتجاوز قراءة القرص والمخزن. */
   credential?: string | null;
@@ -259,7 +263,7 @@ async function fetchJsonDirect(
 
 function codexHome(userId: string | number | null): string {
   // ADR-152 A1 §3.4: no member ⇒ refused by the resolver, never the operator ~/.codex.
-  return resolvedKnob(resolveProviderEnv(userId, 'codex', process.env, 'chat', { honorGrants: false }), 'CODEX_HOME');
+  return resolvedKnob(resolveProviderEnv(userId, 'codex', process.env), 'CODEX_HOME');
 }
 
 async function readCodexAuth(
@@ -543,12 +547,43 @@ async function readKimiQuota(
  * خادمي (`/active-model`). فيُحلّ المورّد من النموذج بـ`resolveModelVendor`
  * — **نفس دالّة نظام الكلفة، لا نسخة ثانية تتعفّن.**
  */
-type VendorQuotaReader = (userId: string | number | null, deps: ProviderQuotaDeps) => Promise<ProviderQuotaWindows | null>;
+type VendorQuotaReader = (userId: string | number | null, deps: ProviderQuotaDeps & { agyHandle?: CredentialHandle }) => Promise<ProviderQuotaWindows | null>;
+
+// A single Gemini weekly pool is unambiguous. Never combine limits across groups.
+const readAntigravityQuota: VendorQuotaReader = async (owner, deps) => {
+  if (!isMemberActor(owner) || !deps.readAgy) return null;
+  if (!deps.agyHandle) return null;
+  const raw = await deps.readAgy(deps.agyHandle.actorId, deps.agyHandle);
+  if (!raw) return null;
+  let body;
+  try { body = asRecord(JSON.parse(raw)); } catch { return null; }
+  const command = asRecord(body?.command);
+  if (body?.status !== 'SUCCESS' || command?.name !== 'usage') return null;
+  const groups = asRecord(command.data)?.groups;
+  if (!Array.isArray(groups) || groups.length !== 1) return null;
+  const buckets = asRecord(groups[0])?.buckets;
+  if (!Array.isArray(buckets)) return null;
+  const weekly = buckets.map(asRecord).filter(bucket => bucket?.window === 'weekly');
+  if (weekly.length !== 1) return null;
+  const fraction = weekly[0]?.remaining_fraction;
+  const reset = weekly[0]?.reset_time;
+  if (!isFiniteNumber(fraction) || fraction < 0 || fraction > 1 || typeof reset !== 'string') return null;
+  const ms = Date.parse(reset);
+  if (!Number.isFinite(ms) || ms <= (deps.now?.() ?? new Date()).getTime()) return null;
+  return {
+    provider: 'antigravity', plan: null, source: 'agy usage --json',
+    windows: [{ key: 'weekly', usedPercent: Math.round((1 - fraction) * 100),
+      resetsAt: new Date(ms).toISOString(), windowSeconds: 604800 }],
+  };
+};
 
 // Readers receive the resolved owner directly. Never follow that owner's own grants.
-const VENDOR_READERS: Partial<Record<VendorKey, { unit: string; read: VendorQuotaReader }>> = {
+// `byKey`: the vendor reports the quota of an API key (ADR-273: an extra credential is one).
+// `byHandle`: the reader runs the harness's CLI on the chosen credential, so it reads nothing without a live choice.
+const VENDOR_READERS: Partial<Record<VendorKey | 'antigravity', { unit: string; read: VendorQuotaReader; byKey?: true; byHandle?: true }>> = {
+  antigravity: { unit: 'gemini', read: readAntigravityQuota, byHandle: true },
   openai: { unit: 'codex', read: readCodexQuota },
-  glm: { unit: 'glm', read: readGlmQuota },
+  glm: { unit: 'glm', read: readGlmQuota, byKey: true },
   moonshot: { unit: 'kimi', read: readKimiQuota },
 };
 
@@ -558,9 +593,14 @@ const VENDOR_READERS: Partial<Record<VendorKey, { unit: string; read: VendorQuot
  * Claude» جوابٌ يجب أن يميّزه العميل عن «لا نعرف»، وإلا عرض نوافذ Anthropic
  * كملاذٍ عند أي تعذّر — وهو الرقم الخاطئ نفسه الذي جاء البلاغ عنه.
  */
-export type QuotaVendorResolution = VendorKey | null;
+export type QuotaVendorResolution = VendorKey | 'antigravity' | null;
+
+/** Harnesses with a quota of their own, whichever vendor's model runs. */
+const OWN_QUOTA = new Map<string, 'antigravity'>([['antigravity', 'antigravity']]);
 
 export function resolveQuotaVendor(provider: string, model?: string | null): QuotaVendorResolution {
+  const own = OWN_QUOTA.get(provider);
+  if (own) return own;
   const fromModel = model && model.trim() ? resolveModelVendor(model, provider) : 'unknown';
   if (fromModel !== 'unknown') {
     return fromModel;
@@ -568,6 +608,31 @@ export function resolveQuotaVendor(provider: string, model?: string | null): Quo
   // لا نموذج (أو نموذج لا يدلّ): المورّد الطبيعي للجسم. `opencode` حاملٌ بلا
   // مورّد طبيعي فيبقى null — لا يُنسب استهلاكه لأحد بلا سند.
   return harnessVendor(provider);
+}
+
+/** The credential unit whose quota a harness and model read, or null (no quota source). */
+export function quotaUnitOf(provider: string, model?: string | null): string | null {
+  const vendor = resolveQuotaVendor(provider, model);
+  return (vendor && VENDOR_READERS[vendor]?.unit) ?? null;
+}
+
+type Choice = CredentialHandle | ReturnType<typeof credentialChoiceOf> | null;
+
+/** The handle a `byHandle` reader runs on, or null when there is no choice or the chosen account was lost. */
+const liveHandle = (choice: Choice): CredentialHandle | null =>
+  (choice && 'actorId' in choice && !choice.selectionLost ? choice : null);
+
+/** Which credential a reading is of, for the client. The id only with ADR-273 on. */
+function sourceOfReading(choice: Choice): NonNullable<ProviderQuotaWindows['credentialSource']> {
+  const id = choice && 'credentialId' in choice && multiCredentialsEnabled() ? { credentialId: choice.credentialId } : {};
+  const ownerUserId = choice?.grantedBy ?? null;
+  return ownerUserId === null ? { kind: 'own', ...id } : { kind: 'grant', ownerUserId, ...id };
+}
+
+/** The key an extra credential is read with, or the refusal: its vendor reports no quota for a key. */
+function extraQuotaKey(choice: Choice, byKey: boolean): string {
+  if (!byKey) throw new AppError('An API key has no quota window at this provider.', { code: 'PROVIDER_QUOTA_API_KEY', statusCode: 404 });
+  return extraHandleKey(choice as CredentialHandle) ?? '';
 }
 
 async function cachedQuota(
@@ -614,12 +679,16 @@ export const providerQuotaService = {
    *
    * `observedAt` يُضاف عند الإرجاع لا داخل القارئ: هو طابع **لحظة القراءة**
    * الفعلية، وهو ما يميّز «رقم لحظته الآن» من «رقم من الكاش» في أي تشخيص لاحق.
+   *
+   * `credentialId` (ADR-273 §3.8): one credential the route checked the caller may use, instead of
+   * the active one. Read-only always.
    */
   async getWindows(
     provider: string,
     userId: string | number | null = null,
     deps: ProviderQuotaDeps = {},
     model?: string | null,
+    credentialId: string | null = null,
   ): Promise<ProviderQuotaWindows | null> {
     const vendor = resolveQuotaVendor(provider, model);
     const reader = vendor ? VENDOR_READERS[vendor] : undefined;
@@ -627,20 +696,27 @@ export const providerQuotaService = {
 
     // A member can switch accounts during both the TTL and a live read. Scope
     // the cache AND single-flight to the requester, vendor and effective owner.
-    const activeOwner = () => isMemberActor(userId)
-      ? resolveCredentialPrincipal(userId, reader.unit).grantedBy
-      : null;
-    const ownerUserId = activeOwner();
-    const key = JSON.stringify([vendor, userId, ownerUserId]);
-    const credentialSource: ProviderQuotaWindows['credentialSource'] = ownerUserId === null
-      ? { kind: 'own' }
-      : { kind: 'grant', ownerUserId };
-    const quota = await cachedQuota(key, deps, ownerUserId ?? userId, async (id, options) => {
-      const value = await reader.read(id, options);
+    const choice = (): Choice => {
+      if (!isMemberActor(userId)) return null;
+      return credentialId
+        ? resolveCredentialChoice({ user: userId, unit: reader.unit, requestedCredentialId: credentialId })
+        : credentialChoiceOf(userId, reader.unit);
+    };
+    const chosen = choice();
+    if (reader.byHandle && !liveHandle(chosen)) return null;
+    const readDeps = isExtraHandle(chosen) ? { ...deps, credential: extraQuotaKey(chosen, reader.byKey === true) } : deps;
+    const credentialSource = sourceOfReading(chosen);
+    const ownerUserId = chosen?.grantedBy ?? null;
+    const key = JSON.stringify([vendor, userId, ownerUserId, ...(credentialSource.credentialId ? [credentialSource.credentialId] : [])]);
+    const quota = await cachedQuota(key, readDeps, ownerUserId ?? userId, async (id, options) => {
+      const agyHandle = (reader.byHandle && liveHandle(chosen)) || undefined;
+      const value = await reader.read(id, { ...options, agyHandle });
       return value && { ...value, credentialSource };
     });
     // Do not release a former grant's data if it was revoked or switched mid-read.
-    return ownerUserId === activeOwner() ? quota : null;
+    const current = choice();
+    if (reader.byHandle && !liveHandle(current)) return null;
+    return JSON.stringify(sourceOfReading(current)) === JSON.stringify(credentialSource) ? quota : null;
   },
 
   /** Read only direct owners' Codex credentials, never an owner's own selected grant. */

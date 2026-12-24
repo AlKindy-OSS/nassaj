@@ -23,7 +23,10 @@ import {
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 import { chatImageStoreDatabaseLinkStubs } from '../../../../tests/helpers/chat-image-store-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
 
+
+await mockProjectFolders(() => ({ project_id: 'test-project' }));
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
@@ -187,7 +190,6 @@ function dependencies(input: {
     queryCodex: async (_command: string, _options: unknown, writer: { send(payload: unknown): void }) =>
       input.codex(writer),
     queryClaudeSDK: unused,
-    spawnCursor: unused,
     spawnAntigravity: async (_command: string, options: unknown) => input.antigravity?.(options),
     spawnOpenCode: unused,
     spawnKimi: unused,

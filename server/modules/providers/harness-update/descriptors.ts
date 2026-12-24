@@ -23,6 +23,7 @@ import {
   tryResolveHarnessBinary,
   type HarnessBinaryId,
 } from '@/shared/harness-binaries.js';
+import { HARNESS_UPDATER_OFF_ENV } from '@/shared/harness-updater-switches.js';
 
 import type { HarnessVersionState } from '../../../../shared/harness-update.contract.js';
 
@@ -30,12 +31,11 @@ import { activeNpmLockSource } from './npm-lock/npm-lock-source.js';
 import { npmLockCiArgv, stagingDir, targetPin } from './npm-lock/pins.js';
 import type { BinaryLayoutSpec } from './snapshot/binary-snapshot.js';
 import type { BinaryLayout, LinkMode } from './snapshot/manifest.js';
-import { CODEX_STORE, OPENCODE_STORE, type StoreSpec } from './snapshot/store-backup.js';
+import type { StoreSpec } from './snapshot/store-backup.js';
 import {
   claudeLayout,
   codexLayout,
   codexUpdateEnv,
-  cursorLayout,
   singleFileLayout,
 } from './snapshot-layouts.js';
 
@@ -70,6 +70,8 @@ export interface HarnessUpdateArgv {
  */
 export type HarnessLatestProbe =
   | { kind: 'npm'; pkg: string }
+  /** The vendor's own JSON release manifest of this platform (`version` field). */
+  | { kind: 'release-manifest'; url: string }
   /**
    * T-2086 S4 (npm-lock): the target is the last REVIEWED pin, never npm
    * `latest`; `publishedPkg` names the npm package for information only.
@@ -84,13 +86,11 @@ export type HarnessLatestProbe =
 export interface HarnessSnapshotSpec {
   layout: BinaryLayout;
   linkMode: LinkMode;
-  /** SQLite stores backed up with the binary (none for most harnesses). */
-  stores: readonly StoreSpec[];
   /**
-   * How databases are backed up: `copy` (default, db + sidecars as one set) or `sqlite-api`
-   * (the online backup API, one self-contained file; the OpenCode 2 crossing, ADR-268 §6).
+   * Data stores backed up with the binary. Always empty for an ordinary update (ADR-275: Claude
+   * is the reference, no conversation is copied); only the OpenCode 2 crossing's view fills it.
    */
-  storeBackup?: 'copy' | 'sqlite-api';
+  stores: readonly StoreSpec[];
   resolveLayout: (binaryPath: string) => BinaryLayoutSpec;
 }
 
@@ -153,22 +153,12 @@ export interface HarnessDescriptor {
   /** Where the vendor publishes a verifiable checksum for a signed re-pin. */
   checksumSource: HarnessChecksumSource;
   /**
-   * Env that DISABLES the CLI's own built-in auto-updater (D2). An entry is
-   * WIRED into the governed spawn env (`services/isolation/resolve-provider-env.js`)
-   * ONLY when `autoUpdaterDisableVerified` is true; two are today:
-   *   - claude   `DISABLE_AUTOUPDATER=1` — documented Anthropic knob, asserted on
-   *              the spawned env by `claude-sdk.disable-autoupdater.test.ts`.
-   *   - opencode `OPENCODE_DISABLE_AUTOUPDATE=1` — measured on-host in the pinned
-   *              binary: it reads the var into its env map and its update check
-   *              short-circuits on `config.autoupdate===false || env.OPENCODE_
-   *              DISABLE_AUTOUPDATE`. Asserted on the resolved env by
-   *              `resolve-provider-env.opencode-autoupdate.test.js`.
-   * Unverified entries stay DATA-only: an
-   * unverified knob silently wired is a no-op that reads like a guarantee, and
-   * the scheduler skips any harness whose knob is unverified.
-   * `null` = no known knob (listed in AUTOUPDATER_DISABLE_NONE).
+   * Env that stops the CLI from updating itself (D2, ADR-275 S5): the measured switches of
+   * `shared/harness-updater-switches.js`, carried by every launch. `null` = no variable: dsh has no
+   * self-updater, and Codex's switch is a command-line argument.
    */
-  disableAutoUpdaterEnv: Record<string, string> | null;
+  disableAutoUpdaterEnv: Readonly<Record<string, string>> | null;
+  /** The CLI was measured not to update itself in any launch Nassaj makes. */
   autoUpdaterDisableVerified: boolean;
   /**
    * Resolves the final spawn/version/update binary through the shared harness
@@ -184,6 +174,10 @@ export interface HarnessDescriptor {
 }
 
 const home = () => os.homedir();
+
+/** agy's release manifest for this platform, as the vendor's install.sh builds it. */
+const AGY_RELEASE_MANIFEST_URL = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/'
+  + `${process.platform === 'win32' ? 'windows' : process.platform}_${process.arch === 'x64' ? 'amd64' : process.arch}.json`;
 
 /** The registry resolver for `id`, as a descriptor `resolveBinary`. */
 function fromRegistry(id: HarnessBinaryId): () => string {
@@ -215,30 +209,6 @@ function codexUpdateArgv(): HarnessUpdateArgv | null {
 
 /** TMPDIR every npm-backed harness update/recovery runs under (never tmpfs). */
 export const NPM_UPDATE_TMPDIR = '/var/tmp';
-
-/**
- * Harnesses with NO verified built-in auto-updater disable env (D2). For these
- * the server scheduler is the single controlled update path; the built-in
- * updater is not disabled because no knob was confirmed on-host.
- *   - codex:        `codex update` is manual; --help exposes only a generic
- *                   `--disable <FEATURE>`, not an auto-updater switch.
- *   - antigravity:  no auto-update env in --help or bundled strings.
- *   - cursor:       no auto-update env in --help.
- * KNOB VERIFIED and WIRED (claude, opencode):
- *   - claude:   DISABLE_AUTOUPDATER=1 — documented Anthropic knob, WIRED into the
- *               governed spawn env (resolve-provider-env.js) and asserted on the
- *               spawned env by claude-sdk.disable-autoupdater.test.ts.
- *   - opencode: OPENCODE_DISABLE_AUTOUPDATE=1 — measured on-host (2026-09-11) in
- *               the pinned binary: the var is read into opencode's env map and
- *               the auto-update check returns early on it. WIRED in
- *               resolve-provider-env.js, asserted by
- *               resolve-provider-env.opencode-autoupdate.test.js.
- * A harness with `autoUpdaterDisableVerified !== true` is SKIPPED by the
- * auto-update scheduler (its built-in updater could still race the server).
- */
-export const AUTOUPDATER_DISABLE_NONE = Object.freeze([
-  'codex', 'antigravity', 'cursor',
-]);
 
 /**
  * The dsh update argv (documentation of the one install path; the npm-lock
@@ -279,10 +249,7 @@ export const HARNESS_UPDATE_DESCRIPTORS: Readonly<Record<string, HarnessDescript
     // version rerun the live redaction contract (real CLI, mock model, wire verdict), re-record the
     // hook shape fixture, review the shape adapters and re-sync the bundle. An unlisted version
     // is never a warning (owner 2026-12-12: nassaj works with every harness version).
-    // DISABLE_AUTOUPDATER is the documented Claude Code knob and the ONLY one
-    // actually wired into the governed spawn env (resolve-provider-env.js);
-    // claude-sdk.disable-autoupdater.test.ts asserts it on the spawned env.
-    disableAutoUpdaterEnv: { DISABLE_AUTOUPDATER: '1' },
+    disableAutoUpdaterEnv: HARNESS_UPDATER_OFF_ENV.claude,
     autoUpdaterDisableVerified: true,
     resolveBinary: fromRegistry('claude'),
     versionArgs: ['--version'],
@@ -306,8 +273,9 @@ export const HARNESS_UPDATE_DESCRIPTORS: Readonly<Record<string, HarnessDescript
     runProviders: ['codex'],
     pinKey: null,
     checksumSource: 'none',
+    // No variable: CODEX_UPDATER_OFF_ARGS on every interactive launch.
     disableAutoUpdaterEnv: null,
-    autoUpdaterDisableVerified: false,
+    autoUpdaterDisableVerified: true,
     resolveBinary: fromRegistry('codex'),
     versionArgs: ['--version'],
     // CODEX_HOME / CODEX_INSTALL_DIR are derived from the launcher link so the
@@ -315,7 +283,7 @@ export const HARNESS_UPDATE_DESCRIPTORS: Readonly<Record<string, HarnessDescript
     updateArgv: () => codexUpdateArgv(),
     // npm `latest` carries the plain native number (platform builds are suffixed).
     latestProbe: { kind: 'npm', pkg: '@openai/codex' },
-    snapshot: { layout: 'versioned-dir', linkMode: 'hardlink', stores: [CODEX_STORE], resolveLayout: codexLayout },
+    snapshot: { layout: 'versioned-dir', linkMode: 'hardlink', stores: [], resolveLayout: codexLayout },
     restoreCompatible: null,
     majorCrossing: null,
     batchTargetsLatest: true,
@@ -332,37 +300,15 @@ export const HARNESS_UPDATE_DESCRIPTORS: Readonly<Record<string, HarnessDescript
     runProviders: ['antigravity', 'agy'],
     pinKey: null,
     checksumSource: 'none',
-    disableAutoUpdaterEnv: null,
-    autoUpdaterDisableVerified: false,
+    disableAutoUpdaterEnv: HARNESS_UPDATER_OFF_ENV.antigravity,
+    autoUpdaterDisableVerified: true,
     resolveBinary: fromRegistry('antigravity'),
     versionArgs: ['--version'],
     updateArgv: () => nativeUpdateArgv('antigravity', ['update']),
-    latestProbe: null,
-    // agy data (~/.gemini/antigravity-cli) is out of scope (no store), and its
-    // built-in updater is not proven off until the stage 7 off-switch run.
+    // The manifest the vendor's own installer and `agy update` read.
+    latestProbe: { kind: 'release-manifest', url: AGY_RELEASE_MANIFEST_URL },
+    // agy data (~/.gemini/antigravity-cli) is out of scope (no store).
     snapshot: { layout: 'single-file', linkMode: 'copy', stores: [], resolveLayout: singleFileLayout },
-    restoreCompatible: null,
-    majorCrossing: null,
-    batchTargetsLatest: true,
-  },
-  cursor: {
-    id: 'cursor',
-    aliases: ['cursor-agent'],
-    installMethod: 'native-self-update',
-    state: 'updatable',
-    updatable: true,
-    manualOnly: true,
-    reason: null,
-    runProviders: ['cursor'],
-    pinKey: null,
-    checksumSource: 'none',
-    disableAutoUpdaterEnv: null,
-    autoUpdaterDisableVerified: false,
-    resolveBinary: fromRegistry('cursor'),
-    versionArgs: ['--version'],
-    updateArgv: () => nativeUpdateArgv('cursor', ['update']),
-    latestProbe: null,
-    snapshot: { layout: 'versioned-dir', linkMode: 'hardlink', stores: [], resolveLayout: cursorLayout },
     restoreCompatible: null,
     majorCrossing: null,
     batchTargetsLatest: true,
@@ -379,11 +325,7 @@ export const HARNESS_UPDATE_DESCRIPTORS: Readonly<Record<string, HarnessDescript
     runProviders: ['opencode', 'glm'],
     pinKey: 'opencode',
     checksumSource: 'opencode-github',
-    // OPENCODE_DISABLE_AUTOUPDATE — measured on-host in the pinned binary (the
-    // env is read and the auto-update check short-circuits on it), so it IS
-    // wired into the governed spawn env (resolve-provider-env.js, case
-    // 'opencode') and asserted there by a test on the resolved env.
-    disableAutoUpdaterEnv: { OPENCODE_DISABLE_AUTOUPDATE: '1' },
+    disableAutoUpdaterEnv: HARNESS_UPDATER_OFF_ENV.opencode,
     autoUpdaterDisableVerified: true,
     resolveBinary: fromRegistry('opencode'),
     versionArgs: ['--version'],
@@ -392,7 +334,7 @@ export const HARNESS_UPDATE_DESCRIPTORS: Readonly<Record<string, HarnessDescript
     // never crosses a major (2.x needs `--major`, which removes OpenCode 1). The
     // OpenCode 1 line it does install is published as npm `opencode-ai`.
     latestProbe: { kind: 'npm', pkg: 'opencode-ai' },
-    snapshot: { layout: 'single-file', linkMode: 'copy', stores: [OPENCODE_STORE], resolveLayout: singleFileLayout },
+    snapshot: { layout: 'single-file', linkMode: 'copy', stores: [], resolveLayout: singleFileLayout },
     restoreCompatible: { version: PINNED_VENDOR_DIGESTS.opencode.version },
     majorCrossing: 'opencode-2',
     batchTargetsLatest: true,

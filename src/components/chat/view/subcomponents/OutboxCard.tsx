@@ -5,15 +5,18 @@ import { CheckCircle2Icon, PencilIcon, RefreshCwIcon, ShieldAlertIcon, Trash2Ico
 import { useAuth } from '../../../auth';
 import { usePaletteOps } from '../../../../contexts/PaletteOpsContext';
 import { resolveTextDirection } from '../../../../utils/textDirection';
-import { SERVER_ERROR_CODE_KEYS } from '../../hooks/useChatRealtimeHandlers';
 import {
   PERMANENT_OUTBOX_CODES,
   resolveOutboxFenceAction,
   resolveOutboxFenceReasonKey,
+  serverErrorKey,
 } from '../../utils/serverErrorMessage';
 import { outboxRetryMode, readOutboxImages, type OutboxEntry } from '../../utils/messageOutbox';
 import CredentialNotLinkedNotice from '../../../credential-link/CredentialNotLinkedNotice';
 import { CREDENTIAL_NOT_LINKED } from '../../../credential-link/credentialNotLinked';
+import CredentialRefusalNotice from '../../../credential-switch/CredentialRefusalNotice';
+import { asChoiceRefusal } from '../../../credential-switch/credentialChoiceRefusal';
+import type { CredentialChoiceController } from '../../../credential-switch/useCredentialChoice';
 import { CONTEXT_GUARD_REFUSAL_CODE } from '../../utils/contextGuard';
 import { DSH_GUARD_REASON_CODE, DSH_STARTING_CODE } from '../../utils/dshRefusal';
 import ContextGuardRefusalNotice from './ContextGuardRefusalNotice';
@@ -30,6 +33,8 @@ interface OutboxCardProps {
   onContextGuardSwitchBack?: (model: string) => void;
   /** T-2087: puts `/compact` in the composer. */
   onContextGuardCompact?: () => void;
+  /** ADR-273: the chat's accounts; absent where the server names none. */
+  accounts?: CredentialChoiceController;
 }
 
 /** أطول ما يُعرض من نصّ الرسالة داخل البطاقة قبل الطيّ. */
@@ -48,6 +53,7 @@ const PREVIEW_LIMIT = 320;
  */
 export default function OutboxCard({
   entry, onRetry, onEdit, onDelete, onVerify, onContextGuardSwitchBack, onContextGuardCompact,
+  accounts,
 }: OutboxCardProps) {
   const { t } = useTranslation('chat');
   const { user } = useAuth();
@@ -104,15 +110,23 @@ export default function OutboxCard({
   const reviewUnlockAction = fenceActions.find((action) => action.kind === 'review_unlock');
   // T-2083: a turn refused because no account is linked says which one and how
   // to link it, in place of the bare reason line.
-  const credentialRefusal = !isDelivered && !isUnconfirmed && entry.reasonCode === CREDENTIAL_NOT_LINKED
+  const notLinked = !isDelivered && !isUnconfirmed && entry.reasonCode === CREDENTIAL_NOT_LINKED
     ? entry.credential ?? { provider: null, reason: 'not_linked' as const, grantorUsername: null, settingsAgent: null }
     : null;
+  // With accounts to choose from, «not linked» is a choice to make, not a dead end.
+  const choiceRefusal = !isDelivered && !isUnconfirmed
+    ? entry.credentialChoice ?? (accounts && notLinked ? asChoiceRefusal(notLinked) : null)
+    : null;
+  const credentialRefusal = choiceRefusal ? null : notLinked;
   // T-2087: a turn refused because the pinned model cannot hold the
   // conversation explains it from its payload, with the two ways out.
   const contextGuardRefusal = !isDelivered && !isUnconfirmed && entry.reasonCode === CONTEXT_GUARD_REFUSAL_CODE
     ? entry.contextGuard ?? null
     : null;
-  const hasRefusalNotice = Boolean(credentialRefusal || contextGuardRefusal);
+  // The notice carries the resend itself, once there is an account to send on.
+  const hasOwnResend = choiceRefusal !== null && (Boolean(accounts)
+    || choiceRefusal.kind === 'pinMismatch' || choiceRefusal.kind === 'needsNewChat');
+  const hasRefusalNotice = Boolean(choiceRefusal || credentialRefusal || contextGuardRefusal);
   // T-2086: dsh's install check had not finished yet — a "starting up, try
   // again" state in the waiting tone, not a failure.
   const isStarting = !isDelivered && !isUnconfirmed && entry.reasonCode === DSH_STARTING_CODE;
@@ -137,14 +151,16 @@ export default function OutboxCard({
     const local = fenceKey ? '' : t(`outbox.reason.${code}`, { defaultValue: '' });
     const headline = fenceKey
       ? t(fenceKey)
-      : local || t(SERVER_ERROR_CODE_KEYS[code] ?? 'serverError.unknown', {
+      : local || t(serverErrorKey(code, entry.reasonDetail) ?? 'serverError.unknown', {
         defaultValue: t('serverError.unknown'),
       });
     // من ليس مالكاً ولا يملك أي فعلٍ هنا (حجب مزوّدٍ أو الخادم كله) يحتاج
     // توجيهاً صريحاً بدل بطاقةٍ ساكنة بلا مخرج.
     const memberHint = !isOwner && isPermanentlyBlocked && !hasNewConversationAction
       ? ` ${t('outbox.reason.fenceMemberHint')}` : '';
-    const inlineDetail = entry.reasonDetail && entry.reasonCode !== DSH_GUARD_REASON_CODE;
+    // T-2273: a detail that chose the sentence itself is a code, not text to show.
+    const detailIsCode = serverErrorKey(code, entry.reasonDetail) !== serverErrorKey(code, null);
+    const inlineDetail = entry.reasonDetail && !detailIsCode && entry.reasonCode !== DSH_GUARD_REASON_CODE;
     return (inlineDetail ? `${headline} (${entry.reasonDetail})` : headline) + memberHint;
   }, [
     entry.reasonCode, entry.reasonDetail, entry.retryBlockCode, entry.fence, isUnconfirmed,
@@ -180,6 +196,17 @@ export default function OutboxCard({
         <p className="mt-1 whitespace-pre-wrap break-words rounded bg-background/60 px-2 py-1 text-xs">
           <bdi data-testid="outbox-guard-reason">{guardReason}</bdi>
         </p>
+      )}
+      {choiceRefusal && (
+        <CredentialRefusalNotice
+          refusal={choiceRefusal}
+          onRetry={() => onRetry(entry.id)}
+          onChoose={accounts?.offered && accounts.anyUsable ? accounts.requestOpen : undefined}
+          onManage={accounts && (() => openSettings(accounts.settings.tab, accounts.settings))}
+          nameOf={accounts?.nameOf}
+          readyId={accounts?.readyId}
+          className="mt-2"
+        />
       )}
       {credentialRefusal && <CredentialNotLinkedNotice info={credentialRefusal} className="mt-2" />}
       {contextGuardRefusal && (
@@ -240,7 +267,7 @@ export default function OutboxCard({
       )}
 
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        {!isDelivered && !isPermanentlyBlocked && (retryMode === 'verify' ? (
+        {!isDelivered && !isPermanentlyBlocked && !hasOwnResend && (retryMode === 'verify' ? (
           <button
             type="button"
             onClick={() => onVerify(entry.id)}

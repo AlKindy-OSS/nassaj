@@ -7,13 +7,15 @@ import type { WebSocketWriter } from '@/modules/websocket/services/websocket-wri
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 import { chatImageStoreDatabaseLinkStubs } from '../../../../tests/helpers/chat-image-store-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
 import { createPermissionTestWorkspaceModule, dispatchAuthorizedProviderCommand } from './chat-websocket.permission-test-helper.js';
 
+await mockProjectFolders(() => ({ project_id: 'test-project' }));
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
     ...chatImageStoreDatabaseLinkStubs(),
-    projectsDb: { getProjectPath: () => ({ project_id: 'test-project' }), isProjectVisibleToUser: () => true },
+    projectsDb: { getProjectPath: () => ({ project_id: 'test-project' }), isProjectVisibleToUser: () => true, isProjectWritableByUser: () => true },
     sessionsDb: { getSessionById: (id: string) => id.startsWith('test-')
       ? { session_id: id, project_path: process.cwd(), provider: id.slice(5) } : null },
     sessionWorkspaceModesDb: { readLegacyEligibility: () => null, markOverlay: () => undefined },
@@ -32,7 +34,6 @@ test('Claude coordination input is narrowed by the websocket boundary', async ()
   const received: unknown[] = [];
   const dependencies = {
     queryClaudeSDK: async (_command: string, options: unknown) => { received.push(options); },
-    spawnCursor: async () => {},
     queryCodex: async () => {},
     spawnAntigravity: async () => {},
     spawnKimi: async () => {},

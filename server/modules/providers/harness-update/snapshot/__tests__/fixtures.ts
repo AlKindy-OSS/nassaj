@@ -7,7 +7,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type { HarnessSnapshotManifest } from '../manifest.js';
+import { copyFileHashed } from '../durable-fs.js';
+import type { HarnessSnapshotManifest, StoreBackupRecord } from '../manifest.js';
+import { estimateStoreBackupBytes, storesFingerprint, type StoreCoverage } from '../store-backup.js';
 
 /** Creates a fresh private fixture dir under /var/tmp and returns it. */
 export function makeFixtureRoot(prefix = 'nassaj-t1871-'): string {
@@ -35,6 +37,27 @@ export function writeFixtureFile(file: string, content: string | Buffer, mode = 
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, content, { mode });
   fs.chmodSync(file, mode);
+}
+
+/**
+ * The store record a version before ADR-275 left in an ordinary snapshot: every present member
+ * (db, -wal, -shm) copied as one set into `<dest>/stores/<setId>/`.
+ */
+export function legacyStoreBackup(cov: StoreCoverage, dest: string): StoreBackupRecord {
+  const sets = cov.sets.map((set) => ({
+    ...set,
+    members: set.members.map((m) => {
+      if (!m.present) return { ...m };
+      const backupRel = path.join('stores', set.id, set.base + m.suffix);
+      fs.mkdirSync(path.join(dest, 'stores', set.id), { recursive: true });
+      const copied = copyFileHashed(path.join(set.dir, set.base + m.suffix), path.join(dest, backupRel));
+      return { ...m, size: copied.size, sha256: copied.sha256, backupRel };
+    }),
+  }));
+  return {
+    coverage: cov.coverage, sets, preFingerprint: storesFingerprint(cov.coverage), postFingerprint: null,
+    totalBytes: estimateStoreBackupBytes(cov),
+  };
 }
 
 /** A minimal valid manifest; override any field. */

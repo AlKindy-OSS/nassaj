@@ -9,18 +9,26 @@
  *    `plugin` key is dropped);
  *  - `lsp: false`, `formatter: false`;
  *  - L1 as agent-level `permissions`, appended after any rules already there (last match wins).
- * TMPDIR is the member's own on-disk directory, never the shared `/tmp/opencode`.
+ * On Windows (T-2255) also a fixed `shell`.
+ * TMPDIR (Windows: TEMP and TMP) is the member's own on-disk directory, never the shared `/tmp/opencode`.
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
+import { windowsPowerShell } from '@/platform/windows-opencode.js';
 import { OPENCODE_DISABLE_PROJECT_CONFIG_ENV } from '@/services/isolation/opencode-baseurl-guard.js';
 
 import { OPENCODE_PROJECT_CONFIG_OFF_FOR_EVERY_SPAWN, readInlineConfig } from '../../opencode-parity-launch.js';
 
-/** OPENCODE_* variables measured effective on 2.6.4; every other one is removed. */
+/**
+ * OPENCODE_* variables measured effective; every other one is removed. OPENCODE_DISABLE_AUTOUPDATE
+ * (2.6.4 and 2.6.7): only the interactive screen looks for updates, and with `update: "auto"` or
+ * `autoupdate: true` in the member's own config it installs them. This variable stops that; the
+ * same keys in the inline config do not. `serve`, `run` and `session` never asked.
+ */
 export const OPENCODE2_EFFECTIVE_ENV = Object.freeze([
-  'OPENCODE_CONFIG_CONTENT', OPENCODE_DISABLE_PROJECT_CONFIG_ENV, 'OPENCODE_DB', 'OPENCODE_SERVER_PASSWORD',
+  'OPENCODE_CONFIG_CONTENT', OPENCODE_DISABLE_PROJECT_CONFIG_ENV, 'OPENCODE_DISABLE_AUTOUPDATE', 'OPENCODE_DB', 'OPENCODE_SERVER_PASSWORD',
 ]);
 /** Nassaj's own variables never handed to the child, and the per-turn password (set by `serve`). */
 const STRIPPED = /^NASSAJ_OPENCODE_PARITY_|^OPENCODE_SERVER_PASSWORD$/u;
@@ -44,7 +52,7 @@ function withAgentRules(current: unknown, l1: AgentRules): Record<string, unknow
 
 /** The member's own temp directory (XDG cache of the child), created owner-only. */
 export function memberTmpDir(env: NodeJS.ProcessEnv): string {
-  const cache = env.XDG_CACHE_HOME || path.join(env.HOME || '/nonexistent', '.cache');
+  const cache = env.XDG_CACHE_HOME || path.join(env.HOME || (process.platform === 'win32' ? os.homedir() : '/nonexistent'), '.cache');
   const dir = path.join(cache, 'opencode', 'tmp');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
@@ -67,9 +75,11 @@ export function applyOpenCode2ParityEnv(env: NodeJS.ProcessEnv, parity: { l1Text
   inline.plugins = [ours, ...others];
   inline.lsp = false;
   inline.formatter = false;
+  if (process.platform === 'win32') inline.shell = windowsPowerShell();
   inline.agents = withAgentRules(inline.agents, (JSON.parse(parity.l1Text) as { agents: AgentRules }).agents);
   next.OPENCODE_CONFIG_CONTENT = JSON.stringify(inline);
   if (OPENCODE_PROJECT_CONFIG_OFF_FOR_EVERY_SPAWN) next[OPENCODE_DISABLE_PROJECT_CONFIG_ENV] = '1';
   next.TMPDIR = memberTmpDir(next);
+  if (process.platform === 'win32') Object.assign(next, { TEMP: next.TMPDIR, TMP: next.TMPDIR });
   return next;
 }

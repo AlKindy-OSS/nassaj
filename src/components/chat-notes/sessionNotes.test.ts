@@ -9,7 +9,7 @@ import { ingestSessionNoteFrame, resetSessionNotes, selectNotes, getSessionNotes
 import { handlePersonNoteRefusal } from './noteRefusal';
 
 const note = (id: number, body = '@ayat hi') => ({
-  id, sessionId: 's1', author: { userId: 2, username: 'nawras' },
+  id, sessionId: 's1', author: { userId: 2, username: 'nader' },
   addressees: [{ userId: 3, username: 'ayat' }], body, clientMsgId: `c${id}`, createdAt: '2026-12-07T10:00:00Z',
 });
 const reply = (status: number, payload: unknown) => ({ ok: status < 300, status, json: async () => payload });

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { prepareOidTripleDependencyExchange, oidTripleDependencySlot, oidTripleCloneBudget } from './oid-control-capsule.mjs';
 import { hashDependencyTreeV2 } from './lib/dependency-tree-identity-v2.mjs';
+import { exchangePaths } from './lib/atomic-exchange-capability.mjs';
 
 function fixture() {
     const root=fs.mkdtempSync(path.join(process.env.TMPDIR||'/var/tmp','oid-triple-clone-'));
@@ -45,7 +46,7 @@ test('canonical stays immutable through independent transaction copies with the 
         assert.notEqual(fs.statSync(path.join(slot,'pkg','binding.node')).ino,sourceInode);
         assert.equal(fs.readlinkSync(path.join(slot,'.bin','tool')),'../pkg/cli');
         const journalBytes=fs.readFileSync(f.file);
-        assert.equal(spawnSync('/usr/bin/mv',['--exchange','--no-copy','-T',path.join(f.root,'node_modules'),slot]).status,0);
+        assert.equal(exchangePaths(path.join(f.root,'node_modules'),slot).status,0);
         const oldAtSlot=hashDependencyTreeV2(slot).sha256;
         const second={...f.transaction,transactionNonce:'f'.repeat(64),pair:{...f.transaction.pair,targetDigest:'a'.repeat(64),target:{...f.transaction.pair.target,dependencyContractSha256:'b'.repeat(64)}}};
         const prepared=prepareOidTripleDependencyExchange(f.root,path.join(f.root,'second.json'),second);
@@ -54,7 +55,7 @@ test('canonical stays immutable through independent transaction copies with the 
         assert.equal(hashDependencyTreeV2(slot).sha256,oldAtSlot);
         assert.deepEqual(hashDependencyTreeV2(f.source,{requireSealed:true}),f.identity);
         assert.equal(fs.statSync(path.join(f.source,'pkg','binding.node')).ino,sourceInode);
-        assert.equal(spawnSync('/usr/bin/mv',['--exchange','--no-copy','-T',path.join(f.root,'node_modules'),slot]).status,0);
+        assert.equal(exchangePaths(path.join(f.root,'node_modules'),slot).status,0);
         assert.equal(hashDependencyTreeV2(slot,{requireSealed:true}).sha256,f.identity.sha256);
     } finally {cleanup(f.root);}
 });

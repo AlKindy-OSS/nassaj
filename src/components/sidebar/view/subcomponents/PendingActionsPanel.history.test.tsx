@@ -163,8 +163,8 @@ describe('T-1684 — a settled operation leaves the queue', () => {
 
   it('shows a raw receipt with its exit code and folded output', () => {
     render(<PendingActionsPanel {...baseProps({ history: [entry({
-      id: 'raw-h', kind: 'raw', actionType: undefined, label: 'sudo usermod -aG docker jazari',
-      commandPreview: 'sudo usermod -aG docker jazari', outcome: 'success', reasonCode: null,
+      id: 'raw-h', kind: 'raw', actionType: undefined, label: 'sudo usermod -aG docker jamil',
+      commandPreview: 'sudo usermod -aG docker jamil', outcome: 'success', reasonCode: null,
       retryable: false, exitCode: 0, stdoutTail: 'done\n', stderrTail: 'warning: none\n',
     })] })} />);
     openHistory();

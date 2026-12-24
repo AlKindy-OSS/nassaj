@@ -16,19 +16,25 @@ import { providerSecretsService } from './modules/providers/services/provider-se
 import { createTurnTimer, settleTurnTiming } from './modules/providers/services/turn-timing.service.js';
 import { providerAuthService } from './modules/providers/services/provider-auth.service.js';
 import { providerModelsService } from './modules/providers/services/provider-models.service.js';
-import { notifyRunFailed, notifyRunStopped } from './services/notification-orchestrator.js';
+import { notifyPermissionRequired, notifyRunFailed, notifyRunStopped } from './services/notification-orchestrator.js';
 import { createNormalizedMessage, resolveOpenCodeBinaryPath, stampCoordinatorId } from './shared/utils.js';
 import { checkCwdExists, buildCwdMissingPayload } from './shared/cwd-check.js';
 import { mapSpawnError } from './shared/spawn-error.js';
 import { resolveInboxAttachment } from './utils/attachment-inbox.js';
 import { provisionUserDirs } from './services/isolation/provision-user-dirs.js';
 import { resolveProviderEnv } from './services/isolation/resolve-provider-env.js';
+import { turnCredentialHandle } from './services/isolation/credential-choice.js';
+import { pinTurnCredential } from './services/isolation/session-credential-pin.js';
+import { noteTranscriptHome } from './services/transcript-home-events.js';
 import { withAssistantImageDir } from './services/assistant-image-dir.js';
 import { withDesignSkill } from './services/design-skill.js';
 import { assertModelRunActor } from './services/isolation/credential-actor.js';
+import { CREDENTIAL_REJECTED, refusedByOpenCodeEvent } from './services/isolation/credential-rejection.js';
 import { beginProviderRun } from './services/provider-run-presence.js';
 import { refuseSpawnIfHarnessUpdating } from './modules/providers/harness-update/spawn-admission.js';
 import { defaultRunVersion } from './modules/providers/harness-update/run-command.js';
+import { attachRelayToRun, readPeerDeliveryTurn, recordSessionMode } from './modules/peer-relay/index.js';
+import { freeOpenCodeRelayName, openCodeMcpNamesInUse } from './modules/providers/list/opencode/opencode-relay.js';
 import { resolveOpenCodeAdapter } from './modules/providers/list/opencode/opencode-version-gate.js';
 import { resolvedKnob } from './services/isolation/resolved-knob.js';
 import { sanitizeVendorAgentEnv } from './services/isolation/sanitize-vendor-agent-env.js';
@@ -42,7 +48,7 @@ import {
   assertOpenCodeProjectConfigAllowed,
   resolveOpenCodeConfigPath,
 } from './services/isolation/opencode-baseurl-guard.js';
-import { isOpenCodeSessionOnlyOnGrantTree } from './modules/providers/list/opencode/opencode-home.js';
+import { isOpenCodeSessionOnlyOnGrantTree, openCodeDataHomeMayHold } from './modules/providers/list/opencode/opencode-home.js';
 import { collectOpenCodeTurnSecrets } from './modules/providers/list/opencode/opencode-redaction-secrets.js';
 import {
   OPENCODE_RUNTIME_CODES,
@@ -370,6 +376,8 @@ async function spawnOpenCode(command, options = {}, ws) {
     const { sessionId, projectPath, cwd, model, sessionSummary, images, files } = options;
     const workingDir = cwd || projectPath || process.cwd();
     const processKey = sessionId || Date.now().toString();
+    // ADR-280: this turn delivers another session's message; its text is no member's words.
+    const peerDelivery = readPeerDeliveryTurn(options);
     let capturedSessionId = sessionId || null;
     // B-822: response duration is server-measured wall clock, so it is
     // provider-neutral. OpenCode normalizes every stdout line into real
@@ -398,6 +406,8 @@ async function spawnOpenCode(command, options = {}, ws) {
     // layer can surface it instead of only the generic dispatch fallback. It is a
     // fixed non-secret string — never the provider's raw message.
     let lastProviderErrorCode = null;
+    // T-2260: the provider refused the account, and the error frame of the turn says so.
+    let accountRefused = false;
     // ADR-226: the parity side of this turn (fd 3 broker, prompt release, tree kill), and
     // the tool-refusal codes already shown.
     let parityTurn = null;
@@ -407,9 +417,14 @@ async function spawnOpenCode(command, options = {}, ws) {
       if (!releasedMode || !capturedSessionId) return;
       sendExecutionLimits(ws, { sessionId: capturedSessionId, clientMsgId: options.clientMsgId },
         { provider: 'opencode', mode: releasedMode });
+      recordSessionMode(capturedSessionId, ws?.userId, releasedMode);
       releasedMode = null;
     };
     const reportedParityCodes = new Set();
+    // ADR-280: this turn's session relay (list and send tools, and their token), or null.
+    // Aborting `relayStop` ends the token.
+    let relayRun = null;
+    const relayStop = new AbortController();
     // T-1906: the sender's Token Plan key on a qwen-plan run (else null).
     let qwenPlanKey = null;
     // ADR-200 S8: the sender's Moonshot / DeepSeek key on a spawn-vendor run (else null).
@@ -442,7 +457,8 @@ async function spawnOpenCode(command, options = {}, ws) {
     // data-provenance attribution (part ب) covers only externally-created (TUI)
     // sessions that never reach this spawn path.
     const recordParticipant = (sid) => {
-      if (participantRecorded || !sid || !ws?.userId) {
+      // A delivery is not a member writing there: it proves no starter (ADR-280 §5).
+      if (peerDelivery || participantRecorded || !sid || !ws?.userId) {
         return;
       }
       participantRecorded = true;
@@ -450,10 +466,15 @@ async function spawnOpenCode(command, options = {}, ws) {
         provider: 'opencode',
         projectPath: workingDir,
       });
+      // ADR-273 §3.3: the data home this chat lives in. A turn on a free, local or own-key model
+      // proves nothing about it, so it pins nothing.
+      const credential = turnCredentialHandle(options, ws.userId, 'opencode', options.sessionId);
+      if (!credential?.ownOnly) pinTurnCredential({ sessionId: sid, credential, writer: ws });
       messageAuthorsDb.recordUserMessage(sid, ws.userId, redactLiteralSecrets(command, ingestSecrets));
     };
 
     const notifyTerminalState = ({ code = null, error = null } = {}) => {
+      relayStop.abort();
       if (terminalNotificationSent) {
         return;
       }
@@ -489,6 +510,7 @@ async function spawnOpenCode(command, options = {}, ws) {
       }
 
       capturedSessionId = nextSessionId;
+      relayRun?.bindSession(nextSessionId);
       if (processKey !== capturedSessionId && opencodeProcess) {
         activeOpenCodeProcesses.delete(processKey);
         activeOpenCodeProcesses.set(capturedSessionId, opencodeProcess);
@@ -532,12 +554,13 @@ async function spawnOpenCode(command, options = {}, ws) {
      */
     const stopWithTerminalError = (frame) => {
       terminalStopped = true;
-      lastProviderErrorCode = frame.code;
+      lastProviderErrorCode = frame.code === CREDENTIAL_REJECTED ? OPENCODE_AUTH_ERROR_CODE : frame.code;
       ws.send(createNormalizedMessage({
         ...(frame.id ? { id: frame.id } : {}),
         kind: 'error',
         code: frame.code,
         content: frame.content,
+        ...(frame.reason ? { reason: frame.reason } : {}),
         sessionId: capturedSessionId || sessionId || null,
         provider: 'opencode',
       }));
@@ -545,7 +568,7 @@ async function spawnOpenCode(command, options = {}, ws) {
       if (!child) return;
       child.nassajAborted = true;
       // ADR-226: the whole descendant tree (bash tools start their own process group).
-      parityTurn?.stop();
+      parityTurn?.stop(frame.content);
     };
 
     /**
@@ -585,8 +608,11 @@ async function spawnOpenCode(command, options = {}, ws) {
         parityTurn?.onStdoutEvent(response);
         registerSession(openCode.events.sessionIdOf(response));
         const retryStop = retryGate.observe(response, capturedSessionId || sessionId || null);
+        // T-2260: the model provider refused the account; a local server is not one.
+        const refusal = resolvedLocalRun ? null : refusedByOpenCodeEvent(response);
+        if (refusal && (retryStop || response.type === 'error')) accountRefused = true;
         if (retryStop) {
-          stopWithTerminalError(retryStop);
+          stopWithTerminalError({ ...retryStop, ...refusal });
           return;
         }
         const normalized = openCode.events.normalize(response, capturedSessionId || sessionId || null);
@@ -612,6 +638,10 @@ async function spawnOpenCode(command, options = {}, ws) {
           // can carry it to the client (auth failure / context overflow).
           if (msg.kind === 'error' && typeof msg.code === 'string' && msg.code) {
             lastProviderErrorCode = msg.code;
+          }
+          if (refusal && msg.kind === 'error') {
+            Object.assign(msg, refusal);
+            lastProviderErrorCode = OPENCODE_AUTH_ERROR_CODE;
           }
           // ADR-221: a tool call the parity plugin refused → one honest error per code.
           const parityCode = msg.kind === 'tool_use' && msg.toolResult?.isError
@@ -647,7 +677,7 @@ async function spawnOpenCode(command, options = {}, ws) {
     Promise.all([
       providerModelsService.resolveResumeModel('opencode', sessionId, model, ws?.userId ?? null),
       prepareOpenCodeAttachments(images, files, workingDir),
-    ]).then(([resolvedModel, attachments]) => {
+    ]).then(async ([resolvedModel, attachments]) => {
       attachmentsTempDir = attachments.tempDir;
       // B-1374: a rejected attachment refuses the WHOLE send before anything runs.
       // The client treats kind:'error' as the end of the turn, so the error is only
@@ -668,24 +698,31 @@ async function spawnOpenCode(command, options = {}, ws) {
         resolve();
         return;
       }
-      // T-1854 (qa H1b): last await is the Promise.all; spawn follows synchronously.
-      if (ws?.runFenceRevoked) {
+      /** T-1854 (qa H1b): ends a turn whose fence was revoked during an await before the spawn. */
+      const endRevokedTurn = () => {
+        relayStop.abort();
         runPresence.end();
         void cleanupOpenCodeTempDir(attachmentsTempDir);
         resolve();
-        return;
-      }
+      };
+      if (ws?.runFenceRevoked) return endRevokedTurn();
       // B-1707 / ADR-226: the mode Claude would run under for this same request (Claude's own
       // resolver and spawn env), refused exactly where Claude refuses; the per-turn parity
       // engine is validated here, before any process starts.
       let permissionLaunch;
       let parityPlugin;
+      let windowsProtection;
       try {
         if (majorRefusal) throw majorRefusal;
         permissionLaunch = openCode.permissions.resolveLaunch(options, {
           userId: ws?.userId ?? null,
           cwd: workingDir,
         });
+        if (process.platform === 'win32') {
+          windowsProtection = await import('./services/permission-parity/windows-harness-protection.js');
+          await windowsProtection.assertHarnessHidesSecrets({ userId: ws?.userId ?? null, sessionId: sessionId || null });
+        }
+        if (ws?.runFenceRevoked) return endRevokedTurn();
         // ADR-226: the channel-client plugin; its digest is what the hello must carry.
         parityPlugin = openCode.parityPlugin.ensure();
       } catch (permissionError) {
@@ -707,6 +744,15 @@ async function spawnOpenCode(command, options = {}, ws) {
         void cleanupOpenCodeTempDir(attachmentsTempDir);
         reject(permissionError instanceof Error ? permissionError : new Error(String(permissionError)));
         return;
+      }
+      if (openCode.launch.offersRelay) {
+        relayRun = await attachRelayToRun({
+          userId: ws?.userId ?? null, sessionId: sessionId || null, cwd: workingDir, permissionMode: permissionLaunch.claudeMode,
+          delivery: peerDelivery, signal: relayStop.signal, foreignSenders: () => [],
+        });
+        if (relayRun) ingestSecrets.push(relayRun.token);
+        // The last await: the spawn follows synchronously.
+        if (ws?.runFenceRevoked) return endRevokedTurn();
       }
       // Resume case: the session id is known before the process runs, and
       // registerSession short-circuits when it re-sees the same id, so record
@@ -762,8 +808,15 @@ async function spawnOpenCode(command, options = {}, ws) {
       // T-2175: the same servable image dir a Claude spawn gets (B-1930), set at the env's
       // birth so every later sanitizer and launch guard below sees the final env.
       let childEnv = withAssistantImageDir(spawnVendor
-        ? resolveProviderEnv(assertModelRunActor(ws?.userId), 'opencode', process.env, 'chat', { honorGrants: false })
-        : resolveProviderEnv(assertModelRunActor(ws?.userId), 'opencode'), workingDir);
+        ? resolveProviderEnv(assertModelRunActor(ws?.userId), 'opencode', process.env)
+        : resolveProviderEnv(assertModelRunActor(ws?.userId), 'opencode', process.env, 'chat',
+          { credential: turnCredentialHandle(options, ws?.userId, 'opencode', options.sessionId) }), workingDir);
+      // A conversation in another store would not be this one: refused, never retried there.
+      if (peerDelivery && !(openCode.launch.offersRelay
+        && openCodeDataHomeMayHold(resolvedKnob(childEnv, 'XDG_DATA_HOME'), sessionId))) {
+        ws.send(peerDeliveryRefused(sessionId, options.clientMsgId));
+        return endRevokedTurn();
+      }
       // T-2179: the pinned design skill folder (GLM carrier included), also at the env's birth.
       childEnv = withDesignSkill(childEnv);
 
@@ -924,6 +977,8 @@ async function spawnOpenCode(command, options = {}, ws) {
       // `--pure`, `--command`, `--attach` and `--port` are never passed.
       openCode.launch.assertArgsAllowed(args);
       const mcpServers = openCode.launch.configuredMcpServers(openCodeConfigHomeOf(childEnv), childEnv.OPENCODE_CONFIG_CONTENT);
+      const relay = relayForTurn(relayRun, childEnv);
+      if (relay) mcpServers.push(relay.server);
       // A local-tier turn: the same L1 with the local block (task allow-list, webfetch deny)
       // moved last. opencode merges L1 in the config FILE's key order, so this protects only
       // keys the local opencode.json lacks; the task list rests on that file's leading "*".
@@ -936,12 +991,16 @@ async function spawnOpenCode(command, options = {}, ws) {
         const mirrorHome = resolvedKnob(childEnv, 'XDG_DATA_HOME');
         // ADR-268 §5: a store migrated by a newer OpenCode than the installed one is refused.
         openCode.store.assertTurnStore(path.join(mirrorHome, 'opencode', 'opencode.db'));
+        // T-2260: the home may be newer than the server (a member added since).
+        void noteTranscriptHome('opencode', path.join(mirrorHome, 'opencode'));
         parityPrepared = openCode.launch.prepareParityTurn({
           mirrorHome, sessionId: sessionId || null, cwd: workingDir,
           createEngine: (turn) => permissionLaunch.createEngine({
-            ...turn, home: childEnv.HOME || os.homedir(), mcpServers, harnessEnv: childEnv,
+            // OpenCode takes its home from USERPROFILE on Windows, whatever HOME says.
+            ...turn, home: (process.platform !== 'win32' && childEnv.HOME) || os.homedir(), mcpServers, harnessEnv: childEnv, relay,
           }),
         });
+        windowsProtection?.assertNoDecidingHooks(parityPrepared.engine.hooks);
       } catch (engineError) {
         const engineCode = typeof engineError?.code === 'string' ? engineError.code : 'PERMISSION_EFFECTIVE_POLICY_REQUIRED';
         console.error('[OpenCode] launch refused by the parity engine', { code: engineCode });
@@ -957,6 +1016,7 @@ async function spawnOpenCode(command, options = {}, ws) {
 
       // ADR-226 L4: NASSAJ_PROVIDER_CAGE no longer wraps OpenCode (Claude is not caged).
       auditProviderCageNotApplied(process.env, ws?.userId ?? null);
+      if (peerDelivery) peerDelivery.consumed = true;
       // Detached: its own process group; fd 3 is the parity channel. The adapter lays out the
       // turn's processes; the prompt reaches OpenCode only after an accepted hello.
       ({ process: opencodeProcess, parityTurn } = openCode.launch.spawnTurn({
@@ -966,6 +1026,9 @@ async function spawnOpenCode(command, options = {}, ws) {
           userText: command && command.trim() ? command.trim() : '', userId: ws?.userId ?? null, writer: ws,
           // B-2081: a fence revoked during the hello wait or the hooks keeps the prompt back.
           isRevoked: () => ws?.runFenceRevoked === true,
+          relay, onMainSession: (id) => relayRun?.bindSession(id),
+          onQuestion: (question) => notifyPermissionRequired({ ...question, userId: ws?.userId || null, provider: 'opencode',
+            sessionName: sessionSummary, toolName: 'AskUserQuestion' }),
         },
       }));
       void parityTurn.released.then((outcome) => {
@@ -999,8 +1062,13 @@ async function spawnOpenCode(command, options = {}, ws) {
       // B-395: a real pid buys frozen (kill -STOP) detection and dead-child
       // reaping on top of the badge.
       runPresence.setPid(opencodeProcess.pid);
+      // ADR-275 S13b: between two `run`s of one turn only a Stop hook runs; the turn stays busy.
+      opencodeProcess.on('turn-pid', (pid) => {
+        if (pid) { runPresence.setPid(pid); localProgressWatch?.touch(); } else { runPresence.clearPid(); localProgressWatch?.clear(); }
+      });
       opencodeProcess.sessionId = processKey;
       opencodeProcess.parityTurn = parityTurn;
+      opencodeProcess.relayStop = relayStop;
 
       opencodeProcess.stdout.on('data', (data) => {
         stdoutLineBuffer += data.toString();
@@ -1055,6 +1123,7 @@ async function spawnOpenCode(command, options = {}, ws) {
       });
 
       opencodeProcess.on('close', async (code) => {
+        relayStop.abort();
         if (opencodeProcess.nassajAborted && code === 0) code = 1;
         // B-1754 / ADR-268 S3: a child stopped by a terminal error is a failed turn, not a missing CLI.
         if (terminalStopped) code = 1;
@@ -1074,7 +1143,7 @@ async function spawnOpenCode(command, options = {}, ws) {
 
         // ADR-226: no open question, nothing of the tree left; a violation fails the turn.
         const released = await parityTurn.released;
-        const violation = await parityTurn.finish();
+        const violation = await parityTurn.finish(code);
         if (!released.ok || violation) {
           if (code === 0) code = 1;
           if (released.ok) lastProviderErrorCode = violation;
@@ -1144,6 +1213,7 @@ async function spawnOpenCode(command, options = {}, ws) {
         // B-1298(b): attach the fixed non-secret provider code so the WS catch can
         // surface a specific, displayable reason (no raw message travels with it).
         if (lastProviderErrorCode) closeError.providerErrorCode = lastProviderErrorCode;
+        if (accountRefused) closeError.turnEndReported = true;
         reject(closeError);
       });
 
@@ -1180,8 +1250,31 @@ async function spawnOpenCode(command, options = {}, ws) {
         notifyTerminalState({ error });
         reject(error);
       });
-    }).catch(reject);
+    }).catch((error) => {
+      relayStop.abort();
+      reject(error);
+    });
   });
+}
+
+/** ADR-280: the one frame of a relayed message this member's OpenCode cannot take. */
+function peerDeliveryRefused(sessionId, clientMsgId) {
+  return createNormalizedMessage({
+    kind: 'complete', provider: 'opencode', sessionId, exitCode: 1, success: false, notStarted: true,
+    code: 'peer_delivery_unavailable', error: 'This OpenCode conversation cannot be opened on this account.',
+    ...(clientMsgId ? { clientMsgId } : {}),
+  });
+}
+
+/**
+ * ADR-280: the relay as this turn offers it, under a server name nothing in the member's
+ * configuration can be confused with; null when the run has none or that configuration is unreadable.
+ * @param {import('./modules/peer-relay/index.js').RelayRunAttachment|null} relayRun
+ * @param {NodeJS.ProcessEnv} env the env the child will run with
+ */
+function relayForTurn(relayRun, env) {
+  const names = relayRun ? openCodeMcpNamesInUse(openCodeConfigHomeOf(env), env.OPENCODE_CONFIG_CONTENT) : null;
+  return names ? { server: freeOpenCodeRelayName(names), url: relayRun.url, token: relayRun.token, toolNames: relayRun.toolNames } : null;
 }
 
 /** `$XDG_CONFIG_HOME/opencode` of the env the child actually runs with (throws when it has none). */
@@ -1214,6 +1307,8 @@ function attestLegacyGovernance(callerId, childEnv, ws, sessionId) {
 
 /** B-1754: the fixed code the normalizer puts on a context-overflow error frame. */
 const CONTEXT_OVERFLOW_CODE = 'provider_context_overflow';
+/** The closing code of a turn whose provider refused the account (OPENCODE_AUTH_ERROR_CODE of the normalizer). */
+const OPENCODE_AUTH_ERROR_CODE = 'provider_auth_failed';
 const CONTEXT_OVERFLOW_TEXT = 'سياق النموذج أصغر من المطالبة الأساسية للوكيل، فأوقف نسّاج المحاولة بدل تكرار الضغط. اختر نموذجاً بسياق أكبر أو وسّع سياق الخادم المحلي.';
 /** B-1751: live assistant kinds that carry the launched model when the event has none. */
 const MODEL_STAMPED_KINDS = new Set(['stream_delta', 'thinking', 'stream_end']);
@@ -1280,6 +1375,7 @@ function abortOpenCodeSession(sessionId) {
   }
 
   process.nassajAborted = true;
+  process.relayStop?.abort();
   // ADR-226: the whole descendant tree (bash tools start their own process group).
   if (process.parityTurn) process.parityTurn.stop();
   else process.kill('SIGTERM');

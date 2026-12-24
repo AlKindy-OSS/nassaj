@@ -219,9 +219,9 @@
       "usingProvidedToken": "使用提供的令牌",
       "noAuthentication": "无身份验证",
       "sshKey": "SSH 密钥",
-      "existingInfo": "工作区将被添加到您的项目列表中，并可用于 Claude/Cursor 会话。",
+      "existingInfo": "工作区将被添加到您的项目列表中，并可用于 Claude 会话。",
       "newWithClone": "仓库将从此文件夹克隆。",
-      "newEmpty": "工作区将被添加到您的项目列表中，并可用于 Claude/Cursor 会话。",
+      "newEmpty": "工作区将被添加到您的项目列表中，并可用于 Claude 会话。",
       "cloningRepository": "正在克隆仓库..."
     },
     "buttons": {
@@ -270,6 +270,13 @@
     }
   },
   "versionUpdate": {
+    "automaticReturn": {
+      "both": "版本 {{failed}} 无法在此设备上启动，Nassaj 已自动返回版本 {{returned}}。您的数据完好无损。",
+      "unknownFailed": "新版本无法在此设备上启动，Nassaj 已自动返回版本 {{returned}}。您的数据完好无损。",
+      "unknownPrevious": "版本 {{failed}} 无法在此设备上启动，Nassaj 已自动返回上一版本。您的数据完好无损。",
+      "unknown": "新版本无法在此设备上启动，Nassaj 已自动返回上一版本。您的数据完好无损。",
+      "dismiss": "关闭通知"
+    },
     "title": "有可用更新",
     "newVersionReady": "新版本已准备就绪",
     "currentVersion": "当前版本",
@@ -340,5 +347,30 @@
     "zoom": "放大图表",
     "zoomedAria": "放大的 Mermaid 图表",
     "close": "关闭"
+  },
+  "notificationCenter": {
+    "title": "通知",
+    "bellLabel_other": "通知，{{count}} 条未读",
+    "mentions": "提及",
+    "markAllRead": "全部标为已读",
+    "close": "关闭通知",
+    "loading": "正在加载通知…",
+    "empty": "暂无通知。你的提醒和队友对你的提及会显示在这里。",
+    "error": "无法加载通知。",
+    "retry": "重试",
+    "unread": "未读"
+  },
+  "reminders": {
+    "title": "提醒",
+    "announce": "提醒：{{text}}",
+    "open": "打开",
+    "dismiss": "关闭提醒",
+    "projectLabel": "提醒 · 项目",
+    "projectMissing": "此提醒所属的项目不可用，当前对话在另一个项目中。",
+    "storageFull": "浏览器存储空间已满，无法保存提醒内容。"
+  },
+  "chatNotice": {
+    "agyConversationUnidentified": "无法确定在此作答的 Antigravity 对话，因此此聊天无法继续。回答本身没有问题。请在新聊天中发送下一条消息，新聊天不会记得此聊天的内容。",
+    "agyUncheckedSubagent": "这是一个未经权限检查就启动的 Antigravity 子代理的聊天，因此无法继续，您的消息也没有发送。请开始新聊天，新聊天不会记得此聊天的内容。"
   }
 }

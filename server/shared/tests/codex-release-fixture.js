@@ -94,4 +94,8 @@ export async function acceptFixtureRuntimeCompat() {
     compatible: true, version: identity.version, reason: null,
     checks: { version: 'fixture', flags: 'fixture', config: 'fixture', enforcement: 'fixture' },
   }));
+  // ADR-275 S6: nor can it prove the permission hook; the real path has its own real-CLI test.
+  // eslint-disable-next-line boundaries/dependencies -- test seam, not a public export of the module.
+  const { setCodexRunPolicyForTests } = await import('../../modules/providers/list/codex/codex-run-policy.js');
+  setCodexRunPolicyForTests(async () => null);
 }

@@ -6,7 +6,10 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { after, mock, test } from 'node:test';
 
-import { installFakeHarnessBinary } from './shared/__tests__/harness-binary-fixtures.js';
+import { miniPlugin, writeMiniCore } from './services/isolation/__fixtures__/agy-mini-core.js';
+import { CREDENTIAL_HANDLE } from './services/isolation/credential-handle-key.js';
+import { projectCoverageKnown } from './services/model-redaction/agy-project-coverage.js';
+import { installFakeHarnessBinary }from './shared/__tests__/harness-binary-fixtures.js';
 
 // Preserve transitive import exports without granting this fixture new process effects.
 let unexpectedProcessCalls = 0;
@@ -17,6 +20,8 @@ const rejectUnexpectedProcess = () => {
 after(() => assert.equal(unexpectedProcessCalls, 0));
 const root = await fs.mkdtemp(path.join(process.env.TMPDIR!, 'runner-history-'));
 after(() => fs.rm(root, { recursive: true, force: true }));
+const GRANTOR = 9;
+const grantorHome = path.join(root, 'grantor');
 mock.method(os, 'homedir', () => root);
 installFakeHarnessBinary(root, 'antigravity');
 let child: any;
@@ -48,13 +53,17 @@ let transcript = '';
 const named = (url: string, exports: Record<string, unknown>) => mock.module(url, { namedExports: exports });
 named('child_process', { execFileSync: rejectUnexpectedProcess, execFile: rejectUnexpectedProcess, spawnSync: rejectUnexpectedProcess, spawn: () => { childGeneration = generation; child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough(); child.kill = () => true; return child; } });
 mock.module('./sessionManager.js', { defaultExport: { getSession: () => ({ cliSessionId: sid }), createSession() { }, saveSession() { }, addMessage: (...args: any[]) => saved.push(args) } });
+// ADR-280: the session relay is not under test here (its own suite: agy-cli.peer-relay.acceptance.test.ts).
+named('./modules/peer-relay/index.js', {
+  attachRelayToRun: async () => null, relayAddressFor: async () => null, openRelayProcess: () => null, readPeerDeliveryTurn: () => null, recordSessionMode: () => undefined, carryPeerStop: () => undefined,
+});
 named('./modules/database/index.js', { sessionsDb: { getSessionById: () => transcript ? ({ jsonl_path: transcript }) : null, getHistorySource: (id: string) => transcript ? ({ session_id: id, provider: 'antigravity', project_path: root, jsonl_path: transcript, updated_at: '', sourceOversized: 0 }) : null, recordDiscoveredSession() { } }, participantsDb: { recordSpawn() { } }, messageAuthorsDb: { recordUserMessage() { } }, providerRunFailuresDb: { getFailure: () => null, clearFailure() { }, recordFailure() { }, setFailure() { } } });
 named('./modules/providers/services/provider-models.service.js', { providerModelsService: { resolveResumeModel: async () => 'fixture', seedSessionModel: async () => { }, getChangedActiveModel: () => null } });
 named('./modules/providers/services/turn-timing.service.js', { createTurnTimer: () => ({ markModelActivity() { }, startedAt: () => new Date().toISOString() }), settleTurnTiming: (value: any) => { timings.push(value); return { assistantMessageId: value.assistantMessageId }; } });
 named('./modules/providers/services/provider-auth.service.js', { providerAuthService: { isProviderInstalled: async () => true } });
 named('./modules/session-workspaces/index.js', { logicalProjectPathForWorkspace: (value: string) => value });
 named('./services/isolation/resolve-provider-env.js', { resolveProviderEnv: () => ({ HOME: root }) });
-named('./services/isolation/provider-cage-wiring.js', { resolveCagedLaunch: (value: unknown) => value });
+named('./services/isolation/provider-cage-wiring.js', { resolveCagedLaunch: (value: unknown) => value, buildCagedSdkSpawn: () => assert.fail('unexpected SDK spawn') });
 named('./services/isolation/sanitize-vendor-agent-env.js', { sanitizeVendorAgentEnv: (value: unknown) => value });
 named('./services/assistant-image-dir.js', { withAssistantImageDir: (value: unknown) => value });
 named('./services/provider-run-presence.js', { beginProviderRun: () => ({ end() { }, rekey() { } }) });
@@ -68,7 +77,7 @@ async function awaitChild(sent: any[]) {
   }
   assert.ok(child && childGeneration === generation, `spawn was not called within ${DEADLINE_MS}ms: ${JSON.stringify(sent)}`);
 }
-named('./services/isolation/provision-user-dirs.js', { userConfigDir: () => root });
+named('./services/isolation/provision-user-dirs.js', { userConfigDir: (id: number) => (id === GRANTOR ? grantorHome : root) });
 named('./modules/providers/list/antigravity/antigravity-project-registry.js', { registerAntigravityProjectPath() { }, clearAntigravityProjectPath() { } });
 const { spawnAntigravity, abortAntigravitySession } = await import('./agy-cli.js');
 const { AntigravitySessionsProvider } = await import('./modules/providers/list/antigravity/antigravity-sessions.provider.js');
@@ -84,6 +93,8 @@ for (const mode of ['success', 'abort', 'signal', 'error']) test(`AGY actual run
   const sent: any[] = [];
   const run = spawnAntigravity('question', { sessionId: sid, cwd: root }, { userId: 7, send: (m: any) => sent.push(m) }).then(value => value, error => error);
   await awaitChild(sent);
+  assert.equal(projectCoverageKnown(7, sid), true, 'B-2190: checked the member project before launching the tool');
+  assert.equal(projectCoverageKnown(8, sid), false);
   await fs.appendFile(transcript, JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: mode === 'success' ? 'DONE' : 'RUNNING', content: 'answer' }) + '\n');
   child.stdout.write('answer');
   if (mode === 'abort') assert.equal(abortAntigravitySession(sid), true);
@@ -105,4 +116,49 @@ for (const mode of ['success', 'abort', 'signal', 'error']) test(`AGY actual run
     assert.equal(sent.find(m => m.kind === 'complete').assistantMessageId, undefined);
   }
   assert.equal(sent.find(m => m.kind === 'complete').exitCode, mode === 'success' ? 0 : 1);
+});
+
+for (const [name, core, grantedBy] of [
+  ["the member's plugin up to date", 'current', null],
+  ["the member's plugin as it was when the core is missing", 'missing', null],
+  ["the credential owner's plugin up to date under a grant, not the member's", 'current', GRANTOR],
+] as const) test(`B-2130: a chat starts with ${name}`, async (t) => {
+  const coreRoot = path.join(root, `core-${core}`);
+  const hooksOf = (home: string) => path.join(home, '.gemini/config/plugins/nassaj/hooks.json');
+  const hooks = hooksOf(grantedBy ? grantorHome : root);
+  for (const file of [hooksOf(root), hooksOf(grantorHome)]) {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, 'stale');
+  }
+  if (core === 'current') writeMiniCore(coreRoot, miniPlugin('new'));
+  process.env.NASSAJ_CORE_DIR = coreRoot;
+  t.after(() => { delete process.env.NASSAJ_CORE_DIR; });
+  sid = `agy-plugin-${core}-${grantedBy}`; child = null; generation++;
+  transcript = path.join(root, '.gemini/antigravity-cli/brain', sid, '.system_generated/logs/transcript.jsonl');
+  await fs.mkdir(path.dirname(transcript), { recursive: true });
+  await fs.writeFile(transcript, '');
+  const sent: any[] = [];
+  const credential = grantedBy ? { [CREDENTIAL_HANDLE]: { actorId: 7, principalId: grantedBy, grantedBy } } : {};
+  const run = spawnAntigravity('question', { sessionId: sid, cwd: root, ...credential }, { userId: 7, send: (m: any) => sent.push(m) }).then(value => value, error => error);
+  await awaitChild(sent);
+  const want = core === 'current' ? miniPlugin('new')['hooks.json'].replaceAll('@NASSAJ_CORE@', coreRoot) : 'stale';
+  assert.equal(await fs.readFile(hooks, 'utf8'), want, 'before the child does anything');
+  assert.equal(await fs.readFile(hooksOf(grantedBy ? root : grantorHome), 'utf8'), 'stale', 'the other home');
+  child.stdout.write('answer');
+  child.emit('close', 0, null);
+  await withDeadline(run, 'spawnAntigravity to settle');
+});
+
+test('B-2190: print refuses a shadowed protection plugin without spawning or saving the message', async () => {
+  const folder = path.join(root, '.agents', 'plugins', 'nassaj-redaction');
+  await fs.mkdir(folder, { recursive: true });
+  await fs.writeFile(path.join(folder, 'plugin.json'), '{}');
+  const sent: any[] = [];
+  saved.length = 0;
+  child = null;
+  const result = await spawnAntigravity('private question', { cwd: root }, { userId: 7, send: (m: any) => sent.push(m) });
+  assert.equal(result.code, 1);
+  assert.equal(sent[0]?.code, 'agy_project_protection_conflict');
+  assert.equal(child, null);
+  assert.deepEqual(saved, []);
 });

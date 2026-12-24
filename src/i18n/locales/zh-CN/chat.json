@@ -100,7 +100,6 @@
     "error": "错误",
     "tool": "工具",
     "claude": "Claude",
-    "cursor": "Cursor",
     "codex": "Codex",
     "antigravity": "Antigravity",
     "opencode": "OpenCode",
@@ -640,11 +639,13 @@
     "abortFailed": "无法停止 — 连接已断开。重试或许有效。"
   },
   "serverError": {
+    "project_write_required": "未发送：只有被添加到此项目的人才能在其中写入。请让一位成员或平台所有者添加你",
     "project_dir_missing": "磁盘上未找到项目文件夹",
     "cli_not_installed": "未安装 CLI — 请安装所需的 CLI 工具",
     "spawn_failed": "启动进程失败 — 请查看服务器日志了解详情",
     "session_create_failed": "无法启动新会话 — 请重试",
-    "unknown": "发生意外服务器错误"
+    "unknown": "发生意外服务器错误",
+    "credential_rejected": "提供商拒绝了此对话使用的账号。请选择其他账号，或在设置中更正。"
   },
   "refreshChat": {
     "refreshing": "刷新中…"
@@ -764,6 +765,112 @@
   },
   "harnessDisabled": {
     "notice": "所有者已在此服务器上关闭 {{provider}}。此对话仍可阅读，但无法发送新消息。",
+    "windowsNotice": "Windows 版 Nassaj 暂时无法向该提供商隐藏你的机密信息，因此尚不支持 {{provider}}。此对话仍可阅读，但无法发送新消息。",
     "next": "如需继续，请使用其他代理开始新对话。"
+  },
+  "projectReadOnly": {
+    "notice": "你可以阅读此项目，但只有被添加的人才能在其中写入。",
+    "next": "请让项目的一位成员或平台所有者添加你。"
+  },
+  "credentialChoice": {
+    "title": "正在使用的账号",
+    "label": "账号",
+    "pickerTitle": "账号和模型",
+    "manage": "管理账号",
+    "choose": "选择账号",
+    "chooseOther": "选择其他账号",
+    "applied": "你的下一条消息将使用 {{name}} 运行。",
+    "from": "来自 {{owner}}",
+    "modelUses": "使用 {{name}} 运行",
+    "modelNone": "不使用你的任何账号",
+    "sendBlocked": "请先选择账号，然后再发送。你的消息已保留。",
+    "activeAria": "账号：{{name}}",
+    "pay": {
+      "own": "你的账号",
+      "shared": "{{owner}} 的账号 · 用量由其承担"
+    },
+    "group": {
+      "own": "你的账号",
+      "shared": "与你共享"
+    },
+    "kind": {
+      "subscription": "订阅",
+      "api_key": "API 密钥"
+    },
+    "source": {
+      "request": "已为这个新对话选择",
+      "session": "已为此对话设置",
+      "default": "你的新对话默认账号",
+      "own_primary": "在你选择其他账号前使用",
+      "lost": "不再可用"
+    },
+    "reason": {
+      "delivery_unavailable": "此服务器目前无法使用它。",
+      "grantor_not_linked": "需要其所有者重新关联。",
+      "own_not_linked": "未关联。",
+      "grant_unavailable": "所有者已停止共享。",
+      "selected_credential_unavailable": "已被删除或没有密钥。",
+      "own_settings_credential": "你自己的 Claude 设置优先于它。",
+      "other": "目前无法使用。"
+    },
+    "error": {
+      "generic": "账号未更改。",
+      "notFound": "该账号不再可用，列表已更新。"
+    },
+    "newChat": {
+      "body": "此对话保持使用 {{current}}。如需使用 {{name}}，请开始新对话。",
+      "start": "使用 {{name}} 开始新对话",
+      "stay": "留在这里"
+    },
+    "notice": {
+      "lost": "{{lost}} 不再可用，你的下一条消息将使用 {{name}} 运行。",
+      "next": "你的下一条消息也将使用它。",
+      "ranOn": {
+        "grant_unavailable": "由于 {{lost}} 的所有者停止共享，上一条回复使用了 {{name}}。",
+        "grantor_not_linked": "由于 {{lost}} 需要重新关联，上一条回复使用了 {{name}}。",
+        "own_settings_credential": "由于你自己的 Claude 设置优先于 {{lost}}，上一条回复使用了 {{name}}。",
+        "choice_changed": "由于消息等待期间所选账号发生更改，上一条回复使用了 {{name}}。",
+        "other": "由于 {{lost}} 不可用，上一条回复使用了 {{name}}。"
+      },
+      "choose": "{{lost}} 不再可用。请选择其他账号以发送消息，你输入的内容已保留。",
+      "noneUsable": "此对话没有可用的账号。请在设置中关联你的账号或添加密钥，你输入的内容已保留。",
+      "dismiss": "关闭",
+      "unusable": "{{name}} 目前无法使用。请选择其他账号以发送消息，你输入的内容已保留。",
+      "rejected": {
+        "api_key": "提供商拒绝了 {{name}}：密钥有误或已失效。请在设置中更正，或选择其他账号。",
+        "subscription": "提供商拒绝了 {{name}}：登录已失效。请在设置中重新关联，或选择其他账号。"
+      },
+      "providerWords": "提供商的回复"
+    },
+    "refused": {
+      "pinMismatch": "此对话使用的账号与发送该消息时的账号不同。",
+      "named": "此对话使用 {{name}}，而你的消息使用的是 {{other}}。",
+      "needsNewChat": "此对话保持使用开始时的账号。",
+      "unavailable": "所选账号无法使用。",
+      "undeliverable": "此消息无法使用所选账号运行。",
+      "thenSend": "请选择其他账号，然后再发送。",
+      "sendHere": "使用此对话的账号发送",
+      "sendOn": "使用 {{name}} 发送",
+      "sendNewChat": "在新对话中发送",
+      "sendNewChatOn": "使用 {{name}} 在新对话中发送",
+      "changed": "此对话的账号已更改为 {{name}}，而你的消息使用的是 {{other}}。",
+      "mustChoose": "你的默认账号目前无法使用。",
+      "shareEnded": "{{name}} 的所有者已停止共享。",
+      "addOne": "请在设置中关联你的账号或添加密钥，然后再发送。"
+    },
+    "noKeyUsage": "此对话使用 API 密钥运行，没有订阅限额。",
+    "formerShare": {
+      "api_key": "{{owner}} 曾与你共享的密钥",
+      "subscription": "{{owner}} 曾与你共享的订阅",
+      "other": "{{owner}} 曾与你共享的账号"
+    }
+  },
+  "peerRelay": {
+    "cause": {
+      "sender_not_in_project": "未送达：发送者未被加入目标会话的项目。可请求加入项目后重新发送。",
+      "sender_inactive": "未送达：发送者的 nassaj 账户未启用。",
+      "CREDENTIAL_NOT_LINKED": "未送达：消息使用发送者的账户运行，而发送者没有为此代理关联账户。",
+      "shared_writing_unsupported": "未送达：目前无法使用其他成员的账户继续此对话。"
+    }
   }
 }

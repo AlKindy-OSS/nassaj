@@ -23,6 +23,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
+// eslint-disable-next-line boundaries/no-unknown
+import { onSimulatedWindows } from '@/platform/__tests__/simulated-windows.js';
+import { bundledGovernanceSource } from '@/services/isolation/codex-governance-material.js';
+
 import {
   GOVERNANCE_MISSING_CODE,
   OPENCODE_AGENTS_FILENAME,
@@ -75,6 +79,14 @@ describe('GL-5 — pure resolvers', () => {
   it('resolves the neutral source to ~/.claude/AGENTS.md and filename AGENTS.md', () => {
     assert.equal(neutralOpenCodeGovernanceSource(), path.join(tempHome, '.claude', 'AGENTS.md'));
     assert.equal(OPENCODE_AGENTS_FILENAME, 'AGENTS.md');
+  });
+
+  it('on Windows the file that comes with Nassaj stands in until the operator has one', async () => {
+    const { ok, governancePath } = await onSimulatedWindows(() => ensureOpenCodeGovernance(7));
+    assert.equal(ok, true);
+    assert.equal(readFileSync(governancePath, 'utf8'), readFileSync(bundledGovernanceSource(), 'utf8'));
+    const own = seedNeutralSource();
+    assert.equal(await onSimulatedWindows(() => neutralOpenCodeGovernanceSource()), own);
   });
 });
 

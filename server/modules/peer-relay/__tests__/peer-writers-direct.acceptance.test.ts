@@ -89,6 +89,8 @@ function bobSends(message = 'please add the release note') {
     message, summary: null, hop: 1, notifyWhenIdle: false });
 }
 
+const UNWRITABLE = 'refused: no nassaj session you can see has that id; use ListAgents';
+
 const row = (id: string) => peerMessagesDb.get(id)!;
 const holdRows = () => (getConnection().prepare('SELECT COUNT(*) AS n FROM peer_holds').get() as { n: number }).n;
 
@@ -106,7 +108,7 @@ beforeEach(() => {
   fs.writeFileSync(world.transcript(world.b), `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'hi' } })}\n`);
   fs.rmSync(path.join(world.root, 'supervisor'), { recursive: true, force: true });
   writable = new Set([`${world.bob}:${world.b}`, `${world.alice}:${world.b}`, `${world.alice}:${world.a}`]);
-  resetPeerRelayForTests({ canWriteSession: (sessionId, userId) => writable.has(`${userId}:${sessionId}`) });
+  resetPeerRelayForTests({ canReadSession: (sessionId, userId) => writable.has(`${userId}:${sessionId}`) });
   peerMessagesDb.setSessionMode(world.b, world.alice, 'bypassPermissions', Date.now());
   peerMessagesDb.setCostTotal(world.b, 3.0, Date.now());
   resumes.length = 0;
@@ -123,7 +125,7 @@ test('owner: another member who can write the project reaches my idle session wi
   await dispatcher().tick();
   assert.equal(row(sent.id!).state, 'delivered');
   assert.equal(resumes.length, 1);
-  assert.equal(resumes[0]!.runUserId, world.alice, 'the turn runs on the target owner\'s own profile');
+  assert.equal(resumes[0]!.runUserId, world.bob, 'the turn runs on the sender\'s own account (T-2276)');
   const wrapped = resumes[0]!.wrapped;
   assert.ok(wrapped.includes('bob_peer'), 'the frame names the real sending member');
   assert.ok(!wrapped.includes('same owner'), 'never "same owner" for another member');
@@ -131,8 +133,8 @@ test('owner: another member who can write the project reaches my idle session wi
   assert.ok(wrapped.startsWith('<nassaj-peer-message untrusted="true" '), 'still the untrusted wrapper');
 });
 
-test('owner: another member\'s message joins my running turn within seconds (live steer, cross-member frame)', async () => {
-  await aliceTurn();
+test('owner: another member\'s message joins his own running turn in my session within seconds (live steer, cross-member frame)', async () => {
+  await aliceTurn(world.bob);
   const sent = bobSends();
   assert.equal(sent.status, 'queued', sent.text);
   const pending = Promise.race([next(), new Promise<'timeout'>((resolve) => { setTimeout(() => resolve('timeout'), 3000).unref?.(); })]);
@@ -149,20 +151,18 @@ test('owner: another member\'s message joins my running turn within seconds (liv
   runLive = false;
 });
 
-test('a member who cannot write the target\'s project is refused with that reason; nothing is held or queued', () => {
+test('a member who cannot write the target\'s project is refused as if the id were unknown; nothing is held or queued', () => {
   writable.delete(`${world.bob}:${world.b}`);
   const sent = bobSends();
   assert.equal(sent.status, 'refused');
-  assert.equal(sent.text, 'refused: you cannot write to the target session\'s project');
+  assert.equal(sent.text, UNWRITABLE);
   assert.equal(holdRows(), 0);
 });
 
-test('mode mismatch stays refused for another member as for the same member', () => {
+test('ADR-280 D1: another member\'s send is queued whatever the target\'s mode', () => {
   peerMessagesDb.setSessionMode(world.b, world.alice, 'default', Date.now());
   const sent = bobSends();
-  assert.equal(sent.status, 'refused');
-  assert.match(sent.text, /permission mode/u);
-  assert.ok(!/not enabled on this node/u.test(sent.text), 'no "not enabled yet" text (L6)');
+  assert.equal(sent.status, 'queued', sent.text);
 });
 
 /** Alice's turn on sess-b after Bob's steer joined it; returns a SendMessage to `to` from that turn. */
@@ -176,8 +176,6 @@ async function aliceTurnSteeredByBob(to: string) {
     tool_input: { to: `nassaj:${to}`, message: 'hello' } }, hookDeps) as any).hookSpecificOutput.permissionDecisionReason as string;
 }
 
-const UNWRITABLE = 'refused: you cannot write to the target session\'s project';
-
 test('H2/C1: after Bob steers Alice\'s turn, a send needs BOTH their write rights; it is attributed to Bob', async () => {
   peerMessagesDb.setSessionMode(world.a, world.alice, 'bypassPermissions', Date.now());
   const send = await aliceTurnSteeredByBob(world.a);
@@ -186,6 +184,7 @@ test('H2/C1: after Bob steers Alice\'s turn, a send needs BOTH their write right
   assert.match(send(), /^SUCCESS/u, 'both write Alpha');
   const sent = peerMessagesDb.listForSession(world.a, 10).find((r) => r.state === 'queued')!;
   assert.equal(sent.from_user_id, world.bob, 'attributed to the steer\'s author, not the run\'s starter');
+  assert.equal(sent.run_user_id, world.alice, 'and paid by the member whose account the run is on (T-2276)');
   endRun();
   runLive = false;
 });
@@ -199,33 +198,40 @@ test('C1 (no escalation): Bob writes Gamma, Alice does not ⇒ a send from her t
   runLive = false;
 });
 
-test('I1: a same-owner row steered into a turn ANOTHER member started gets the cross-member frame', async () => {
+for (const [who, starter] of [['another member\'s message', 'my'], ['my message', 'another member\'s']] as const) {
+  test(`H1 (T-2276): ${who} does not join ${starter} running turn: it waits, then runs on its sender's account`, async () => {
+    const { peerRun } = await aliceTurn(starter === 'my' ? world.alice : world.bob);
+    const sender = starter === 'my' ? world.bob : world.alice;
+    const from = starter === 'my' ? world.c : world.a;
+    const run = createPeerRunState({ activeMemberCount: 2, userId: sender, sessionId: from, permissionMode: 'bypassPermissions' });
+    const sent = enqueuePeerMessage({ run, senderSessionId: from, senderAgentId: null, targetSessionId: world.b,
+      message: 'note', summary: null, hop: 1, notifyWhenIdle: false });
+    await dispatcher().tick();
+    assert.deepEqual([row(sent.id!).state, row(sent.id!).attempts, peerRun.parentId], ['queued', 0, null]);
+    endRun();
+    runLive = false;
+    getConnection().prepare('UPDATE peer_messages SET next_attempt_at = NULL').run();
+    await dispatcher().tick();
+    assert.equal(row(sent.id!).delivery_path, 'resume');
+    assert.deepEqual(resumes.map((resume) => resume.runUserId), [sender]);
+  });
+}
+
+test('I1 and B-2002, a message queued by an older build: it joins another member\'s turn, names its sender, reads no quota', async () => {
   await aliceTurn(world.bob); // Bob is running a turn in Alice's session
   const run = createPeerRunState({ activeMemberCount: 2, userId: world.alice, sessionId: world.a, permissionMode: 'bypassPermissions' });
   const sent = enqueuePeerMessage({ run, senderSessionId: world.a, senderAgentId: null, targetSessionId: world.b,
     message: 'note for the turn', summary: null, hop: 1, notifyWhenIdle: false });
   assert.equal(sent.status, 'queued', sent.text);
+  getConnection().prepare('UPDATE peer_messages SET run_user_id = NULL WHERE id = ?').run(sent.id);
   const pending = Promise.race([next(), new Promise<'timeout'>((resolve) => { setTimeout(() => resolve('timeout'), 3000).unref?.(); })]);
   await dispatcher().tick();
   const injected = await pending;
   assert.notEqual(injected, 'timeout');
+  assert.equal(row(sent.id!).delivery_path, 'steer');
   const content = ((injected as IteratorResult<Record<string, any>>).value).message.content as string;
   assert.ok(content.includes('alice_peer'), 'names the sender to the turn Bob started');
   assert.ok(!content.includes(PEER_STEER_FRAMING) && !content.includes('same owner'));
-  endRun();
-  runLive = false;
-});
-
-test('B-2002: a steered row into a turn another member started is delivered with no quota read', async () => {
-  await aliceTurn(world.bob);
-  const run = createPeerRunState({ activeMemberCount: 2, userId: world.alice, sessionId: world.a, permissionMode: 'bypassPermissions' });
-  const sent = enqueuePeerMessage({ run, senderSessionId: world.a, senderAgentId: null, targetSessionId: world.b,
-    message: 'note', summary: null, hop: 1, notifyWhenIdle: false });
-  const pending = Promise.race([next(), new Promise<'timeout'>((resolve) => { setTimeout(() => resolve('timeout'), 3000).unref?.(); })]);
-  await dispatcher().tick();
-  assert.notEqual(await pending, 'timeout', 'admitted into Bob\'s running turn, never held for quota');
-  assert.equal(row(sent.id!).delivery_path, 'steer');
-  assert.notEqual(row(sent.id!).state, 'deferred_quota');
   endRun();
   runLive = false;
 });

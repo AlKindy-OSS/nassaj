@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { authenticatedFetch } from '../../../utils/api';
+import { noteMainAccountChanged } from '../../credential-switch/credentialTurns';
 
 import { NETWORK_FAILURE, readApiFailure, type ApiFailure, type LinkHarness, type LinkMode } from './vendorKeyApi';
 
@@ -98,6 +99,7 @@ export function useLinkMode(harness: LinkHarness) {
       }
       const data = ((await response.json()) as SwitchResponse).data;
       setOutcome(data?.outcome ?? null);
+      noteMainAccountChanged();
       if (isEnabled(data?.status)) setStatus(data.status);
       else await refresh();
       return true;

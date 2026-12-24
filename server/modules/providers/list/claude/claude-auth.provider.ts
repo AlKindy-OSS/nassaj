@@ -4,6 +4,8 @@ import path from 'node:path';
 import { activeClaudeGrantStatus, type ActiveClaudeGrantStatus } from '@/modules/providers/services/claude-grant-bearer.service.js';
 import { isMemberActor } from '@/services/isolation/credential-actor.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
+import { resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
+import { isExtraHandle } from '@/services/isolation/credential-extras.js';
 import { resolvedKnob } from '@/services/isolation/resolved-knob.js';
 import { HarnessBinaryUnresolvedError, resolveHarnessBinary } from '@/shared/harness-binaries.js';
 import type { IProviderAuth } from '@/shared/interfaces.js';
@@ -226,7 +228,12 @@ export class ClaudeProviderAuth implements IProviderAuth {
     if (!isMemberActor(userId)) {
       return { installed, provider: 'claude', authenticated: false, email: null, method: null, error: 'Not linked' };
     }
-    const env = resolveProviderEnv(userId, 'claude', process.env);
+    const choice = resolveCredentialChoice({ user: userId, unit: 'claude' });
+    if (choice && isExtraHandle(choice)) {
+      // ADR-273 §3.4: the turn runs on the chosen extra key, not on the login in the own tree.
+      return { installed, provider: 'claude', authenticated: true, email: 'API Key Auth', method: 'api_key' };
+    }
+    const env = resolveProviderEnv(userId, 'claude', process.env, 'chat', { credential: choice });
     const credentials = await this.checkCredentials(env);
 
     return withActiveClaudeGrant({

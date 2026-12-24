@@ -20,6 +20,7 @@ import {
   INGRESS_STEER_SESSION_INDEX_SQL,
   PENDING_ACTIONS_SETTLED_AT_COLUMN,
   PROJECTS_LINK_URL_COLUMN,
+  migrateCredentialRegistry,
   migrateProviderCredentialSelections,
   migrateSourceUpdateDeferral,
   SESSION_EXCERPT_AUDIT_SOURCE_INDEX_SQL,
@@ -35,6 +36,7 @@ import {
   LOCAL_MODEL_SERVERS_VERIFIED_ADDRESS_COLUMN,
 } from './local-model-servers.migration.js';
 import { CONNECTOR_PROVISIONING_STATEMENTS } from './connector-provisioning.migration.js';
+import { CREDENTIAL_REGISTRY_STATEMENTS } from './credential-registry.migration.js';
 import { PERMISSION_DEVICE_COLUMNS } from './permission-execution.migration.js';
 import {
   USAGE_STATISTICS_V3_COLUMN_TOPUPS,
@@ -180,11 +182,15 @@ export const catchUpUserIdentities = (db: Db): void => {
 /** Group 3: the project external link. */
 export const catchUpProjectsLink = (db: Db): void => addMissingColumns(db, [PROJECTS_LINK_URL_COLUMN]);
 
-/** Group 10: credential grants table, grantee index and explicit selections (T-2159). */
+/**
+ * Group 10: credential grants table, grantee index and explicit selections (T-2159),
+ * then the ADR-273 credential registry reconciled with them (no snapshot inside the group).
+ */
 export const catchUpCredentialGrants = (db: Db): void => {
   db.exec(PROVIDER_CREDENTIAL_GRANTS_TABLE_SCHEMA_SQL);
   db.exec(PROVIDER_CREDENTIAL_GRANTS_GRANTEE_INDEX_SQL);
   migrateProviderCredentialSelections(db);
+  migrateCredentialRegistry(db);
 };
 
 /** Group 9: local model servers table, owner index and verified address. */
@@ -306,7 +312,8 @@ export const ADMITTED_GROUP_OBJECTS: Readonly<Partial<Record<SchemaGroup, GroupO
   projects_link: { columns: [PROJECTS_LINK_URL_COLUMN], names: [], guarded: true },
   credential_grants: {
     columns: [],
-    names: [PROVIDER_CREDENTIAL_GRANTS_TABLE_SCHEMA_SQL, PROVIDER_CREDENTIAL_SELECTIONS_TABLE_SCHEMA_SQL].map(createdObjectName),
+    names: [PROVIDER_CREDENTIAL_GRANTS_TABLE_SCHEMA_SQL, PROVIDER_CREDENTIAL_SELECTIONS_TABLE_SCHEMA_SQL,
+      ...CREDENTIAL_REGISTRY_STATEMENTS].map(createdObjectName),
     guarded: true,
   },
   local_models: { columns: [], names: [createdObjectName(LOCAL_MODEL_SERVERS_TABLE_SQL)], guarded: true },

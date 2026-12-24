@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { deriveUpdateJobFailure, normalizeManifestDrift, sanitizeUpdateJobMessage } from './update-job-snapshot.js';
+import {
+    deriveAutomaticReturn, deriveUpdateJobAutomaticReturn, deriveUpdateJobFailure, normalizeManifestDrift, sanitizeUpdateJobMessage,
+} from './update-job-snapshot.js';
 
 const receiptsDb = (rows) => ({ listReceipts: () => rows });
 const receipt = (phase, kind, facts) => ({ phase, kind, facts_json: JSON.stringify(facts) });
@@ -92,20 +94,20 @@ test('a raw activation message recorded as code is demoted to a sanitized messag
  * T-1804 — لماذا صار التفصيل بنيوياً.
  *
  * المسارات كانت تُذكر داخل `message`، والمنظّفُ يطوي كل `a/b/c` إلى `c`:
- * `uqud-t7k9/lifetrip/brand/logo.svg` كانت تصل المشغّل باسم `logo.svg` —
+ * `uqud-t7k9/sitedemo/brand/logo.svg` كانت تصل المشغّل باسم `logo.svg` —
  * ملفٌّ بهذا الاسم قد لا يكون في مكانٍ واحد. الاختبار يمرّ على المنظّف نفسه
  * وعلى اللقطة الفعلية، لا على الرسالة الخام.
  */
 const DRIFT = {
-    unexpected: { total: 2, sample: ['lifetrip/brand/logo.svg', 'lifetrip/index.html'] },
+    unexpected: { total: 2, sample: ['sitedemo/brand/logo.svg', 'sitedemo/index.html'] },
     missing: { total: 0, sample: [] },
     changed: { total: 0, sample: [] },
     recoveryCommandAvailable: true,
 };
 
 test('the sanitizer would still have destroyed a path inside the message (T-1804)', () => {
-    const folded = sanitizeUpdateJobMessage('client_asset_manifest_changed: e.g. lifetrip/brand/logo.svg');
-    assert.ok(!folded.includes('lifetrip/brand/logo.svg'), 'الطيّ قائم، فالقناة النصّية ليست خياراً');
+    const folded = sanitizeUpdateJobMessage('client_asset_manifest_changed: e.g. sitedemo/brand/logo.svg');
+    assert.ok(!folded.includes('sitedemo/brand/logo.svg'), 'الطيّ قائم، فالقناة النصّية ليست خياراً');
 });
 
 test('the drift list reaches the snapshot through the receipt facts, unfolded (T-1804)', () => {
@@ -167,4 +169,30 @@ test('a bare terminal-state phase never becomes failedPhase (B-1381)', () => {
     ]));
     assert.equal(out.failedPhase, null, 'unknown stays unknown rather than a fake phase');
     assert.equal(out.errorCode, 'source_update_receipt_mismatch');
+});
+
+const RETURNED = { transactionId: 'update-1', version: '2.5.0.1', reason: 'release_did_not_start', at: '2026-12-23T18:00:00.000Z' };
+const SHOWN = { failedVersion: '2.5.0.1', returnedToVersion: '2.4.0.6', reasonCode: 'release_did_not_start', at: RETURNED.at };
+
+test('ADR-283: the settlement receipt answers for the job for good, also after later updates', () => {
+    const jobsDb = receiptsDb([
+        receipt('runtime_verifying', 'recovery', { code: 'source_update_rollback_recovered', automaticReturn: { ...RETURNED, returnedToVersion: '2.4.0.6' } }),
+        receipt('rolled_back', 'recovery', { downtimeMs: 5 }),
+    ]);
+    assert.deepEqual(deriveUpdateJobAutomaticReturn({ id: 'j', transaction_id: 'update-1' }, jobsDb, { runtimeVersion: '2.6.0.0' }), SHOWN);
+});
+
+test('ADR-283: before that receipt the gate answers, only for the job it names', () => {
+    const live = { evidence: RETURNED, runtimeVersion: '2.4.0.6' };
+    assert.deepEqual(deriveUpdateJobAutomaticReturn({ id: 'j', transaction_id: 'update-1' }, receiptsDb([]), live), SHOWN);
+    for (const transaction_id of ['update-2', null]) {
+        assert.equal(deriveUpdateJobAutomaticReturn({ id: 'j', transaction_id }, receiptsDb([]), live), null);
+    }
+    assert.equal(deriveUpdateJobAutomaticReturn({ id: 'j', transaction_id: 'update-1' }, receiptsDb([]), {}), null);
+});
+
+test('ADR-283: free text in a durable record never reaches the browser', () => {
+    assert.deepEqual(deriveAutomaticReturn({ version: '/home/x', reason: 'ENOENT: /home/x', at: 'soon' }, '<b>'),
+        { failedVersion: null, returnedToVersion: null, reasonCode: 'release_did_not_start', at: null });
+    assert.equal(deriveAutomaticReturn(null, '2.4.0.6'), null);
 });

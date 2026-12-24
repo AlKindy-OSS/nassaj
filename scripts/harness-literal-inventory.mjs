@@ -24,7 +24,7 @@ export const INVENTORY_PATH = 'server/shared/harness-literal-inventory.json';
 
 /** Harness ids: HARNESS_ID_LITERALS of the capability matrix (the server guard asserts they match). */
 export const HARNESS_IDS = new Set([
-  'claude', 'opencode', 'codex', 'antigravity', 'cursor', 'dsh', 'agy', 'glm', 'deepseek', 'sakana',
+  'claude', 'opencode', 'codex', 'antigravity', 'dsh', 'agy', 'glm', 'deepseek', 'sakana',
 ]);
 const SCAN_ROOTS = ['server', 'src', 'shared'];
 /** Folders that belong to one harness, where naming it is the point. */

@@ -143,7 +143,6 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
   const calls = { attachClaude: 0, attachAgy: 0, reconnect: 0, isClaudeActive: 0 };
   const deps = {
     queryClaudeSDK: async () => {},
-    spawnCursor: async () => {},
     queryCodex: async () => {},
     spawnAntigravity: async () => {},
     spawnOpenCode: async () => {},
@@ -151,7 +150,6 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     spawnGlm: async () => {},
     getSessionProvider: () => null,
     abortClaudeSDKSession: async () => false,
-    abortCursorSession: () => false,
     abortCodexSession: () => false,
     abortAntigravitySession: () => false,
     abortOpenCodeSession: () => false,
@@ -162,7 +160,6 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
       calls.isClaudeActive += 1;
       return true;
     },
-    isCursorSessionActive: () => false,
     isCodexSessionActive: () => false,
     isAntigravitySessionActive: () => true,
     isOpenCodeSessionActive: () => false,
@@ -182,7 +179,6 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     },
     getPendingApprovalsForSession: () => [],
     getActiveClaudeSDKSessions: () => [],
-    getActiveCursorSessions: () => [],
     getActiveCodexSessions: () => [],
     getActiveAntigravitySessions: () => [],
     getActiveOpenCodeSessions: () => [],

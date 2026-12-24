@@ -9,11 +9,14 @@ import './shared/__tests__/stub-harness-binaries.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, mock, test } from 'node:test';
+
+import { nameConversationInRunLog } from './modules/providers/list/antigravity/__tests__/agy-run-log-fixture.js';
 
 const root = await fs.mkdtemp(path.join(process.env.TMPDIR!, 'agy-handover-adapter-'));
 after(() => fs.rm(root, { recursive: true, force: true }));
@@ -22,11 +25,13 @@ const brainRoot = path.join(root, '.gemini', 'antigravity-cli', 'brain');
 
 const events: string[] = [];
 let child: (EventEmitter & Record<string, unknown>) | null = null;
+let childArgs: string[] = [];
 const named = (url: string, exports: Record<string, unknown>) => mock.module(url, { namedExports: exports });
 const refuse = () => assert.fail('unexpected process in provider fixture');
 named('child_process', {
   execFileSync: refuse, execFile: refuse, spawnSync: refuse,
-  spawn: () => {
+  spawn: (_cmd: string, args: string[]) => {
+    childArgs = args;
     child = new EventEmitter() as EventEmitter & Record<string, unknown>;
     child.stdout = new PassThrough();
     child.stderr = new PassThrough();
@@ -36,6 +41,10 @@ named('child_process', {
 });
 mock.module('./sessionManager.js', {
   defaultExport: { getSession: () => null, createSession() {}, saveSession() {}, addMessage() {} },
+});
+// ADR-280: the session relay is not under test here (its own suite: agy-cli.peer-relay.acceptance.test.ts).
+named('./modules/peer-relay/index.js', {
+  attachRelayToRun: async () => null, relayAddressFor: async () => null, openRelayProcess: () => null, readPeerDeliveryTurn: () => null, recordSessionMode: () => undefined, carryPeerStop: () => undefined,
 });
 named('./modules/database/index.js', {
   sessionsDb: {
@@ -57,7 +66,7 @@ named('./modules/providers/services/turn-timing.service.js', {
 named('./modules/providers/services/provider-auth.service.js', { providerAuthService: { isProviderInstalled: async () => true } });
 named('./modules/session-workspaces/index.js', { logicalProjectPathForWorkspace: (value: string) => value });
 named('./services/isolation/resolve-provider-env.js', { resolveProviderEnv: () => ({ HOME: root }) });
-named('./services/isolation/provider-cage-wiring.js', { resolveCagedLaunch: (value: unknown) => value });
+named('./services/isolation/provider-cage-wiring.js', { resolveCagedLaunch: (value: unknown) => value, buildCagedSdkSpawn: () => assert.fail('unexpected SDK spawn') });
 named('./services/isolation/sanitize-vendor-agent-env.js', { sanitizeVendorAgentEnv: (value: unknown) => value });
 named('./services/assistant-image-dir.js', { withAssistantImageDir: (value: unknown) => value });
 named('./services/provider-run-presence.js', { beginProviderRun: () => ({ end() {}, rekey() {} }) });
@@ -81,6 +90,7 @@ async function freshRun(ws: Ws, options: Record<string, unknown>, beforeClose?: 
   assert.ok(child, 'agy was spawned');
   const brainId = randomUUID();
   await fs.mkdir(path.join(brainRoot, brainId, '.system_generated', 'logs'), { recursive: true });
+  nameConversationInRunLog(fsSync, path, childArgs, brainId);
   (child.stdout as PassThrough).write('ok');
   await new Promise((resolve) => setTimeout(resolve, 20));
   beforeClose?.();

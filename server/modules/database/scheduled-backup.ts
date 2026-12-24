@@ -23,8 +23,8 @@ import {
   assertSecureBackupDirectory,
   assertSecureBackupFile,
   currentOwnerUid,
-  fsyncPath,
 } from '@/modules/database/sqlite-backup-core.js';
+import { fsyncPath } from '@/platform/owner-only.js';
 
 import { assertSnapshotStorage } from '../../../scripts/lib/source-update-database-snapshot.mjs';
 

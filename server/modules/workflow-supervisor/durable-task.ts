@@ -63,6 +63,8 @@ export type WriteDurableTaskInput = {
   effort?: string | null;
   /** Delivery policy (§د); defaults to card-only (T-830). */
   handoffPolicy?: HandoffPolicy;
+  /** ADR-273 M5: the credential decided at creation; omitted from the file when null. */
+  credentialId?: string | null;
   env?: NodeJS.ProcessEnv;
 };
 
@@ -101,6 +103,7 @@ export async function writeDurableTask(
       handoffPolicy: input.handoffPolicy ?? 'card-only',
       leafOnly: true,
     },
+    ...(input.credentialId ? { credentialId: input.credentialId } : {}),
     requestedAt: new Date().toISOString(),
   };
 

@@ -58,7 +58,6 @@ const configKeyFor = (userId: string | number | null | undefined): string => (
 export const SUBSCRIPTION_PROVIDERS: readonly string[] = Object.freeze([
   'claude',
   'codex',
-  'cursor',
   'antigravity',
   'opencode',
   'kimi',
@@ -71,7 +70,6 @@ export const SUBSCRIPTION_PROVIDERS: readonly string[] = Object.freeze([
 const DISPLAY_NAMES: Readonly<Record<string, string>> = Object.freeze({
   claude: 'Claude',
   codex: 'Codex',
-  cursor: 'Cursor',
   antigravity: 'Antigravity',
   opencode: 'OpenCode',
   kimi: 'Kimi',
@@ -225,6 +223,24 @@ function loadCache(userId: string | number | null | undefined): Record<string, S
 
   cache.set(key, result);
   return result;
+}
+
+/**
+ * ما هو مخزَّن تحت مُعرِّفات لا نعرفها (مزوّد أُزيل، مثل `cursor`، أو أضافته نسخة
+ * أحدث)، حرفياً بلا تطبيع. لا يُعرَض ولا يُحسَب؛ يُقرأ عند الكتابة وحدها كي لا
+ * يمحوه حفظُ مزوّدٍ آخر. وفشل قراءة القاعدة يُرمى: الكتابة فوق ما لم يُقرأ محوٌ له.
+ */
+function readUnknownStored(key: string): Record<string, unknown> {
+  const stored = appConfigDb.get(key);
+  let parsed: unknown = null;
+  try {
+    parsed = stored ? JSON.parse(stored) : null;
+  } catch {
+    // قيمة تالفة: لا مفاتيح تُستخرَج منها، و`loadCache` سجّل السبب.
+  }
+  return isRecord(parsed)
+    ? Object.fromEntries(Object.entries(parsed).filter(([provider]) => !SUBSCRIPTION_PROVIDERS.includes(provider)))
+    : {};
 }
 
 /**
@@ -534,13 +550,14 @@ export const subscriptionConfigService = {
 
     // قراءة-دمج-كتابة على القيمة كاملةً: مفتاح app_config واحد لكل المزوّدات،
     // فكتابة مزوّد لا يجوز أن تمحو جيرانه.
+    const key = configKeyFor(userId);
     const merged = { ...loadCache(userId), [provider]: next };
-    appConfigDb.set(configKeyFor(userId), JSON.stringify(merged));
-    cache.set(configKeyFor(userId), merged);
+    appConfigDb.set(key, JSON.stringify({ ...readUnknownStored(key), ...merged }));
+    cache.set(key, merged);
     // إعادة اليوم إلى «تلقائي» تستدعي اكتشافاً جديداً في الطلب التالي.
-    for (const key of [...anchorCache.keys()]) {
-      if (key.startsWith(`${provider}|`)) {
-        anchorCache.delete(key);
+    for (const anchorKey of [...anchorCache.keys()]) {
+      if (anchorKey.startsWith(`${provider}|`)) {
+        anchorCache.delete(anchorKey);
       }
     }
 

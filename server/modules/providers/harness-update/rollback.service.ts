@@ -20,6 +20,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { isOpenCodeCrossed } from '@/modules/providers/list/opencode/adapter/install-layout.js';
 import { AppError } from '@/shared/utils.js';
@@ -31,16 +32,20 @@ import type {
 } from '../../../../shared/harness-update.contract.js';
 
 import { dataLossFacts, pinBreakFacts, verifyActionAcks } from './acks.js';
+import type { MemberDataRestoreFacts } from './confirmation.js';
 import { getHarnessDescriptor, parseVersionOutput, type HarnessDescriptor } from './descriptors.js';
 import { releaseHarnessFileLock } from './harness-lock.js';
 import { activeHarnessJobId, releaseHarnessLease } from './lease.js';
-import { completeRestore } from './restore-engine.js';
+import { completeRestore, storeSetAsideAudit } from './restore-engine.js';
 import { listNpmLockRollbackOffers, startNpmLockRollback } from './npm-lock/npm-lock-jobs.js';
 import {
   assertCrossingRollbackScope,
-  crossingDataRestoreManifest,
+  crossingDataRestoreRecord,
+  keepsFailedCrossing,
   memberDataRestoreFacts,
+  offersCrossingData,
 } from './opencode-crossing/crossing-rollback.js';
+import { assertSameOpenCodeGeneration } from './opencode-crossing/ordinary-update.js';
 import { assertNoOriginConflict, verifyBinarySnapshot } from './snapshot/binary-snapshot.js';
 import { snapshotError } from './snapshot/errors.js';
 import {
@@ -51,8 +56,8 @@ import {
   type VersionFacts,
 } from './snapshot/manifest.js';
 import { harnessSnapshotDir, jobSnapshotDir } from './snapshot/paths.js';
-import { resumeStoreRestore, storeCheckPaths } from './snapshot/store-backup.js';
-import { resolveDescriptorBinary, resolveSnapshotRuntime, type SnapshotRuntime } from './snapshot-runtime.js';
+import { resumeStoreRestore, returnLostAsides, storeCheckPaths } from './snapshot/store-backup.js';
+import { readInstalledVersion, resolveDescriptorBinary, resolveSnapshotRuntime, type SnapshotRuntime } from './snapshot-runtime.js';
 import {
   assertNotRecoveryBlocked,
   holdHarness,
@@ -102,7 +107,9 @@ function snapshotDescriptor(harness: string): HarnessDescriptor {
   return d;
 }
 
-/** A restorable run: succeeded, unexpired, binary payload present — else 404. */
+const hasPayload = (dir: string): boolean => fs.existsSync(path.join(dir, 'binary'));
+
+/** A restorable run: succeeded (or a failed crossing kept for the owner), unexpired, binary payload present — else 404. */
 function loadRollbackTarget(rt: SnapshotRuntime, d: HarnessDescriptor, jobId: unknown): { dir: string; m: HarnessSnapshotManifest } {
   let dir: string;
   let m: HarnessSnapshotManifest;
@@ -112,8 +119,8 @@ function loadRollbackTarget(rt: SnapshotRuntime, d: HarnessDescriptor, jobId: un
   } catch {
     throw snapshotError('SNAPSHOT_NOT_FOUND');
   }
-  const restorable = m.state === 'succeeded' && m.expiresAt > rt.now() && m.binary !== null
-    && fs.existsSync(path.join(dir, 'binary'));
+  const restorable = m.expiresAt > rt.now() && m.binary !== null && hasPayload(dir)
+    && (m.state === 'succeeded' || keepsFailedCrossing(m, rt.home));
   if (!restorable) throw snapshotError('SNAPSHOT_NOT_FOUND');
   return { dir, m };
 }
@@ -138,6 +145,7 @@ export interface ManualRollbackRequest {
 /**
  * Starts a manual rollback of run `jobId`. Refusals: 404 unknown/expired,
  * 409 SNAPSHOT_TAMPERED | ORIGIN_NAME_CONFLICT | CONFIRMATION_REQUIRED |
+ * ROLLBACK_GENERATION_CHANGED (an ordinary snapshot of the other OpenCode generation) |
  * HARNESS_UPDATE_IN_PROGRESS | HARNESS_RECOVERY_FAILED, 423 store in use.
  */
 export async function startManualRollback(req: ManualRollbackRequest, perCall: Partial<SnapshotRuntime> = {}): Promise<HarnessUpdateJob> {
@@ -151,18 +159,20 @@ export async function startManualRollback(req: ManualRollbackRequest, perCall: P
   const scope = parseScope(req.scope);
   const rt = resolveSnapshotRuntime(perCall);
   const target = loadRollbackTarget(rt, d, req.jobId);
+  await assertSameGeneration(rt, d, target.m);
   verifyBinarySnapshot(target.m.binary!, target.dir);
   assertNoOriginConflict(target.m.binary!);
   // ADR-268: a crossing restores member stores only with their own permission, every time.
   const crossing = target.m.kind === 'crossing';
   if (crossing) assertCrossingRollbackScope(target.m, scope, rt.home);
   const withData = scope === 'binary+data';
+  const memberDataRestore = withData && crossing ? memberDataRestoreFacts(target.m, target.dir, rt.home) : null;
   verifyActionAcks(rt, d, {
     action: 'rollback',
     userId: req.userId,
     pinBreak: pinBreakFacts(rt, d, target.m.from.version),
     dataLoss: withData && !crossing ? dataLossFacts(rt, d, target.m) : null,
-    memberDataRestore: withData && crossing ? memberDataRestoreFacts(target.m, rt.home) : null,
+    memberDataRestore,
     acks: req.acks,
   });
   const trackingId = randomUUID();
@@ -174,23 +184,36 @@ export async function startManualRollback(req: ManualRollbackRequest, perCall: P
       hold.release();
       return skippedLiveSessionJob(rt, d, trackingId, req.userId, 'manual', blocker);
     }
-    const m = crossing ? heldCrossingTarget(target.m, scope, rt.home) : target.m;
-    if (scope === 'binary+data' && m.stores) rt.assertNoHolders(storeCheckPaths(m.stores));
-    return beginManualRestore(rt, d, { dir: target.dir, m, scope, trackingId, hold, userId: req.userId });
+    await assertSameGeneration(rt, d, target.m);
+    if (crossing) assertHeldCrossing(rt, d, target, scope, { userId: req.userId, confirmed: memberDataRestore });
+    const stores = crossing ? crossingDataRestoreRecord(target.m, target.dir, rt.home) : target.m.stores;
+    if (withData && stores) rt.assertNoHolders(storeCheckPaths(stores));
+    return beginManualRestore(rt, d, { ...target, scope, trackingId, hold, userId: req.userId });
   } catch (error) {
     hold.release();
     throw error;
   }
 }
 
+function assertSameGeneration(rt: SnapshotRuntime, d: HarnessDescriptor, m: HarnessSnapshotManifest): Promise<void> {
+  const crossed = listHarnessManifests(rt.snapshotRoot, d.id).some((f) => f.manifest?.kind === 'crossing' && f.manifest.state === 'succeeded');
+  return assertSameOpenCodeGeneration(rt, d, m, crossed);
+}
+
 /**
- * B-2083: under the lease and after the drain no OpenCode turn can start, so the stores are
- * judged again here (a turn may have migrated one while the rollback waited), and a data
- * restore takes its coverage from the homes that exist now.
+ * B-2083: under the lease and after the drain no OpenCode turn can start, so the stores are judged
+ * again here (a turn may have migrated one while the rollback waited). When that changes what the
+ * owner confirmed, he is asked again with the new counts.
  */
-function heldCrossingTarget(m: HarnessSnapshotManifest, scope: RollbackScope, home: string): HarnessSnapshotManifest {
-  assertCrossingRollbackScope(m, scope, home);
-  return scope === 'binary+data' ? crossingDataRestoreManifest(m, home) : m;
+function assertHeldCrossing(
+  rt: SnapshotRuntime, d: HarnessDescriptor, target: { dir: string; m: HarnessSnapshotManifest }, scope: RollbackScope,
+  owner: { userId: number | null; confirmed: MemberDataRestoreFacts | null },
+): void {
+  assertCrossingRollbackScope(target.m, scope, rt.home);
+  if (!owner.confirmed) return;
+  const memberDataRestore = memberDataRestoreFacts(target.m, target.dir, rt.home);
+  if (isDeepStrictEqual(memberDataRestore, owner.confirmed)) return;
+  verifyActionAcks(rt, d, { action: 'rollback', userId: owner.userId, pinBreak: null, dataLoss: null, memberDataRestore, acks: undefined });
 }
 
 /** Fence first, then `manual_restoring` + restore journal, then the async restore. */
@@ -253,13 +276,7 @@ function judgeCompat(pin: { version: string; sha256: string }) {
  * An install that does not answer `--version` is left to the asset's own verification.
  */
 async function assertNotCrossed(rt: SnapshotRuntime, d: HarnessDescriptor): Promise<void> {
-  let version: string | null = null;
-  try {
-    version = parseVersionOutput(await rt.runVersion(resolveDescriptorBinary(d), d.versionArgs));
-  } catch {
-    return;
-  }
-  if (isOpenCodeCrossed(version)) throw snapshotError('RESTORE_COMPATIBLE_CROSSED');
+  if (isOpenCodeCrossed(await readInstalledVersion(rt, d))) throw snapshotError('RESTORE_COMPATIBLE_CROSSED');
 }
 
 /**
@@ -357,14 +374,13 @@ export async function startRecovery(
 
 /**
  * M-1: a store journal left mid-restore is settled before the owner's
- * acknowledgement (reverted before `swapping`, rolled forward from it) so no
+ * acknowledgement (`resumeStoreRestore`, and a lost journal's asides) so no
  * store file stays half-swapped or stranded aside. Unsettleable → 409.
  */
-function settleJournal(dir: string, m: HarnessSnapshotManifest): HarnessSnapshotManifest {
-  const phase = m.restore?.phase;
-  if (!m.restore || phase === 'committed' || phase === 'reverted') return m;
+function settleJournal(rt: SnapshotRuntime, dir: string, m: HarnessSnapshotManifest): HarnessSnapshotManifest {
   try {
-    return resumeStoreRestore(dir, m);
+    returnLostAsides(m);
+    return resumeStoreRestore(dir, m, storeSetAsideAudit(rt, m));
   } catch {
     throw snapshotError('RECOVERY_UNVERIFIED');
   }
@@ -378,7 +394,7 @@ async function acknowledgeRecovery(rt: SnapshotRuntime, d: HarnessDescriptor, us
     ? listHarnessManifests(rt.snapshotRoot, d.id)
       .filter((f): f is { dir: string; manifest: HarnessSnapshotManifest } => f.manifest?.state === 'rollback_failed')
     : [];
-  const settled = failed.map((f) => ({ dir: f.dir, manifest: settleJournal(f.dir, f.manifest) }));
+  const settled = failed.map((f) => ({ dir: f.dir, manifest: settleJournal(rt, f.dir, f.manifest) }));
   for (const f of settled) transitionManifest(f.dir, f.manifest, 'abandoned', rt.now());
   const abandoned = settled.length;
   rt.fence.clear(d.id);
@@ -431,7 +447,7 @@ function listingFacts(rt: SnapshotRuntime, d: HarnessDescriptor, m: HarnessSnaps
   };
 }
 
-function summaryOf(rt: SnapshotRuntime, d: HarnessDescriptor, m: HarnessSnapshotManifest): HarnessSnapshotSummary {
+function summaryOf(rt: SnapshotRuntime, d: HarnessDescriptor, dir: string, m: HarnessSnapshotManifest): HarnessSnapshotSummary {
   return {
     jobId: m.jobId,
     createdAt: m.createdAt,
@@ -440,6 +456,8 @@ function summaryOf(rt: SnapshotRuntime, d: HarnessDescriptor, m: HarnessSnapshot
     toVersion: m.to?.version ?? null,
     state: m.state,
     storeCount: m.stores?.sets.length ?? 0,
+    crossingDataOffer: hasPayload(dir) && offersCrossingData(m, rt.home),
+    dataRestorable: m.kind === 'crossing' || (m.stores?.sets.length ?? 0) > 0,
     bytes: (m.binary?.copiedBytes ?? 0) + (m.stores?.totalBytes ?? 0),
     dataRestore: listingFacts(rt, d, m),
   };
@@ -453,6 +471,6 @@ export function listHarnessSnapshots(harness: string, perCall: Partial<SnapshotR
   if (!d.snapshot) return [];
   const rt = resolveSnapshotRuntime(perCall);
   return listHarnessManifests(rt.snapshotRoot, d.id)
-    .flatMap((f) => (f.manifest ? [summaryOf(rt, d, f.manifest)] : []))
+    .flatMap((f) => (f.manifest ? [summaryOf(rt, d, f.dir, f.manifest)] : []))
     .reverse();
 }

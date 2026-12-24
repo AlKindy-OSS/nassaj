@@ -92,6 +92,16 @@ function UndeliveredNote() {
   );
 }
 
+/** ADR-280: nassaj returned the session's final answer because the session did not reply itself. */
+function AutomaticMark() {
+  const { t } = useTranslation('chat');
+  return (
+    <span className="flex-shrink-0 rounded-sm border border-[color:var(--session-peer-rule)] px-1" data-peer-automatic>
+      {t('peerRelay.automatic')}
+    </span>
+  );
+}
+
 /** Session name as a link when the viewer can open it, plain text otherwise. */
 function SessionName({ name, sessionId, onOpenSession, linkLabel }: {
   name: string; sessionId: string; onOpenSession?: (sessionId: string) => void; linkLabel: string;
@@ -152,6 +162,7 @@ export default function PeerMessageCard({ message, currentSessionId, targetName,
                 linkLabel={t('peerRelay.openSession', { name })}
               />
             </span>
+            {message.automatic && <AutomaticMark />}
             {time && <span aria-hidden="true">·</span>}
             {time && <time dateTime={new Date(message.createdAt).toISOString()}>{time}</time>}
             <StatusChip state={state} label={label} />
@@ -190,6 +201,7 @@ export default function PeerMessageCard({ message, currentSessionId, targetName,
               linkLabel={t('peerRelay.openSession', { name: target })}
             />
           </span>
+          {message.automatic && <AutomaticMark />}
           {time && <span aria-hidden="true">·</span>}
           {time && <time dateTime={new Date(message.createdAt).toISOString()}>{time}</time>}
           <span role="status" aria-live="polite" className="ms-auto inline-flex">

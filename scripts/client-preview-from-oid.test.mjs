@@ -37,6 +37,7 @@ import {
     enqueuePreviewEvent,
 } from './preview-oid-consumer.mjs';
 import { readPreviewLedger } from './local-preview-ledger.mjs';
+import { exchangePaths } from './lib/atomic-exchange-capability.mjs';
 
 import { bootstrapFixture, writeBootstrapTestPacket, stopBootstrapTestRuntime } from './lib/bootstrap-publication.test.fixture.mjs';
 import { readBootstrapPublicationPacket, recordBootstrapPublicationState } from './lib/node-update-publication-guard.mjs';
@@ -851,7 +852,7 @@ test('active pair transaction protects the canonical client candidate',async t=>
 test('failed post-exchange verification atomically restores the previous candidate',async t=>{
     const v=await sameContentClientFixture(t);let exchanges=0;
     await assert.rejects(v.build(v.nextOid,91,{exchangeCandidate:(left,right)=>{
-        execFileSync('/usr/bin/mv',['--exchange','--no-copy','-T',left,right]);
+        assert.equal(exchangePaths(left,right).status,0);
         if(++exchanges===1){
             const file=path.join(right,'BUILD_PROVENANCE.json'),record=JSON.parse(readFileSync(file));
             writeFileSync(file,JSON.stringify({...record,commit:'a'.repeat(40)}));

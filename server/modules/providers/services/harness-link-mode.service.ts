@@ -86,6 +86,11 @@ export type LinkModeAuditContext = { ipAddress?: string | null; userAgent?: stri
 
 export type LinkModeDeps = {
   isEnabled(): boolean;
+  /**
+   * T-2260: the first key of a member who never had an account or a choice for the harness also
+   * chooses API-key mode: there is no subscription to keep. Absent or false: they are asked first.
+   */
+  firstKeyChoosesMode?(userId: string | number | null | undefined, harness: LinkHarness): boolean;
   readInventory(userId: string | number | null | undefined, harness: LinkHarness): HarnessCredentialInventory;
   readRecordState(userId: string | number | null | undefined, harness: LinkHarness): LinkModeRecordState;
   writeRecord(userId: string | number | null | undefined, harness: LinkHarness, record: LinkModeRecord): void;
@@ -446,6 +451,12 @@ export class HarnessLinkModeService {
     return result;
   }
 
+  /** The mode a first key chooses, or null when the member must choose it (see `firstKeyChoosesMode`). */
+  private firstKeyRecord(userId: string | number | null | undefined, harness: LinkHarness, value: string): LinkModeRecord | null {
+    if (isClaudeSubscriptionToken(value) || !this.deps.firstKeyChoosesMode?.(userId, harness)) return null;
+    return this.freshRecord(null, { mode: 'api_key', source: 'derived' });
+  }
+
   /**
    * The C3 choke point for one Claude/Codex key write. Flag off → `write()`
    * unchanged. Flag on → under the lock: resolve the mode, refuse, or write and
@@ -461,9 +472,10 @@ export class HarnessLinkModeService {
     if (!this.deps.isEnabled()) return write();
     return this.lock(userId, harness, async () => {
       const inventory = this.deps.readInventory(userId, harness);
-      const { record, unreadable, storeUnreadable } = this.ensureRecord(userId, harness, inventory);
+      const { record: stored, unreadable, storeUnreadable } = this.ensureRecord(userId, harness, inventory);
       // B-1547: no key or setup-token save silently replaces an unreadable record.
       if (unreadable) throw recordUnreadableError(harness, storeUnreadable);
+      const record = stored ?? this.firstKeyRecord(userId, harness, value);
       if (harness === 'claude' && isClaudeSubscriptionToken(value)) {
         return this.writeSetupToken(userId, value, inventory, record, write);
       }
@@ -672,8 +684,12 @@ export type LinkModeRunDeps = Pick<LinkModeDeps, 'isEnabled' | 'readInventory' |
   runPrincipal(userId: string | number | null | undefined, harness: LinkHarness): string | number | null | undefined;
 };
 
-/** `honorGrants: false` for a spawn that runs on the caller's OWN tree (PTY terminals). */
-export type LinkModeRunOptions = { honorGrants?: boolean };
+/**
+ * `honorGrants: false` for a spawn that runs on the caller's OWN tree (PTY terminals).
+ * `treeOwnerId`: the owner of the primary the run was admitted on (ADR-273 M1); absent =
+ * the caller's current choice.
+ */
+export type LinkModeRunOptions = { honorGrants?: boolean; treeOwnerId?: number };
 
 /**
  * B-1546 run gate (C2 + D6): refuses a Claude/Codex run when the effective
@@ -692,13 +708,18 @@ export function assertLinkModeRunAllowed(
   options: LinkModeRunOptions = {},
 ): void {
   if (!deps.isEnabled()) return;
-  const principal = options.honorGrants === false ? userId : deps.runPrincipal(userId, harness);
+  const principal = options.honorGrants === false ? userId : options.treeOwnerId ?? deps.runPrincipal(userId, harness);
   const stored = deps.readRecordState(deps.treeOwner(principal, harness), harness);
   if (stored.state === 'unreadable') throw recordUnreadableError(harness, stored.store === true);
   const inventory = deps.readInventory(principal, harness);
   const mode = stored.state === 'ok' ? stored.record.mode : deriveDefaultLinkMode(inventory);
   if (mode !== 'api_key' || inventory.effective === 'api_key') return;
-  throw linkModeError(LINK_MODE_KEY_MISSING,
+  throw linkModeKeyMissingError(harness);
+}
+
+/** The 409 of a run on an API key that is not stored. */
+export function linkModeKeyMissingError(harness: LinkHarness): AppError {
+  return linkModeError(LINK_MODE_KEY_MISSING,
     'This harness is linked by API key, but no key is stored. Add the key or switch the link mode to subscription.',
     { provider: harness });
 }

@@ -42,6 +42,10 @@ const INPUT_SCHEMA = {
     .describe('Optional short reason. Only its hash and length are recorded in the audit log.'),
 };
 
+export const SESSION_CONTROL_DEFINITION = {
+  name: SESSION_CONTROL_TOOL_NAME, description: DESCRIPTION, inputSchema: z.toJSONSchema(z.object(INPUT_SCHEMA)),
+};
+
 type ToolAnswer = { content: Array<{ type: 'text'; text: string }>; isError: boolean };
 
 /**

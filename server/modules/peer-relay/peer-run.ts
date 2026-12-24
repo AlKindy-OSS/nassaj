@@ -2,7 +2,7 @@
  * ADR-219 D1 + ح-2 — the relay's per-run state.
  *
  * `relayMode` is computed once per spawn (`native` with one member, `relay`
- * with more) and kept for the run's life, with the `crossSessionInbound` it was
+ * with more or for a relayed turn) and kept for the run's life, with the `crossSessionInbound` it was
  * launched with. `peerHop` is a run property: 0 for a human-started run, the
  * delivered row's hop for a peer-woken resume turn, raised to a steered row's hop
  * when P2 live steer admits it (T-2208); it never decreases.
@@ -11,8 +11,8 @@
  * dispatch path: a Symbol key cannot arrive over JSON, so no client can set it.
  */
 
-import type { PeerMessageRow } from '@/modules/database/index.js';
 import { SESSION_CONTROL_TOOL } from '@/modules/session-control/index.js';
+import { PEER_DELIVERY_TURN } from '@/shared/peer-delivery-key.js';
 
 import { PEER_SCHEDULING_TOOLS, modeCategory, type PeerModeCategory } from './peer-policy.js';
 import { getPeerTurnBudgetUsd } from './peer-turn-budget.js';
@@ -20,7 +20,13 @@ import { relayModeNow, type RelayMode } from './peer-spawn-policy.js';
 
 export { computeRelayMode, relaySdkSettings, type RelayMode } from './peer-spawn-policy.js';
 
+/** What the run's harness calls the relay's two session tools; every text a model reads uses these names. */
+export type RelayToolNames = { readonly list: string; readonly send: string };
+
+const CLAUDE_TOOL_NAMES: RelayToolNames = { list: 'ListAgents', send: 'SendMessage' };
+
 export type PeerRunState = {
+  tools: RelayToolNames;
   readonly relayMode: RelayMode;
   readonly userId: number | null;
   /** Category of the FINAL mode the SDK gets (settled by settlePeerRunMode before query). */
@@ -63,6 +69,10 @@ export type PeerRunInput = {
   userId: number | null;
   sessionId: string | null;
   permissionMode: string | null | undefined;
+  /** The honest category where the mode's name does not tell it (Codex, ADR-280 §5). */
+  modeCategory?: PeerModeCategory;
+  /** Default: Claude's own tools. */
+  tools?: RelayToolNames;
   delivery?: PeerDeliveryTurn | null;
 };
 
@@ -72,9 +82,11 @@ export function createPeerRunState(input: PeerRunInput): PeerRunState {
   let end: () => void = () => undefined;
   const ended = new Promise<void>((resolve) => { end = resolve; });
   const run: PeerRunState = {
-    relayMode: relayModeNow(input.activeMemberCount),
+    tools: input.tools ?? CLAUDE_TOOL_NAMES,
+    // A relayed turn needs refuse and the hook on a one-member node too (ADR-280 R5).
+    relayMode: input.delivery ? 'relay' : relayModeNow(input.activeMemberCount),
     userId: Number.isInteger(input.userId) && (input.userId as number) > 0 ? input.userId as number : null,
-    modeCategory: modeCategory(permissionMode),
+    modeCategory: input.modeCategory ?? modeCategory(permissionMode),
     permissionMode,
     peerHop: input.delivery ? Math.max(1, input.delivery.hop) : 0,
     peerWoken: Boolean(input.delivery),
@@ -99,16 +111,6 @@ export function settlePeerRunMode(run: PeerRunState, finalMode: string | null | 
   run.modeCategory = modeCategory(run.permissionMode);
 }
 
-/**
- * The ONE member a delivery runs as — identity, Claude tree, quota and cost: the
- * target's spawn owner, for every row (T-2212: another member's row too; the ADR-255
- * "presser" left with the holds). Null ⇒ nobody (the runner refuses, permanently).
- */
-export function peerRunUserId(row: Pick<PeerMessageRow, 'to_user_id'>): number | null {
-  const userId = row.to_user_id;
-  return Number.isSafeInteger(userId) && (userId as number) > 0 ? userId : null;
-}
-
 /** Who stands behind a relay send: the member it is attributed to, and every member whose rights it needs. */
 export type PeerSenders = { sender: number; writers: number[] };
 
@@ -131,8 +133,7 @@ export function peerSenders(run: PeerRunState): PeerSenders | null {
   return { sender: valid.at(-1) ?? run.userId, writers: [...new Set([run.userId, ...valid])] };
 }
 
-/** Server-only key of the delivery descriptor on dispatch options (never JSON-reachable). */
-export const PEER_DELIVERY_TURN = Symbol.for('nassaj.peer-relay.delivery-turn');
+export { PEER_DELIVERY_TURN };
 
 export type PeerTurnResult = { subtype: string | null; totalCostUsd: number | null; isError: boolean };
 

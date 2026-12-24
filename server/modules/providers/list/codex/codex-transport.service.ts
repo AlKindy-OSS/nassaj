@@ -18,7 +18,7 @@ import { recordStrictAuditOnConnection } from '@/modules/database/repositories/a
 
 import {
   CODEX_TRANSPORT_AUDIT_ACTION,
-  CODEX_TRANSPORT_CORRUPT_FALLBACK,
+  isCodexTransport,
   CODEX_TRANSPORT_DEFAULT,
   parseCodexTransportUpdate,
   parseStoredCodexTransport,
@@ -47,17 +47,18 @@ export function readCodexTransport(): CodexTransportResponse {
 }
 
 /**
- * The transport a new Codex run asks for. Never throws: a database fault means
- * the long-proven `sdk` path, logged once per call.
+ * Null means a corrupt or unreadable preference. That forces SDK even for tool-bearing turns.
  */
-export function resolveCodexTransportSetting(): CodexTransport {
+export function resolveCodexTransportSetting(): CodexTransport | null {
   try {
-    return parseStoredCodexTransport(codexTransportDb.readRaw());
+    const raw = codexTransportDb.readRaw();
+    if (raw === null) return CODEX_TRANSPORT_DEFAULT;
+    return isCodexTransport(raw) ? raw : null;
   } catch (error) {
     console.warn('[Codex] transport setting unreadable; using the SDK transport', {
       reason: error instanceof Error ? error.message : String(error),
     });
-    return CODEX_TRANSPORT_CORRUPT_FALLBACK;
+    return null;
   }
 }
 

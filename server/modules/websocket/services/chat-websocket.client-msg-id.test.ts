@@ -64,7 +64,6 @@ function makeDependencies() {
     calls,
     dependencies: {
       queryClaudeSDK: spawn('claude'),
-      spawnCursor: spawn('cursor'),
       queryCodex: spawn('codex'),
       spawnAntigravity: spawn('antigravity'),
       spawnKimi: spawn('kimi'),

@@ -2,7 +2,7 @@
  * harness-availability.service (ADR-258 D2, T-2231) — the ONLY place on the
  * server that answers "is this harness available for new work":
  *
- *   unavailable = static disabled ∪ retired ∪ owner-disabled
+ *   unavailable = static disabled ∪ retired ∪ owner-disabled ∪ not ready on this platform (ADR-276)
  *
  * Every call reads SQLite synchronously (no cache): spawn admission is
  * synchronous and must not interleave with the update lease. An unreadable or
@@ -24,6 +24,8 @@ import {
   HARNESS_AVAILABILITY_CONFLICT_CODE,
   HARNESS_AVAILABILITY_UNAVAILABLE_CODE,
   HARNESS_DISABLED_CODE,
+  HARNESS_NOT_READY_ON_WINDOWS_CODE,
+  HARNESS_NOT_READY_ON_WINDOWS_MESSAGE,
   INVALID_HARNESS_AVAILABILITY_CODE,
   OWNER_TOGGLEABLE_HARNESS_IDS,
   availabilityHarnessOfRunProvider,
@@ -39,24 +41,31 @@ import {
   type StoredHarnessAvailability,
 } from '../../../shared/harness-availability.contract.js';
 import { isProviderGloballyDisabled } from '../../../shared/disabledProviders.js';
+import { declaredCapabilitiesOf } from '../../../shared/harness-capabilities.contract.js';
 import { isRetiredProvider } from '../../../shared/retiredProviders.js';
+import { platformSupports } from '../../platform/capabilities.js';
+
+function refusalMessage(code: HarnessAvailabilityRefusal['code'], harnessId: string | null): string {
+  if (code === HARNESS_NOT_READY_ON_WINDOWS_CODE) return HARNESS_NOT_READY_ON_WINDOWS_MESSAGE;
+  return code === HARNESS_DISABLED_CODE
+    ? `The ${harnessId ?? 'requested'} harness is turned off on this node.`
+    : 'Harness availability cannot be read right now. Please try again in a moment.';
+}
 
 /** A launch refused on the availability axis; carries the contract code and flag. */
 export class HarnessAvailabilityRefusalError extends Error {
   readonly code: HarnessAvailabilityRefusal['code'];
   readonly retryable: boolean;
   readonly notStarted = true;
-  /** HTTP status for REST surfaces: 409 for a disabled harness, 503 when unreadable. */
+  /** HTTP status for REST surfaces: 409 for a harness that is off, 503 when unreadable. */
   readonly statusCode: number;
 
   constructor(refusal: HarnessAvailabilityRefusal, harnessId: string | null = null) {
-    super(refusal.code === HARNESS_DISABLED_CODE
-      ? `The ${harnessId ?? 'requested'} harness is turned off on this node.`
-      : 'Harness availability cannot be read right now. Please try again in a moment.');
+    super(refusalMessage(refusal.code, harnessId));
     this.name = 'HarnessAvailabilityRefusalError';
     this.code = refusal.code;
     this.retryable = refusal.retryable;
-    this.statusCode = refusal.code === HARNESS_DISABLED_CODE ? 409 : 503;
+    this.statusCode = refusal.retryable ? 503 : 409;
   }
 }
 
@@ -64,6 +73,19 @@ const UNAVAILABLE: HarnessAvailabilityRefusal = Object.freeze({
   code: HARNESS_AVAILABILITY_UNAVAILABLE_CODE, retryable: true,
 });
 const DISABLED: HarnessAvailabilityRefusal = Object.freeze({ code: HARNESS_DISABLED_CODE, retryable: false });
+const NOT_READY_ON_WINDOWS: HarnessAvailabilityRefusal = Object.freeze({
+  code: HARNESS_NOT_READY_ON_WINDOWS_CODE, retryable: false,
+});
+
+/** ADR-276: on Windows only a harness verified there starts, whatever the owner's setting says. */
+function isNotReadyOnWindows(harnessId: string): boolean {
+  return declaredCapabilitiesOf(harnessId)?.windows !== 'verified' && !platformSupports('harness-unverified');
+}
+
+/** The harnesses the stored setting enables and this platform can run. */
+function enabledHere(stored: StoredHarnessAvailability): BodyAxisId[] {
+  return enabledHarnessIds(stored.disabled).filter(id => !isNotReadyOnWindows(id));
+}
 
 /** The stored row, or `'corrupt'` when it does not parse strictly or cannot be read. */
 function readStoredOrCorrupt(): StoredHarnessAvailability | 'corrupt' {
@@ -83,12 +105,14 @@ function readStored(): StoredHarnessAvailability {
 
 /** The answer for a stored row; reads the default-confirmed marker beside it (T-2237). */
 function responseOf(stored: StoredHarnessAvailability): HarnessAvailabilityResponse {
-  const enabled = enabledHarnessIds(stored.disabled);
+  const enabled = enabledHere(stored);
+  const notReadyOnWindows = OWNER_TOGGLEABLE_HARNESS_IDS.filter(isNotReadyOnWindows);
   return {
     enabled,
     default: deriveDefaultHarness(enabled, stored.defaultHarness),
     revision: stored.revision,
     defaultConfirmed: harnessAvailabilityDb.isDefaultConfirmed(),
+    ...(notReadyOnWindows.length > 0 ? { notReadyOnWindows } : {}),
   };
 }
 
@@ -105,6 +129,7 @@ export function readAvailability(): HarnessAvailabilityResponse {
 export function availabilityRefusal(harnessId: string | null | undefined): HarnessAvailabilityRefusal | null {
   if (typeof harnessId !== 'string' || !BODY_AXIS_IDS.some(id => id === harnessId)) return null;
   if (isRetiredProvider(harnessId) || isProviderGloballyDisabled(harnessId)) return DISABLED;
+  if (isNotReadyOnWindows(harnessId)) return NOT_READY_ON_WINDOWS;
   const stored = readStoredOrCorrupt();
   if (stored === 'corrupt') return UNAVAILABLE;
   return stored.disabled.some(id => id === harnessId) ? DISABLED : null;
@@ -135,9 +160,9 @@ export function launchAvailabilityRefusal(runProviderId: unknown): HarnessAvaila
   return availabilityRefusal(harnessId);
 }
 
-/** ADR-258 M4: true when the owner turned this harness off (an unreadable setting is not "off"). */
+/** ADR-258 M4: true when this harness is off, by the owner or on Windows (an unreadable setting is not "off"). */
 export function isHarnessTurnedOffByOwner(runProviderId: unknown): boolean {
-  return launchAvailabilityRefusal(runProviderId)?.code === 'harness_disabled';
+  return launchAvailabilityRefusal(runProviderId)?.retryable === false;
 }
 
 /** Throws {@link HarnessAvailabilityRefusalError} when `harnessId` may not start new work. */
@@ -153,7 +178,7 @@ export function assertHarnessAvailable(harnessId: string | null | undefined): vo
  */
 export function resolveDefaultHarness(...preferred: unknown[]): BodyAxisId | null {
   const stored = readStored();
-  return deriveDefaultHarness(enabledHarnessIds(stored.disabled), ...preferred, stored.defaultHarness);
+  return deriveDefaultHarness(enabledHere(stored), ...preferred, stored.defaultHarness);
 }
 
 /**
@@ -162,7 +187,7 @@ export function resolveDefaultHarness(...preferred: unknown[]): BodyAxisId | nul
  */
 export function resolveDefaultHarnessAmong(supported: readonly string[]): BodyAxisId | null {
   const stored = readStored();
-  const enabled = enabledHarnessIds(stored.disabled);
+  const enabled = enabledHere(stored);
   const nodeDefault = deriveDefaultHarness(enabled, stored.defaultHarness);
   return deriveDefaultHarness(enabled.filter(id => supported.includes(id)), nodeDefault);
 }

@@ -53,6 +53,89 @@ describe('ADR-226 parity broker core', () => {
     assert.equal((await unset.instance.receive(HELLO)).ok, false, 'no expected value: refused, never open');
   });
 
+  it('a sub-agent about to end: the member\'s hooks answer, not for one a hook ended, nor after the turn was ended', async () => {
+    const asked: Row[] = [];
+    const { instance } = broker({ onTurnStop: () => {}, onAgentStop: async (end: Row) => { asked.push(end); return 'go on'; } });
+    const stop = (id: string) => instance.receive({ type: 'agent-stop', id: 'q', agent: { id, type: null }, task: '1', text: 'KID SAID' });
+    assert.equal((await stop('a')).next, null, 'before the hello');
+    await instance.receive(HELLO);
+    assert.deepEqual(await stop('a'), { id: 'q', next: 'go on' });
+    assert.deepEqual(asked, [{ agent: { id: 'a', type: null }, task: '1', text: 'KID SAID' }]);
+    instance.markStopped('a');
+    assert.equal((await stop('a')).next, null);
+    assert.equal((await stop('b')).next, 'go on');
+    instance.markStopped();
+    assert.equal((await stop('b')).next, null);
+    const none = broker().instance;
+    await none.receive(HELLO);
+    assert.equal((await none.receive({ type: 'agent-stop', id: 'q', agent: { id: 'a' }, text: '' })).next, null);
+  });
+
+  describe('PreToolUse `continue: false`, as Claude 2.1.355 runs it', () => {
+    const stopping = (verdict: Row, over: Row = {}) => {
+      const order: string[] = [];
+      const stops: Row[] = [];
+      const engine = { decideTool: async ({ tool }: Row) => ({ claude: { tool_name: 'Bash', tool_input: {} }, ...(tool === 'plain' ? { decision: 'allow' } : verdict) }),
+        hooks: { postToolUse: async () => { order.push('post hooks'); return { block: false, additionalContext: [] }; } } };
+      const b = broker({ engine, onTurnStop: (reason: string, callId: string) => { order.push('stop'); stops.push({ reason, callId }); }, ...over });
+      return { ...b, order, stops };
+    };
+    const STOP = { stopTurn: 'enough' };
+
+    it('an allowed call runs, its own hooks run, then the turn ends and nothing more is allowed', async () => {
+      const { instance, stops, order } = stopping({ decision: 'allow', ...STOP });
+      await instance.receive(HELLO);
+      assert.equal((await pre(instance, 's', 'c1')).decision, 'allow');
+      assert.deepEqual(stops, []);
+      await post(instance, 's', 'c1');
+      assert.deepEqual([order, stops], [['post hooks', 'stop'], [{ reason: 'enough', callId: 'c1' }]]);
+      assert.equal((await pre(instance, 's', 'c2', 'plain')).decision, 'deny');
+    });
+
+    it('a call whose body threw ends the turn with its result', async () => {
+      const { instance, stops } = stopping({ decision: 'allow', ...STOP });
+      await instance.receive(HELLO);
+      await pre(instance, 's', 'c1');
+      instance.toolResult({ sessionID: 's', callID: 'c1', input: { command: 'echo x' }, status: 'error' });
+      assert.equal(stops.length, 1);
+    });
+
+    it('a hook that denies in the same answer: denied, and the turn ends at once', async () => {
+      const { instance, stops } = stopping({ decision: 'deny', reason: 'no', hookDenied: true, ...STOP });
+      await instance.receive(HELLO);
+      const answer = await pre(instance, 's', 'c1');
+      assert.deepEqual([answer.decision, answer.reason, stops.length], ['deny', 'no', 1]);
+    });
+
+    it('a rule or the member denies: the turn goes on', async () => {
+      for (const decision of ['deny', 'ask']) {
+        const { instance, stops } = stopping({ decision, ...STOP });
+        await instance.receive(HELLO);
+        assert.equal((await pre(instance, 's', 'c1')).decision, 'deny');
+        assert.equal((await pre(instance, 's', 'c2', 'plain')).decision, 'allow');
+        assert.deepEqual(stops, [], decision);
+      }
+    });
+
+    it('in a sub-agent only the sub-agent ends: its later calls are denied, the turn goes on', async () => {
+      const { instance, stops } = stopping({ decision: 'allow', ...STOP });
+      await instance.receive(HELLO);
+      const agent = { agent: { id: 'kid' } };
+      assert.equal((await pre(instance, 'k', 'c1', 'bash', undefined, agent)).decision, 'allow');
+      await post(instance, 'k', 'c1', agent);
+      assert.deepEqual(stops, []);
+      assert.equal((await pre(instance, 'k', 'c2', 'plain', undefined, agent)).decision, 'deny');
+      assert.equal((await pre(instance, 's', 'c3', 'plain')).decision, 'allow');
+    });
+
+    it('where nothing can end the turn the call is denied, with the hook\'s reason', async () => {
+      const { instance } = stopping({ decision: 'allow', ...STOP }, { onTurnStop: null });
+      await instance.receive(HELLO);
+      const answer = await pre(instance, 's', 'c1');
+      assert.deepEqual([answer.decision, answer.reason], ['deny', 'enough']);
+    });
+  });
+
   it('stage 0 item 7: one session may reuse a callID once the previous call settled; concurrent duplicates are denied', async () => {
     const { instance, incidents } = broker();
     await instance.receive(HELLO);
@@ -67,6 +150,43 @@ describe('ADR-226 parity broker core', () => {
     assert.equal((await pre(instance, 's1', 'thrown', 'bash', { command: 'false' })).decision, 'allow');
     instance.toolResult({ sessionID: 's1', callID: 'thrown', input: { command: 'false' }, status: 'error' });
     assert.equal((await pre(instance, 's1', 'thrown', 'bash', { command: 'false' })).decision, 'allow', 'settled by its result');
+  });
+
+  it('a call that ran and failed gets PostToolUseFailure hooks with its error, not PostToolUse (Claude 2.1.355)', async () => {
+    const seen: Row[] = [];
+    const hook = (event: string) => async (call: Row) => { seen.push({ event, ...call }); return { block: false, additionalContext: [`${event}-note`] }; };
+    const { instance } = broker({ engine: { decideTool: async () => ({ decision: 'allow', claude: { tool_name: 'Bash', tool_input: { command: 'x' } } }),
+      hooks: { postToolUse: hook('PostToolUse'), postToolUseFailure: hook('PostToolUseFailure') } } });
+    await instance.receive(HELLO);
+    await pre(instance, 's', 'c1');
+    const reply = await post(instance, 's', 'c1', { isError: true, bodyRan: true, output: 'boom' });
+    assert.deepEqual(seen, [{ event: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command: 'x' }, tool_use_id: 'c1', agent: undefined, error: 'boom', is_interrupt: false }]);
+    assert.match(JSON.stringify(reply), /PostToolUseFailure-note/);
+    // OpenCode: a command that exits non-zero is an ordinary result with its exit code.
+    for (const [callID, exit] of [['c2', 3], ['c3', 0]] as const) {
+      await pre(instance, 's', callID);
+      await post(instance, 's', callID, { exit, output: 'out' });
+    }
+    assert.deepEqual(seen.slice(1).map((call) => [call.event, call.error]), [['PostToolUseFailure', 'Exit code 3\nout'], ['PostToolUse', undefined]]);
+  });
+
+  it('a body that threw reaches PostToolUseFailure from the result stream; not a denied call, an unanswered question, or after the turn was ended', async () => {
+    const seen: Row[] = [];
+    const { instance } = broker({ onTurnStop: () => {}, askQuestion: async () => ({}), engine: { decideTool: async ({ tool }: Row) => ({ decision: tool === 'no' ? 'deny' : 'allow',
+      claude: { tool_name: tool === 'question' ? 'AskUserQuestion' : 'Read', tool_input: {} } }), hooks: { postToolUseFailure: async (call: Row) => { seen.push(call); return {}; } } } });
+    await instance.receive(HELLO);
+    const failed = async (callID: string, tool: string) => {
+      await pre(instance, 's', callID, tool);
+      for (let twice = 0; twice < 2; twice += 1) instance.toolResult({ sessionID: 's', callID, input: { command: 'echo x' }, status: 'error', error: 'no such file' });
+    };
+    await failed('c1', 'read');
+    await failed('c2', 'no');
+    await failed('c3', 'question');
+    assert.deepEqual(seen, [{ tool_name: 'Read', tool_input: {}, tool_use_id: 'c1', agent: undefined, error: 'no such file', is_interrupt: false }]);
+    await pre(instance, 's', 'c4', 'read');
+    instance.markStopped();
+    instance.toolResult({ sessionID: 's', callID: 'c4', input: { command: 'echo x' }, status: 'error', error: 'aborted' });
+    assert.equal(seen.length, 1);
   });
 
   it('the decision is the engine\'s; ask goes to the member and only approve allows', async () => {

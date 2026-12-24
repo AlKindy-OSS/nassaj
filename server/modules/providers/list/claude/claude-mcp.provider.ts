@@ -4,6 +4,7 @@ import type { Stats } from 'node:fs';
 
 import { McpProvider } from '@/modules/providers/shared/mcp/mcp.provider.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
+import { resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
 import { resolvedKnob } from '@/services/isolation/resolved-knob.js';
 import type { McpScope, ProviderMcpServer, UpsertProviderMcpServerInput } from '@/shared/types.js';
 import {
@@ -38,7 +39,7 @@ const claudeConfigFilePath = (userId?: string | number | null): string => {
   // their own tree; a caller with NO member (an operator-scoped placement) names the
   // operator's config file explicitly, never through the credential resolver.
   if (!isMemberActor(userId)) return path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
-  const env = resolveProviderEnv(userId, 'claude', process.env);
+  const env = resolveProviderEnv(userId, 'claude', process.env, 'chat', { credential: resolveCredentialChoice({ user: userId, unit: 'claude' }) });
   return path.join(resolvedKnob(env, 'CLAUDE_CONFIG_DIR'), '.claude.json');
 };
 

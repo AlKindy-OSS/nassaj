@@ -35,6 +35,7 @@ export type SidebarProjectListProps = ProjectToolbarProps & {
   isSearchActive?: boolean;
   searchScope?: SidebarSearchScope;
   isMessageSearching?: boolean;
+  isMessageSearchUnavailable?: boolean;
   /** T-1951: the "+N" hint's count, pulled out of `SidebarProjectSessions`'s own subscription. */
   getSurfacedHiddenCount: (project: Project) => number;
   onLoadMoreSessions: (projectId: string) => void;
@@ -91,6 +92,7 @@ export default function SidebarProjectList({
   isSearchActive = false,
   searchScope = 'all',
   isMessageSearching = false,
+  isMessageSearchUnavailable = false,
   getSurfacedHiddenCount,
   onLoadMoreSessions,
   loadingMoreProjects,
@@ -123,6 +125,7 @@ export default function SidebarProjectList({
       isSearchActive={isSearchActive}
       searchScope={searchScope}
       isMessageSearching={isMessageSearching}
+      isMessageSearchUnavailable={isMessageSearchUnavailable}
       t={t}
     />
   );

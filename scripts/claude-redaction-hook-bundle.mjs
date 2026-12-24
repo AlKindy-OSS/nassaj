@@ -35,7 +35,7 @@ import {
   MANIFEST_FILE, buildManifest, bundleFiles, verifyManifest,
 } from '../server/assets/claude-hooks/model-secret-redact/verify-manifest.js';
 import { fileSetDigest } from '../server/services/model-redaction/bundle-file-set.js';
-import { REDACTION_TAG, withoutTaggedHooks } from '../server/services/model-redaction/redaction-entries.js';
+import { REDACTION_TAG, withoutTaggedHooks } from '../server/services/model-redaction/redaction-hook-tags.js';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const BUNDLE_REL = 'server/assets/claude-hooks/model-secret-redact';

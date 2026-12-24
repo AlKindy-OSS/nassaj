@@ -8,7 +8,7 @@ export type PeerDisplayState = 'queued' | 'deferred' | 'parked' | 'delivering' |
 
 /** Causes of a `queued` row that still read as plainly queued (a restart, a human's release, qa L4). */
 const PLAIN_QUEUED_CAUSES = new Set(['repaired_requeue', 'released_by_human']);
-/** Causes of a row parked until a member writes in the target again (T-2208 Stop, qa M3 close). */
+/** Causes of a row parked until a member writes in the target again (T-2208 Stop, qa M3 close, ADR-280 D2). */
 const PARKED_CAUSES = new Set(['parked_after_stop', 'parked_session_closed']);
 
 function queuedDisplay(cause: string | null): PeerDisplayState {

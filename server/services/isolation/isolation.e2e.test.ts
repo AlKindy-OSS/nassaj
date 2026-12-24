@@ -104,7 +104,7 @@ describe('resolveProviderEnv isolation logic', () => {
   it('refuses a null, empty or undefined actor for every provider (ADR-152 A1 §3.4)', () => {
     // No anonymous path to the operator environment exists any more.
     const base: NodeJS.ProcessEnv = { PATH: '/usr/bin', EXISTING: '1' };
-    for (const provider of ['claude', 'codex', 'agy', 'cursor'] as const) {
+    for (const provider of ['claude', 'codex', 'agy', 'opencode'] as const) {
       for (const actor of [null, '', undefined]) {
         assert.throws(
           () => resolveProviderEnv(actor as unknown as null, provider, { ...base }),
@@ -151,11 +151,9 @@ describe('resolveProviderEnv isolation logic', () => {
     assert.notEqual(env.HOME, '/operator/home', 'isolated agy must override HOME');
   });
 
-  it('never hands a member the operator HOME for agy or cursor (no shared mode, ADR-152 A1)', () => {
-    for (const provider of ['agy', 'cursor'] as const) {
-      const env = resolveProviderEnv(42, provider, { PATH: '/usr/bin', HOME: '/operator/home' });
-      assert.equal(env.HOME, userConfigDir(42, ''), provider);
-    }
+  it('never hands a member the operator HOME for agy (no shared mode, ADR-152 A1)', () => {
+    const env = resolveProviderEnv(42, 'agy', { PATH: '/usr/bin', HOME: '/operator/home' });
+    assert.equal(env.HOME, userConfigDir(42, ''));
   });
 });
 

@@ -12,7 +12,7 @@ vi.mock('react-i18next', () => ({
 import NoteBubble from './NoteBubble';
 
 const note = (body: string) => ({
-  id: 1, sessionId: 's1', author: { userId: 2, username: 'nawras' }, addressees: [{ userId: 3, username: 'ayat' }],
+  id: 1, sessionId: 's1', author: { userId: 2, username: 'nader' }, addressees: [{ userId: 3, username: 'ayat' }],
   body, clientMsgId: 'c1', createdAt: '2026-12-07T10:00:00Z',
 });
 

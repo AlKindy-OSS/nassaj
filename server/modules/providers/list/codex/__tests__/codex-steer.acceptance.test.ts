@@ -53,6 +53,7 @@ mock.module('@openai/codex-sdk', { namedExports: { Codex: FakeCodex } });
 
 const { setCodexRuntimeEvaluatorForTests } = await import('@/shared/codex-runtime-compat.js');
 const database = await import('@/modules/database/index.js');
+const { setCodexRunPolicyForTests } = await import('../codex-run-policy.js');
 // eslint-disable-next-line boundaries/no-unknown -- the real run path under test.
 const { queryCodex } = await import('@/openai-codex.js');
 const { codexAppServerRuntime } = await import('../codex-app-server-run.js');
@@ -73,6 +74,8 @@ const ANSWER = [
 ];
 
 before(async () => {
+  // The stand-in cannot prove the permission hook (ADR-275 S6); codex-claude-rules.real-cli.test.ts does.
+  setCodexRunPolicyForTests(async () => null);
   fake = await createFakeRun('b2038-steer-fake');
   setCodexRuntimeEvaluatorForTests(async (identity: { version: string }) => ({
     compatible: true, version: identity.version, reason: null,
@@ -89,6 +92,7 @@ after(() => {
   database.closeConnection();
   Object.assign(codexAppServerRuntime, savedRuntime);
   setCodexRuntimeEvaluatorForTests(null);
+  setCodexRunPolicyForTests(null);
   for (const key of Object.keys(process.env)) if (!(key in ORIGINAL)) delete process.env[key];
   Object.assign(process.env, ORIGINAL);
   fake.cleanup();

@@ -102,7 +102,7 @@ describe('harness availability: enabled list', () => {
   });
 
   it('never enables a retired or statically disabled id', () => {
-    assert.ok(!enabledHarnessIds([]).some(id => id === 'cursor'));
+    assert.ok(!enabledHarnessIds([]).some(id => (id as string) === 'cursor'));
   });
 });
 

@@ -11,7 +11,6 @@ import { installFakeHarnessBinary } from '@/shared/__tests__/harness-binary-fixt
 import { writeCodexMachineRelease } from './__tests__/harness-world.js';
 import { makeFixtureRoot, removeFixture, writeFixtureFile } from './snapshot/__tests__/fixtures.js';
 import {
-  AUTOUPDATER_DISABLE_NONE,
   deriveHarnessNotices,
   getHarnessDescriptor,
   HARNESS_IDS,
@@ -25,8 +24,7 @@ test('resolveHarnessId normalises ids and documented aliases', () => {
   assert.equal(resolveHarnessId('claude'), 'claude');
   assert.equal(resolveHarnessId('AGY'), 'antigravity');
   assert.equal(resolveHarnessId('agy'), 'antigravity');
-  assert.equal(resolveHarnessId('cursor-agent'), 'cursor');
-  assert.equal(resolveHarnessId(' Cursor '), 'cursor');
+  assert.equal(resolveHarnessId(' OpenCode '), 'opencode');
   assert.equal(resolveHarnessId('nope'), null);
   assert.equal(resolveHarnessId(42 as unknown), null);
 });
@@ -85,7 +83,7 @@ function withServerEnv<T>(key: string, value: string | undefined, fn: () => T): 
 
 test('native self-updaters use their own update/upgrade subcommand', () => {
   // T-1873: the registry only resolves installed CLIs (test HOME = case dir).
-  for (const id of ['claude', 'antigravity', 'cursor', 'opencode'] as const) installFakeHarnessBinary(SANDBOX_HOME, id);
+  for (const id of ['claude', 'antigravity', 'opencode'] as const) installFakeHarnessBinary(SANDBOX_HOME, id);
   assert.deepEqual(HARNESS_UPDATE_DESCRIPTORS.claude.updateArgv()!.args, ['update']);
   // codex derives its install env from the launcher; no standalone launcher → no argv.
   assert.equal(withServerEnv('CODEX_PATH', '/nonexistent/codex', () => HARNESS_UPDATE_DESCRIPTORS.codex.updateArgv()), null);
@@ -105,7 +103,6 @@ test('native self-updaters use their own update/upgrade subcommand', () => {
     removeFixture(root);
   }
   assert.deepEqual(HARNESS_UPDATE_DESCRIPTORS.antigravity.updateArgv()!.args, ['update']);
-  assert.deepEqual(HARNESS_UPDATE_DESCRIPTORS.cursor.updateArgv()!.args, ['update']);
   assert.deepEqual(HARNESS_UPDATE_DESCRIPTORS.opencode.updateArgv()!.args, ['upgrade']);
 });
 
@@ -127,17 +124,11 @@ test('an uninstalled native harness has no update target', () => {
   });
 });
 
-test('verified built-in auto-updater disable knobs (D2): claude + opencode', () => {
+test('every updatable harness has its self-updater measured off (D2, ADR-275 S5)', () => {
   assert.deepEqual(HARNESS_UPDATE_DESCRIPTORS.claude.disableAutoUpdaterEnv, { DISABLE_AUTOUPDATER: '1' });
-  assert.equal(HARNESS_UPDATE_DESCRIPTORS.claude.autoUpdaterDisableVerified, true);
   assert.deepEqual(HARNESS_UPDATE_DESCRIPTORS.opencode.disableAutoUpdaterEnv, { OPENCODE_DISABLE_AUTOUPDATE: '1' });
-  assert.equal(HARNESS_UPDATE_DESCRIPTORS.opencode.autoUpdaterDisableVerified, true);
-});
-
-test('AUTOUPDATER_DISABLE_NONE lists only harnesses with no verified knob', () => {
-  assert.ok(AUTOUPDATER_DISABLE_NONE.includes('codex'));
-  assert.ok(!AUTOUPDATER_DISABLE_NONE.includes('claude'));
-  assert.ok(!AUTOUPDATER_DISABLE_NONE.includes('opencode'));
+  assert.deepEqual(HARNESS_UPDATE_DESCRIPTORS.antigravity.disableAutoUpdaterEnv, { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' });
+  for (const d of Object.values(HARNESS_UPDATE_DESCRIPTORS)) assert.equal(d.autoUpdaterDisableVerified, d.updatable, d.id);
 });
 
 test('dsh (T-2086 S4) is the npm-lock harness: button-only, reviewed pin, `npm ci` never @latest', () => {
@@ -165,10 +156,9 @@ test('every descriptor is keyed by its own id', () => {
 /** The dialog facts every harness must carry; a new harness must be listed here. */
 const EXPECTED_NOTICES: Record<string, { dataNotBackedUp: boolean; selfUpdating: boolean } | null> = {
   claude: { dataNotBackedUp: true, selfUpdating: false },
-  codex: { dataNotBackedUp: false, selfUpdating: true },
-  antigravity: { dataNotBackedUp: true, selfUpdating: true },
-  cursor: { dataNotBackedUp: true, selfUpdating: true },
-  opencode: null,
+  codex: { dataNotBackedUp: true, selfUpdating: false },
+  antigravity: { dataNotBackedUp: true, selfUpdating: false },
+  opencode: { dataNotBackedUp: true, selfUpdating: false },
   // dsh: member data (~/.dsh per member) is not copied; no self-updater (S0).
   dsh: { dataNotBackedUp: true, selfUpdating: false },
   glm: null,
@@ -186,9 +176,14 @@ test('notices are derived from each descriptor\'s facts, for every harness (pari
       assert.equal(notices, null, `${d.id}: no update, no warning`);
       continue;
     }
-    const noStore = (d.snapshot?.stores.length ?? 0) === 0;
-    assert.equal(notices?.dataNotBackedUp ?? false, noStore, `${d.id}: dataNotBackedUp`);
     assert.equal(notices?.selfUpdating ?? false, !d.autoUpdaterDisableVerified, `${d.id}: selfUpdating`);
+  }
+});
+
+test('ADR-275 parity guard: like Claude, no ordinary update copies a harness\'s data', () => {
+  for (const d of Object.values(HARNESS_UPDATE_DESCRIPTORS)) {
+    if (d.snapshot) assert.deepEqual(d.snapshot.stores, HARNESS_UPDATE_DESCRIPTORS.claude.snapshot!.stores, d.id);
+    if (d.updatable) assert.equal(deriveHarnessNotices(d)?.dataNotBackedUp, true, `${d.id}: the owner is told`);
   }
 });
 
@@ -200,7 +195,6 @@ const EXPECTED_UPDATE_CELLS: Record<string, { majorCrossing: 'opencode-2' | null
   claude: { majorCrossing: null, batchTargetsLatest: true },
   codex: { majorCrossing: null, batchTargetsLatest: true },
   antigravity: { majorCrossing: null, batchTargetsLatest: true },
-  cursor: { majorCrossing: null, batchTargetsLatest: true },
   opencode: { majorCrossing: 'opencode-2', batchTargetsLatest: true },
   // dsh: its latest is the reviewed lock pin, a reference rather than an install target.
   dsh: { majorCrossing: null, batchTargetsLatest: false },

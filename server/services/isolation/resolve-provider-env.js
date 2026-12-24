@@ -22,11 +22,6 @@
  *              default chat mode (the built-in anthropic
  *              DEFAULT_TARGET path) is byte-for-byte unchanged. The GLM key lives
  *              in auth.json, not env, so sanitizing never breaks the carrier.
- *   - cursor:  HOME=~/.nassaj-users/<userId> — cursor-agent has no dedicated env
- *              knob, but it derives every path it uses from $HOME (login + chat
- *              state in ~/.cursor, its own install under ~/.local/share/cursor-agent),
- *              so the HOME override isolates all of them at once, like agy. The
- *              binary stays reachable because PATH is inherited untouched.
  *   - kimi/deepseek/glm: hosted third-party HTTP APIs that read no nassaj config
  *              tree. Their isolation is the OPPOSITE shape from the CLIs above:
  *              instead of pointing a CONFIG_DIR at the user's tree, we fetch the
@@ -55,7 +50,7 @@
  * throws CREDENTIAL_ACTOR_REQUIRED and builds no environment — there is no
  * "anonymous means operator" path any more.
  *
- * @typedef {'claude'|'codex'|'agy'|'cursor'|'opencode'|'kimi'|'deepseek'|'glm'|'qwen'|'dsh'} ProviderName
+ * @typedef {'claude'|'codex'|'agy'|'opencode'|'kimi'|'deepseek'|'glm'|'qwen'|'dsh'} ProviderName
  *
  * Spawn mode for a provider (SL-5/ADR-062). 'chat' is the historical toolless
  * HTTP path (the default — identical to the pre-SL-5 behavior for EVERY
@@ -66,6 +61,8 @@
 
 import path from 'path';
 
+import { requirePlatformCapability } from '../../platform/capabilities.js';
+import { HARNESS_UPDATER_OFF_ENV } from '../../shared/harness-updater-switches.js';
 import { AppError } from '../../shared/utils.js';
 
 import { claudeGrantOwnDirEnabled } from './claude-grant-own-dir.js';
@@ -74,11 +71,18 @@ import { assertClaudeTreeNotMigrating } from './claude-migration-lease.js';
 import { SYSTEM_ACTOR, normalizeCredentialActor, systemActorHome } from './credential-actor.js';
 import { KNOWN_PROVIDERS } from './known-providers.js';
 import { INHERITED_CREDENTIAL_ENV } from './provider-credential-env.js';
-import { listDelegatedOwners, listDelegatedProvidersFromOwner, resolveCredentialPrincipal } from './credential-principal.js';
+import { delegatedOwnerIds, delegatedProvidersFrom, resolveCredentialChoice } from './credential-choice.js';
+import { credentialUnit } from './credential-principal.js';
+import { codexCredentialHome, isExtraHandle } from './credential-extras.js';
 import { materializeGrantHome, sweepGrantHomes } from './grant-home.js';
+import { resolveHandleSlotKey } from './chosen-slot-key.js';
 import { resolveSlotKey } from './provider-slot-key.js';
+import * as userDirs from './provision-user-dirs.js';
 import { provisionUserDirs, userConfigDir } from './provision-user-dirs.js';
 import { sanitizeHostSecretEnv, sanitizeVendorAgentEnv } from './sanitize-vendor-agent-env.js';
+
+/** The key slot a DeepSeek Harness run spends. */
+const DSH_KEY_SLOT = 'deepseek';
 
 /**
  * Maps each hosted vendor provider to the single env var its independent HTTP
@@ -101,8 +105,27 @@ export { INHERITED_CREDENTIAL_ENV };
  * OPERATOR's tree. They are removed for every actor.
  * @type {ReadonlySet<string>}
  */
-const HOME_STEERED_PROVIDERS = new Set(['agy', 'cursor', 'qwen', 'dsh']);
+const HOME_STEERED_PROVIDERS = new Set(['agy', 'qwen', 'dsh']);
 const XDG_BASE_DIRS = Object.freeze(['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']);
+
+/**
+ * The handle this spawn of `provider` honours, or null (own primary). A handle of
+ * another actor is a programming error and refuses. A handle admitted for another
+ * unit (a Claude run on a vendor engine admits that vendor's key) says nothing
+ * about the provider's own tree, so that tree follows the member's choice for its
+ * own unit, as it always did (pure resolve, same session).
+ * @param {number} userId the normalised member id
+ * @param {ProviderName} provider
+ * @param {import('./credential-choice.js').CredentialHandle|null|undefined} credential
+ */
+function handleForProvider(userId, provider, credential) {
+  if (!credential) return null;
+  if (Number(credential.actorId) !== Number(userId)) {
+    throw new AppError('The credential decision belongs to another member.', { code: 'CREDENTIAL_HANDLE_MISMATCH', statusCode: 500 });
+  }
+  if (credential.unit === credentialUnit(provider)) return credential;
+  return resolveCredentialChoice({ user: userId, unit: provider, sessionId: credential.sessionId });
+}
 
 /**
  * INTERNAL. The historical resolver body: applies the per-user isolation knob
@@ -115,9 +138,10 @@ const XDG_BASE_DIRS = Object.freeze(['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_ST
  * @param {ProviderName} provider
  * @param {NodeJS.ProcessEnv} baseEnv
  * @param {ProviderMode} mode
+ * @param {import('./credential-choice.js').CredentialHandle|null|undefined} credential
  * @returns {NodeJS.ProcessEnv}
  */
-function resolveIsolatedProviderEnv(actor, provider, baseEnv, mode, honorGrants) {
+function resolveIsolatedProviderEnv(actor, provider, baseEnv, mode, credential) {
   // ADR-152 A1 §3.4: the actor check comes first; a missing actor throws before
   // any environment exists.
   const normalized = normalizeCredentialActor(actor);
@@ -125,6 +149,7 @@ function resolveIsolatedProviderEnv(actor, provider, baseEnv, mode, honorGrants)
   // ADR-152 A1 §3.5: no inherited credential survives into any child.
   for (const name of INHERITED_CREDENTIAL_ENV) delete env[name];
   if (HOME_STEERED_PROVIDERS.has(provider)) {
+    requirePlatformCapability('harness-home-isolation');
     for (const name of XDG_BASE_DIRS) delete env[name];
   }
 
@@ -143,32 +168,31 @@ function resolveIsolatedProviderEnv(actor, provider, baseEnv, mode, honorGrants)
   }
   const userId = normalized;
 
-  // T-1675 / ADR-152 — WHOSE credential this spawn runs on. Isolation is the
-  // base, so this is the caller's own id unless another member delegated their
-  // credential to them for this provider (`honorGrants`, the default; PTY
-  // terminals pass false and always run on the caller's own credential, so no
-  // TERMINAL login can land in the owner's tree; agent turns DO run on the
-  // owner's credential by design, and a copy taken there outlives the grant —
-  // ADR-152 says so, and so does the settings page before a grant is made).
+  // ADR-273 §3.1 (C1): WHOSE credential this spawn runs on was decided once, by
+  // admission (or by the pure resolve for a READ helper), and arrives as a handle.
+  // No handle = the member's OWN primary: a site that forgets it fails toward the
+  // member's own credential, never toward someone else's. With a grant handle:
   //   • dedicated-knob providers (claude/codex/vendor keys) point at
   //     the OWNER's provider dir or key directly;
   //   • HOME/XDG-steered providers get a GRANT HOME: the caller's own tree with
   //     only the granted provider dirs linked to the owner's (grant-home.js) —
   //     never the owner's root, which holds every other credential they have.
-  const { principalId: credentialUserId, grantedBy } = honorGrants
-    ? resolveCredentialPrincipal(userId, provider)
-    : { principalId: userId, grantedBy: null };
+  // A copy taken during a grant outlives it (ADR-152 says so, and so does the
+  // settings page before a grant is made).
+  const handle = handleForProvider(userId, provider, credential);
+  const credentialUserId = handle ? handle.ownerId : userId;
+  const grantedBy = handle ? handle.grantedBy : null;
   /** HOME for a HOME/XDG-steered provider: own root, or the grant home. */
   const homeRoot = () => {
     provisionUserDirs(userId);
     // Drop grant homes of owners this member no longer runs on (revoked,
     // declined, disabled or deleted) — the mirror must not outlive its grants.
-    if (honorGrants) sweepGrantHomes(userId, listDelegatedOwners(userId));
+    if (handle) sweepGrantHomes(userId, delegatedOwnerIds(userId));
     if (grantedBy === null) {
       return userConfigDir(userId, '');
     }
     provisionUserDirs(grantedBy);
-    return materializeGrantHome(userId, grantedBy, listDelegatedProvidersFromOwner(userId, grantedBy));
+    return materializeGrantHome(userId, grantedBy, delegatedProvidersFrom(userId, grantedBy, handle));
   };
 
   switch (provider) {
@@ -177,7 +201,9 @@ function resolveIsolatedProviderEnv(actor, provider, baseEnv, mode, honorGrants)
       // always the caller's OWN tree; a grant changes only the bearer, which the run
       // profile injects once the official engine is decided. Never here: this env
       // also feeds the parity engine, hooks and probes that must not carry it.
-      const treeOwner = claudeGrantOwnDirEnabled() ? userId : credentialUserId;
+      // An extra Anthropic key (ADR-273 §3.4) is the same: own tree here, the key only in
+      // the derived dir the run profile builds (claude-credential-env.js).
+      const treeOwner = claudeGrantOwnDirEnabled() || isExtraHandle(handle) ? userId : credentialUserId;
       // ADR-248 M1 (qa r1 M5): no Claude process starts on a tree a migration is moving.
       assertClaudeTreeNotMigrating(userConfigDir(treeOwner, '.claude'));
       // Ensure per-user config dir + shared symlinks exist before spawn.
@@ -192,19 +218,15 @@ function resolveIsolatedProviderEnv(actor, provider, baseEnv, mode, honorGrants)
       // would seed, so the tree the turn runs in is never unpoliced.
       applyOperatorPolicy(userConfigDir(treeOwner, '.claude'));
       env.CLAUDE_CONFIG_DIR = userConfigDir(treeOwner, '.claude');
-      // T-1749/ADR-159 D2: disable Claude Code's BUILT-IN auto-updater in the
-      // governed spawn env. The server owns harness updates (the allowlisted
-      // HARNESS_UPDATE_DESCRIPTORS path, gated on no-live-session + the digest
-      // pin); a CLI self-update at launch runs OUTSIDE that gate and would either
-      // swap in unverified bytes or leave a sha256 the next pinned spawn refuses
-      // fail-closed. DISABLE_AUTOUPDATER is the documented Anthropic knob (Claude
-      // Code settings). This is the ONLY built-in-updater flag verified for wiring
-      // today; the other harnesses' disable knobs are unverified and stay OFF —
-      // the server scheduler is their single controlled update path.
-      env.DISABLE_AUTOUPDATER = '1';
       return env;
     }
     case 'codex': {
+      if (isExtraHandle(handle)) {
+        // ADR-273 §2.3: an extra Codex key runs in its own credential home.
+        env.CODEX_HOME = userDirs.provisionCodexCredentialHome(
+          handle.ownerId, codexCredentialHome(handle.ownerId, handle.credentialId));
+        return env;
+      }
       provisionUserDirs(credentialUserId);
       env.CODEX_HOME = userConfigDir(credentialUserId, '.codex');
       return env;
@@ -233,11 +255,6 @@ function resolveIsolatedProviderEnv(actor, provider, baseEnv, mode, honorGrants)
       env.XDG_CONFIG_HOME = userConfigDir(userId, '.config');
       env.XDG_CACHE_HOME = userConfigDir(userId, '.cache');
       env.XDG_STATE_HOME = userConfigDir(userId, '.local/state');
-      // T-1749/ADR-159 D2: disable opencode's BUILT-IN auto-updater (verified
-      // env knob in the pinned binary). opencode is digest-pinned, so a launch
-      // self-update would change the sha256 and the next governed spawn would
-      // refuse fail-closed; the server scheduler owns updates instead.
-      env.OPENCODE_DISABLE_AUTOUPDATE = '1';
       // GL-4 (ADR-062): opencode has TWO shapes. The historical DEFAULT_TARGET
       // path (chat / the built-in `anthropic` provider — mode defaults to 'chat')
       // is a first-party Anthropic client whose env MUST stay untouched. But in
@@ -257,20 +274,6 @@ function resolveIsolatedProviderEnv(actor, provider, baseEnv, mode, honorGrants)
       }
       return env;
     }
-    case 'cursor': {
-      // cursor-agent keeps EVERYTHING under $HOME: the installer puts the binary
-      // in ~/.local/share/cursor-agent, and the CLI writes its login and chat
-      // state under ~/.cursor. There is no dedicated env knob, so — exactly like
-      // agy — overriding HOME moves every one of those paths into the user's own
-      // tree at once. Verified against the published installer, which derives all
-      // five of its paths from $HOME.
-      //
-      // The binary itself lives in the OPERATOR's ~/.local/bin, which the child
-      // still reaches through PATH: PATH is inherited from the server process and
-      // is not rewritten here, so a per-user HOME does not hide the executable.
-      env.HOME = homeRoot();
-      return env;
-    }
     case 'qwen': {
       // ADR-101/T-1374: Qwen Code keeps user state under ~/.qwen. Its package is
       // not installed on this host, so no dedicated QWEN_* variable has been
@@ -287,10 +290,13 @@ function resolveIsolatedProviderEnv(actor, provider, baseEnv, mode, honorGrants)
       // launcher, which rebuilds the child env from an allow-list). dsh is an
       // OWN-credential body: HOME is always the member's own tree (never a grant
       // home) and the key is the member's own deepseek slot, whatever grants
-      // exist. No XDG_* (HOME_STEERED_PROVIDERS) and no *_BASE_URL is ever set.
+      // exist; an extra key of their own (ADR-273 L1) arrives as the admitted handle.
+      // No XDG_* (HOME_STEERED_PROVIDERS) and no *_BASE_URL is ever set.
       provisionUserDirs(userId);
       env.HOME = userConfigDir(userId, '');
-      const resolved = resolveSlotKey(userId, 'deepseek');
+      const ownExtra = isExtraHandle(credential) && credential.grantedBy === null
+        && credential.credentialUnit === DSH_KEY_SLOT && Number(credential.actorId) === userId;
+      const resolved = ownExtra ? resolveHandleSlotKey(credential, DSH_KEY_SLOT) : resolveSlotKey(userId, DSH_KEY_SLOT);
       if (resolved) env.DEEPSEEK_API_KEY = resolved.key;
       return env;
     }
@@ -303,7 +309,8 @@ function resolveIsolatedProviderEnv(actor, provider, baseEnv, mode, honorGrants)
       // under the ANTHROPIC_*/CLAUDE_* namespace and no *_BASE_URL is touched.
       // The principal's own key only (ADR-152 A1 §3.8): the install-wide slot is
       // inert, so a member with no key and no grant gets no key here.
-      const resolved = resolveSlotKey(credentialUserId, provider);
+      const resolved = isExtraHandle(handle)
+        ? resolveHandleSlotKey(handle, provider) : resolveSlotKey(credentialUserId, provider);
       if (resolved) {
         env[VENDOR_KEY_ENV[provider]] = resolved.key;
       }
@@ -350,7 +357,6 @@ function systemActorEnv(provider, env, mode) {
       env.CODEX_HOME = path.join(root, '.codex');
       return env;
     case 'agy':
-    case 'cursor':
     case 'qwen':
     case 'dsh':
       env.HOME = root;
@@ -370,15 +376,16 @@ function systemActorEnv(provider, env, mode) {
 /**
  * Applies the built-in updater kill switches to every credential mode. These
  * flags govern the binary itself, so shared/system launches need them just as
- * much as isolated member launches do.
+ * much as isolated member launches do. OpenCode's and agy's go to every provider: a plain terminal
+ * resolves as claude, and either one started there by hand would update itself (ADR-275 S5).
+ * Codex has no variable; its switch travels with the command (harness-updater-switches.js).
  * @param {ProviderName} provider
  * @param {NodeJS.ProcessEnv} env
  * @returns {NodeJS.ProcessEnv}
  */
 function applyHarnessUpdaterPolicy(provider, env) {
-  if (provider === 'claude') env.DISABLE_AUTOUPDATER = '1';
-  if (provider === 'opencode') env.OPENCODE_DISABLE_AUTOUPDATE = '1';
-  return env;
+  const { claude, opencode, antigravity } = HARNESS_UPDATER_OFF_ENV;
+  return Object.assign(env, provider === 'claude' ? claude : {}, opencode, antigravity);
 }
 
 /**
@@ -436,19 +443,18 @@ function dropInheritedWorkingDirEnv(env) {
  *   Anything else throws CREDENTIAL_ACTOR_REQUIRED and builds nothing.
  * @param {ProviderName} provider provider identifier
  * @param {NodeJS.ProcessEnv} [baseEnv] base environment to extend (defaults to process.env)
- * @param {{ honorGrants?: boolean }} [options] `honorGrants: false` ignores
- *   credential grants (T-1675) and builds the caller's OWN environment — for PTY
- *   terminals, where an interactive login must never reach a grantor's tree, and
- *   for home enumeration that must see every member's own tree.
  * @param {ProviderMode} [mode] spawn mode (SL-5). Defaults to 'chat' so every
  *   existing 3-arg caller keeps its exact prior behavior. Only 'agent' unlocks
  *   the agent-mode env sanitize (today: opencode); any other value is treated
  *   as the legacy default.
+ * @param {{ credential?: import('./credential-choice.js').CredentialHandle|null }} [options]
+ *   `credential`: the handle admission (or a READ helper's pure resolve) decided
+ *   (ADR-273 §3.1). Without it the env is the member's OWN primary: PTY terminals,
+ *   home enumeration, credential writers and every other OWN site.
  * @returns {NodeJS.ProcessEnv} env to pass to child_process spawn
  */
 export function resolveProviderEnv(userId, provider, baseEnv = process.env, mode = 'chat', options = {}) {
-  const honorGrants = options.honorGrants !== false;
-  const resolved = resolveIsolatedProviderEnv(userId, provider, baseEnv, mode, honorGrants);
+  const resolved = resolveIsolatedProviderEnv(userId, provider, baseEnv, mode, options.credential ?? null);
   return dropInheritedWorkingDirEnv(sanitizeHostSecretEnv(applyHarnessUpdaterPolicy(provider, resolved)));
 }
 
@@ -477,11 +483,14 @@ export function resolveProviderEnv(userId, provider, baseEnv = process.env, mode
  * @param {unknown} userId the actor (a missing actor answers null: no catalog)
  * @param {ProviderName} provider isolation key ('agy' for antigravity)
  * @param {NodeJS.ProcessEnv} [baseEnv] base environment (defaults to process.env)
+ * @param {import('./credential-choice.js').CredentialHandle|null} [credential] the credential
+ *   to read under (ADR-273 READ); defaults to the member's current choice (the picker's)
  * @returns {NodeJS.ProcessEnv|null} sanitized env, or null when isolation is unavailable
  */
-export function resolveCatalogEnv(userId, provider, baseEnv = process.env) {
+export function resolveCatalogEnv(userId, provider, baseEnv = process.env, credential = undefined) {
   try {
-    return resolveProviderEnv(userId, provider, baseEnv, 'chat', { honorGrants: true });
+    const handle = credential === undefined ? resolveCredentialChoice({ user: userId, unit: provider }) : credential;
+    return resolveProviderEnv(userId, provider, baseEnv, 'chat', { credential: handle });
   } catch (error) {
     if (error instanceof AppError) return null;
     throw error;

@@ -6,7 +6,7 @@
  * Refused before any download or child process when: platform mode (C2), an
  * operator override env is set, the CLI already resolves, or something that
  * is not "not installed" sits in its place (C3), or the harness lease is held
- * (C8). opencode installs the pinned, digest-verified asset at the measured
+ * (C8). opencode installs the latest, digest-verified asset at the measured
  * path (C1); codex downloads the vendor install.sh into a private 0700 dir,
  * audits its sha256 and runs `sh <file>` under a scrubbed env (C5) with a
  * 5-minute process-group timeout. Success is proven only by the SAME
@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { OPENCODE2_SELF_TEST_DIR_PREFIX } from '@/modules/providers/list/opencode/adapter/gen2/self-test.js';
 import { HarnessBinaryUnresolvedError, HARNESS_BINARY_SPECS, resolveHarnessBinary } from '@/shared/harness-binaries.js';
 import { resolveCodexMachineRuntime } from '@/shared/codex-executable.js';
 import { AppError, resolveOpenCodeBinaryPath } from '@/shared/utils.js';
@@ -47,6 +48,8 @@ import { installNpmLockTarget, type NpmLockContext } from './npm-lock/npm-lock-i
 import { activeNpmLockSource } from './npm-lock/npm-lock-source.js';
 import { currentVersion, NpmLockError, type NpmLockInstallSource } from './npm-lock/pins.js';
 import { npmLockLaunchRefusal } from './npm-lock/trust.js';
+import { snapshotError } from './snapshot/errors.js';
+import { newestGen2Release } from './opencode-crossing/gen2-release.js';
 import type { AssetInstallOptions, ReleaseAssetSpec } from './opencode-asset.js';
 import { downloadVerified, fetchAllowed } from './opencode-asset.js';
 import { readCapped } from './bounded-fetch.js';
@@ -114,8 +117,8 @@ export interface InstallDeps {
   runCommand: (cmd: string, args: string[], opts: RunCommandOptions) => Promise<RunResult>;
   runVersion: (cmd: string, args: string[]) => Promise<string | null>;
   installCompatAsset: (opts: AssetInstallOptions) => Promise<void>;
-  /** The pinned opencode release asset (sha-verified). */
-  compatAsset: ReleaseAssetSpec;
+  /** Resolve the latest OpenCode release and its registry integrity value. */
+  newestOpenCodeAsset: typeof newestGen2Release;
   cleanEnv: () => NodeJS.ProcessEnv;
   audit: HarnessAuditFn;
   home: () => string;
@@ -230,7 +233,7 @@ function defaultDeps(): InstallDeps {
     runCommand: rt.runCommand,
     runVersion: rt.runVersion,
     installCompatAsset: rt.installCompatAsset,
-    compatAsset: rt.compatAsset,
+    newestOpenCodeAsset: newestGen2Release,
     cleanEnv: rt.cleanEnv,
     audit: rt.audit,
     home: () => os.homedir(),
@@ -456,7 +459,7 @@ async function installByNpmLock(job: InternalJob, source: NpmLockInstallSource, 
   }
 }
 
-/** C1: ~/.opencode/bin (0755, no symlinks) then the pinned asset at the measured path. */
+/** C1: ~/.opencode/bin (0755, no symlinks) then the latest verified asset at the measured path. */
 async function installOpencodeAsset(job: InternalJob, deps: InstallDeps): Promise<void> {
   const destPath = HARNESS_BINARY_SPECS.opencode.measured(deps.home());
   try {
@@ -466,9 +469,11 @@ async function installOpencodeAsset(job: InternalJob, deps: InstallDeps): Promis
   }
   setJob(job, { phase: 'installing', percent: 30 });
   try {
+    const spec = await deps.newestOpenCodeAsset(deps.fetchImpl);
+    if (!spec) throw snapshotError('ASSET_VERSION_MISMATCH');
     await deps.installCompatAsset({
       jobId: job.jobId,
-      spec: deps.compatAsset,
+      spec,
       destPath,
       stagingParent: deps.stagingParent,
       fetchImpl: deps.fetchImpl,
@@ -480,7 +485,7 @@ async function installOpencodeAsset(job: InternalJob, deps: InstallDeps): Promis
     if (code === 'ASSET_DOWNLOAD_TIMEOUT') throw new InstallError('script_rejected', 'download_timeout');
     throw new InstallError('install_failed', typeof code === 'string' ? code : 'asset_install_failed');
   }
-  appendLog(job, 'Pinned opencode release installed.');
+  appendLog(job, 'Verified latest OpenCode release installed.');
 }
 
 /**
@@ -749,8 +754,11 @@ async function runInstaller(
 /** A staging dir older than this cannot belong to a live run (longest timeout: 10 min). */
 const ORPHAN_MIN_AGE_MS = 30 * 60 * 1000;
 
+/** What a crashed run leaves: an install's staging, an asset job's (`nassaj-harness-<jobId>`), the OpenCode 2 self-test's tree. */
+const ORPHAN_DIR = new RegExp(`^(?:${INSTALL_DIR_PREFIX}|nassaj-harness-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$|${OPENCODE2_SELF_TEST_DIR_PREFIX})`, 'u');
+
 /**
- * Boot (C8): removes codex install staging dirs a crashed run left behind
+ * Boot (C8): removes the staging dirs a crashed install, update or self-test left behind
  * (own, plain directories older than `minAgeMs` only). Returns the count.
  */
 export function removeOrphanInstallDirs(parent = '/var/tmp', minAgeMs = ORPHAN_MIN_AGE_MS, now = Date.now()): number {
@@ -762,7 +770,7 @@ export function removeOrphanInstallDirs(parent = '/var/tmp', minAgeMs = ORPHAN_M
     return 0;
   }
   for (const name of names) {
-    if (!name.startsWith(INSTALL_DIR_PREFIX)) continue;
+    if (!ORPHAN_DIR.test(name)) continue;
     const full = path.join(parent, name);
     try {
       const st = fs.lstatSync(full);

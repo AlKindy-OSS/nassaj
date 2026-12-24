@@ -47,9 +47,9 @@ const ARMED_RAW = {
 
 const ROW = {
   id: 'raw-1',
-  command: 'sudo usermod -aG docker jazari',
+  command: 'sudo usermod -aG docker jamil',
   digest: 'a'.repeat(64),
-  requestedBy: 'jazari',
+  requestedBy: 'jamil',
   requestedAt: '2026-07-26T09:15:00.000Z',
 };
 

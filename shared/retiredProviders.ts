@@ -1,16 +1,14 @@
 /**
  * Provider ids that are retired AS AGENT BODIES (T-1853, T-1953).
  *
- * `gemini` has no runtime left in the codebase. The `hermes`, `qwen` and `kimi`
- * body code was deleted (T-1953, ADR-192, ADR-229). `cursor` is refused on every
- * body surface while its body code still exists as dormant code; this list is
- * what makes that later deletion safe by making the code unreachable now.
+ * None of them has body code left: `gemini` (T-1853), `hermes`, `qwen` and `kimi`
+ * (T-1953, ADR-192, ADR-229) and `cursor` (ADR-229 amendment) were deleted.
  *
  * A request that still names one of them as a body — a stale client selection,
  * an old bookmark, a persisted session row, or an external API caller — must get
  * a typed refusal instead of a crash, a silent drop, or a spawn. New runs, logins
  * and body configuration are refused for every id here. Historical conversations
- * of `cursor` and `gemini` stay listable and readable; those of the ids in
+ * of `gemini` stay listable and readable; those of the ids in
  * {@link HIDDEN_HISTORY_PROVIDER_IDS} are hidden at read time (ADR-229).
  *
  * BODY AXIS ONLY. This list must never be consulted on the engine axis or for
@@ -34,13 +32,14 @@ export const RETIRED_PROVIDER_IDS: ReadonlySet<string> = new Set([
  * vanish from every list a member sees, opening one answers `provider_removed`,
  * and their share links are refused. No row is deleted or rewritten — project
  * delete and membership revocation still see every row. A subset of
- * {@link RETIRED_PROVIDER_IDS}; `cursor` and `gemini` are retired but stay visible.
+ * {@link RETIRED_PROVIDER_IDS}; `gemini` is retired but stays visible.
  * Same body-axis-only scope as above: never consult it for engines or key slots.
  */
 export const HIDDEN_HISTORY_PROVIDER_IDS: ReadonlySet<string> = new Set([
   'kimi',
   'qwen',
   'hermes',
+  'cursor',
 ]);
 
 /** True when `value` names a provider whose past conversations are hidden (ADR-229). */

@@ -7,8 +7,7 @@ const accountBoundKey = (key: string) => key === AUTH_TOKEN_STORAGE_KEY
   || key.startsWith('draft_input_')
   || key.startsWith('nassaj_outbox_')
   || key.startsWith('server-action-outcomes:')
-  || key.startsWith('nassaj:session-workspace-generation:')
-  || key === 'cursorSessionId';
+  || key.startsWith('nassaj:session-workspace-generation:');
 
 /** True for a stored draft or outbox record that still holds unsent content. */
 function holdsPendingWork(storage: Storage, key: string): boolean {

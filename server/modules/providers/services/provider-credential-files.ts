@@ -102,6 +102,8 @@ export const PROVIDER_CREDENTIAL_FILES: ReadonlyArray<CredentialFileSpec> = Obje
     file: 'auth.json',
     fields: { accessToken: 'accessToken', refreshToken: 'refreshToken' },
     completeWhen: [['accessToken', 'refreshToken']],
+    // ADR-229 amendment: the Cursor body is removed. The file stays watched, like hermes.
+    legacy: true,
   },
   {
     provider: 'provider-secrets',

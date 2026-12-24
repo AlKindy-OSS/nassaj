@@ -125,7 +125,21 @@ function resolveSessionName(event) {
   return normalizeSessionName(sessionsDb.getSessionName(event.sessionId, event.provider));
 }
 
+/** Push services refuse a payload over about 4 KB, which a long reminder in full would pass. */
+const REMINDER_PUSH_TEXT_MAX = 300;
+
+/** ADR-281 §5: the reminder's own text, with no harness label in front, and a tag of its own. */
+function buildReminderPushBody({ code, meta }) {
+  const text = [...meta.text];
+  return {
+    title: getAppTitle(),
+    body: text.length > REMINDER_PUSH_TEXT_MAX ? `${text.slice(0, REMINDER_PUSH_TEXT_MAX).join('')}…` : meta.text,
+    data: { code, reminderId: meta.reminderId, sessionId: null, tag: `reminder:${meta.reminderId}` }
+  };
+}
+
 function buildPushBody(event) {
+  if (event.code === 'reminder.due') return buildReminderPushBody(event);
   const CODE_MAP = {
     'permission.required': event.meta?.toolName
       ? `Action Required: Tool "${event.meta.toolName}" needs approval`
@@ -196,6 +210,31 @@ function runFailedEvent({ provider, sessionId = null, error, sessionName = null 
   });
 }
 
+/** A prompt waits for the member (the event claude-sdk.js canUseTool sends for Claude). */
+function permissionRequiredEvent({ provider, sessionId = null, toolName, requestId, sessionName = null }) {
+  return createNotificationEvent({
+    provider,
+    sessionId,
+    kind: 'action_required',
+    code: 'permission.required',
+    meta: { toolName, sessionName },
+    severity: 'warning',
+    requiresUserAction: true,
+    dedupeKey: `${provider}:permission:${sessionId || 'none'}:${requestId}`
+  });
+}
+
+/** ADR-281 §9: its own dedupe key, so two reminders due together both arrive; a warning, so 'important' devices get it. */
+function reminderDueEvent({ reminderId, text }) {
+  return createNotificationEvent({
+    provider: 'system',
+    code: 'reminder.due',
+    meta: { reminderId, text },
+    severity: 'warning',
+    dedupeKey: `reminder:${reminderId}`
+  });
+}
+
 const defaultSendNotification = (subscription, payload) => webPush.sendNotification(subscription, payload);
 
 /**
@@ -225,6 +264,8 @@ function createNotificationOrchestrator({
     notifyUserIfEnabled,
     notifyRunStopped: (args) => notifyUserIfEnabled({ userId: args.userId, event: runStoppedEvent(args) }),
     notifyRunFailed: (args) => notifyUserIfEnabled({ userId: args.userId, event: runFailedEvent(args) }),
+    notifyPermissionRequired: (args) => notifyUserIfEnabled({ userId: args.userId, event: permissionRequiredEvent(args) }),
+    notifyReminderDue: (args) => notifyUserIfEnabled({ userId: args.userId, event: reminderDueEvent(args) }),
     drainOutbox: () => outbox.drain(),
     startOutbox: () => outbox.start(),
     stopOutbox: () => outbox.stop(),
@@ -258,6 +299,10 @@ const notifyUserIfEnabled = (args) => defaultOrchestrator.notifyUserIfEnabled(ar
 const notifyRunStopped = (args) => defaultOrchestrator.notifyRunStopped(args);
 /** Queues the "run failed" push. */
 const notifyRunFailed = (args) => defaultOrchestrator.notifyRunFailed(args);
+/** Queues the "your answer is needed" push of a waiting prompt. */
+const notifyPermissionRequired = (args) => defaultOrchestrator.notifyPermissionRequired(args);
+/** Queues the push of a reminder no open tab showed. */
+const notifyReminderDue = (args) => defaultOrchestrator.notifyReminderDue(args);
 /** Boot hook: resumes pushes a previous process queued but did not send. */
 const startPushOutbox = () => defaultOrchestrator.startOutbox();
 
@@ -267,6 +312,8 @@ export {
   notifyUserIfEnabled,
   notifyRunStopped,
   notifyRunFailed,
+  notifyPermissionRequired,
+  notifyReminderDue,
   notifyRetentionReview,
   startPushOutbox
 };

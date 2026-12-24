@@ -357,7 +357,7 @@ function ledgerVerifies(ctx: RunContext, files: readonly HarnessFileRead[], vend
   if (read.state === 'absent') return true;
   if (read.state === 'unreadable') return false;
   return (read.ledger.entries as LedgerEntry[])
-    .filter((entry) => entry.state === 'synced')
+    .filter((entry) => entry.state === 'synced' && !store.isCredentialHomeLedgerEntry(entry))
     .every((entry) => {
       const current = currentFileValue(files, entry);
       return typeof current === 'string' && ctx.deps.fingerprint(current, entry.keyVersion) === entry.fingerprint;

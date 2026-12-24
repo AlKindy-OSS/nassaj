@@ -19,6 +19,10 @@ vi.mock('react-i18next', async (importOriginal) => ({
 // Provider logos read the theme; the composer contract under test does not.
 vi.mock('../../../../contexts/ThemeContext', () => ({ useTheme: () => ({ isDarkMode: false }) }));
 
+vi.mock('../../../auth', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()), useAuth: () => ({ user: { role: 'user' } }),
+}));
+
 const noop = () => {};
 
 const props = (coordinationLevelAvailable: boolean) =>
@@ -306,6 +310,20 @@ describe('scheduled turn capabilities', () => {
       expect.objectContaining({ permissionMode: 'plan', effort: 'high', sessionTarget: 'new' }));
   });
 
+  // ADR-273: a scheduled new chat stores the credential on screen; one in this chat follows its pin.
+  // The dialog names the account either way.
+  it.each([[true, ['ckey']], [false, []]])('a schedule in a new chat (%s) carries the credential', (fresh, extra) => {
+    createScheduled.mockClear();
+    const choice = { view: null, offered: true, mustChoose: false, usableId: 'ckey', modelsProvider: 'claude', requestOpen: vi.fn(), nameOf: () => 'Work key' };
+    render(<ChatComposer {...props(true)} sessionId="s" input="hello" hasInput displayProvider="claude" credentialChoice={choice as never} />);
+    fireEvent.click(screen.getByRole('button', { name: 'scheduled.open' }));
+    expect(screen.getByText('Work key')).toBeTruthy();
+    if (fresh) fireEvent.click(screen.getByRole('checkbox', { name: 'scheduled.newSession' }));
+    expect(screen.getByText('Work key')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'scheduled.schedule' }));
+    expect(createScheduled).toHaveBeenCalledWith('hello', expect.any(String), expect.any(Object), ...extra);
+  });
+
   // B-2043 / B-1709: the schedule carries the composer bar's own mode, never a narrower one.
   it.each([
     ['claude', 'auto'],
@@ -345,5 +363,35 @@ describe('scheduled turn capabilities', () => {
       coordinationLevel: displayProvider === 'dsh' ? 'direct' : 'delegate',
       ...(expected ? { effort: expected } : {}),
     });
+  });
+});
+
+describe('one notice about the account (ADR-273)', () => {
+  const lostView = {
+    credentials: [], choices: [], activeCredentialId: 'cgone', activeSource: 'session', activeReason: null,
+    fallbackCredentialId: null, switching: 'free', modelCredentialIds: {},
+  };
+  const choice = {
+    view: lostView, offered: true, mustChoose: true, anyUsable: true, usableId: null, readyId: null, rejected: null, replyElsewhere: null,
+    modelsProvider: 'claude', requestOpen: vi.fn(), nameOf: () => null, settings: { tab: 'agents' },
+  };
+  const refused = {
+    id: 'm1', projectId: 'p', sessionId: 's', text: 'hello', createdAt: 1, status: 'failed', reasonCode: 'CREDENTIAL_NOT_LINKED',
+    reasonDetail: null, imageNames: [], intent: {},
+    credentialChoice: { kind: 'unavailable', credentialId: null, reason: 'grant_unavailable', account: { id: 'cgone', label: 'Team key', kind: 'api_key', ownerUsername: 'sara' } },
+  };
+  const mount = (outboxEntries: unknown[]) => render(<ChatComposer {...props(false)} sessionId="s" credentialChoice={choice as never}
+    outboxEntries={outboxEntries as never} onOutboxRetry={noop} onOutboxEdit={noop} onOutboxDelete={noop} onOutboxVerify={noop} />);
+
+  it('the refused message explains it, and the notice above the composer steps aside', () => {
+    mount([refused]);
+    expect(screen.getByTestId('credential-refusal')).toBeTruthy();
+    expect(screen.queryByTestId('credential-choice-notice')).toBeNull();
+  });
+
+  it('without a refused message the notice says it', () => {
+    mount([]);
+    expect(screen.queryByTestId('credential-refusal')).toBeNull();
+    expect(screen.getByTestId('credential-choice-notice')).toBeTruthy();
   });
 });

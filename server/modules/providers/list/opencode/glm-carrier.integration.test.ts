@@ -371,7 +371,9 @@ describe('GL-10 — opencode.json fingerprint drift detection (GL-2 regression)'
 // ---------------------------------------------------------------------------
 
 describe('GL-10 — GLM key isolation in auth.json (GL-1)', () => {
-  const writer = new OpenCodeCredentialsWriter();
+  const writer = new OpenCodeCredentialsWriter(async () => ({
+      credentials: (await import('@/modules/providers/list/opencode/opencode-auth-file.js')).OPENCODE_AUTH_FILE_CREDENTIALS, binary: null,
+    }));
   // auth.json lives at XDG_DATA_HOME/opencode/auth.json (userId=null → operator path).
   const authPath = path.join(sandboxData, 'opencode', 'auth.json');
 

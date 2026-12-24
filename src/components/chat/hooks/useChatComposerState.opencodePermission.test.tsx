@@ -80,7 +80,7 @@ import { clearOutbox, setOutboxUser, setOutboxBlobStore } from '../utils/message
 import { useChatComposerState } from './useChatComposerState';
 import { useChatProviderState } from './useChatProviderState';
 
-type Body = 'claude' | 'opencode';
+type Body = 'claude' | 'opencode' | 'codex' | 'antigravity';
 type Session = { id: string; __provider: string } | null;
 const fakeSubmitEvent = { preventDefault: () => {} } as any;
 
@@ -98,7 +98,7 @@ function renderPair(provider: Body, session: Session) {
       engineProvider: null,
       permissionMode: ps.permissionMode,
       cyclePermissionMode: ps.cyclePermissionMode,
-      cursorModel: 'cursor', claudeModel: 'claude', codexModel: 'gpt-5',
+      claudeModel: 'claude', codexModel: 'gpt-5',
       antigravityModel: 'ag', opencodeModel: 'oc', hermesModel: 'hermes', kimiModel: 'kimi',
       deepseekModel: 'deepseek', glmModel: 'glm',
       isLoading: false, canAbortSession: false, tokenBudget: null,
@@ -194,6 +194,24 @@ describe('OpenCode permission mode parity with Claude (B-1707)', () => {
     const cl = await sendAfterCycles('claude', CL_SESSION, 0);
     expect(oc.options.toolsSettings).toEqual(saved);
     expect(permissionPart(oc)).toEqual(permissionPart(cl));
+  });
+
+  it('ADR-275 S6: a Codex send carries the same Claude tool settings, not its own', async () => {
+    const saved = { allowedTools: [], disallowedTools: ['WebSearch'], skipPermissions: false };
+    localStorage.setItem('claude-settings', JSON.stringify(saved));
+    localStorage.setItem('codex-settings', JSON.stringify({ disallowedTools: [] }));
+    const cx = await sendAfterCycles('codex', { id: 'x1', __provider: 'codex' }, 0);
+    expect(cx.type).toBe('codex-command');
+    expect(cx.options.toolsSettings).toEqual(saved);
+  });
+
+  it('ADR-275 S7: an Antigravity send carries the mode and the Claude tool settings, not its own', async () => {
+    const saved = { allowedTools: [], disallowedTools: ['WebSearch'], skipPermissions: false };
+    localStorage.setItem('claude-settings', JSON.stringify(saved));
+    localStorage.setItem('antigravity-settings', JSON.stringify({ skipPermissions: true }));
+    const ag = await sendAfterCycles('antigravity', { id: 'g1', __provider: 'antigravity' }, 0);
+    expect(ag.type).toBe('antigravity-command');
+    expect(permissionPart(ag)).toEqual({ permissionMode: 'default', toolsSettings: saved });
   });
 
   it('persists per session like Claude: a cycled mode is saved and re-seeded on reopen', async () => {

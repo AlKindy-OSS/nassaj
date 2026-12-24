@@ -224,7 +224,7 @@ test('fingerprint fields bind bytes, not inode stamps', () => withMachine(() => 
 test('shell command quotes the realpath and every argument', () => {
   const identity = { executablePath: "/opt/co'dex/bin/codex" };
   assert.equal(codexShellCommand(identity, ['login', '--device-auth']),
-    `'/opt/co'\\''dex/bin/codex' 'login' '--device-auth'`);
+    `'/opt/co'\\''dex/bin/codex' '-c' 'check_for_update_on_startup=false' 'login' '--device-auth'`);
   assert.throws(() => codexShellCommand(null, ['login']), /IDENTITY_REQUIRED/u);
 });
 

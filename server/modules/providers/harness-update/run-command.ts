@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process';
 
 // eslint-disable-next-line boundaries/no-unknown -- the root command service owns the canonical secret-stripping environment.
 import { cleanSpawnEnv } from '@/services/command-board-custom.js';
+import { ALL_HARNESS_UPDATERS_OFF_ENV } from '@/shared/harness-updater-switches.js';
 import { probeUserWorkflowUnits, type UserUnitProbe } from '@/modules/workflow-supervisor/index.js';
 
 import { hasLiveHarnessLaunch } from './spawn-admission.js';
@@ -212,9 +213,11 @@ export async function defaultHasUnregisteredLaunch(
   return probe.state === 'present' && probe.units.length > 0 ? 'live_unit' : null;
 }
 
-/** `<binary> --version` under cleanSpawnEnv with a 10 s cap; stdout, else stderr, else null. */
+/** `<binary> --version` under cleanSpawnEnv, self-updaters off, with a 10 s cap; stdout, else stderr, else null. */
 export function defaultRunVersion(cmd: string, args: string[]): Promise<string | null> {
-  return runHarnessUpdateCommand(cmd, args, { env: cleanSpawnEnv() as NodeJS.ProcessEnv, timeoutMs: 10_000 }).then((r) =>
+  return runHarnessUpdateCommand(cmd, args, {
+    env: { ...cleanSpawnEnv(), ...ALL_HARNESS_UPDATERS_OFF_ENV } as NodeJS.ProcessEnv, timeoutMs: 10_000,
+  }).then((r) =>
     r.stdout.trim() !== '' ? r.stdout : r.stderr.trim() !== '' ? r.stderr : null,
   );
 }

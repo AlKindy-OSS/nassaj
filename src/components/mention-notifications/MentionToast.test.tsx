@@ -196,7 +196,7 @@ describe('MentionToast', () => {
     await flush();
     unread = 1; page = { items: [item(9)], nextCursor: null, unreadCount: 1 };
     await arrive(view, { unreadCount: 1, seq: 1 });
-    const classes = toast()!.className.split(/\s+/);
+    const classes = toast()!.parentElement!.className.split(/\s+/);
     expect(classes.some((c) => c.startsWith('bottom-'))).toBe(false);
     expect(classes).toContain('top-[calc(env(safe-area-inset-top)+3.25rem)]');
     expect(classes).toContain('md:end-4');

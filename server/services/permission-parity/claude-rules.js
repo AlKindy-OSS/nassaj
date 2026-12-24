@@ -3,7 +3,8 @@
  * provider-neutral (T-2089, ADR-225). Each rule keeps its source file's dir, because a
  * `/x` path rule is anchored there. A deny or ask rule this module cannot enforce is
  * returned in `unsupported` (the caller refuses the launch); an allow rule it cannot read
- * is dropped, which can only make a call ask (never allow more than Claude).
+ * is dropped, which can only make a call ask (never allow more than Claude). `PowerShell` rules are read on
+ * Windows, where Claude has that tool.
  */
 import path from 'node:path';
 
@@ -18,7 +19,7 @@ const BARE_TOOLS = new Set([...READ_TOOLS, ...EDIT_TOOLS, 'Bash', 'WebFetch', 'W
   'TodoWrite', 'AskUserQuestion', 'Skill', 'SlashCommand', 'BashOutput', 'KillShell', 'ExitPlanMode']);
 
 /**
- * @typedef {{ tool: string, effect: 'allow'|'ask'|'deny', kind: 'tool'|'bash'|'path'|'domain'|'mcp',
+ * @typedef {{ tool: string, effect: 'allow'|'ask'|'deny', kind: 'tool'|'bash'|'powershell'|'path'|'domain'|'mcp',
  *   pattern: string|null, match?: 'exact'|'prefix'|'glob', settingsDir: string, source: string, raw: string }} ClaudeRule
  */
 
@@ -39,8 +40,10 @@ export function parseClaudeRuleForParity(raw, effect, source, settingsDir) {
   const { tool, specifier } = syntax;
   const base = { tool, effect, source, raw: String(raw), settingsDir };
   if (tool.startsWith('mcp__')) return specifier === null ? { ...base, kind: 'mcp', pattern: tool } : null;
-  if (!BARE_TOOLS.has(tool)) return null;
+  const isPowerShell = tool === 'PowerShell' && process.platform === 'win32';
+  if (!BARE_TOOLS.has(tool) && !isPowerShell) return null;
   if (specifier === null) return { ...base, kind: 'tool', pattern: null };
+  if (isPowerShell) return { ...base, kind: 'powershell', pattern: specifier.replace(/:\*$/, '') };
   if (tool === 'Bash') return { ...base, ...bashRule(specifier) };
   if (READ_TOOLS.includes(tool) || EDIT_TOOLS.includes(tool)) return { ...base, kind: 'path', pattern: specifier };
   if (tool === 'WebFetch' && /^domain:(?:\*\.)?[^\s/*]+$/.test(specifier)) {

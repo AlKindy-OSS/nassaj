@@ -37,6 +37,8 @@ export type ModelRedactionView = {
   updatedAt: string | null;
   status: ModelRedactionStatus;
   claudeHook?: ClaudeHookView;
+  /** T-2273: since when Claude is not started without the check (null: not yet); absent or null when it never applies. */
+  claudeStart?: { armedAt: string | null } | null;
   events?: ModelRedactionEvents;
   coverage?: Array<{ harness: string; level: RedactionCoverage }>;
   gaps?: DeclaredGap[];

@@ -11,14 +11,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 
+import { stripHookContext, withHookContext } from '../../../../../shared/hookContext.js';
+
+import { OPENCODE_PARITY_PROTOCOL, startOpenCodeParityTurn } from './adapter/__tests__/single-child.js';
 import { configuredOpenCodeMcpServers } from './opencode-parity-launch.js';
 import {
   OPENCODE_HANDSHAKE_TIMEOUT_MS_DEFAULT,
-  OPENCODE_PARITY_PROTOCOL,
   killProcessTree,
   openCodeHandshakeTimeoutMs,
   prepareOpenCodeParityTurn,
-  startOpenCodeParityTurn,
 } from './opencode-parity-runtime.js';
 
 type Row = Record<string, any>;
@@ -64,11 +65,12 @@ async function turn(hello: Row | null, gate?: Row, timeoutMs = 4000) {
 }
 
 describe('startOpenCodeParityTurn', () => {
-  it('an accepted hello releases the prompt over stdin, with hook context first', async () => {
+  it('an accepted hello releases the prompt over stdin, with the marked hook context after it', async () => {
     const { outcome, stdin } = await turn({ digest: 'digest-1', protocol: OPENCODE_PARITY_PROTOCOL },
       { blocked: false, additionalContext: ['hook context'] });
     assert.deepEqual(outcome, { ok: true });
-    assert.equal(stdin, 'hook context\n\nthe prompt');
+    assert.equal(stdin, withHookContext('the prompt', ['hook context']));
+    assert.equal(stripHookContext(stdin), 'the prompt');
   });
 
   for (const [name, hello] of [['wrong digest', { digest: 'other', protocol: OPENCODE_PARITY_PROTOCOL }],

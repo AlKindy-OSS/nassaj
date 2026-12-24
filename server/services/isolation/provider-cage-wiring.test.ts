@@ -18,9 +18,15 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { after, describe, it } from 'node:test';
+import { after, describe, it, mock } from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
+// eslint-disable-next-line boundaries/no-unknown -- where the server deploys the hook (read-only use).
+import { redactionBundleRoot } from '../model-redaction/redaction-bundle-deploy.js';
+
+import { cageDatabaseOverlay } from './provider-cage-database.js';
 import {
   cageUsersRoot,
   cageSecretHidePaths,
@@ -34,6 +40,11 @@ import {
 } from './provider-cage-wiring.js';
 
 const ORIGINAL_FLAG = process.env.NASSAJ_PROVIDER_CAGE;
+// The sandbox refuses to start without the configured database (B-2161), so there is a real one.
+const ORIGINAL_DATABASE = process.env.DATABASE_PATH;
+const databaseDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nassaj-cage-wiring-')));
+process.env.DATABASE_PATH = path.join(databaseDir, 'db.sqlite');
+fs.writeFileSync(process.env.DATABASE_PATH, 'made up');
 
 function setCage(on: boolean): void {
   process.env.NASSAJ_PROVIDER_CAGE = on ? 'true' : 'false';
@@ -42,6 +53,9 @@ function setCage(on: boolean): void {
 after(() => {
   if (ORIGINAL_FLAG === undefined) delete process.env.NASSAJ_PROVIDER_CAGE;
   else process.env.NASSAJ_PROVIDER_CAGE = ORIGINAL_FLAG;
+  if (ORIGINAL_DATABASE === undefined) delete process.env.DATABASE_PATH;
+  else process.env.DATABASE_PATH = ORIGINAL_DATABASE;
+  fs.rmSync(databaseDir, { recursive: true, force: true });
 });
 
 /** Index of the first contiguous occurrence of `sub` inside `arr`, or -1. */
@@ -412,6 +426,46 @@ describe('flag ON — caged launch shape', () => {
         indexOfSubsequence(out.args, ['--bind', userDir, userDir]),
       'operator secret masks must mount after the per-user rebind',
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The configured database (B-2161). The real sandbox is exercised in
+// provider-cage-database.acceptance.test.ts; this pins the argv everywhere.
+// ---------------------------------------------------------------------------
+
+describe('the configured database (B-2161)', () => {
+  it('its folder is hidden after the project bind, brings back the images only, and ends read-only', () => {
+    setCage(true);
+    const images = path.join(databaseDir, 'chat-images');
+    fs.mkdirSync(images);
+    const out = resolveCagedLaunch(
+      { userId: 42, provider: 'claude', cmd: 'claude', args: ['chat'], cwd: '/proj' }, allExist().deps);
+    assertContainsSeq(out.args, ['--tmpfs', databaseDir, '--ro-bind', images, images]);
+    assert.ok(indexOfSubsequence(out.args, ['--tmpfs', databaseDir]) > out.args.lastIndexOf('--bind'), 'after every writable bind');
+    assertContainsSeq(out.args, ['--remount-ro', databaseDir, '--', 'claude', 'chat']);
+    assert.equal(out.args.filter((arg) => arg.startsWith(`${databaseDir}${path.sep}`)).length, 2, 'nothing else comes back');
+  });
+
+  it('the redaction hook comes back when the server deploys it beside the database', () => {
+    const data = path.dirname(redactionBundleRoot());
+    const bundle = redactionBundleRoot();
+    const exists = fs.existsSync;
+    fs.mkdirSync(data, { recursive: true });
+    const file = path.join(fs.realpathSync(data), 'db.sqlite');
+    fs.writeFileSync(file, 'made up');
+    process.env.DATABASE_PATH = file;
+    // The hook itself is not made here; only its presence is.
+    const present = mock.method(fs, 'existsSync', (p: string) => p === bundle || exists(p));
+    const link = mock.method(fs, 'lstatSync', () => ({ isSymbolicLink: () => false }));
+    try {
+      assert.deepEqual(cageDatabaseOverlay({ cmd: 'claude' }).hideLast, [{ path: path.dirname(file), keep: [{ path: bundle }] }]);
+    } finally {
+      present.mock.restore();
+      link.mock.restore();
+      process.env.DATABASE_PATH = path.join(databaseDir, 'db.sqlite');
+      fs.rmSync(file);
+    }
   });
 });
 

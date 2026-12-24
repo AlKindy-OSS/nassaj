@@ -11,10 +11,6 @@ import path from 'node:path';
 
 import { projectsDb, sessionsDb } from '@/modules/database/index.js';
 import type { PermissionExecutionHandle } from '@/modules/execution-permissions/index.js';
-// eslint-disable-next-line boundaries/dependencies -- the read-only run gate leaf, not the providers barrel.
-import { assertLinkModeRunAllowed } from '@/modules/providers/services/harness-link-mode.scope.js';
-import { assertNoClaudeGrantForBackgroundTask } from '@/services/isolation/claude-grant-spawn.js';
-import { resolveModelRunEnv } from '@/services/isolation/credential-gate.js';
 import { acquireApplicationWriterLease } from '@/services/update-writer-lease.js';
 // eslint-disable-next-line boundaries/dependencies -- ADR-201 A1: the supervisor process proves its target with the one transcript reader without loading the providers barrel (routes/SDK graph).
 import { isTranscriptHandle, openRecordedTranscript } from '@/modules/providers/shared/session-transcript-reader.js';
@@ -30,6 +26,7 @@ import {
   intentSweepIntervalMs,
   queuedRetryBackoffMs,
 } from './config.js';
+import { resolveBackgroundTaskEnv } from './background-env.js';
 import type { DurableTask } from './intent.js';
 import { processIntent, type SupervisorRecord } from './supervisor-core.js';
 import {
@@ -263,12 +260,8 @@ async function handleIntentFile(
       // maps to DENY in authorizeLaunch — nothing is launched.
       // ADR-227: a task from a local-pinned conversation is denied (no Anthropic run).
       readEnginePin: (conversationId) => sessionsDb.getSessionEnginePin(conversationId)?.engine ?? null,
-      resolveEnv: (userId, provider, baseEnv) => {
-        assertLinkModeRunAllowed(userId, provider);
-        // ADR-248 (qa r1 H2): the unit env cannot carry a grant bearer; own credential only.
-        if (provider === 'claude') assertNoClaudeGrantForBackgroundTask(userId);
-        return resolveModelRunEnv(userId, provider, baseEnv, 'agent');
-      },
+      // ADR-273 M5: on the credential the task stored at creation (flag on).
+      resolveEnv: resolveBackgroundTaskEnv,
     },
     listActiveScopes: listActiveUserScopes,
     // HOST-WIDE gate source (§ج-5) — bounds total memory across all users.

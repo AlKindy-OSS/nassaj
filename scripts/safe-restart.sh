@@ -1101,6 +1101,23 @@ _pm2_runtime_node() {
     });'
 }
 
+# ADR-283: true only while a git-checkout update waits for its replacement process, also
+# after a restart refused for a live session made the old process write MANUAL (B-2197). The
+# broken module is then the new release's own, and its bootstrap, which needs no native
+# module, returns the previous release. Any doubt (unreadable journal, OID pair, release
+# artifact, managed or recovery restart) is false, so the refusal stands.
+_update_handoff_pending() {
+  local runtime_node="$1" git_dir
+  [ -z "$MANAGED_OPERATION_ID" ] && [ -z "$OID_TRIPLE_PHASE" ] \
+    && [ "${ROLLBACK_RECOVERY:-0}" -eq 0 ] && [ "$_LOCAL_SOURCE_RECOVERY" -eq 0 ] || return 1
+  git_dir="$(git -C "$REPO_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  "$runtime_node" -e '
+    const journal=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"));
+    process.exit(journal.schema==="nassaj-source-update-maintenance/v1" && ["UPDATING","MANUAL"].includes(journal.state)
+      && journal.phase==="RESTARTING_HANDOFF" && journal.identity?.kind!=="oid-pair" && !journal.identity?.artifact ? 0 : 1);
+  ' "$git_dir/nassaj-source-update/journal.json" 2>/dev/null
+}
+
 _preflight_native_runtime() {
   local runtime_node
   runtime_node="$(_pm2_runtime_node)"
@@ -1119,6 +1136,10 @@ _preflight_native_runtime() {
     const db=new Database(":memory:");
     try { db.prepare("SELECT 1 AS ok").get(); } finally { db.close(); }
   ' >/dev/null 2>&1 ); then
+    if _update_handoff_pending "$runtime_node"; then
+      emit WARN "B-790: فشل فتح better-sqlite3 بمفسّر الإنتاج ($runtime_node)، والتحديث في لحظة التسليم — يستمرّ restart ليعيد الإقلاعُ النسخة السابقة (ADR-283)."
+      return 0
+    fi
     emit ERROR "B-790: فشل فتح better-sqlite3 فعلياً بمفسّر الإنتاج ($runtime_node) — رُفض restart قبل أي تغيير (احتمال ABI غير متوافق)."
     [ "$OID_TRIPLE_PHASE" != "stop" ] || printf "%s\n" "OID_TRIPLE_STOP_STAGE:native_open_failed" >&2
     return 7

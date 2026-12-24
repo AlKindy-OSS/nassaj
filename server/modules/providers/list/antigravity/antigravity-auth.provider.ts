@@ -7,7 +7,7 @@ import type { ProviderAuthStatus } from '@/shared/types.js';
 import { readObjectRecord, readOptionalString } from '@/shared/utils.js';
 
 import { isMemberActor, systemActorHome } from '../../../../services/isolation/credential-actor.js';
-import { credentialPrincipalId } from '../../../../services/isolation/credential-principal.js';
+import { credentialOwnerId } from '../../../../services/isolation/credential-choice.js';
 import { userConfigDir } from '../../../../services/isolation/provision-user-dirs.js';
 
 /**
@@ -40,7 +40,7 @@ export class AntigravityProviderAuth implements IProviderAuth {
   private stateHome(userId?: string | number | null): string {
     if (isMemberActor(userId)) {
       // T-1675: a grantee's state home is the OWNER's tree, as on the spawn path.
-      return userConfigDir(credentialPrincipalId(userId as string | number, 'agy'));
+      return userConfigDir(credentialOwnerId(userId as string | number, 'agy'));
     }
     return systemActorHome();
   }

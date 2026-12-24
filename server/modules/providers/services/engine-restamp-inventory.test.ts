@@ -12,12 +12,12 @@ const EXPECTED = new Set([
   'server/modules/providers/shared/vendor/vendor-models.provider.ts',
   'server/modules/providers/services/provider-models.service.ts',
   'server/modules/providers/list/antigravity/antigravity-models.provider.ts',
-  'server/modules/providers/list/cursor/cursor-models.provider.ts',
   'server/modules/providers/list/claude/claude-models.provider.ts',
   'server/modules/providers/list/codex/codex-models.provider.ts',
   'server/modules/providers/list/opencode/opencode-models.provider.ts',
   // ADR-227 (T-2098): read-only getSessionEnginePin, so a local-pinned conversation
   // is refused at spawn sites that cannot run a local engine; they never write a pin.
+  'server/modules/peer-relay/peer-payer.ts',
   'server/modules/turn-supervisor/hosted-turn-supervisor.service.ts',
   'server/modules/workflow-supervisor/launch.route.ts',
   'server/modules/workflow-supervisor/supervisor-cycle.ts',
@@ -47,6 +47,9 @@ const APP_CONFIG_WRITERS = new Set([
   // ADR-233 (T-2123): the 'project_visibility.mode' key only, a fixed
   // parameterized key; never the reserved engine_restamp namespace.
   'server/modules/database/repositories/project-visibility-mode.db.ts',
+  // ADR-282 (T-2278): the one-time upgrade record only, a fixed parameterized key; never the
+  // reserved engine_restamp namespace.
+  'server/modules/projects/services/project-launcher-record.service.ts',
   // ADR-236 (T-1801 M2): the owner redaction switch, fixed parameterized keys under the
   // reserved 'model_redaction.' prefix; never the engine_restamp namespace.
   'server/modules/database/repositories/model-redaction.db.ts',

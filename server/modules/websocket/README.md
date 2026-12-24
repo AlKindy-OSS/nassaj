@@ -112,13 +112,10 @@ flowchart TD
   B -->|ok| D{data.type}
 
   D -->|claude-command| E[queryClaudeSDK]
-  D -->|cursor-command| F[spawnCursor]
   D -->|codex-command| G[queryCodex]
   D -->|retired provider command| H[provider_removed refusal]
-  D -->|cursor-resume| I[spawnCursor resume]
   D -->|abort-session| J[abort by provider]
   D -->|claude-permission-response| K[resolveToolApproval]
-  D -->|cursor-abort| L[abortCursorSession]
   D -->|check-session-status| M[is*SessionActive + optional reconnectSessionWriter]
   D -->|get-pending-permissions| N[getPendingApprovalsForSession]
   D -->|get-active-sessions| O[getActive*Sessions]

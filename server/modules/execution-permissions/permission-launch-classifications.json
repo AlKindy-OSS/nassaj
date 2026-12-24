@@ -1,7 +1,88 @@
 {
   "schemaVersion": 1,
-  "reviewedSiteDigest": "sha256:c9e10e8bea84acaabeb56dfa21a0b7efcc321d64a30261fe302ce56f0652699d",
+  "reviewedSiteDigest": "sha256:0555139ae05db98145257d249ee6745865ffb38af76c27d7c238520ba3e3c1f0",
   "exact": {
+    "server/platform/kill-tree.js#child_process.execFile#1": {
+      "classification": "infrastructure_effect",
+      "owner": "Windows harness plumbing (T-2255, ADR-276 D7)",
+      "purpose": "harness_tree_stop",
+      "actorSource": "stop, abort or refusal of an admitted OpenCode, Codex App Server or dsh run; no caller-controlled arguments",
+      "gate": "fixed %SystemRoot%\\System32\\taskkill.exe with the argv /PID <pid> /T /F, shell false, 10 s timeout; pid must be an integer above 4 and not this server's own; callers name only a child process they started and skip one that has exited, or an opencode serve of an earlier server run whose recorded number and start time both still match; reached on win32 only",
+      "adapter": "killWindowsTree",
+      "test": "server/platform/kill-tree.test.js (arguments on every system; the real tree on the Windows runner)"
+    },
+    "server/platform/kill-tree.js#child_process.spawnSync#1": {
+      "classification": "infrastructure_effect",
+      "owner": "Windows harness plumbing (T-2255, ADR-276 D7)",
+      "purpose": "harness_tree_stop_at_exit",
+      "actorSource": "server exit with unfinished Codex App Server turns; no caller-controlled arguments",
+      "gate": "fixed %SystemRoot%\\System32\\taskkill.exe with the argv /PID <pid> /T /F, shell false, 10 s timeout; pid must be an integer above 4 and not this server's own; callers name only a child process they started and skip one that has exited, or an opencode serve of an earlier server run whose recorded number and start time both still match; reached on win32 only",
+      "adapter": "killWindowsTreeNow",
+      "test": "server/platform/kill-tree.test.js (arguments on every system; the real tree on the Windows runner)"
+    },
+    "server/platform/windows-claude-process.js#child_process.spawn#1": {
+      "classification": "provider_effect_enclosed",
+      "owner": "Claude on Windows (T-2255, ADR-276 D7)",
+      "purpose": "claude_process",
+      "actorSource": "the Agent SDK's spawn request of an admitted chat or /btw run on Windows",
+      "gate": "only as spawnClaudeCodeProcess of query() in claude-sdk.js, after the redaction gate and, for a chat, after the permission claim; program, arguments, folder and environment are the SDK's own for that run, shell false; the tree is killed before its input closes",
+      "adapter": "windowsClaudeRun",
+      "test": "server/platform/windows-claude-process.test.js"
+    },
+    "server/platform/windows-process-identity.js#child_process.execFile#1": {
+      "classification": "read_only_process_query",
+      "owner": "Windows harness plumbing (T-2255, ADR-276 D7)",
+      "purpose": "process_identity",
+      "actorSource": "server, for an opencode serve that it started itself in this or an earlier run; no caller-controlled arguments",
+      "gate": "fixed %SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe with -NoProfile -NonInteractive, shell false, 20 s timeout; the command text is fixed but for the process number, an integer above 4; it reads only the start time, and the answer must be digits; reached on win32 only",
+      "adapter": "readWindowsProcessIdentity",
+      "test": "server/platform/windows-harness-channel.test.js, and windows-process-identity.test.js on the Windows runner"
+    },
+    "server/platform/windows-redaction.js#child_process.execFile#1": {
+      "classification": "read_only_process_query",
+      "owner": "Windows secret redaction (T-2255, ADR-276 D7)",
+      "purpose": "claude_version_probe",
+      "actorSource": "admitted chat or /btw run on Windows; no caller-controlled arguments",
+      "gate": "execFile without a shell of resolveHarnessBinary('claude') with the fixed argument --version, 10 s timeout; the output is only matched for a version number; reached on win32 only",
+      "adapter": "installedClaudeVersion",
+      "test": "server/platform/windows-redaction.test.js"
+    },
+    "server/platform/windows-redaction.js#child_process.spawn#1": {
+      "classification": "bounded_local_compute",
+      "owner": "Windows secret redaction (T-2255, ADR-276 D7)",
+      "purpose": "tool_output_redaction",
+      "actorSource": "the server's own PostToolUse callback and its self-test; tool output is passed as stdin data only",
+      "gate": "fixed process.execPath with the hook.js of the digest-verified redaction bundle, shell false, environment of HOME, USERPROFILE and SystemRoot only, 4 s SIGKILL, 32 MiB answer cap, any failure withholds the tool output; reached on win32 only",
+      "adapter": "runEngine",
+      "test": "server/platform/windows-redaction.test.js"
+    },
+    "server/services/model-redaction/redaction-self-test.js#child_process.spawn#1": {
+      "classification": "bounded_local_compute",
+      "owner": "Claude secret redaction (T-2273, ADR-236)",
+      "purpose": "redaction_hook_self_test",
+      "actorSource": "server, before each Claude chat or /btw launch it is about to make; nothing from the prompt or the request",
+      "gate": "/bin/sh -c with the command text only when it equals the entry rendered for the server's verified bundle; the launch's own env and folder (inside the member's sandbox when it is on); made-up token as input; 8 s SIGKILL and 64 KiB output cap",
+      "adapter": "runRedactionSelfTest",
+      "test": "server/services/model-redaction/claude-redaction-gate.test.js"
+    },
+    "server/services/model-redaction/hook-node.js#child_process.spawnSync#1": {
+      "classification": "read_only_process_query",
+      "owner": "Claude secret redaction (T-2273, ADR-236)",
+      "purpose": "system_node_version_check",
+      "actorSource": "server bundle deploy, 60 s sweep and Claude launch; no caller-controlled path or arguments",
+      "gate": "fixed SYSTEM_NODE from the pinned redaction template with fixed arguments, shell false, PATH-only environment, cwd /, 3 s SIGKILL; once per file identity; the output is only matched for a version number",
+      "adapter": "systemNodeState",
+      "test": "server/services/model-redaction/redaction-hook-node.acceptance.test.js"
+    },
+    "server/modules/providers/list/antigravity/antigravity-usage.client.ts#child_process.execFile#1": {
+      "classification": "provider_effect_enclosed",
+      "owner": "Antigravity quota",
+      "purpose": "quota",
+      "actorSource": "authenticated provider-route principal, direct credential owner",
+      "gate": "runAuthorizedProviderSideQuery external quota permit, beginHarnessLaunch lease, fixed agy usage --json, isolated caller home or grant mirror, 15s deadline and 128 KiB cap",
+      "adapter": "readAgyUsage",
+      "test": "server/modules/providers/tests/provider-quota.routes.test.ts and usage-host-credential.b1744.test.ts"
+    },
     "server/services/document-share-preview.js#child_process.spawn#1": {
       "classification": "bounded_local_compute",
       "owner": "document sharing preview",
@@ -275,24 +356,6 @@
       "adapter": "POST /api/git/generate-commit-message",
       "test": "execution adapter and git route guards"
     },
-    "runtime#ws.cursor-resume": {
-      "classification": "provider_effect_enclosed",
-      "owner": "Cursor resume WS branch",
-      "purpose": "spawn",
-      "actorSource": "authenticated WS principal",
-      "gate": "delegates to ADR-134 dispatchProviderCommand",
-      "adapter": "cursor main dispatcher",
-      "test": "chat websocket dispatch tests"
-    },
-    "runtime#cursor.catalog": {
-      "classification": "provider_effect_enclosed",
-      "owner": "Cursor catalog",
-      "purpose": "catalog",
-      "actorSource": "canonical authenticated caller principal",
-      "gate": "dedicated ADR-134 catalog permit",
-      "adapter": "providerModelsService",
-      "test": "provider-models.service.test.ts"
-    },
     "runtime#opencode.catalog": {
       "classification": "provider_effect_enclosed",
       "owner": "OpenCode catalog",
@@ -428,6 +491,24 @@
       "adapter": "startOwnerAt",
       "test": "source activation crash and owner integration tests"
     },
+    "server/services/tests/startable-release-fixture.js#child_process.spawn#1": {
+      "classification": "test_only",
+      "owner": "source activation test fixtures",
+      "purpose": "synthetic_release_start",
+      "actorSource": "test-only importers; synthetic fixture inputs",
+      "gate": "test helper imported only by tests; scratch fixture paths, synthetic releases and database; loopback only; no production route",
+      "adapter": "startRelease",
+      "test": "server/bootstrap.automatic-return.test.js (ADR-283)"
+    },
+    "server/services/tests/startable-release-fixture.js#http_client.get#1": {
+      "classification": "test_only",
+      "owner": "source activation test fixtures",
+      "purpose": "synthetic_release_health_read",
+      "actorSource": "test-only importers; synthetic fixture inputs",
+      "gate": "test helper imported only by tests; scratch fixture paths, synthetic releases and database; loopback only; no production route",
+      "adapter": "healthStatus",
+      "test": "server/bootstrap.automatic-return.test.js (ADR-283)"
+    },
     "server/modules/connectors/connector-auto-setup.ts#child_process.spawnSync#1": {
       "classification": "infrastructure_effect",
       "owner": "connector first-boot auto-setup",
@@ -559,7 +640,7 @@
       "owner": "Antigravity ACP runner capability probe, T-2094/ADR-232",
       "purpose": "acp_capability_probe",
       "actorSource": "enclosing WS caller (runtime#ws.antigravity via spawnAntigravity -> runAgyAcpTurn -> prepareAgyAcpLaunch); assertModelRunActor(writer.userId) refuses a missing member",
-      "gate": "only when NASSAJ_AGY_ACP is on; runs on the member own env (resolveProviderEnv(member, agy)) through resolveCagedLaunch (cage when enabled for agy); executable resolveHarnessBinary(antigravity), fixed argv: `acp --help` then the turn launch argv (acp --dangerously-skip-permissions --disable-telemetry --add-dir <cwd>, owner full-control decision) for an ACP initialize handshake only (no session/new, no prompt); shell false, stderr ignored, stdout capped at 64 KiB, 15 s SIGKILL deadline, probe child SIGKILLed after initialize; beginHarnessLaunch(antigravity) lease per child; verdict cached per binary identity; caller ADR-134 LaunchPermit (runtime#ws.antigravity)",
+      "gate": "only when NASSAJ_AGY_ACP is on; runs on the member own env (resolveProviderEnv(member, agy)) through resolveCagedLaunch (cage when enabled for agy); executable resolveHarnessBinary(antigravity), fixed argv: `acp --help` then the turn launch argv (acp --dangerously-skip-permissions --disable-telemetry --add-dir <cwd>, owner full-control decision) for an ACP initialize handshake only (no session/new, no prompt), skipped for a guarded turn (ADR-275 S7: agy-policy-probe.ts proved the binary); shell false, output capped at 64 KiB, 15 s SIGKILL deadline, probe child SIGKILLed after initialize; beginHarnessLaunch(antigravity) lease per child; verdict cached per binary identity; caller ADR-134 LaunchPermit (runtime#ws.antigravity)",
       "adapter": "runProbeChild",
       "test": "server/agy-cli.acp.acceptance.test.ts and server/agy-cli.acp.guards.test.ts"
     },
@@ -568,9 +649,36 @@
       "owner": "Antigravity ACP runner, T-2094/ADR-232",
       "purpose": "spawn",
       "actorSource": "enclosing WS caller (runtime#ws.antigravity via spawnAntigravity -> runAgyAcpTurn -> admitAgyAcpTurn); pool key and env from assertModelRunActor(writer.userId)",
-      "gate": "only when NASSAJ_AGY_ACP is on; prepareAgyAcpLaunch re-resolves per turn the member own env (resolveProviderEnv(member, agy)), resolveCagedLaunch (cage when enabled for agy), binary identity and credential principal into the pool fingerprint; executable resolveHarnessBinary(antigravity), fixed argv acp --dangerously-skip-permissions --disable-telemetry --add-dir <cwd> under the owner full-control decision; shell false; runFenceRevoked checked with no await before the synchronous admit; beginHarnessLaunch(antigravity) lease; one pooled process per member per brain UUID, capacity-capped; registered as a warm credential process (unit agy) so grant revocation kills it; SIGTERM then SIGKILL after 5 s; caller ADR-134 LaunchPermit (runtime#ws.antigravity)",
+      "gate": "only when NASSAJ_AGY_ACP is on; prepareAgyAcpLaunch re-resolves per turn the member own env (resolveProviderEnv(member, agy)), resolveCagedLaunch (cage when enabled for agy), binary identity and credential principal into the pool fingerprint; executable resolveHarnessBinary(antigravity), fixed argv acp --dangerously-skip-permissions --disable-telemetry --add-dir <cwd> when Claude would stop nothing, else a guarded launch (ADR-275 S7: no skip flag, own settings folder, every call decided by Claude's rules, one process per turn); shell false; runFenceRevoked checked with no await before the synchronous admit; beginHarnessLaunch(antigravity) lease; one pooled process per member per brain UUID, capacity-capped; registered as a warm credential process (unit agy) so grant revocation kills it; SIGTERM then SIGKILL after 5 s; caller ADR-134 LaunchPermit (runtime#ws.antigravity)",
       "adapter": "spawnAgyAcpChild",
       "test": "server/agy-cli.acp.acceptance.test.ts and server/agy-cli.acp.guards.test.ts"
+    },
+    "server/assets/agy-relay/relay-shim.js#http.fetch#1": {
+      "classification": "provider_effect_enclosed",
+      "owner": "Antigravity session relay shim, T-2262/ADR-280 R4",
+      "purpose": "spawn",
+      "actorSource": "the member turn that started this agy process; nassaj reads sender, member and mode from the live run behind the credential, never from the request",
+      "gate": "runs only as a stdio MCP child of an agy process nassaj launched (caller ADR-134 LaunchPermit); posts only to NASSAJ_RELAY_URL, the http://127.0.0.1:<port> listener of this nassaj, and only when NASSAJ_RELAY_PLUGIN names its own folder; one-time enrolment secret (60 s, revoked when presented twice) exchanged for a run credential kept in memory; 10 s timeout; no shell, no file writes",
+      "adapter": "post",
+      "test": "server/modules/providers/list/antigravity/__tests__/agy-relay.test.ts and agy-peer-relay.real-binary.test.ts"
+    },
+    "server/modules/providers/list/antigravity/agy-policy-probe.ts#child_process.spawn#1": {
+      "classification": "provider_effect_enclosed",
+      "owner": "Antigravity guarded-launch functional check, T-2261/ADR-275 S7",
+      "purpose": "agy_policy_probe",
+      "actorSource": "openAgyRunPolicy of a guarded ACP turn, or the boot prewarm; no member data, account or caller-controlled argument reaches the child",
+      "gate": "only when NASSAJ_AGY_ACP is on; executable resolveHarnessBinary(antigravity), fixed argv `acp --disable-telemetry` plus the guarded-run arguments; private home and work folder under /var/tmp removed afterwards; env is built here (fake API key, loopback model server, every other address proxied to a closed port, self-update off); shell false; 40 s deadline then SIGKILL; beginHarnessLaunch(antigravity) lease; one result per binary identity",
+      "adapter": "runGuardedTurn",
+      "test": "server/modules/providers/list/antigravity/__tests__/agy-run-policy.test.ts and server/agy-cli.claude-rules.real-cli.test.ts"
+    },
+    "server/services/permission-parity/codex-policy-probe.js#child_process.spawn#1": {
+      "classification": "provider_effect_enclosed",
+      "owner": "Codex permission-hook functional check, T-2261/ADR-275 S6",
+      "purpose": "codex_policy_probe",
+      "actorSource": "openCodexRunPolicy before a Codex process, or the boot prewarm; no member data, account or caller-controlled argument reaches the child",
+      "gate": "executable is the sealed Codex launch identity; fixed app-server and exec argv; private home and workspace under /var/tmp removed afterwards; env is built here (HOME, CODEX_HOME, PATH, SHELL only); loopback model server; shell false; 20 s deadline then SIGKILL; a pass is saved per binary digest",
+      "adapter": "withCodex",
+      "test": "server/services/permission-parity/__tests__/codex-policy-probe.test.ts"
     },
     "server/services/permission-parity/claude-hook-runner.js#child_process.spawn#1": {
       "classification": "provider_effect_enclosed",
@@ -625,6 +733,15 @@
       "gate": "Only through createOpenCode2Credentials after the writer's target allow-list, the empty-key and subscription-token guards and the B-377 login guard: execFile (no shell) of the resolved OpenCode binary with an `auth list|import|logout` argv that passes assertGen2Argv (--standalone: never the background service or port 49374), the key only on stdin, env built from nothing (member's own XDG_DATA_HOME, scratch HOME/XDG/TMPDIR under /var/tmp removed afterwards, project config off, plugins empty) and vetted by assertAnthropicBaseUrlAllowed, 30 s timeout, 1 MiB output, output never logged. Gen 2 is not selectable (supported set {1})",
       "adapter": "runOpenCode2Cli",
       "test": "server/modules/providers/list/opencode/adapter/gen2/opencode2-credentials.test.ts and opencode2-credentials.real-binary.test.ts"
+    },
+    "server/modules/providers/list/opencode/adapter/gen2/self-test.ts#http.fetch#1": {
+      "classification": "release_infrastructure_effect",
+      "owner": "OpenCode 2 self-test after an update or the crossing (T-2261, ADR-275 S4b)",
+      "purpose": "harness_update_self_test",
+      "actorSource": "the owner update or crossing job (harness lease held, live-session gate passed) for the OpenCode 2 binary it just installed; no member input",
+      "gate": "Proves that the installed binary answers 401 on the closed routes without the password before members use it: GET on a fixed route list (CLOSED_ROUTES) of the http://127.0.0.1:<port> URL of the serve this test just started, 5 s abort each, no password sent, body cancelled unread, only the status judged. That serve and the one scripted turn after it run in a throwaway tree under /var/tmp (own HOME, XDG dirs, Claude home and cwd, PATH=/usr/bin:/bin, no member data or key) against an in-process 127.0.0.1 stand-in model, through the same startOpenCodeServe and OPENCODE_GEN2_LAUNCH.spawnTurn a member turn uses; the turn is killed at its timeout, serve is stopped and the tree removed in finally",
+      "adapter": "runOpenCode2ParitySelfTest",
+      "test": "server/modules/providers/list/opencode/adapter/gen2/opencode2-self-test.test.ts and opencode2-self-test.real-binary.test.ts"
     },
     "server/modules/providers/list/opencode/adapter/gen2/serve.ts#http.fetch#1": {
       "classification": "provider_effect_enclosed",
@@ -706,16 +823,6 @@
       "gate": "connector URL/ownership and SSRF policy",
       "adapter": "connector safe fetch",
       "test": "connector auth security tests"
-    },
-    {
-      "prefix": "runtime#cursor.cli",
-      "classification": "provider_effect_enclosed",
-      "owner": "Cursor CLI adapter",
-      "purpose": "spawn",
-      "actorSource": "enclosed WS/REST caller",
-      "gate": "caller ADR-134 LaunchPermit",
-      "adapter": "spawnCursor",
-      "test": "chat websocket and execution adapter tests"
     },
     {
       "prefix": "runtime#opencode.cli",

@@ -283,6 +283,22 @@ describe('scheduled messages UI', () => {
     expect(screen.queryByText('scheduled.permissionMode.unattendedWarning')).toBeNull();
   });
 
+  // ADR-275 S12: OpenCode and DSH have no classifier, so auto stops to ask there.
+  it.each([['opencode', false], ['dsh', false], ['claude', true]] as const)('auto on %s: says it will not stop to ask = %s', (provider, unattended) => {
+    render(<ScheduleMessageDialog open message={null} provider={provider} initialContent="Follow up" permissionMode="auto" busy={false} onOpenChange={vi.fn()} onSave={vi.fn()} />);
+    expect(screen.queryByText('scheduled.permissionMode.unattendedWarning') !== null).toBe(unattended);
+    expect(screen.queryByText('codex.autoAsksLikeDefault') !== null).toBe(!unattended);
+    expect(modeChip()?.dataset.unattendedRisk).toBe(unattended ? 'true' : undefined);
+    cleanup();
+    const pending = { ...failed, status: 'pending' as const, lastErrorCode: null, provider, options: { mode: 'agent', permissionMode: 'auto' } };
+    render(<ScheduleMessageDialog open message={pending} initialContent="" busy={false} onOpenChange={vi.fn()} onSave={vi.fn()} />);
+    expect(screen.queryByText('scheduled.permissionMode.unattendedWarning') !== null).toBe(unattended);
+    cleanup();
+    render(<ScheduledMessagesPanel messages={[pending]} loading={false} busyId={null} error={null}
+      onEdit={vi.fn()} onRetry={vi.fn()} onCancel={vi.fn()} onRefresh={vi.fn()} />);
+    expect(modeChip()?.dataset.unattendedRisk).toBe(unattended ? 'true' : undefined);
+  });
+
   it('shows the stored mode when editing, not the composer mode', () => {
     const pending = { ...failed, status: 'pending' as const, lastErrorCode: null, provider: 'claude', options: { mode: 'agent', permissionMode: 'auto' } };
     render(<ScheduleMessageDialog open message={pending} initialContent="" permissionMode="default" busy={false} onOpenChange={vi.fn()} onSave={vi.fn()} />);

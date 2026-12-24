@@ -60,7 +60,7 @@ function harness(persistedProvider: string | null = null, supervisor = { enabled
   };
   const spawn = async () => { calls.spawn += 1; };
   const dependencies = {
-    queryClaudeSDK: spawn, queryCodex: spawn, spawnCursor: spawn, spawnAntigravity: spawn,
+    queryClaudeSDK: spawn, queryCodex: spawn, spawnAntigravity: spawn,
     spawnQwen: spawn, spawnOpenCode: spawn, spawnKimi: spawn, spawnGlm: spawn, spawnDsh: spawn,
     getSessionProvider: () => persistedProvider,
     hostedTurnSupervisor: {

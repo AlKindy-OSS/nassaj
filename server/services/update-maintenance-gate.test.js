@@ -227,7 +227,10 @@ for (const phase of [
 
         const status = await gate.recoverOrDeclareManual({ waitMs: 100 });
 
-        if (['RESTARTING_HANDOFF', 'BOOTSTRAP_CLAIMED'].includes(phase)) {
+        // Changed on purpose (ADR-283): RESTARTING_HANDOFF proves the application was never
+        // imported, so it is returned. BOOTSTRAP_CLAIMED without a migrations mark, as this
+        // journal and every older one has it, still means "unknown", therefore MANUAL.
+        if (phase === 'BOOTSTRAP_CLAIMED') {
             assert.deepEqual(status, { state: 'MANUAL', recovered: false, phase });
             assert.equal(recovered.length, 0);
             assert.equal(gate.readPublicStatus().gateClosed, true);
@@ -236,7 +239,7 @@ for (const phase of [
         assert.deepEqual(status, { state: 'OPEN', recovered: true, phase: 'ROLLED_BACK' });
         assert.equal(recovered.length, 1);
         assert.equal(recovered[0].journal.state, 'RECOVERING');
-        assert.equal(recovered[0].journal.phase, phase);
+        assert.equal(recovered[0].journal.phase, phase === 'RESTARTING_HANDOFF' ? 'ROLLBACK_PREPARED' : phase);
         assert.equal(gate.readPublicStatus().state, 'OPEN');
     });
 }

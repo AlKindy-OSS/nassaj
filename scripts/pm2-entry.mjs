@@ -38,7 +38,7 @@ const SUPPORTED_MODES = new Set([null, 'run']);
  * Changing `nassaj-release-launcher.mjs` means updating this digest in the same
  * commit; `pm2-entry.test.mjs` fails until you do, which is the intended alarm.
  */
-const EXPECTED_LAUNCHER_SHA256 = 'd5223fbe4e4b9422fe785383c92f3756ae47d1e3067469b2d45d9e4a2832f139';
+const EXPECTED_LAUNCHER_SHA256 = '628f5f4eb170556432800984c44229daea84c10410210d0c57e8a14d6f6de61e';
 const LAUNCHER_FILE = fileURLToPath(new URL('./nassaj-release-launcher.mjs', import.meta.url));
 
 /** Refuse to supervise a launcher this entry was never reviewed against. */

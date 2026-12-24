@@ -32,6 +32,8 @@ import { openSync, closeSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import * as childProcess from 'node:child_process';
 
+import { requirePlatformCapability } from '../../platform/capabilities.js';
+
 export type SupervisorLock = {
   /** The held fd — kept open for the process lifetime; do NOT close while active. */
   fd: number;
@@ -44,8 +46,10 @@ export type SupervisorLock = {
  * success or `null` when another instance already holds it (the second monitor
  * exits quietly — الشرط 5). Never throws: a missing `flock` binary or an open
  * failure yields `null` (fail-closed: do NOT run a second, unguarded monitor).
+ * A platform without file locks is the one exception: it is refused by name.
  */
 export function acquireSingleOwnerLock(lockPath: string): SupervisorLock | null {
+  requirePlatformCapability('advisory-file-lock');
   let fd: number;
   try {
     mkdirSync(path.dirname(lockPath), { recursive: true });

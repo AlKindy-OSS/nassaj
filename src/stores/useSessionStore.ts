@@ -236,9 +236,8 @@ export interface NormalizedMessage {
   parentToolUseId?: string;
   subagentTools?: unknown[];
   isFinal?: boolean;
-  // Cursor-specific ordering
+  /** Stream sequence of a live frame (ADR-041). */
   sequence?: number;
-  rowid?: number;
   /**
    * Workflow identifier for task_reconcile rows (B-94/B-95).
    * Matches the wfId parsed from the stopped notification so the UI can

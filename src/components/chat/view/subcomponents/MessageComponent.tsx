@@ -809,7 +809,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
         >
           {!isGrouped && (
             /* Same fix as the user row above: `space-x-3` left the coordinator
-               name ("منسّق Nawras") touching the avatar in RTL. */
+               name ("منسّق Nader") touching the avatar in RTL. */
             <div
               data-assistant-identity
               className="col-span-2 mb-2 grid grid-cols-subgrid items-center"

@@ -64,13 +64,14 @@ const optionsBody = () => ({
 const apiMock = vi.hoisted(() => ({
   claudeUsageOptions: vi.fn(),
   use: vi.fn(),
+  confirmLost: vi.fn(),
   overview: vi.fn(),
 }));
 
 vi.mock('../../utils/api', () => ({
   api: {
     providers: { claudeUsageOptions: apiMock.claudeUsageOptions },
-    credentialGrants: { use: apiMock.use, overview: apiMock.overview },
+    credentialGrants: { confirmLost: apiMock.confirmLost, use: apiMock.use, overview: apiMock.overview },
   },
 }));
 
@@ -85,6 +86,7 @@ function ComposerHarness() {
       {controller.lostNotice && (
         <CredentialNotLinkedNotice
           info={controller.lostNotice}
+          ownConfirmation={controller.ownConfirmation}
           onChooseGrant={controller.hasGrants ? () => controller.setOpen(true) : undefined}
           onDismiss={controller.dismissLost}
         />
@@ -248,5 +250,92 @@ describe('T-2159 m3 acceptance: choosing whose Claude subscription runs the next
     expect(plain(notice.textContent)).toMatch(/no subscription to run on/i);
     within(notice).getByRole('button', { name: /choose another subscription/i });
     within(notice).getByRole('button', { name: /link my account/i });
+  });
+});
+
+describe('When the final Claude share disappears', () => {
+  const confirm = /keep my own subscription/i;
+  beforeEach(() => {
+    lost = { ownerUserId: 2, reason: 'grant_unavailable' };
+    activeOwner = null;
+    apiMock.claudeUsageOptions.mockImplementation(async () => json(200, {
+      ...optionsBody(), options: optionsBody().options.slice(0, 1),
+    }));
+  });
+
+  it('keeps my choice on reopen after explicit confirmation, never declining grants via the switcher', async () => {
+    apiMock.confirmLost.mockImplementationOnce(async () => {
+      lost = null;
+      return json(200, { success: true, data: { selections: { claude: { ownerUserId: null, lost: false } } } });
+    });
+    const first = render(<ComposerHarness />);
+    const button = await screen.findByRole('button', { name: confirm });
+    expect(apiMock.confirmLost).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(apiMock.confirmLost).toHaveBeenCalledWith(2);
+    expect(apiMock.use).not.toHaveBeenCalled();
+    first.unmount();
+    render(<ComposerHarness />);
+    await waitFor(() => expect(apiMock.claudeUsageOptions).toHaveBeenCalledTimes(3));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('uses a verified save even when the following quota read fails', async () => {
+    apiMock.confirmLost.mockImplementationOnce(async () => {
+      apiMock.claudeUsageOptions.mockRejectedValueOnce(new Error('offline'));
+      return json(200, { success: true, data: { selections: { claude: { ownerUserId: null, lost: false } } } });
+    });
+    render(<ComposerHarness />);
+    fireEvent.click(await screen.findByRole('button', { name: confirm }));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  it('keeps the notice and allows retry if the server has not confirmed my choice', async () => {
+    apiMock.confirmLost.mockResolvedValueOnce(json(200, { success: true, data: {} }));
+    render(<ComposerHarness />);
+    fireEvent.click(await screen.findByRole('button', { name: confirm }));
+    expect(await screen.findByText(/could not confirm/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: confirm }).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('refreshes after a conflict without overriding a restored share', async () => {
+    apiMock.confirmLost.mockImplementationOnce(async () => {
+      lost = null;
+      activeOwner = 2;
+      apiMock.claudeUsageOptions.mockImplementation(async () => json(200, optionsBody()));
+      return json(409, {});
+    });
+    render(<ComposerHarness />);
+    fireEvent.click(await screen.findByRole('button', { name: confirm }));
+    await screen.findByRole('button', { name: /Claude subscription: Ahmad/ });
+    expect(apiMock.use).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('does not offer confirmation without my own linked subscription', async () => {
+    ownLinked = false;
+    render(<ComposerHarness />);
+    await screen.findByRole('button', { name: /link my account/i });
+    expect(screen.queryByRole('button', { name: confirm })).toBeNull();
+  });
+
+  it.each(['CLAUDE_TOKEN_REJECTED', 'CLAUDE_TOKEN_EXPIRED'])('offers to relink when the personal credential is invalid (%s)', async (code) => {
+    apiMock.claudeUsageOptions.mockImplementation(async () => json(200, {
+      ...optionsBody(), options: [{ source: { kind: 'own' }, active: true, availability: 'unknown', code }],
+    }));
+    render(<ComposerHarness />);
+    await screen.findByRole('button', { name: /link my account/i });
+    expect(screen.queryByRole('button', { name: confirm })).toBeNull();
+    expect(screen.queryByText(/back on your own subscription/i)).toBeNull();
+  });
+
+  it('never offers the legacy write while the named picker loads', async () => {
+    apiMock.claudeUsageOptions.mockImplementation(async () => json(200, {
+      ...optionsBody(), options: [{ ...optionsBody().options[0], credentialId: 'p1-claude' }],
+    }));
+    render(<ComposerHarness />);
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('button', { name: confirm })).toBeNull();
   });
 });

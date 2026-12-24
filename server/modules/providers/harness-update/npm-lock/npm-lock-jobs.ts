@@ -193,6 +193,8 @@ export function listNpmLockRollbackOffers(home: string): HarnessSnapshotSummary[
     toVersion: currentVersion(source, home),
     state: 'succeeded',
     storeCount: 0,
+    dataRestorable: false,
+    crossingDataOffer: false,
     bytes,
     dataRestore: { requiresAck: false, firstSpawnAt: null, spawnCount: 0, storesChanged: null, unknown: false },
   }];

@@ -47,20 +47,23 @@ const enableCapability = (notifications: number | null = 1) => publishServerCapa
 beforeEach(() => { resetServerCapabilitiesForTests(); });
 afterEach(() => { cleanup(); authenticatedFetch.mockReset(); vi.useRealTimers(); });
 
+/** Mention requests only; the reminders list (ADR-281) needs no capability. */
+const mentionCalls = () => authenticatedFetch.mock.calls.filter(([url]) => String(url).startsWith('/api/notifications'));
+
 describe('NotificationsProvider capability gate', () => {
-  it('renders no bell and makes no request when the capability lacks notifications', async () => {
+  it('keeps the bell but makes no mention request when the capability lacks notifications', async () => {
     enableCapability(null);
     render(<Harness frame={{ unreadCount: 4, seq: 1 }} />);
     await act(async () => { window.dispatchEvent(new Event('focus')); });
-    expect(screen.queryByRole('button')).toBeNull();
-    expect(authenticatedFetch).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'notificationCenter.title' })).toBeTruthy();
+    expect(mentionCalls()).toHaveLength(0);
   });
 
-  it('renders no bell and makes no request when the chat capability is off', async () => {
+  it('keeps the bell but makes no mention request when the chat capability is off', async () => {
     publishServerCapabilities({ capabilities: { internalSessionChat: { supported: true, enabled: false, schema: 1, notifications: 1 } } });
     render(<Harness />);
-    expect(screen.queryByRole('button')).toBeNull();
-    expect(authenticatedFetch).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'notificationCenter.title' })).toBeTruthy();
+    expect(mentionCalls()).toHaveLength(0);
   });
 });
 
@@ -71,7 +74,7 @@ describe('NotificationsProvider count', () => {
     render(<Harness />);
     await act(async () => {});
     expect(authenticatedFetch).toHaveBeenCalledWith('/api/notifications/unread-count', expect.anything());
-    const bell = screen.getByRole('button', { name: 'mentionNotifications.bellLabel:3' });
+    const bell = screen.getByRole('button', { name: 'notificationCenter.bellLabel:3' });
     expect(bell.getAttribute('aria-haspopup')).toBe('dialog');
     expect(bell.getAttribute('aria-expanded')).toBe('false');
     expect(bell.textContent).toContain('3');
@@ -93,7 +96,7 @@ describe('NotificationsProvider count', () => {
     await act(async () => {});
     view.rerender(<Harness frame={{ unreadCount: 5, seq: 1 }} />);
     await act(async () => { resolve(response({ unreadCount: 2 })); });
-    expect(screen.getByRole('button', { name: 'mentionNotifications.bellLabel:5' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'notificationCenter.bellLabel:5' })).toBeTruthy();
   });
 
   it('refetches the count after a websocket reconnect and on window focus', async () => {
@@ -101,12 +104,12 @@ describe('NotificationsProvider count', () => {
     authenticatedFetch.mockResolvedValue(response({ unreadCount: 1 }));
     const view = render(<Harness />);
     await act(async () => {});
-    expect(authenticatedFetch).toHaveBeenCalledTimes(1);
+    expect(mentionCalls()).toHaveLength(1);
     view.rerender(<Harness epoch={1} />);
     await act(async () => {});
-    expect(authenticatedFetch).toHaveBeenCalledTimes(2);
+    expect(mentionCalls()).toHaveLength(2);
     await act(async () => { window.dispatchEvent(new Event('focus')); });
-    expect(authenticatedFetch).toHaveBeenCalledTimes(3);
+    expect(mentionCalls()).toHaveLength(3);
   });
 });
 
@@ -139,7 +142,7 @@ describe('NotificationsProvider first fetch (qa M1/L4)', () => {
     authenticatedFetch.mockResolvedValue(response({ unreadCount: 2 }));
     render(<Harness frame={{ unreadCount: 9, seq: 5 }} />);
     await act(async () => {});
-    expect(screen.getByRole('button', { name: 'mentionNotifications.bellLabel:2' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'notificationCenter.bellLabel:2' })).toBeTruthy();
   });
 
   it('announces nothing for frames that arrive before the first fetch resolves', async () => {
@@ -152,6 +155,6 @@ describe('NotificationsProvider first fetch (qa M1/L4)', () => {
     await act(async () => { resolve(response({ unreadCount: 3 })); });
     await act(async () => { vi.advanceTimersByTime(3100); });
     expect(screen.getByRole('status').textContent).toBe('');
-    expect(screen.getByRole('button', { name: 'mentionNotifications.bellLabel:3' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'notificationCenter.bellLabel:3' })).toBeTruthy();
   });
 });

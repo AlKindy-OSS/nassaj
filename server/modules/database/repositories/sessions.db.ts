@@ -12,6 +12,7 @@ import {
 } from '@/modules/database/repositories/session-discovery.db.js';
 import { visibleHistoryPredicateSql } from '@/modules/database/repositories/hidden-history.sql.js';
 import { nativeSessionPredicateSql } from '@/modules/database/repositories/native-session.sql.js';
+import { isSchemaGroupAvailable } from '@/modules/database/schema-catchup-registry.js';
 import { deleteSessionRows, type DeletionContext } from '@/modules/database/session-row-deletion.js';
 import { normalizeProjectPath } from '@/shared/utils.js';
 
@@ -369,6 +370,18 @@ export const sessionsDb = {
   },
 
   /**
+   * Distinct provider ids of every conversation of a path, archived and hidden
+   * (ADR-229) ones included. It exposes no conversation; the cost ledger uses it
+   * to name the harnesses whose past spend a project total cannot measure.
+   */
+  listProvidersByProjectPath(projectPath: string): string[] {
+    const rows = getConnection()
+      .prepare('SELECT DISTINCT provider FROM sessions WHERE project_path = ?')
+      .all(normalizeProjectPath(projectPath)) as { provider: string }[];
+    return rows.map((row) => row.provider);
+  },
+
+  /**
    * Display variant of {@link getSessionsByProjectPath} (ADR-229): the same
    * active rows minus conversations of removed harnesses. Project stats use it;
    * participant and skill scans keep the unfiltered reader.
@@ -622,7 +635,8 @@ export const sessionsDb = {
    *
    * Everything the run recorded against the temporary id moves with it:
    * `message_authors` (who wrote which message — the sidebar's attribution) and
-   * `session_participants` (visibility/ownership). The participant rows are
+   * `session_participants` (visibility/ownership), and the credential each writer's chat is
+   * pinned to (ADR-273 §3.3). The participant rows are
    * copied BEFORE the delete because they cascade with the session row. The stub
    * is only removed when it is genuinely a stub — a row with no transcript path —
    * so this can never delete a real conversation.
@@ -659,6 +673,9 @@ export const sessionsDb = {
          SELECT ?, user_id, role, first_seen, last_seen, message_count, attribution
          FROM session_participants WHERE session_id = ?`
       ).run(realId, stubId);
+      if (isSchemaGroupAvailable('credential_grants')) {
+        db.prepare('UPDATE OR IGNORE session_credential_pins SET session_id = ? WHERE session_id = ?').run(realId, stubId);
+      }
       // ADR-241-EXEMPT: rename, not deletion — the stub's rows moved to the real id above.
       db.prepare('DELETE FROM sessions WHERE session_id = ?').run(stubId);
     });

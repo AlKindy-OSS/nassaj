@@ -20,6 +20,7 @@ import { DEV_FULL_CAPABILITY, readLocalUpdatePolicy, publicLocalUpdatePolicy,
   inspectLocalUpdatePolicyGrant } from '../../scripts/lib/local-update-policy.mjs';
 import { writeLocalUpdatePolicy } from '../../scripts/lib/local-update-policy-write.mjs';
 import { gitControlPath, tryCommonGitDir } from '../../scripts/git-control-root.mjs';
+import { desktopProfileActive } from '../platform/desktop-profile.js';
 
 import { APP_ROOT, SAFE_SERVER_BUILD_ID } from './server-actions.js';
 
@@ -100,6 +101,8 @@ export function readLocalUpdateRuntimeIdentity() {
 
 /** Select update authority only from trusted process configuration, never a request or node.env. */
 export function resolveHostUpdateMode(env = process.env) {
+  // ADR-276: the installer updates the desktop edition; the variable can never name this mode.
+  if (desktopProfileActive()) return 'desktop';
   const mode = env.NASSAJ_UPDATE_MODE ?? 'release';
   if (!['release', 'local-main'].includes(mode)) throw Object.assign(new Error('local_update_mode_invalid'), { code: 'local_update_mode_invalid' });
   return mode;

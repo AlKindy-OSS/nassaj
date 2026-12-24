@@ -8,7 +8,6 @@
  *
  * Measured shapes (docs/ops/t1871-measurements.md):
  *   claude   ~/.local/bin/claude → ~/.local/share/claude/versions/<v>        (file)
- *   cursor   ~/.local/bin/cursor-agent → …/versions/<v>/cursor-agent         (dir)
  *   codex    ~/.local/bin/codex → <CODEX_HOME>/packages/standalone/current/bin/codex,
  *            current → releases/<v>                                         (dir)
  *   agy      ~/.local/bin/agy                                    (single file)
@@ -53,14 +52,6 @@ export function claudeLayout(binaryPath: string): BinaryLayoutSpec {
   if (!linkTarget(binaryPath)) throw snapshotError('SNAPSHOT_LAYOUT_MISMATCH');
   const versionsDir = path.dirname(realpathOrMismatch(binaryPath));
   return { layout: 'versioned-file', linkMode: 'hardlink', binaryPath, versionsDir, symlinks: [binaryPath] };
-}
-
-/** cursor: the launcher symlink points INTO one version DIR of `versions/`. */
-export function cursorLayout(binaryPath: string): BinaryLayoutSpec {
-  assertAbsolute(binaryPath);
-  if (!linkTarget(binaryPath)) throw snapshotError('SNAPSHOT_LAYOUT_MISMATCH');
-  const versionsDir = path.dirname(path.dirname(realpathOrMismatch(binaryPath)));
-  return { layout: 'versioned-dir', linkMode: 'hardlink', binaryPath, versionsDir, symlinks: [binaryPath] };
 }
 
 /** The codex standalone layout derived from the launcher link. */

@@ -319,6 +319,8 @@ class RolloutTail implements CodexRolloutTail {
   private filePath = '';
   private identity: FileIdentity = { dev: -1, ino: -1 };
   private drain = false;
+  /** The file was rotated, replaced or truncated: nothing more is read from it. */
+  private rolloutLost = false;
   private readonly stopper = new AbortController();
   private readonly read: RolloutReadState = { offset: 0, carry: [], carryBytes: 0, discarding: false };
   private readonly fold: ReturnType<typeof createCodexSpawnFold>;
@@ -355,7 +357,7 @@ class RolloutTail implements CodexRolloutTail {
   private async run(): Promise<void> {
     try {
       if (!(await this.attach())) return;
-      while (this.phase === 'tailing' && await pause(this.limits.pollMs, this.stopper.signal)) {
+      while (await pause(this.limits.pollMs, this.stopper.signal)) {
         await this.permit(this.stopper.signal, () => this.tick()).catch((error: unknown) => {
           if (!this.stopper.signal.aborted) throw error;
         });
@@ -366,7 +368,7 @@ class RolloutTail implements CodexRolloutTail {
           });
         }
       }
-      if (this.drain && this.phase === 'tailing' && this.spawnSeen) {
+      if (this.drain && !this.rolloutLost && this.spawnSeen) {
         // Bounded: a saturated read gate gives up the drain instead of delaying completion.
         await this.permit(AbortSignal.timeout(this.limits.drainTimeoutMs), () => this.tick());
       }
@@ -421,7 +423,7 @@ class RolloutTail implements CodexRolloutTail {
     if (!handle) return;
     const [onPath, onFd] = await Promise.all([lstat(this.filePath).catch(() => null), handle.stat()]);
     if (!sameFile(onPath, this.identity) || !sameFile(onFd, this.identity) || onFd.size < this.read.offset) {
-      this.phase = 'closed';
+      this.rolloutLost = true;
       this.stopper.abort();
       return;
     }
@@ -518,12 +520,12 @@ class RolloutTail implements CodexRolloutTail {
     this.options.signal?.removeEventListener('abort', this.onAbort);
     await this.childRefresh;
     await Promise.all([...this.children.values()].map((child) => child.handle.close().catch(() => undefined)));
-    this.phase = 'closed';
     this.read.carry = [];
     this.read.carryBytes = 0;
     const handle = this.handle;
     this.handle = null;
     await handle?.close().catch(() => {});
+    this.phase = 'closed';
   }
 }
 

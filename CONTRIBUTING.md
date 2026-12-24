@@ -1,224 +1,115 @@
-# Contributing to CloudCLI UI
+# Contributing to Nassaj
 
-Thanks for your interest in contributing to CloudCLI UI! Before you start, please take a moment to read through this guide.
+Bug reports, fixes, translations and documentation improvements are welcome. By taking part you agree to
+follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-## Before You Start
+## Before you start
 
-- **Search first.** Check [existing issues](https://github.com/siteboon/claudecodeui/issues) and [pull requests](https://github.com/siteboon/claudecodeui/pulls) to avoid duplicating work.
-- **Discuss first** for new features. Open an [issue](https://github.com/siteboon/claudecodeui/issues/new) to discuss your idea before investing time in implementation. We may already have plans or opinions on how it should work.
-- **Bug fixes are always welcome.** If you spot a bug, feel free to open a PR directly.
+- Search the [issues](https://github.com/AlKindy-OSS/nassaj/issues) and
+  [pull requests](https://github.com/AlKindy-OSS/nassaj/pulls) first.
+- For a new feature or a large change, open an issue and agree on the approach before writing code.
+- Never report a vulnerability in an issue or pull request. Follow [SECURITY.md](SECURITY.md).
 
-## Prerequisites
+## How a pull request is taken in
 
-- [Node.js](https://nodejs.org/) 22 or later
-- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) installed and configured
+Development happens in a private repository. This public repository is an export of it: each commit on
+`main` is one release. A pull request here is therefore not merged with the GitHub button.
 
-## Getting Started
+1. Open the pull request against `main`.
+2. Maintainers review it here, and may ask for changes.
+3. If it is accepted, a maintainer applies the change in the private repository.
+4. The change ships in the next release and appears here as part of that release's commit.
 
-1. Fork the repository
-2. Clone your fork:
-   ```bash
-   git clone https://github.com/<your-username>/claudecodeui.git
-   cd claudecodeui
-   ```
-3. Install dependencies:
-   ```bash
-   npm install
-   ```
-4. Start the development server:
-   ```bash
-   npm run dev
-   ```
-5. Create a branch for your changes:
-   ```bash
-   git checkout -b feat/your-feature-name
-   ```
+Your own commits will not appear in the public history, because each release is a single commit.
 
-## Project Structure
+## Set up a development copy
 
-```
-claudecodeui/
-├── src/              # React frontend (Vite + Tailwind)
-│   ├── components/   # UI components
-│   ├── contexts/     # React context providers
-│   ├── hooks/        # Custom React hooks
-│   ├── i18n/         # Internationalization and translations
-│   ├── lib/          # Shared frontend libraries
-│   ├── types/        # TypeScript type definitions
-│   └── utils/        # Frontend utilities
-├── server/           # Express backend
-│   ├── routes/       # API route handlers
-│   ├── middleware/    # Express middleware
-│   ├── database/     # SQLite database layer
-│   └── tools/        # CLI tool integrations
-├── shared/           # Code shared between client and server
-└── public/           # Static assets, icons, PWA manifest
+You need Git and Node.js 22 or 24. Fork the repository, then:
+
+```bash
+git clone https://github.com/<your-username>/nassaj.git
+cd nassaj
+npm install --include=dev
+cp .env.example .env
+chmod 600 .env
+npm run dev
 ```
 
-## Development Workflow
+Set `HOST=127.0.0.1` in `.env` to keep the development server on your own machine. If you already run
+Nassaj under the same user account, also set a different `DATABASE_PATH` and `SERVER_PORT`.
 
-- `npm run dev` — Start both the frontend and backend in development mode
-- `npm run build` — Create a production build
-- `npm run server` — Start only the backend server
-- `npm run client` — Start only the Vite dev server
+Open `http://localhost:5173`. On the first start the terminal prints a user name and a one-time
+password for the owner account. Reloading is automatic for the interface; restart the command after a
+server change. You need an installed and signed-in agent only to run sessions.
 
-## Making Changes
+`npm run build` is not part of development. It stops with `node_update_button_required`, because
+installed copies are updated from inside the app. Use `npm run dev`.
 
-### Bug Fixes
+## Commands
 
-- Reference the issue number in your PR if one exists
-- Describe how to reproduce the bug in your PR description
-- Add a screenshot or recording for visual bugs
+| Command | What it does |
+|---|---|
+| `npm run dev` | Starts the server and the interface for development |
+| `npm run doctor` | Checks your setup without changing anything |
+| `npm run typecheck` | Checks types in the interface and the server |
+| `npm run test:src` | Runs the interface unit tests that need no browser environment |
+| `npm run test:client -- <file>` | Runs one interface component test |
+| `npm run test:server -- <file>` | Runs one server test |
+| `npx eslint <file>` | Checks the style of one file |
 
-### New Features
+Before opening a pull request, run `npm run typecheck`, `npm run test:src`, and the tests for the files
+you changed. The first two also run on every pull request, on Node.js 22 and 24.
 
-- Keep the scope focused — one feature per PR
-- Include screenshots or recordings for UI changes
+Two commands do not pass in a public copy, even without your changes:
 
-### Documentation
+- `npm run lint` reports errors for files that are not in the public repository. Check the files you
+  changed with `npx eslint` instead.
+- `npm run test:server` without a file name runs tests that depend on the maintainers' environment.
 
-- Documentation improvements are always welcome
-- Keep language clear and concise
+## Project structure
 
-## Commit Convention
+| Path | Contents |
+|---|---|
+| `src/` | Web interface: React, Vite and Tailwind CSS |
+| `src/i18n/locales/` | Interface translations |
+| `server/` | Express server, WebSocket and SQLite database |
+| `shared/` | Code used by both the interface and the server |
+| `docs/team-wiki/` | User guide, shown inside the app |
+| `scripts/` | Build, update and maintenance tools |
+| `desktop/` | Source of the Windows desktop edition |
 
-We follow [Conventional Commits](https://conventionalcommits.org/) to generate release notes automatically. Every commit message should follow this format:
+## Making a change
 
-```
+- Keep each pull request to one topic.
+- Add or update a test for a fix or a feature.
+- Put interface text in the translation files, in both Arabic and English.
+- Check interface changes in both right-to-left and left-to-right, and attach a screenshot.
+- Do not include secrets, personal data or private addresses in code, tests or screenshots.
+
+## Commit messages
+
+Commits follow [Conventional Commits](https://www.conventionalcommits.org/), and a Git hook checks them:
+
+```text
 <type>(optional scope): <description>
 ```
 
-Use imperative, present tense: "add feature" not "added feature" or "adds feature".
+For example, `fix(editor): keep the cursor position after saving`. Common types are `feat`, `fix`, `perf`,
+`refactor`, `docs`, `style`, `test`, `build`, `ci` and `chore`. Keep every line within 100 characters.
 
-**Release notes travel with the change.** A feature or fix that users or operators should hear about
-adds one fragment, `docs/releases/next/<ID>.md`, in the same commit (format in
-[docs/releases/next/README.md](docs/releases/next/README.md)). A change with nothing to announce
-carries the trailer `Release-Notes: none` instead.
+You do not need to change the version, `CHANGELOG.md` or the release notes; maintainers do that.
 
-### Types
+## Versioning and releases
 
-| Type | Description |
-|------|-------------|
-| `feat` | A new feature |
-| `fix` | A bug fix |
-| `perf` | A performance improvement |
-| `refactor` | Code change that neither fixes a bug nor adds a feature |
-| `docs` | Documentation only |
-| `style` | CSS, formatting, visual changes |
-| `chore` | Maintenance, dependencies, config |
-| `ci` | CI/CD pipeline changes |
-| `test` | Adding or updating tests |
-| `build` | Build system changes |
+Versions have four numbers. A large set of changes raises the second (`2.3.0.0` to `2.4.0.0`), a small
+feature the third, and a fix the fourth. The numbers after the raised one return to zero.
 
-### Examples
+For maintainers:
+Before building the release, update `CHANGELOG.md` and `docs/team-wiki/00-updates.md`.
+Head the wiki entry with the exact four-part release number.
+Version preparation fails closed if that wiki entry is missing.
 
-```bash
-feat: add conversation search
-feat(i18n): add Japanese language support
-fix: redirect unauthenticated users to login
-fix(editor): syntax highlighting for .env files
-perf: lazy load code editor component
-refactor(chat): extract message list component
-docs: update API configuration guide
-```
+## Licence
 
-### Breaking Changes
-
-Add `!` after the type or include `BREAKING CHANGE:` in the commit footer:
-
-```bash
-feat!: redesign settings page layout
-```
-
-## Pull Requests
-
-- Give your PR a clear, descriptive title following the commit convention above
-- Fill in the PR description with what changed and why
-- Link any related issues
-- Include screenshots for UI changes
-- Make sure the build passes (`npm run build`)
-- Keep PRs focused — avoid unrelated changes
-
-## Versioning
-
-Four levels, from the largest change to the smallest. The version in
-`package.json` is the single source of truth; the UI, `/status` and the git tag
-all read it.
-
-| Level | Shape | When |
-|---|---|---|
-| Major batch of changes | increment segment 2, e.g. `1.41.0.0` → `1.42.0.0` | many changes at once, a reworked area, anything an operator should read release notes before taking |
-| Small feature | increment segment 3, e.g. `1.42.0.0` → `1.42.1.0` | one new capability that does not change how anything existing behaves |
-| Bug fix | increment segment 4, e.g. `1.42.0.0` → `1.42.0.1` | a fix to already-released behavior, with no new capability |
-
-The fourth segment exists so a fix is never mistaken for a feature. It resets
-whenever any segment to its left moves: `1.41.0.3` + a small feature → `1.41.1.0`,
-and the next fix on top of that is `1.41.1.1`. Release identities always carry
-all four canonical numeric segments.
-
-Two consequences worth knowing before you reach for tooling:
-
-- **`release-it` and `npm publish` assume three-segment SemVer.** They are not
-  part of Nassaj's release path. This private, unpublished package validates the
-  exact four-part identity with `release.sh` and the governed GitHub workflow.
-- **Bump the version in the same commit as the change it describes**, so a
-  deployed node's `/status` names exactly the code it is running.
-
-## Merging into main
-
-**Rule (owner, 2026-12-19), development repository only: run `npm run release:fast-checks` on the
-merged tree before moving `main`, and move it only when the checks pass.** No hook enforces it;
-details are in `docs/RELEASING.md`, "Fast checks before main".
-
-**القاعدة (المالك، 2026-12-19)، في مستودع التطوير وحده: شغّل `npm run release:fast-checks` على
-الشجرة المدموجة قبل تحريك `main`، ولا تحرّكه إلا إذا نجحت الفحوصات.** لا يفرضها خطّاف.
-
-## Releases
-
-### Release authorization / إذن الإصدار
-
-A general request such as “publish the changes” (`انشر التعديلات`) does not
-authorize a GitHub push or the creation of a GitHub Release. Each remote
-operation requires separate, explicit owner authorization that names GitHub,
-states whether `push` and/or a GitHub Release is intended, and identifies the
-target ref or release version.
-
-لا يُعد طلب عام مثل «انشر التعديلات» إذناً بدفع التغييرات إلى GitHub أو إنشاء
-GitHub Release. تتطلب كل عملية بعيدة إذناً مستقلاً وصريحاً من المالك يسمّي
-GitHub، ويحدد هل المقصود `push` و/أو GitHub Release، ويعيّن المرجع أو رقم
-الإصدار المستهدف.
-
-Prepare the exact version locally, review and commit it, then build and verify
-the release locally and upload the prebuilt assets to GitHub. Do not dispatch
-GitHub Actions builds or change billing/spending limits. Before pushing a
-branch or tag, verify that its workflow triggers cannot start hosted builds.
-See the [local release publication guide](docs/local-release-publication.md)
-and [ADR-150](alkindy/decisions/adr150-local-release-publication.md).
-
-المسار المعتمد بقرار المالك في 2026-09-09: البناء والتحقق محلياً، ثم دفع الكود
-والوسم ورفع حزم الإصدار الجاهزة إلى GitHub. لا تشغيل لبناء Actions ولا تعديل
-للفوترة. نشر العميل المحلي وتحديث عقد الأسطول مرحلتان مستقلتان عن إصدار GitHub.
-
-The version preparation script never reads `.env`,
-creates tags, pushes, publishes to npm, or mutates anything unless `--write` is
-provided explicitly.
-
-```bash
-./release.sh 1.42.0.0          # validate only
-./release.sh 1.42.0.0 --write  # update package.json and package-lock.json
-```
-
-Before building the release, update `CHANGELOG.md` and the human-facing
-Arabic wiki page `docs/team-wiki/00-updates.md` with an entry headed by the
-exact four-part release number. Version preparation fails closed if that wiki
-entry is absent. Build an exact, clean, reviewed release candidate while
-preserving concurrent work in the live tree; run the full quality and security
-gates locally. Bind package/lock versions, source commit, tag, runtime assets
-and manifest to the same identity. Publish the complete GitHub Release only
-after verifying uploaded assets, then verify `releases/latest` and updater
-discovery. A successful push alone is not a release. This path does not publish
-to npm.
-
-## License
-
-By contributing, you agree that your contributions will be licensed under the [AGPL-3.0-or-later License](LICENSE), including the additional terms specified in Section 7 of the LICENSE file.
+By contributing, you agree that your contribution is licensed under [AGPL-3.0-or-later](LICENSE),
+including the additional terms under section 7 in that file.

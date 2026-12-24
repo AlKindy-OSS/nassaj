@@ -34,6 +34,7 @@ import { defaultProcScanDeps, procClockNowMs, readProcStat, scanTaggedProcesses 
 import type { TaggedScanResult, TaggedScanTarget } from '@/modules/execution-permissions/tagged-process-scan.js';
 // eslint-disable-next-line boundaries/dependencies
 import * as leaseTable from '@/modules/turn-supervisor/resource-admission.js';
+import { platformSupports } from '@/platform/capabilities.js';
 import { systemResourceSampler, type SystemResourceSample } from '@/services/system-resource-sampler.service.js';
 
 export const CODEX_HELPERS_MEMORY_LIMIT = 80;
@@ -363,6 +364,8 @@ export class CodexHelpersLeases {
 
   /** Reclaim that never throws (sizing, ticks and boot call it opportunistically). */
   reclaimSafely(): number {
+    // Without /proc no Codex runs here (ADR-276), so no lease can be left behind.
+    if (!platformSupports('process-identity')) return 0;
     try {
       return this.reclaim();
     } catch (error) {

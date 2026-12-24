@@ -138,7 +138,8 @@ export const projectionReadDeps: ProjectionReadDeps = {
     try {
       const read = store.readVendorLedgerState(userId, vendorId);
       if (read.state === 'unreadable') return null;
-      return read.state === 'ok' ? read.ledger.entries as LedgerEntry[] : [];
+      return read.state === 'ok'
+        ? (read.ledger.entries as LedgerEntry[]).filter((entry) => !store.isCredentialHomeLedgerEntry(entry)) : [];
     } catch {
       return null;
     }

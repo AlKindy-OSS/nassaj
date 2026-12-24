@@ -106,6 +106,8 @@ type UseShellConnectionResult = {
   isReconnecting: boolean;
   /** True after the owner closed this shell to install an update (B-1448). */
   closedForUpdate: boolean;
+  /** True once a server on Windows said that agents typed here see secrets. */
+  secretsNotHidden: boolean;
   closeSocket: () => void;
   connectToShell: (options?: { forceRestart?: boolean }) => void;
   disconnectFromShell: (options?: { suppressAutoConnect?: boolean }) => void;
@@ -136,6 +138,7 @@ export function useShellConnection({
   const [isConnecting, setIsConnecting] = useState(false);
   const [isReconnecting, setIsReconnecting] = useState(false);
   const [closedForUpdate, setClosedForUpdate] = useState(false);
+  const [secretsNotHidden, setSecretsNotHidden] = useState(false);
   const connectingRef = useRef(false);
   const forceRestartOnInitRef = useRef(false);
   const suppressAutoConnectRef = useRef(false);
@@ -268,6 +271,11 @@ export function useShellConnection({
           clearReconnectTimer();
         }
         onShellErrorRef?.current?.({ message: text, code });
+        return;
+      }
+
+      if (message.type === 'secrets_not_hidden') {
+        setSecretsNotHidden(true);
         return;
       }
 
@@ -662,6 +670,7 @@ export function useShellConnection({
     isConnecting,
     isReconnecting,
     closedForUpdate,
+    secretsNotHidden,
     closeSocket,
     connectToShell,
     disconnectFromShell,

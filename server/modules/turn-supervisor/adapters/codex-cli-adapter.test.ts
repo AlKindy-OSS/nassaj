@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import { access, mkdtemp, rm } from 'node:fs/promises';
 import { describe, it } from 'node:test';
 
+// eslint-disable-next-line boundaries/dependencies -- test seam, not a public export of the module.
+import { CODEX_POLICY_CODES, CodexPolicyRefusal, setCodexRunPolicyForTests } from '../../providers/list/codex/codex-run-policy.js';
 import { setCodexRuntimeEvaluatorForTests } from '../../../shared/codex-runtime-compat.js';
 
 import { codexCliAdapterInternals, createCodexCliAdapter } from './codex-cli-adapter.js';
 
 // The stand-in identity below is not a real release; accept it for the compat verdict.
 setCodexRuntimeEvaluatorForTests(async () => ({ compatible: true, version: '0.156.0', reason: null, checks: {} }));
+// Nor can it prove the permission hook (ADR-275 S6).
+setCodexRunPolicyForTests(async () => null);
 
 // T-1872: a frozen machine-release identity stands in for ~/.local/bin/codex.
 const machineIdentity = Object.freeze({
@@ -177,5 +181,30 @@ describe('Codex CLI Turn Supervisor adapter', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it('ADR-275 F2: the role starts with the permission hook, denies what would ask, and closes it', async () => {
+    const seen: { request?: unknown; unattended?: unknown; proveTrust?: unknown; ended: number; confirmed: number } = { ended: 0, confirmed: 0 };
+    setCodexRunPolicyForTests(async (input) => {
+      Object.assign(seen, { request: input.request, unattended: input.unattended, proveTrust: input.proveTrust });
+      return { configLines: ['hooks.a=1'], env: { NASSAJ_CODEX_POLICY_SOCKET: '/s' }, expectedHook: { key: 'k', hash: 'h' }, unrestricted: false,
+        confirm: () => { seen.confirmed += 1; }, setSession() {}, endTurn() {}, end: () => { seen.ended += 1; } };
+    });
+    let launch: { args: readonly string[]; env: NodeJS.ProcessEnv } | undefined;
+    const adapter = createCodexCliAdapter({
+      governanceProbe: () => true, executableProbe: async () => true, ...machine, resolveEnv: () => ({ PATH: '/usr/bin' }),
+      spawnCapture: async ({ args, env }) => { launch = { args, env }; return { code: 0, stdout: jsonl('ok'), stderr: '' }; },
+    });
+    const invoke = () => adapter.invoke({ provider: 'codex', userId: 9, model: 'gpt', prompt: 'x', persist: false, writer: { capture() {} } });
+    try {
+      await invoke();
+      assert.deepEqual(launch?.args.slice(0, 3), ['exec', '--config', 'hooks.a=1']);
+      assert.equal(launch?.env.NASSAJ_CODEX_POLICY_SOCKET, '/s');
+      assert.deepEqual(seen, { request: { permissionMode: 'default' }, unattended: true, proveTrust: true, ended: 1, confirmed: 1 });
+      launch = undefined;
+      setCodexRunPolicyForTests(async () => { throw new CodexPolicyRefusal(CODEX_POLICY_CODES.update); });
+      await assert.rejects(invoke(), /Update Codex in Settings/u);
+      assert.equal(launch, undefined, 'nothing was started');
+    } finally { setCodexRunPolicyForTests(async () => null); }
   });
 });

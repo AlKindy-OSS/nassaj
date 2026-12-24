@@ -27,6 +27,7 @@ interface CapabilityBinding {
   readonly adapter: TurnAdapterRegistration;
   readonly provider: string;
   readonly userId: string;
+  readonly credential: TurnAdapterProbeRequest['credential'];
   readonly expiresAt: number;
   used: boolean;
 }
@@ -129,6 +130,7 @@ export class TurnAdapterRegistry {
         ...invocation,
         provider: binding.provider as never,
         userId: binding.userId,
+        credential: binding.credential,
       });
     } finally {
       if (execution) execution.active -= 1;
@@ -175,6 +177,7 @@ export class TurnAdapterRegistry {
       adapter,
       provider: request.provider,
       userId: String(request.userId),
+      credential: request.credential ?? null,
       expiresAt: this.#now() + this.#capabilityTtlMs,
       used: false,
     });

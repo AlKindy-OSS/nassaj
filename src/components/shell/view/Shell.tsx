@@ -23,6 +23,7 @@ import ShellConnectionOverlay from './subcomponents/ShellConnectionOverlay';
 import ShellEmptyState from './subcomponents/ShellEmptyState';
 import ShellHeader from './subcomponents/ShellHeader';
 import ShellMinimalView from './subcomponents/ShellMinimalView';
+import SecretsNotHiddenNotice from './subcomponents/SecretsNotHiddenNotice';
 import TerminalShortcutsPanel from './subcomponents/TerminalShortcutsPanel';
 
 type CliPromptOption = { number: string; label: string };
@@ -106,6 +107,7 @@ export default function Shell({
     isConnecting,
     isReconnecting,
     closedForUpdate,
+    secretsNotHidden,
     authUrl,
     authUrlVersion,
     connectToShell,
@@ -392,6 +394,8 @@ export default function Shell({
         terminalThemeId={terminalThemeId}
         onTerminalThemeChange={setTerminalThemeId}
       />
+
+      {secretsNotHidden && <SecretsNotHiddenNotice />}
 
       <div className="relative flex-1 overflow-hidden p-2">
         <div

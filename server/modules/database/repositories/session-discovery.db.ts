@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 import type { Database } from 'better-sqlite3';
 
 import { getConnection } from '@/modules/database/connection.js';
@@ -8,6 +10,7 @@ import {
   OPERATOR_TREE,
   isCrossMemberPath,
   isSameSourceTree,
+  isStrictlyInsideMemberDir,
   memberTreeKey,
   sourceTreeKeys,
 } from '@/modules/database/repositories/session-source-tree.js';
@@ -15,7 +18,8 @@ import { isForeignTempRootPath } from '@/modules/database/temp-root-guard.js';
 import { isForeignTestRunPath } from '@/modules/database/test-run-root-guard.js';
 import { parseStoredTimestampMs } from '@/modules/database/utils/timestamps.js';
 import { logicalProjectPathForWorkspace } from '@/modules/session-workspaces/index.js';
-import { credentialPrincipalId } from '@/services/isolation/credential-principal.js';
+import { credentialOwnerId, resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
+import { codexCredentialHome, extraLivesInOwnHome, isExtraHandle } from '@/services/isolation/credential-extras.js';
 // eslint-disable-next-line boundaries/no-unknown -- shared guard (B-1373), same seam as project-management
 import { isForbiddenProjectRoot } from '@/shared/secret-path-guard.js';
 import { normalizeProjectPath } from '@/shared/utils.js';
@@ -35,7 +39,8 @@ import { pathHasGitDirSegment } from '../../../../shared/git-safety.js';
  *     to the canonical form of the stored value, `normalize(old) === new` (d);
  *   - `jsonl_path` changes only to a file in the same member tree as the stored
  *     path (a, b); a NULL stored path (g) is filled only from the tree of a
- *     credential principal (or own tree) of a recorded spawn participant, or the
+ *     credential principal (or own tree) of a recorded spawn participant, the
+ *     `sessions` of the shared extra Codex key they run on (ADR-273), or the
  *     operator/shared root. A refused source writes nothing at all — its name
  *     and timestamps are as untrusted as its path;
  *   - otherwise only timestamps and the name are written.
@@ -181,20 +186,38 @@ function grantProviderKey(provider: string): string {
   return provider === 'antigravity' ? 'agy' : provider;
 }
 
+/** The recorded spawn participants of a session; an ADR-173 shared writer is not one. */
+function spawnParticipants(db: Database, sessionId: string): Array<number | string> {
+  const rows = db.prepare(`SELECT DISTINCT user_id FROM session_participants
+    WHERE session_id = ? AND attribution <> 'shared_write'`)
+    .all(sessionId) as Array<{ user_id: number | string }>;
+  return rows.map((row) => row.user_id);
+}
+
+/**
+ * ADR-273: true when a Codex transcript lies in the `sessions` directory of the shared EXTRA key
+ * a participant runs this session on. That key's own directory only: the owner's tree, and the
+ * homes of their other keys, stay refused.
+ */
+function isInSharedExtraCodexHome(participants: Array<number | string>, sessionId: string, candidate: string): boolean {
+  return participants.some((user) => {
+    const handle = resolveCredentialChoice({ user, unit: 'codex', sessionId });
+    return handle !== null && isExtraHandle(handle)
+      && isStrictlyInsideMemberDir(candidate, path.join(codexCredentialHome(handle.ownerId, handle.credentialId), 'sessions'));
+  });
+}
+
 /**
  * Trees allowed to fill a NULL `jsonl_path` (case g): the operator/shared root,
  * plus each recorded spawn participant's own tree and credential-principal tree.
  * An ADR-173 shared writer's tree never qualifies: the conversation's one
  * recorded file lives in its creator's tree and is never rebound.
  */
-function allowedFillTrees(db: Database, sessionId: string, provider: string): Set<string> {
+function allowedFillTrees(participants: Array<number | string>, provider: string): Set<string> {
   const allowed = new Set([OPERATOR_TREE]);
-  const rows = db.prepare(`SELECT DISTINCT user_id FROM session_participants
-    WHERE session_id = ? AND attribution <> 'shared_write'`)
-    .all(sessionId) as Array<{ user_id: number | string }>;
-  for (const { user_id: userId } of rows) {
+  for (const userId of participants) {
     allowed.add(memberTreeKey(userId));
-    const principal = credentialPrincipalId(userId, grantProviderKey(provider));
+    const principal = credentialOwnerId(userId, grantProviderKey(provider));
     if (principal !== null && principal !== undefined) allowed.add(memberTreeKey(principal));
   }
   return allowed;
@@ -208,8 +231,11 @@ function jsonlRefusal(db: Database, sessionId: string, row: StoredSessionRow, ca
   }
   const keys = sourceTreeKeys(candidate);
   if (keys.size === 0) return 'jsonl_path_invalid';
-  const allowed = allowedFillTrees(db, sessionId, row.provider);
-  return [...keys].every((key) => allowed.has(key)) ? null : 'jsonl_path_fill_non_participant_tree';
+  const participants = spawnParticipants(db, sessionId);
+  const allowed = allowedFillTrees(participants, row.provider);
+  if ([...keys].every((key) => allowed.has(key))) return null;
+  if (extraLivesInOwnHome(row.provider) && isInSharedExtraCodexHome(participants, sessionId, candidate)) return null;
+  return 'jsonl_path_fill_non_participant_tree';
 }
 
 /** True when an existing `project_path` may become `next` (cases c and d). */

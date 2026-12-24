@@ -690,7 +690,7 @@ async function checkGitlinks({ git, target, targetIsLocal }) {
 
 function checkExchangeCapability(supported) {
     if (supported === true) {
-        return clear('exchange_capability', { ar: 'الأداة mv تدعم ‎--exchange‎ و‎--no-copy‎.', en: 'mv supports --exchange and --no-copy.' });
+        return clear('exchange_capability', { ar: 'المضيف يدعم التبديل الذرّي للمجلدات.', en: 'This host can exchange directories atomically.' });
     }
     if (supported === null) {
         return blocker('exchange_capability',
@@ -698,8 +698,8 @@ function checkExchangeCapability(supported) {
             { ar: 'ثبّت اعتماديات التطوير (npm install --include=dev) ثم أعد الفحص.', en: 'Install the dev dependencies (npm install --include=dev), then re-run.' });
     }
     return blocker('exchange_capability',
-        { ar: 'الأداة mv لا تدعم ‎--exchange --no-copy‎، والتفعيل يشغّلها بلا بديل.', en: 'mv lacks --exchange --no-copy, and activation runs it with no fallback.' },
-        { ar: 'ثبّت GNU coreutils 9 فأحدث على هذه العقدة.', en: 'Install GNU coreutils 9 or newer on this node.', command: 'mv --help | grep -- --exchange' });
+        { ar: 'لا تدعم الأداة mv خيارَي ‎--exchange --no-copy‎، ولا يعمل البديل عبر Perl، والتفعيل يحتاج أحدهما.', en: 'mv lacks --exchange --no-copy and the Perl renameat2 call does not work either; activation needs one of them.' },
+        { ar: 'ثبّت GNU coreutils 9.5 فأحدث، أو الحزمة perl-base على Linux بمعمارية x64 أو arm64.', en: 'Install GNU coreutils 9.5 or newer, or perl-base on Linux x64 or arm64.', command: 'mv --help | grep -- --exchange; /usr/bin/perl -v' });
 }
 
 function realOrResolved(target) {

@@ -9,7 +9,6 @@ import { hasErrorCode } from './errors.js';
 import { loadManifest, writeManifest, type HarnessSnapshotManifest } from './manifest.js';
 import { ensurePrivateDir } from './paths.js';
 import {
-  backupStores,
   CODEX_STORE,
   enumerateStoreCoverage,
   estimateStoreBackupBytes,
@@ -19,7 +18,7 @@ import {
   rollForwardStoreRestore,
   storesFingerprint,
 } from './store-backup.js';
-import { makeFixtureRoot, makeManifest, modeOf, removeFixture, writeFixtureFile } from './__tests__/fixtures.js';
+import { legacyStoreBackup, makeFixtureRoot, makeManifest, removeFixture, writeFixtureFile } from './__tests__/fixtures.js';
 
 const root = makeFixtureRoot();
 after(() => removeFixture(root));
@@ -46,7 +45,7 @@ function world() {
 
 function backedUp(w: { home: string; snap: string }): HarnessSnapshotManifest {
   const cov = enumerateStoreCoverage(SPECS, w.home);
-  const m = makeManifest({ stores: backupStores(cov, w.snap, noHolders) });
+  const m = makeManifest({ stores: legacyStoreBackup(cov, w.snap) });
   writeManifest(w.snap, m);
   return m;
 }
@@ -89,23 +88,20 @@ test('coverage: host + every member home, absent recorded, sets carry wal/shm', 
   assert.equal(estimateStoreBackupBytes(cov), 'host-dbhost-walhost-shmm1-logsm1-oc'.length);
 });
 
-test('backup copies each set (0600, sha), pre fingerprint equals live; change detected', () => {
+test('the store record: copies per set, pre fingerprint equals live; change detected', () => {
   const w = world();
   const m = backedUp(w);
   const rec = m.stores!;
   assert.equal(rec.totalBytes, 'host-dbhost-walhost-shmm1-logsm1-oc'.length);
   const wal = rec.sets.find((s) => s.base === 'state_5.sqlite')!.members[1];
   assert.equal(fs.readFileSync(path.join(w.snap, wal.backupRel!), 'utf8'), 'host-wal');
-  assert.equal(modeOf(path.join(w.snap, wal.backupRel!)), 0o600);
   assert.equal(storesFingerprint(rec.coverage), rec.preFingerprint);
   writeFixtureFile(path.join(w.home, '.nassaj-users/2/.codex/new.sqlite'), 'x', 0o600);
   assert.notEqual(storesFingerprint(rec.coverage), rec.preFingerprint, 'a store appearing in an absent dir changes it');
 });
 
-test('backup refuses when a holder is reported, and a symlinked member', () => {
+test('a symlinked member is refused', () => {
   const w = world();
-  const cov = enumerateStoreCoverage(SPECS, w.home);
-  assert.throws(() => backupStores(cov, w.snap, () => { throw new Error('held'); }), /held/);
   fs.symlinkSync('/etc/hostname', path.join(w.home, '.codex/other.sqlite-wal'));
   writeFixtureFile(path.join(w.home, '.codex/other.sqlite'), 'x', 0o600);
   assert.throws(() => enumerateStoreCoverage(SPECS, w.home), code('SNAPSHOT_UNSAFE_ENTRY'));
@@ -171,7 +167,7 @@ test('error during swapping → journal stays at swapping; roll-forward complete
   const m = backedUp(w);
   drift(w.home);
   const beforeStep = (p: string, i: number) => { if (p === 'swapping' && i === 2) throw new Error('injected'); };
-  assert.throws(() => restoreStores(w.snap, m, 'auto', { assertNoHolders: noHolders, beforeStep }), /injected/);
+  assert.throws(() => restoreStores(w.snap, m, 'manual', { assertNoHolders: noHolders, beforeStep }), /injected/);
   const journal = loadManifest(w.snap);
   assert.equal(journal.restore?.phase, 'swapping');
   assert.equal(rollForwardStoreRestore(w.snap, journal).restore?.phase, 'committed');
@@ -179,39 +175,105 @@ test('error during swapping → journal stays at swapping; roll-forward complete
   for (const [rel, content] of Object.entries(pre)) assert.equal(live[rel], content, rel);
 });
 
-test('roll-forward refuses a swapped file whose digest no longer matches', () => {
+/** A manual restore cut before swap `index`; op 0 is the host database, 1 and 2 its sidecars. */
+function cutSwap(index: number) {
   const w = world();
   const m = backedUp(w);
-  const beforeStep = (p: string, i: number) => { if (p === 'swapping' && i === 1) throw new Error('injected'); };
-  assert.throws(() => restoreStores(w.snap, m, 'auto', { assertNoHolders: noHolders, beforeStep }));
-  const journal = loadManifest(w.snap);
-  const first = journal.restore!.files.find((f) => f.op === 'stage')!;
-  fs.writeFileSync(first.target, 'changed after swap');
-  assert.throws(() => rollForwardStoreRestore(w.snap, journal), code('SNAPSHOT_TAMPERED'));
+  drift(w.home);
+  const beforeStep = (p: string, i: number) => { if (p === 'swapping' && i === index) throw new Error('injected'); };
+  assert.throws(() => restoreStores(w.snap, m, 'manual', { assertNoHolders: noHolders, beforeStep }));
+  return { ...w, store: path.join(w.home, '.codex/state_5.sqlite') };
+}
+
+test('a file already swapped in and written since is finished, never a reason for manual repair', () => {
+  const w = cutSwap(3);
+  fs.writeFileSync(w.store, 'used-after-swap');
+  assert.equal(rollForwardStoreRestore(w.snap, loadManifest(w.snap)).restore?.phase, 'committed');
+  assert.equal(fs.readFileSync(w.store, 'utf8'), 'used-after-swap');
+  assert.equal(fs.readFileSync(path.join(w.home, '.nassaj-users/1/.codex/logs_2.sqlite'), 'utf8'), 'm1-logs', 'the rest completes');
 });
 
-// Real crash: a child process hard-exits before a file op; boot resume must settle it.
-for (const [phase, index, expectRestored] of [
-  ['staging', 2, false], ['asiding', 1, false], ['swapping', 0, true], ['swapping', 3, true],
+test('a used database never receives the staged WAL of the backup; that WAL is kept aside', () => {
+  const w = cutSwap(1);
+  fs.writeFileSync(w.store, 'used-after-swap');
+  writeFixtureFile(`${w.store}-wal`, 'its-own-wal', 0o600);
+  rollForwardStoreRestore(w.snap, loadManifest(w.snap));
+  assert.equal(fs.readFileSync(w.store, 'utf8'), 'used-after-swap');
+  assert.equal(fs.readFileSync(`${w.store}-wal`, 'utf8'), 'its-own-wal');
+  assert.ok(Object.entries(snapshotLive(w.home)).some(([k, v]) => k.includes('-wal.nassaj-pre-restore-') && v === 'host-wal'));
+  assert.equal(Object.keys(snapshotLive(w.home)).some((k) => k.includes('.nassaj-restore-')), false);
+});
+
+test('a staged file and its target both gone cannot be completed', () => {
+  const w = cutSwap(1);
+  fs.rmSync(w.store);
+  assert.throws(() => rollForwardStoreRestore(w.snap, loadManifest(w.snap)), code('SNAPSHOT_TAMPERED'));
+});
+
+// ADR-275 F7: an automatic restore is undone even from `swapping`; the one the owner asked for completes.
+for (const [phase, index, kind, expectRestored] of [
+  ['staging', 2, 'manual', false], ['asiding', 1, 'manual', false], ['swapping', 0, 'manual', true], ['swapping', 3, 'manual', true],
+  ['swapping', 0, 'auto', false], ['swapping', 3, 'auto', false],
 ] as const) {
-  test(`crash in ${phase}#${index} → resumeStoreRestore ${expectRestored ? 'rolls forward' : 'reverts'}`, () => {
+  test(`crash in ${kind} ${phase}#${index} → resumeStoreRestore ${expectRestored ? 'rolls forward' : 'reverts'}`, () => {
     const w = world();
     const pre = snapshotLive(w.home);
     backedUp(w);
     drift(w.home);
     const drifted = snapshotLive(w.home);
-    const res = spawnSync(process.execPath, ['--import', 'tsx', CHILD, w.snap, phase, String(index)], { env: process.env, encoding: 'utf8' });
+    const res = spawnSync(process.execPath, ['--import', 'tsx', CHILD, w.snap, phase, String(index), kind], { env: process.env, encoding: 'utf8' });
     assert.equal(res.status, 137, res.stderr);
     const journal = loadManifest(w.snap);
     assert.equal(journal.restore?.phase, phase);
     const settled = resumeStoreRestore(w.snap, journal);
     assert.equal(settled.restore?.phase, expectRestored ? 'committed' : 'reverted');
     const live = snapshotLive(w.home);
-    if (!expectRestored) assert.deepEqual(live, drifted);
+    // What was swapped in before the crash is kept aside, never deleted.
+    if (!expectRestored) assert.deepEqual(Object.fromEntries(Object.entries(live).filter(([k]) => !k.includes('.nassaj-pre-restore-'))), drifted);
     else for (const [rel, content] of Object.entries(pre)) assert.equal(live[rel], content, rel);
     assert.equal(Object.keys(live).some((k) => k.includes('.nassaj-restore-')), false, 'no temp left');
   });
 }
+
+/** Live files under `rel*`, aside names cut to their infix. */
+function around(home: string, rel: string): [string, string][] {
+  return Object.entries(snapshotLive(home)).filter(([k]) => k.startsWith(rel))
+    .map(([k, v]): [string, string] => [k.slice(rel.length).replace(/(pre-restore-).*/, '$1'), v]).sort((a, b) => (a.join() < b.join() ? -1 : 1));
+}
+
+function interrupted(phase: string, index: number, kind: 'auto' | 'manual') {
+  const w = world();
+  const m = backedUp(w);
+  drift(w.home);
+  const child = spawnSync(process.execPath, ['--import', 'tsx', CHILD, w.snap, phase, String(index), kind], { env: process.env, encoding: 'utf8' });
+  assert.equal(child.status, 137, child.stderr);
+  return { ...w, m, store: path.join(w.home, '.codex/state_5.sqlite') };
+}
+
+test('F6: undoing keeps a store created after the crash aside, with its WAL', () => {
+  const w = interrupted('asiding', 1, 'manual');
+  assert.equal(fs.existsSync(w.store), false, 'precondition: moved aside');
+  writeFixtureFile(w.store, 'created-after', 0o600);
+  writeFixtureFile(`${w.store}-wal`, 'created-after-wal', 0o600);
+  const counts: number[] = [];
+  resumeStoreRestore(w.snap, loadManifest(w.snap), (n) => counts.push(n));
+  assert.deepEqual(counts, [2]);
+  assert.deepEqual(around(w.home, '.codex/state_5.sqlite').filter(([k]) => !k.startsWith('-shm')), [
+    ['', 'host-db-NEW'], ['-wal.nassaj-pre-restore-', 'created-after-wal'], ['.nassaj-pre-restore-', 'created-after'],
+  ]);
+});
+
+test('F6: completing keeps a store created after the crash aside', () => {
+  const w = interrupted('swapping', 0, 'manual');
+  writeFixtureFile(w.store, 'created-after', 0o600);
+  const counts: number[] = [];
+  resumeStoreRestore(w.snap, loadManifest(w.snap), (n) => counts.push(n));
+  assert.deepEqual(counts, [1]);
+  const files = around(w.home, '.codex/state_5.sqlite');
+  assert.deepEqual(files.filter(([k]) => k === '' || k.startsWith('.nassaj')), [
+    ['', 'host-db'], ['.nassaj-pre-restore-', 'created-after'], ['.nassaj-pre-restore-', 'host-db-NEW'],
+  ]);
+});
 
 test('resume is a no-op for settled or absent journals', () => {
   const m = makeManifest();

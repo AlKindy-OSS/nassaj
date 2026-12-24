@@ -4,8 +4,7 @@
  * (sent only after every registration returned) and name the turn's own directory and a
  * project id: a hello for any other directory is refused and ends the turn.
  */
-import fs from 'node:fs';
-
+import { isSamePath, realPathSync } from '@/platform/windows-paths.js';
 import { BROKER_CODES } from '@/services/permission-parity/parity-broker.js';
 
 /** The protocol literal; the same string is in server/assets/opencode/v2/index.js. */
@@ -13,7 +12,7 @@ export const OPENCODE2_PARITY_PROTOCOL = 'nassaj-opencode-parity/2';
 
 /** The hooks the V2 plugin registers, sorted (the hello carries them sorted). */
 export const OPENCODE2_PLUGIN_HOOKS = Object.freeze([
-  'session.context', 'session.title', 'shell.create.before', 'tool.execute.after', 'tool.execute.before',
+  'session.compaction', 'session.context', 'session.generate', 'session.title', 'shell.create.before', 'tool.execute.after', 'tool.execute.before',
 ]);
 
 type HelloFrame = { nonce?: unknown; pluginDigest?: unknown; protocol?: unknown; hooks?: unknown; directory?: unknown; projectID?: unknown };
@@ -25,7 +24,7 @@ function sameDirectory(reported: unknown, cwd: string): boolean {
   if (typeof reported !== 'string' || reported === '') return false;
   if (reported === cwd) return true;
   try {
-    return fs.realpathSync(reported) === fs.realpathSync(cwd);
+    return isSamePath(realPathSync(reported), realPathSync(cwd));
   } catch {
     return false;
   }

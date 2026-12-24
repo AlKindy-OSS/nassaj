@@ -33,6 +33,7 @@ const base: QuickSettingsPreferences = {
   hideSchedulingTools: false,
   autoScrollToBottom: true,
   showHardwareUsage: true,
+  showSidebarSearch: false,
 };
 
 const NEEDS = 'quickSettings.toolDependency.needsToolCalls(quickSettings.showToolCalls)';

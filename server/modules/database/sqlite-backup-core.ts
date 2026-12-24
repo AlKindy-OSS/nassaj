@@ -13,15 +13,7 @@ import path from 'node:path';
 
 import BetterSqlite3 from 'better-sqlite3';
 
-/** fsync a file or directory by path. */
-export const fsyncPath = (target: string): void => {
-  const descriptor = fs.openSync(target, 'r');
-  try {
-    fs.fsyncSync(descriptor);
-  } finally {
-    fs.closeSync(descriptor);
-  }
-};
+import { isOwnerOnly, ownerUid } from '../../platform/owner-only.js';
 
 /** True when `PRAGMA integrity_check` on a read-only open of `target` says ok. */
 export const verifySqliteIntegrity = (target: string): boolean => {
@@ -52,9 +44,8 @@ export const assertSecureBackupDirectory = (
   if (
     stat.isSymbolicLink()
     || !stat.isDirectory()
-    || stat.uid !== expectedUid
-    || (stat.mode & 0o777) !== 0o700
-    || stat.nlink < 2
+    || !isOwnerOnly(directory, stat, { uid: expectedUid, mode: 0o700 })
+    || (process.platform !== 'win32' && stat.nlink < 2)
   ) {
     throw new Error(`${prefix}_directory_insecure`);
   }
@@ -74,9 +65,8 @@ export const assertSecureBackupFile = (
   if (
     stat.isSymbolicLink()
     || !stat.isFile()
-    || stat.uid !== expectedUid
     || stat.nlink !== 1
-    || (stat.mode & 0o777) !== 0o600
+    || !isOwnerOnly(target, stat, { uid: expectedUid, mode: 0o600 })
   ) {
     throw new Error(`${prefix}_file_insecure`);
   }
@@ -87,7 +77,7 @@ export const assertSecureBackupFile = (
 
 /** The effective uid of this process, or a thrown `<prefix>_owner_unavailable`. */
 export const currentOwnerUid = (prefix: string): number => {
-  const uid = process.geteuid?.() ?? process.getuid?.();
+  const uid = ownerUid();
   if (typeof uid !== 'number' || !Number.isInteger(uid)) throw new Error(`${prefix}_owner_unavailable`);
   return uid;
 };

@@ -13,8 +13,10 @@ import type { WebSocketWriter } from '@/modules/websocket/services/websocket-wri
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 import { chatImageStoreDatabaseLinkStubs } from '../../../../tests/helpers/chat-image-store-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
 import { createPermissionTestWorkspaceModule, dispatchAuthorizedProviderCommand } from './chat-websocket.permission-test-helper.js';
 
+await mockProjectFolders(() => ({ project_id: 'test-project' }));
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
@@ -54,7 +56,7 @@ function harness(guard: Guard | undefined = noteGuard) {
   const spawn = (provider: string) => async (command: unknown) => { inputs.push({ provider, command }); };
   const dependencies: Record<string, unknown> = {
     queryClaudeSDK: spawn('claude'), queryCodex: spawn('codex'), spawnAntigravity: spawn('antigravity'),
-    spawnOpenCode: spawn('opencode'), spawnCursor: spawn('cursor'),
+    spawnOpenCode: spawn('opencode'),
     getSessionProvider: () => null,
   };
   if (guard) dependencies.personNoteGuard = guard;

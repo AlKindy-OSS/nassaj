@@ -101,7 +101,11 @@ test('a participant of ANOTHER session in the same project cannot restamp this o
     const owner = userDb.createUser('owner3', 'hash', 'user');
     const other = userDb.createUser('other3', 'hash', 'user');
     const projectPath = '/workspace/two-sessions';
-    projectsDb.createProjectPath(projectPath, 'Two', owner.id);
+    const projectId = projectsDb.createProjectPath(projectPath, 'Two', owner.id).project?.project_id;
+    // ADR-282: a re-stamp also needs write, so the other starter is an added member.
+    getConnection()
+      .prepare('INSERT INTO project_members (project_id, user_id, role, added_by) VALUES (?, ?, ?, ?)')
+      .run(projectId, other.id, 'member', owner.id);
 
     sessionsDb.createSession('sess-a', 'claude', projectPath);
     sessionsDb.createSession('sess-b', 'claude', projectPath);

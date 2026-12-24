@@ -263,7 +263,7 @@ export function generate(options) {
                 + 'files that do not exist for the unprivileged user; supply them via flags once the root host-support step '
                 + 'materialises them, or this config stays INCOMPLETE.',
             'OWNERSHIP: the reviewed cutover requires the deploy-root, launcher and control to be root-owned (uid 0). The '
-                + 'unprivileged prepared layout is ibrahim-owned; the operator must chown it to root (or re-run prepare as root) '
+                + 'unprivileged prepared layout is user-owned; the operator must chown it to root (or re-run prepare as root) '
                 + 'before running cutover prepare/execute.',
         ],
     };

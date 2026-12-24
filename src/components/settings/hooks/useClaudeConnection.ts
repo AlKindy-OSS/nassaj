@@ -22,7 +22,8 @@ type UseClaudeConnectionResult = {
   incompleteLink: boolean;
   loading: boolean;
   error: string | null;
-  refresh: () => Promise<void>;
+  /** Answers whether the member is signed in; false when the check itself failed. */
+  refresh: () => Promise<boolean>;
 };
 
 /**
@@ -47,13 +48,15 @@ export function useClaudeConnection(enabled = true): UseClaudeConnectionResult {
       const res = await api.user.claudeConnection();
       if (!res.ok) {
         setError('failed');
-        return;
+        return false;
       }
       const payload = (await res.json()) as Partial<ClaudeConnectionStatus> | null;
       setConnected(payload?.connected === true);
       setIncompleteLink(payload?.incompleteLink === true);
+      return payload?.connected === true;
     } catch {
       setError('network');
+      return false;
     } finally {
       setLoading(false);
     }

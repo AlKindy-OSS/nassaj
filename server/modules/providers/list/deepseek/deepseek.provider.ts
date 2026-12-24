@@ -15,7 +15,7 @@ import { DeepSeekSessionsProvider } from './deepseek-sessions.provider.js';
 import { DeepSeekSkillsProvider } from './deepseek-skills.provider.js';
 
 /**
- * DeepSeek provider wrapper. Cursor pattern: inherits shared MCP/Skills bases and
+ * DeepSeek provider wrapper. Inherits shared MCP/Skills bases and
  * implements models/auth/sessions/sessionSynchronizer concretely via the shared
  * vendor bases. Hosted HTTP API over an independent client; never touches the
  * ANTHROPIC/CLAUDE namespace.

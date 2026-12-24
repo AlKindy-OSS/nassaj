@@ -31,6 +31,8 @@ function resolveActionErrorMessage(
       return t('errors.invalidInitialCommand');
     case 'invalid_terminal_mode':
       return t('errors.invalidInitialCommand');
+    case 'sandbox_refused':
+      return t('errors.sandboxRefused');
     default:
       return t(fallbackKey);
   }

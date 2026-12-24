@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next';
 
 import { resolveTurnOptions } from '../../../../shared/coordinationDirectives';
 import { CODEX_IMAGE_INPUT_MAX_COUNT, validateCodexImageInput } from '../../../../shared/codex-image-input';
+import { accountTraitsOf } from '../../../../shared/harness-capabilities.contract';
 import type { SteerFileUpload } from '../../../../shared/session-steer.contract';
 import { authenticatedFetch } from '../../../utils/api';
 import { describeAttachmentUploadFailure } from '../../../utils/attachmentUpload';
@@ -106,6 +107,8 @@ import { writePendingModelStamp } from './pendingModelStamp';
 import { dshComposerModel, dshTurnModel } from './dshTurnModel';
 import { peopleGroupEnabled } from './peopleGroupEnabled';
 import { postSessionNote } from '../../chat-notes/notesApi';
+import { isLocalModelId } from '../../../../shared/localEngine';
+import { forgetRejection, noteCredentialSent, setPickedCredential, turnCredentialId } from '../../credential-switch/credentialTurns';
 import { noteErrorMessage } from '../../chat-notes/noteErrorMessage';
 import { applySessionNotes } from '../../chat-notes/sessionNoteStore';
 import { useNoteAddressees } from '../../chat-notes/useNoteAddressees';
@@ -325,6 +328,13 @@ interface UseChatComposerStateArgs {
   userPrompts?: readonly string[];
   /** ADR-249: the pasted-session ids the user kept in the composer preview (`options.excerptInclude`). */
   getExcerptInclude?: () => readonly string[];
+  /** ADR-273: a send waits while the chat's credential is gone with no replacement. */
+  credentialGate?: { mustChoose: boolean; requestOpen: () => void };
+  /**
+   * T-2274: given when the turn runs on the model the server has stored for the chat: a send waits
+   * for a change on its way there. False = it was not saved, so nothing is sent.
+   */
+  waitForModelChange?: () => Promise<boolean>;
 }
 
 const NO_PROMPTS: readonly string[] = [];
@@ -543,6 +553,8 @@ export function useChatComposerState({
   userPrompts = NO_PROMPTS,
   controlReceipts,
   getExcerptInclude,
+  credentialGate,
+  waitForModelChange,
 }: UseChatComposerStateArgs) {
   const { user } = useAuth();
   const { t, i18n } = useTranslation('chat');
@@ -1204,9 +1216,7 @@ export function useChatComposerState({
       const settingsKey =
         targetProvider === 'codex'
           ? 'codex-settings'
-          : targetProvider === 'antigravity'
-            ? 'antigravity-settings'
-            : 'claude-settings';
+          : 'claude-settings';
       const savedSettings = safeLocalStorage.getItem(settingsKey);
       if (savedSettings) {
         return JSON.parse(savedSettings);
@@ -1369,43 +1379,34 @@ export function useChatComposerState({
         // ADR-249: only sessions the sender kept; the server re-checks every id.
         const excerptInclude = meta.excerptInclude ?? intent?.excerptInclude;
         if (excerptInclude && excerptInclude.length > 0) options.excerptInclude = [...excerptInclude];
+        // ADR-273: an unpinned chat names the credential on screen; a local model spends none.
+        const turnTarget = {
+          sessionId: targetSessionId || null, provider: effectiveProvider,
+          engine: accountTraitsOf(effectiveProvider)?.followsEngine ? effectiveEngineProvider : null,
+        };
+        const credentialId = isLocalModelId(effectiveModel) ? null : turnCredentialId(turnTarget);
+        forgetRejection(turnTarget.sessionId);
+        if (credentialId) {
+          options.credentialId = credentialId;
+          if (clientMsgId) noteCredentialSent(clientMsgId, turnTarget, credentialId);
+        }
         // T-2093: until this turn's first run frame arrives, a STOP names it by this id.
         if (clientMsgId) rememberSentTurnKey(targetSessionId || null, clientMsgId);
         return sendMessage({ ...payload, options });
       };
 
       let result: { ok: boolean; reason?: string } | void;
-      // ADR-229: kimi/qwen/hermes have no branch at all — their conversations are
+      // ADR-229: kimi/qwen/hermes/cursor have no branch at all — their conversations are
       // hidden, and a stale resume falls through to `claude-command`, which the
       // server refuses by the session's persisted provider (`provider_removed`).
-      // T-1953: cursor is a retired body — no longer reachable
-      // from a brand-new send (resolveSendProvider only returns the global
-      // selection there, and the picker can no longer select them), but a
-      // RESUME into an old conversation of its own still seals to the session's
-      // own `__provider`. The command TYPE must stay `<id>-command` so the
-      // server's retired-provider refusal (`provider_removed`) fires correctly
-      // instead of the turn silently misrouting to Claude below; only the
-      // per-provider model STATE is gone, so `effectiveModel` (already computed
-      // above, itself falling back to `claudeModel` for an id `composerModelFor`
-      // no longer recognizes) stands in for it — a value the server never reads
-      // before refusing.
-      if (effectiveProvider === 'cursor') {
-        result = dispatch({
-          type: 'cursor-command',
-          command: messageContent,
-          sessionId: targetSessionId,
-          options: {
-            cwd: resolvedProjectPath, projectPath: resolvedProjectPath, sessionId: targetSessionId,
-            resume, model: effectiveModel, skipPermissions: toolsSettings?.skipPermissions || false,
-            sessionSummary, toolsSettings,
-          },
-        });
-      } else if (effectiveProvider === 'codex') {
+      if (effectiveProvider === 'codex') {
         const codexOptions: Record<string, unknown> = {
           cwd: resolvedProjectPath, projectPath: resolvedProjectPath, sessionId: targetSessionId,
           resume, model: codexModel, sessionSummary,
           permissionMode: permissionMode === 'plan' ? 'default' : permissionMode,
           images: uploadedImages,
+          // ADR-275 S6: Codex follows the member's Claude tool settings (blocked tools, skip prompts).
+          toolsSettings: getToolsSettings('claude'),
         };
         // B-472: bind the sent mode to THIS send so session_created (matched by
         // clientMsgId) seeds the minted session with it instead of Settings.
@@ -1425,15 +1426,21 @@ export function useChatComposerState({
           clearPendingCodexPermissionStamp();
         }
       } else if (effectiveProvider === 'antigravity') {
+        // T-2274: a chat born from this send shows the model it was sent with, as Claude's does.
+        if (!resume) writePendingModelStamp(effectiveModel, 'antigravity');
         result = dispatch({
           type: 'antigravity-command',
           command: messageContent,
           sessionId: targetSessionId,
           options: {
             cwd: resolvedProjectPath, projectPath: resolvedProjectPath, sessionId: targetSessionId,
-            resume, model: antigravityModel, sessionSummary, permissionMode, toolsSettings,
+            resume, model: antigravityModel, sessionSummary, permissionMode,
+            // T-2261: agy follows Claude's rules, so it carries Claude's own tool settings, as Codex does.
+            toolsSettings: getToolsSettings('claude'),
           },
         });
+        // Nothing left, so no chat is born: the stamp must not reach the next one opened.
+        if (!resume && result && !result.ok) writePendingModelStamp(null, 'antigravity');
       } else if (effectiveProvider === 'opencode') {
         // OC-22: opencode `run` consumes attachments via -f/--file, so forward
         // images and files (the same payload shape as Claude). The server
@@ -2051,7 +2058,16 @@ export function useChatComposerState({
         }
       }
 
+      if (credentialGate?.mustChoose) {
+        const reason = t('credentialChoice.sendBlocked');
+        if (hasAttachments) reportAttachmentFailure('blocked', reason);
+        // The notice above the composer already asks for the choice: no second banner.
+        credentialGate.requestOpen();
+        return;
+      }
+
       const messageContent = currentInput;
+      const sentInput = inputValueRef.current;
       // ADR-249: read once, so the bubble, the outbox copy and the wire agree.
       const excerptInclude = getExcerptInclude?.() ?? [];
       // Snapshot original attachments before awaiting upload responses or composer edits.
@@ -2080,6 +2096,7 @@ export function useChatComposerState({
       const fileUploadPromise = (async () => {
         uploadedFiles = await uploadChatFiles(selectedProject.projectId, attachedFiles, t);
       })();
+      const modelChangeSaved = waitForModelChange?.();
 
       try {
         await Promise.all([imageUploadPromise, fileUploadPromise]);
@@ -2096,10 +2113,17 @@ export function useChatComposerState({
         });
         return;
       }
+      if (modelChangeSaved && !await modelChangeSaved) {
+        submitSealRef.current = false;
+        setIsSubmitSealed(false);
+        const reason = t('modelChange.notSent');
+        setSendError(reason);
+        if (hasAttachments) reportAttachmentFailure('send', reason);
+        return;
+      }
       if (hasAttachments) setAttachmentSendStatus({ phase: 'uploaded' });
 
-      const effectiveSessionId =
-        currentSessionId || selectedSession?.id || sessionStorage.getItem('cursorSessionId');
+      const effectiveSessionId = currentSessionId || selectedSession?.id;
 
       // This id is the immutable identity of both the optimistic bubble and
       // the wire-level run. Stream events echo it, so latency never relies on
@@ -2190,13 +2214,12 @@ export function useChatComposerState({
       // معلّقة موروثة من الجولة السابقة على هذه الجلسة قبل أن يُسوّيها
       // `workflow_settled` متأخّر فيُنزل مؤشّر الجولة الجديدة خطأً.
       if (effectiveSessionId) forgetPendingWorkflows?.(effectiveSessionId);
-      setIsLoading(true); // Processing banner starts
-      setCanAbortSession(true);
-      setClaudeStatus({
-        text: 'Processing',
-        tokens: 0,
-        can_interrupt: true,
-      });
+      // The message still belongs to the original chat after an async save or upload.
+      if (currentDraftKey() === submitDraftKey) {
+        setIsLoading(true);
+        setCanAbortSession(true);
+        setClaudeStatus({ text: 'Processing', tokens: 0, can_interrupt: true });
+      }
 
       if (!effectiveSessionId && !selectedSession?.id) {
         // This tracks that a request is in flight before the provider has
@@ -2229,38 +2252,37 @@ export function useChatComposerState({
       submitSealRef.current = false;
       setIsSubmitSealed(false);
 
-      if (sent === 'oversized') {
+      const stillViewingSend = currentDraftKey() === submitDraftKey;
+      if (stillViewingSend && (!sent || sent === 'oversized' || sent === 'unsupported')) {
         setIsLoading(false);
         setCanAbortSession(false);
         setClaudeStatus(null);
+      }
+      if (sent === 'oversized') {
         if (pendingViewSessionRef.current?.clientMsgId === clientMsgId) pendingViewSessionRef.current = null;
         withdrawOptimisticUserMessage?.(withdrawKey, clientMsgId);
-        reportAttachmentFailure('send', t('composer.attachments.messageTooLarge'));
+        if (stillViewingSend) reportAttachmentFailure('send', t('composer.attachments.messageTooLarge'));
         await removeOutboxEntryExplicit(clientMsgId);
         return;
       }
       if (sent === 'unsupported') {
         // B-2026: refused before the socket, so not a transport failure; the
         // draft stays in the composer and no retry card is offered.
-        setIsLoading(false);
-        setCanAbortSession(false);
-        setClaudeStatus(null);
         if (pendingViewSessionRef.current?.clientMsgId === clientMsgId) pendingViewSessionRef.current = null;
         withdrawOptimisticUserMessage?.(withdrawKey, clientMsgId);
-        setSendError(t('coordinationLevel.retryUnsupported'));
+        if (stillViewingSend) setSendError(t('coordinationLevel.retryUnsupported'));
         await removeOutboxEntryExplicit(clientMsgId);
         return;
       }
       if (!sent) {
         // WS was not open — roll back optimistic UI state and surface error.
-        setIsLoading(false);
-        setCanAbortSession(false);
-        setClaudeStatus(null);
-        const errMsg = t('ws.sendFailed', { defaultValue: 'Message not sent — connection lost' });
-        setSendError(errMsg);
-        if (hasAttachments) reportAttachmentFailure('send', errMsg);
-        if (sendErrorTimerRef.current) clearTimeout(sendErrorTimerRef.current);
-        sendErrorTimerRef.current = setTimeout(() => setSendError(null), 6000);
+        if (stillViewingSend) {
+          const errMsg = t('ws.sendFailed', { defaultValue: 'Message not sent — connection lost' });
+          setSendError(errMsg);
+          if (hasAttachments) reportAttachmentFailure('send', errMsg);
+          if (sendErrorTimerRef.current) clearTimeout(sendErrorTimerRef.current);
+          sendErrorTimerRef.current = setTimeout(() => setSendError(null), 6000);
+        }
         // فشلُ نقلٍ صريح: الإدخال يُرفع إلى بطاقةٍ فوراً — لا انتظار لحكمٍ من
         // خادمٍ لم تصله الرسالة أصلاً.
         markOutboxFailed(clientMsgId, { code: 'transport' });
@@ -2297,8 +2319,11 @@ export function useChatComposerState({
       // المستخدم كلفة مستوى لم يخترْه. الثبات + الاستعادة في effort-sticky أدناه.
       // T-2206: a conversation switched to during the upload keeps its own draft.
       if (currentDraftKey() === submitDraftKey) {
-        setInput('');
-        inputValueRef.current = '';
+        // T-2274: text typed while the send waited is the next message, not this one.
+        if (inputValueRef.current === sentInput) {
+          setInput('');
+          inputValueRef.current = '';
+        }
         resetCommandMenuState();
         setAttachedImages([]);
         setUploadingImages(new Map());
@@ -2355,6 +2380,8 @@ export function useChatComposerState({
       withdrawOptimisticUserMessage,
       reportAttachmentFailure,
       getExcerptInclude,
+      credentialGate,
+      waitForModelChange,
     ],
   );
 
@@ -2447,6 +2474,10 @@ export function useChatComposerState({
       // B-969: reserve the original object before asynchronous payload reads.
       activeOutboxRetries.current.add(entry);
       try {
+        if (waitForModelChange && !await waitForModelChange()) {
+          setSendError(t('modelChange.notSent'));
+          return;
+        }
         // ‏`conversation_not_found` يعني أن المحادثة **ذهبت**، فاستئنافُها يفشل
         // ثانيةً ويعيد البطاقة إلى الشاشة — حلقةٌ مغلقة. الإعادة حينئذٍ تبدأ
         // محادثة جديدة، وهو بالضبط ما يفعله زرّ «ابدأ جلسة جديدة» في فقاعة الخطأ.
@@ -2457,7 +2488,8 @@ export function useChatComposerState({
         // البطاقة يستدعي هذه الدالة نفسها فيعيد هذا الفرع فتحَ محادثةٍ نظيفة.
         const isSessionFenced = entry.reasonCode === 'effect_scope_fenced'
           && entry.fence?.scopeKind === 'session';
-        const targetSessionId = entry.reasonCode === 'conversation_not_found' || isSessionFenced
+        const needsNewChat = entry.credentialChoice?.kind === 'needsNewChat';
+        const targetSessionId = entry.reasonCode === 'conversation_not_found' || isSessionFenced || needsNewChat
           ? null
           : (currentSessionId || selectedSession?.id || entry.sessionId || null);
 
@@ -2587,6 +2619,9 @@ export function useChatComposerState({
         }
         if (!await stillCurrent()) return;
         resetOutboxJudgement(entryId);
+        if (needsNewChat) {
+          setPickedCredential({ sessionId: null, provider: retryProvider, engine: null }, entry.credentialChoice?.credentialId ?? null);
+        }
         if (!targetSessionId) {
           // B-1666: a retry that opens a new conversation owns the view it left.
           pendingViewSessionRef.current = {
@@ -2612,7 +2647,7 @@ export function useChatComposerState({
               code: entry.reasonCode, detail: entry.reasonDetail,
               sameClientMsgIdRetryable: entry.sameClientMsgIdRetryable, fence: entry.fence,
               retryable: entry.permanentlyBlocked ? false : null,
-              credential: entry.credential, contextGuard: entry.contextGuard,
+              credential: entry.credential, credentialChoice: entry.credentialChoice, contextGuard: entry.contextGuard,
             });
           } else {
             await discardReplacement();
@@ -2651,7 +2686,7 @@ export function useChatComposerState({
       addMessage, authUserId, currentSessionId, dispatchProviderCommand, forgetPendingWorkflows,
       pendingViewSessionRef, resetOutboxJudgement, scrollToBottom, selectedProject, selectedSession,
       setCanAbortSession,
-      setClaudeStatus, setIsLoading, setIsUserScrolledUp, t, provider,
+      setClaudeStatus, setIsLoading, setIsUserScrolledUp, t, provider, waitForModelChange,
     ],
   );
 
@@ -3214,17 +3249,7 @@ export function useChatComposerState({
       return;
     }
 
-    const cursorSessionId =
-      typeof window !== 'undefined' ? sessionStorage.getItem('cursorSessionId') : null;
-
-    const candidateSessionIds = [
-      currentSessionId,
-      provider === 'cursor' ? cursorSessionId : null,
-      selectedSession?.id || null,
-    ];
-
-    const targetSessionId =
-      candidateSessionIds.find((sessionId) => Boolean(sessionId)) || null;
+    const targetSessionId = currentSessionId || selectedSession?.id || null;
 
     // Even with no concrete id (the brand-new-session race: the run started but
     // its real session_id has not arrived yet), still send the abort with an

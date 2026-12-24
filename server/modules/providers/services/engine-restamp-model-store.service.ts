@@ -11,6 +11,7 @@ import {
   getConnection,
   type EngineRestampIntent,
 } from '@/modules/database/index.js';
+import { acquireProviderSessionModelStoreTurn } from '@/shared/utils.js';
 
 import {
   isEngineRestampReservationCurrent,
@@ -250,12 +251,27 @@ async function runFlock(lockFd: number, testSpawn?: FlockSpawner): Promise<void>
   });
 }
 
+/** Takes the turn shared with the ordinary saves (server/shared/utils.ts), within the FIFO's time limit. */
+async function acquireSharedTurn(home: string): Promise<() => void> {
+  const turn = acquireProviderSessionModelStoreTurn(path.join(home, '.cloudcli', TARGET_NAME));
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      void turn.then((release) => release());
+      reject(new EngineRestampStoreError('ENGINE_MODEL_QUEUE_TIMEOUT'));
+    }, FIFO_TIMEOUT_MS);
+  });
+  try { return await Promise.race([turn, timeout]); } finally { clearTimeout(timer); }
+}
+
 async function acquireLock(deps: StoreDeps): Promise<LockLease> {
   const startedAt = deps.now();
   const fifoLease = await fifo.acquire();
   let directoryFd: number | undefined; let lockFd: number | undefined;
   let directoryStat: fs.BigIntStats | undefined; let lockStat: fs.BigIntStats | undefined;
+  let releaseTurn: (() => void) | undefined;
   try {
+    releaseTurn = await acquireSharedTurn(deps.home());
     if (deps.now() - startedAt > COMBINED_TIMEOUT_MS) fail('ENGINE_MODEL_ACQUIRE_TIMEOUT');
     const directory = openStoreDirectory(deps.home()); directoryFd = directory.fd; directoryStat = directory.stat;
     lockFd = fs.openSync(procPath(directoryFd, LOCK_NAME), LOCK_FLAGS, 0o600);
@@ -268,6 +284,7 @@ async function acquireLock(deps: StoreDeps): Promise<LockLease> {
         if (!state.active) return;
         state.active = false;
         const errors = [closeFd(lockFd, lockStat), closeFd(directoryFd, directoryStat)].filter((error) => error !== undefined);
+        releaseTurn?.();
         if (errors.length > 0) cleanupFailure(undefined, errors, 'ENGINE_MODEL_LEASE_CLOSE_FAILED');
         fifoLease.release();
       } });
@@ -276,6 +293,7 @@ async function acquireLock(deps: StoreDeps): Promise<LockLease> {
     return lease;
   } catch (error) {
     const errors = [closeFd(lockFd, lockStat), closeFd(directoryFd, directoryStat)].filter((item) => item !== undefined);
+    releaseTurn?.();
     if (errors.length === 0) fifoLease.release();
     return cleanupFailure(error, errors, 'ENGINE_MODEL_ACQUIRE_CLEANUP_FAILED');
   }

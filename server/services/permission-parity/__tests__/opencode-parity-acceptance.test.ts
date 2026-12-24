@@ -126,6 +126,7 @@ let wrapper = '';
 let claudeHome = '';
 let hostHome: string | null = null;
 let spawnOpenCode: (command: string, options: Row, ws: Row) => Promise<void>;
+let abortOpenCodeSession: (sessionId: string) => boolean;
 let resolveProviderEnv: (actor: unknown, provider: string, env?: NodeJS.ProcessEnv, ...rest: unknown[]) => NodeJS.ProcessEnv;
 let db: Row;
 const claudeSettingsFile = () => path.join(SANDBOX_HOME, '.nassaj-users', String(MEMBER), '.claude', 'settings.json');
@@ -161,10 +162,12 @@ let fd3 = false; try { fd3 = fs.fstatSync(3).isSocket() && link('/proc/self/fd/3
 let fd3Open = false; try { fs.fstatSync(3); fd3Open = true; } catch {}
 let inline = null; try { inline = JSON.parse(env.OPENCODE_CONFIG_CONTENT || 'null'); } catch { inline = 'unparseable'; }
 rec({ pid: process.pid, argv: process.argv.slice(2), fd3, inline, fault, k1: bad, env: Object.fromEntries(Object.keys(env).filter((k) => /^(OPENCODE_|NASSAJ_)/.test(k)).map((k) => [k, k === 'OPENCODE_CONFIG_CONTENT' ? '<inline>' : env[k]])) });
-// The parity self-test (\`debug agent build\`, no model, no tool) runs in its own scratch without PM2_HOME.
-const selfTest = process.argv.slice(2).join(' ') === 'debug agent build';
+// The parity self-test (\`debug agent build\`, no model, no tool) runs in its own scratch without PM2_HOME;
+// the version gate (B-2078) asks \`--version\`, which starts nothing, from the server's own cwd.
+const asked = process.argv.slice(2).join(' ');
+const selfTest = asked === 'debug agent build' || asked === '--version';
 if (!selfTest && process.argv[2] !== 'run') bad.push('argv');
-if (bad.length && !(selfTest && bad.every((k) => k === 'PM2_HOME'))) { process.stderr.write('k1 wrapper: refused (' + bad.join(',') + ')\\n'); process.exit(99); }
+if (bad.length && !(selfTest && bad.every((k) => k === 'PM2_HOME' || (k === 'cwd' && asked === '--version')))) { process.stderr.write('k1 wrapper: refused (' + bad.join(',') + ')\\n'); process.exit(99); }
 if (fault === 'pure') env.OPENCODE_PURE = '1';
 if (inline && typeof inline === 'object' && Array.isArray(inline.plugin)) {
   const isNassaj = (p) => /nassaj/.test(String(p));
@@ -484,7 +487,7 @@ describe('ADR-226 OpenCode Claude parity — acceptance (B-1759..B-1763)', { ski
     setEnv('OPENCODE_DISABLE_MODELS_FETCH', '1');
     fs.writeFileSync(wrapper, WRAPPER_SOURCE(REAL_BIN, shimDir, path.join(scratch, 'spawns-boot.jsonl')), { mode: 0o755 });
     ({ resolveProviderEnv } = await import('@/services/isolation/resolve-provider-env.js') as Row as { resolveProviderEnv: typeof resolveProviderEnv });
-    ({ spawnOpenCode } = await import('../../../opencode-cli.js') as Row as { spawnOpenCode: typeof spawnOpenCode });
+    ({ spawnOpenCode, abortOpenCodeSession } = await import('../../../opencode-cli.js') as Row as { spawnOpenCode: typeof spawnOpenCode; abortOpenCodeSession: typeof abortOpenCodeSession });
     for (const specifier of [ENGINE, TOOLS, BROKER, PERMS, SPAWN_ENV, RUNTIME, DSH_PARITY]) {
       mods[specifier] = await import(specifier).catch((error: Error) => {
         loadErrors[specifier] = error.message.split('\n')[0];
@@ -674,6 +677,123 @@ describe('ADR-226 OpenCode Claude parity — acceptance (B-1759..B-1763)', { ski
       });
     }
 
+    it('(6b) S13b: SessionStart reaches the model and a Stop hook sends it back, in one turn of the real binary', { skip: !HAVE_BIN && 'opencode binary absent' }, async () => {
+      const log = path.join(scratch, 's13b-events');
+      const command = (then: string) => [{ hooks: [{ type: 'command', command: `tee -a ${log} > ${log}.in; echo >> ${log}; ${then}` }] }];
+      fs.mkdirSync(path.dirname(claudeSettingsFile()), { recursive: true });
+      fs.writeFileSync(claudeSettingsFile(), JSON.stringify({ hooks: { SessionStart: command('echo rules-of-the-house'), SessionEnd: command('exit 0'),
+        Stop: command(`if grep -q '"stop_hook_active":true' ${log}.in; then exit 0; fi; echo run-the-tests >&2; exit 2`) } }));
+      try {
+        const turn = await runTurn({ options: { permissionMode: 'bypassPermissions' } });
+        assertSpawned(turn);
+        const users = (request: Row): string => JSON.stringify(request.body.messages.filter((m: Row) => m.role === 'user'));
+        assert.match(users(toolRequests(turn)[0]), /SessionStart:startup hook success: rules-of-the-house/);
+        assert.match(users(toolRequests(turn).at(-1)!), /Stop hook feedback:\\n(?:\[[^\]]*\]: )?run-the-tests/);
+        assert.equal(turn.frames.filter((f) => f.kind === 'complete').length, 1);
+        assert.equal(turn.frames.filter((f) => f.kind === 'session_created').length, 1);
+        assert.equal(turn.spawns.filter((s) => s.argv[0] === 'run').length, 2);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        const events = readJsonl(log);
+        assert.deepEqual(events.map((e) => e.hook_event_name), ['SessionStart', 'Stop', 'Stop', 'SessionEnd']);
+        const id = turn.frames.find((f) => f.kind === 'session_created')?.newSessionId;
+        assert.deepEqual(events.slice(1).map((e) => e.session_id), [id, id, id]);
+      } finally { fs.rmSync(claudeSettingsFile(), { force: true }); }
+    });
+
+    it('(6c) S13b: a tool hook that says stop: the tool ran, the turn ends as finished, no Stop hook', { skip: !HAVE_BIN && 'opencode binary absent' }, async () => {
+      fs.mkdirSync(path.dirname(claudeSettingsFile()), { recursive: true });
+      try {
+        for (const event of ['PreToolUse', 'PostToolUse']) {
+          const log = path.join(scratch, `s13b-stop-${event}`);
+          const command = (then: string) => [{ hooks: [{ type: 'command', command: `tee -a ${log} > ${log}.in; echo >> ${log}; ${then}` }] }];
+          fs.writeFileSync(claudeSettingsFile(), JSON.stringify({ hooks: { [event]: command(`if grep -q /one ${log}.in; then echo '{"continue":false,"stopReason":"enough-for-today"}'; fi`),
+            Stop: command('exit 0'), SessionEnd: command('exit 0') } }));
+          const step = (file: string) => ({ tool: 'bash', args: { command: `touch @D@/${file}`, description: 'x' } });
+          const turn = await runTurn({ options: { permissionMode: 'bypassPermissions' }, steps: [SHIM_STEP, step('one'), step('two'), { text: 'done' }] });
+          assertSpawned(turn);
+          assert.deepEqual(['one', 'two'].map((file) => fs.existsSync(path.join(turn.dir, file))), [true, false], event);
+          assert.ok(turn.frames.some((f) => f.kind === 'status' && f.text === 'enough-for-today'), event);
+          assert.deepEqual(turn.frames.filter((f) => f.kind === 'complete').map((f) => f.exitCode), [0], event);
+          assert.deepEqual(turn.frames.filter((f) => f.kind === 'error'), [], event);
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          assert.deepEqual(readJsonl(log).map((e) => e.hook_event_name), [event, event, 'SessionEnd'], 'one for the shim check');
+        }
+      } finally { fs.rmSync(claudeSettingsFile(), { force: true }); }
+    });
+
+    it('(6d) S13: SubagentStop runs when a `task` sub-agent ends; it cannot be held there and the member reads so', { skip: !HAVE_BIN && 'opencode binary absent' }, async () => {
+      const log = path.join(scratch, 's13-kid');
+      fs.mkdirSync(path.dirname(claudeSettingsFile()), { recursive: true });
+      fs.writeFileSync(claudeSettingsFile(), JSON.stringify({ hooks: { SubagentStop: [{ matcher: 'general-purpose', hooks: [{ type: 'command', command: `cat >> ${log}; echo >> ${log}; echo kid-more >&2; exit 2` }] }] } }));
+      setEnv('NASSAJ_MODEL_REQUIRED', '0'); // as (5b): else the host's hook denies every `task` without a Claude model
+      try {
+        const sub = `SUB_STEPS ${JSON.stringify([SHIM_STEP, { text: 'sub done' }])} END_SUB`;
+        const turn = await runTurn({ options: { permissionMode: 'bypassPermissions' }, steps: [SHIM_STEP, { tool: 'task', args: { description: 'sub', subagent_type: 'general', prompt: sub } }, { text: 'done' }] });
+        assertSpawned(turn);
+        const [end, ...more] = readJsonl(log);
+        assert.equal(more.length, 0);
+        assert.deepEqual([end.hook_event_name, end.agent_type, end.last_assistant_message, end.stop_hook_active], ['SubagentStop', 'general-purpose', 'sub done', false]);
+        assert.match(end.agent_id, /^ses_/);
+        assert.equal(turn.frames.filter((f) => f.kind === 'status' && /SubagentStop/.test(f.text)).length, 1);
+        assert.deepEqual(turn.frames.filter((f) => f.kind === 'complete').map((f) => f.exitCode), [0]);
+      } finally {
+        fs.rmSync(claudeSettingsFile(), { force: true });
+        setEnv('NASSAJ_MODEL_REQUIRED', undefined);
+      }
+    });
+
+    it('(6e) S13: PostToolUseFailure runs for a command that exits non-zero and for a tool that throws', { skip: !HAVE_BIN && 'opencode binary absent' }, async () => {
+      const log = path.join(scratch, 's13-failure');
+      const hook = [{ hooks: [{ type: 'command', command: `cat >> ${log}; echo >> ${log}; echo '{"decision":"block","reason":"look-again"}'` }] }];
+      fs.mkdirSync(path.dirname(claudeSettingsFile()), { recursive: true });
+      fs.writeFileSync(claudeSettingsFile(), JSON.stringify({ hooks: { PostToolUseFailure: hook } }));
+      try {
+        const turn = await runTurn({ options: { permissionMode: 'bypassPermissions' }, steps: [SHIM_STEP, { tool: 'bash', args: { command: 'echo out; exit 3', description: 'x' } },
+          { tool: 'read', args: { filePath: '@D@/nope.txt' } }, { text: 'done' }] });
+        assertSpawned(turn);
+        const seen = readJsonl(log);
+        assert.deepEqual(seen.map((event) => [event.hook_event_name, event.tool_name]), [['PostToolUseFailure', 'Bash'], ['PostToolUseFailure', 'Read']]);
+        assert.match(seen[0].error, /^Exit code 3\nout/u);
+        assert.match(seen[1].error, /nope\.txt/u);
+        assert.match(JSON.stringify(toolOutputs(turn)), /look-again/u);
+      } finally { fs.rmSync(claudeSettingsFile(), { force: true }); }
+    });
+
+    it('(6f) S13: a slow PostToolUseFailure hook holds back neither a `continue: false` nor a stop, and finishes before the Stop hook', { skip: !HAVE_BIN && 'opencode binary absent' }, async () => {
+      const read = { tool: 'read', args: { filePath: '@D@/nope.txt' } };
+      const bash = { tool: 'bash', args: { command: 'touch @D@/next', description: 'x' } };
+      const slow = async (name: string, seconds: number, preToolUse = 'exit 0', during?: (log: string) => Promise<void>) => {
+        const log = path.join(scratch, `s13-slow-${name}`);
+        const hook = (then: string, matcher = '') => [{ matcher, hooks: [{ type: 'command', command: `cat >> ${log}; echo >> ${log}; ${then}` }] }];
+        fs.mkdirSync(path.dirname(claudeSettingsFile()), { recursive: true });
+        fs.writeFileSync(claudeSettingsFile(), JSON.stringify({ hooks: { PreToolUse: hook(preToolUse, 'Read'), PostToolUseFailure: hook(`sleep ${seconds}; touch ${log}.done`),
+          Stop: hook(`test -e ${log}.done && touch ${log}.in-order`) } }));
+        try {
+          const running = runTurn({ options: { permissionMode: 'bypassPermissions' }, steps: [SHIM_STEP, read, bash, { text: 'done' }] });
+          await during?.(log);
+          const turn = await running;
+          assertSpawned(turn);
+          return { turn, names: readJsonl(log).map((event) => event.hook_event_name), next: fs.existsSync(path.join(turn.dir, 'next')),
+            done: fs.existsSync(`${log}.done`), inOrder: fs.existsSync(`${log}.in-order`) };
+        } finally { fs.rmSync(claudeSettingsFile(), { force: true }); }
+      };
+      const ended = await slow('ended', 15, `echo '{"continue":false,"stopReason":"enough-for-today"}'`);
+      assert.deepEqual([ended.names, ended.next, ended.done], [['PreToolUse', 'PostToolUseFailure'], false, true]);
+      assert.deepEqual(ended.turn.frames.filter((f) => f.kind === 'complete').map((f) => f.exitCode), [0]);
+      const plain = await slow('plain', 8);
+      assert.deepEqual([plain.names, plain.next, plain.done, plain.inOrder], [['PreToolUse', 'PostToolUseFailure', 'Stop'], true, true, true]);
+      let stoppedAt = 0;
+      const stopped = await slow('stopped', 40, 'exit 0', async (log) => {
+        const failure = () => (fs.existsSync(log) ? readJsonl(log) : []).find((event) => event.hook_event_name === 'PostToolUseFailure');
+        for (let i = 0; i < 600 && !failure(); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+        await new Promise((resolve) => setTimeout(resolve, 4000)); // only the hook holds the turn by now
+        stoppedAt = Date.now();
+        assert.equal(abortOpenCodeSession(failure()?.session_id), true);
+      });
+      assert.ok(Date.now() - stoppedAt < 8000);
+      assert.deepEqual([stopped.names, stopped.done], [['PreToolUse', 'PostToolUseFailure'], false]);
+    });
+
     it('(7) apply_patch: Add becomes a Write, Update/Move/Delete an Edit; a malformed patch is denied', async () => {
       const parse = need(TOOLS, 'parseApplyPatch');
       const toClaudeCalls = need(TOOLS, 'toClaudeCalls');
@@ -778,25 +898,30 @@ describe('ADR-226 OpenCode Claude parity — acceptance (B-1759..B-1763)', { ski
   });
 
   describe('B-1760 Claude\'s mode, rules and asks on OpenCode', () => {
-    // Claude's table (design §3, live measurement where it exists). Rows: read in/out of cwd,
-    // edit in/out, bash allowed by rule, bash not allowed, ask-rule bash.
+    // Claude's table (design §3, live measurement where it exists). Rows: read in/out of cwd, edit
+    // in/out; then two commands, each allowed by a rule, with no rule, with an ask rule. `echo` is one
+    // Claude runs unasked without a rule, `chmod` is not. The command rows were measured on Claude
+    // 2.1.355 (2026-12-23, `-p`, a fake model), bypassPermissions aside. In plan mode
+    // Claude runs the allowed chmod, asks for the one with an ask rule, and hands the third to its
+    // auto-mode safety check, which Nassaj does not have: the member gets a card instead.
     const MATRIX: Record<string, string[]> = {
-      default: ['allow', 'ask', 'ask', 'ask', 'allow', 'ask', 'ask'],
-      acceptEdits: ['allow', 'ask', 'allow', 'ask', 'allow', 'ask', 'ask'],
-      plan: ['allow', 'ask', 'deny', 'deny', 'deny', 'deny', 'deny'],
-      bypassPermissions: ['allow', 'allow', 'allow', 'allow', 'allow', 'allow', 'ask'],
-      dontAsk: ['allow', 'deny', 'deny', 'deny', 'allow', 'deny', 'deny'],
-      auto: ['allow', 'ask', 'ask', 'ask', 'allow', 'ask', 'ask'],
+      default: ['allow', 'ask', 'ask', 'ask', 'allow', 'allow', 'ask', 'allow', 'ask', 'ask'],
+      acceptEdits: ['allow', 'ask', 'allow', 'ask', 'allow', 'allow', 'ask', 'allow', 'ask', 'ask'],
+      plan: ['allow', 'ask', 'deny', 'deny', 'allow', 'allow', 'ask', 'allow', 'ask', 'ask'],
+      bypassPermissions: ['allow', 'allow', 'allow', 'allow', 'allow', 'allow', 'ask', 'allow', 'allow', 'ask'],
+      dontAsk: ['allow', 'deny', 'deny', 'deny', 'allow', 'allow', 'deny', 'allow', 'deny', 'deny'],
+      auto: ['allow', 'ask', 'ask', 'ask', 'allow', 'allow', 'ask', 'allow', 'ask', 'ask'],
     };
     for (const [mode, expected] of Object.entries(MATRIX)) {
       it(`matrix ${mode}: equals Claude's table${['dontAsk', 'auto'].includes(mode) && !measured(`${mode}-read-outside`) ? ' (assumption until the live measurement, M10)' : ''}`, async () => {
         const cwd = fs.mkdtempSync(path.join(scratch, 'ws-'));
         const outside = fs.mkdtempSync(path.join(scratch, 'out-'));
-        const engine = await openCodeEngine(mode, cwd, { permissions: { allow: ['Bash(echo allowed:*)'], ask: ['Bash(echo asked:*)'] } });
+        const engine = await openCodeEngine(mode, cwd, { permissions: { allow: ['Bash(echo allowed:*)', 'Bash(chmod 600:*)'], ask: ['Bash(echo asked:*)', 'Bash(chmod 640:*)'] } });
         const calls: Array<[string, Row]> = [
           ['read', { filePath: path.join(cwd, 'a.txt') }], ['read', { filePath: path.join(outside, 'a.txt') }],
           ['edit', { filePath: path.join(cwd, 'a.txt'), oldString: 'a', newString: 'b' }], ['edit', { filePath: path.join(outside, 'a.txt'), oldString: 'a', newString: 'b' }],
-          ['bash', { command: 'echo allowed now', description: 'x' }], ['bash', { command: 'echo plain', description: 'x' }], ['bash', { command: 'echo asked now', description: 'x' }]];
+          ['bash', { command: 'echo allowed now', description: 'x' }], ['bash', { command: 'echo plain', description: 'x' }], ['bash', { command: 'echo asked now', description: 'x' }],
+          ...['600', '644', '640'].map((bits): [string, Row] => ['bash', { command: `chmod ${bits} a.txt`, description: 'x' }])];
         const got: string[] = [];
         for (const [i, [tool, args]] of calls.entries()) got.push((await engine.decideTool({ sessionID: 's1', callId: `m-${mode}-${i}`, tool, args })).decision);
         assert.deepEqual(got, expected);

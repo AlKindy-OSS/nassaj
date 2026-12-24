@@ -8,7 +8,7 @@
  * RUNNER: vitest (jsdom). NODE_ENV=test required.
  */
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import enSettings from '../../../../../../../i18n/locales/en/settings.json';
@@ -55,9 +55,10 @@ vi.mock('../../../../../../quick-settings-panel/providerCycleHelpers', () => ({
   resolveCycleDisplay: () => null,
 }));
 
-// المودال: لا نختبره هنا
+// المودال: زرّ واحد يمثّل انتهاء عملية الطرفية
 vi.mock('../../../../../../provider-auth/view/ProviderLoginModal', () => ({
-  default: () => null,
+  default: ({ isOpen, onComplete }: { isOpen: boolean; onComplete?: (exitCode: number) => void }) =>
+    (isOpen ? <button type="button" onClick={() => onComplete?.(0)}>login-process-ended</button> : null),
 }));
 
 vi.mock('./linkExpiryHelpers', () => ({
@@ -88,6 +89,11 @@ vi.mock('../../../../../hooks/useClaudeConnection', () => ({
     error: null,
     refresh: mockRefresh,
   })),
+}));
+
+const mockAnnounce = vi.fn();
+vi.mock('../../../../../../provider-auth/providerAccountEvents', () => ({
+  announceProviderAccountChanged: (...args: unknown[]) => mockAnnounce(...args),
 }));
 
 // ─── استيراد المكوّن بعد ضبط الـ mocks ──────────────────────────────────────
@@ -156,5 +162,32 @@ describe('ClaudeConnectionSection — re-check', () => {
     );
     expect(mockRefresh).toHaveBeenCalledTimes(1);
     expect(onRefreshAuthStatus).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ClaudeConnectionSection — sign-in finished (B-2133)', () => {
+  const finishSignIn = async (signedIn: boolean) => {
+    mockRefresh.mockResolvedValue(signedIn);
+    render(
+      <ClaudeConnectionSection
+        authStatus={AUTH_STATUS as Parameters<typeof ClaudeConnectionSection>[0]['authStatus']}
+        onLogin={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: lookup('claudeConnection.linkButton') }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'login-process-ended' }));
+    });
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
+  };
+
+  it('announces no account change after a cancelled sign-in', async () => {
+    await finishSignIn(false);
+    expect(mockAnnounce).not.toHaveBeenCalled();
+  });
+
+  it('announces it once the member is signed in', async () => {
+    await finishSignIn(true);
+    expect(mockAnnounce).toHaveBeenCalledExactlyOnceWith('claude', { bypassCache: true });
   });
 });

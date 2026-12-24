@@ -148,6 +148,56 @@ export function deriveUpdateJobFailure(job, jobsDb) {
     return { failedPhase: failedPhase || null, errorCode, message, manifestDrift };
 }
 
+const RETURN_REASON_PATTERN = /^[a-z][a-z0-9_]{0,79}$/;
+const RETURN_VERSION_PATTERN = /^\d{1,6}(?:\.\d{1,6}){3}$/;
+
+/**
+ * ADR-283 §3.6: the `automaticReturn` field, from the maintenance gate's record of
+ * the last return and the version of the server now running (the one returned to).
+ * Checked field by field, because both sources are durable files or rows.
+ *
+ * `reasonCode`: `release_did_not_start` (the new release took over, then ended before
+ * its migrations), `release_never_took_over` (it never got that far, for example a
+ * restart refused for a live session), or the code its takeover was refused with, such
+ * as `database_snapshot_unverified`. New codes may appear: render them as the first.
+ *
+ * @param {{ version?: string|null, reason?: string, at?: string|null } | null} evidence
+ * @param {string|null} runtimeVersion
+ * @returns {{ failedVersion: string|null, returnedToVersion: string|null, reasonCode: string, at: string|null } | null}
+ */
+export function deriveAutomaticReturn(evidence, runtimeVersion) {
+    if (!evidence || typeof evidence !== 'object') return null;
+    const version = (value) => (typeof value === 'string' && RETURN_VERSION_PATTERN.test(value) ? value : null);
+    const at = typeof evidence.at === 'string' ? Date.parse(evidence.at) : Number.NaN;
+    return {
+        failedVersion: version(evidence.version), returnedToVersion: version(runtimeVersion),
+        reasonCode: RETURN_REASON_PATTERN.test(evidence.reason || '') ? evidence.reason : 'release_did_not_start',
+        at: Number.isFinite(at) ? new Date(at).toISOString() : null,
+    };
+}
+
+/**
+ * The automatic return of ONE job, or null. Its settlement receipt is durable and
+ * wins; until that exists (a degraded return waits for the doctor command) the gate's
+ * live record answers, when it names this job's transaction.
+ *
+ * @param {{ id: string, transaction_id?: string|null }} job
+ * @param {{ listReceipts: (id: string) => Array<Record<string, unknown>> }} jobsDb
+ * @param {{ evidence?: object|null, runtimeVersion?: string|null }} [live]
+ */
+export function deriveUpdateJobAutomaticReturn(job, jobsDb, { evidence = null, runtimeVersion = null } = {}) {
+    let receipts = [];
+    try { receipts = jobsDb.listReceipts(job.id) || []; } catch { receipts = []; }
+    for (const row of [...receipts].reverse()) {
+        if (row.kind !== 'recovery') continue;
+        let recorded = null;
+        try { recorded = JSON.parse(row.facts_json)?.automaticReturn; } catch { recorded = null; }
+        if (recorded) return deriveAutomaticReturn(recorded, recorded.returnedToVersion);
+    }
+    return job.transaction_id && evidence?.transactionId === job.transaction_id
+        ? deriveAutomaticReturn(evidence, runtimeVersion) : null;
+}
+
 const PRESTAGE_REASON_PATTERN = /^[a-z0-9_]{1,48}$/;
 
 /**

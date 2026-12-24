@@ -16,7 +16,6 @@ import {
   claudeLayout,
   codexLayout,
   codexUpdateEnv,
-  cursorLayout,
   singleFileLayout,
 } from './snapshot-layouts.js';
 
@@ -39,16 +38,6 @@ test('claude: versions/<v> file behind the launcher link', () => {
   });
   assert.throws(() => claudeLayout(v), mismatch, 'a plain file launcher is not the measured layout');
   assert.throws(() => claudeLayout('claude'), mismatch, 'a bare name is refused');
-});
-
-test('cursor: versions/<v>/cursor-agent behind the launcher link', () => {
-  const exe = path.join(root, 'cursor', 'versions', '2026.09.18-9a7762b', 'cursor-agent');
-  writeFixtureFile(exe, 'x', 0o755);
-  const bin = link(exe, path.join(root, 'cursor', 'bin', 'cursor-agent'));
-  assert.equal(cursorLayout(bin).versionsDir, path.join(root, 'cursor', 'versions'));
-  assert.equal(cursorLayout(bin).layout, 'versioned-dir');
-  const dangling = link(path.join(root, 'nope'), path.join(root, 'cursor', 'bin', 'dangling'));
-  assert.throws(() => cursorLayout(dangling), mismatch);
 });
 
 test('codex: CODEX_HOME + install dir derived from the launcher; current swapped before the launcher', () => {

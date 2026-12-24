@@ -13,6 +13,8 @@
  *      falling back, because the operator asked for that exact file.
  *   2. the explicit measured install path under the operator home.
  *   3. otherwise a HarnessBinaryUnresolvedError naming what was checked.
+ * Windows differs (claude: claude-cli-path.ts; opencode, codex, dsh: platform/windows-programs.js): npm
+ * installs a shell file there, so the program behind it is looked up, on PATH too.
  *
  * The override is read from `process.env` ONLY. A member/provider env (the
  * isolated env a spawn runs under) can never redirect the binary: there is no
@@ -22,7 +24,7 @@
 import os from 'node:os';
 import path from 'node:path';
 
-import { isRetiredProvider } from '../../shared/retiredProviders.js';
+import { findWindowsProgram } from '../platform/windows-programs.js';
 
 import {
   isRunnableClaudeExecutable,
@@ -40,7 +42,6 @@ export type HarnessBinaryId =
   | 'claude'
   | 'codex'
   | 'antigravity'
-  | 'cursor'
   | 'opencode'
   | 'dsh';
 
@@ -50,6 +51,8 @@ export interface HarnessBinarySpec {
   command: string;
   /** Server-process env var holding an absolute operator override. */
   overrideEnv: string;
+  /** Vendor program discovery on Windows, for CLIs installed through npm. */
+  windowsProgram?: 'opencode' | 'dsh';
   /** The measured official install path, derived from the operator home. */
   measured: (home: string) => string;
   /**
@@ -62,8 +65,8 @@ export interface HarnessBinarySpec {
 const localBin = (command: string) => (home: string) => path.join(home, '.local', 'bin', command);
 
 /**
- * The registry. Measured on the reference host (2026-09-27): claude, cursor
- * and agy in `~/.local/bin`, opencode in its official installer's
+ * The registry. Measured on the reference host (2026-09-27): claude and
+ * agy in `~/.local/bin`, opencode in its official installer's
  * `~/.opencode/bin`, codex through T-1872's machine release identity.
  */
 export const HARNESS_BINARY_SPECS: Readonly<Record<HarnessBinaryId, HarnessBinarySpec>> = Object.freeze({
@@ -82,9 +85,8 @@ export const HARNESS_BINARY_SPECS: Readonly<Record<HarnessBinaryId, HarnessBinar
     resolve: (home) => resolveCodexMachineLauncher(home),
   },
   antigravity: { command: 'agy', overrideEnv: 'AGY_PATH', measured: localBin('agy') },
-  cursor: { command: 'cursor-agent', overrideEnv: 'CURSOR_PATH', measured: localBin('cursor-agent') },
   opencode: {
-    command: 'opencode',
+    command: 'opencode', windowsProgram: 'opencode',
     overrideEnv: 'OPENCODE_PATH',
     measured: (home) => path.join(home, '.opencode', 'bin', 'opencode'),
   },
@@ -92,7 +94,7 @@ export const HARNESS_BINARY_SPECS: Readonly<Record<HarnessBinaryId, HarnessBinar
   // measured path is the npm user-prefix bin (`~/.local/bin`); its official
   // install and preflight land in T-2086 S4. The launcher runs it through an
   // absolute, version-checked node (dsh-launch.js), never a PATH lookup.
-  dsh: { command: 'dsh', overrideEnv: 'DSH_PATH', measured: localBin('dsh') },
+  dsh: { command: 'dsh', windowsProgram: 'dsh', overrideEnv: 'DSH_PATH', measured: localBin('dsh') },
 });
 
 /** Every harness id the registry resolves, in a stable order. */
@@ -103,7 +105,6 @@ export const HARNESS_BINARY_IDS: readonly HarnessBinaryId[] = Object.freeze(
 /** Accepted aliases (run-provider / command names) → canonical id. */
 const HARNESS_BINARY_ALIASES: Readonly<Record<string, HarnessBinaryId>> = Object.freeze({
   agy: 'antigravity',
-  'cursor-agent': 'cursor',
 });
 
 export type HarnessBinaryFailure =
@@ -173,6 +174,17 @@ function notInstalled(id: HarnessBinaryId, spec: HarnessBinarySpec, home: string
   );
 }
 
+/** Windows: the program itself, never the `.cmd` file npm puts in front of it. */
+function resolveOnWindows(id: 'opencode' | 'dsh', spec: HarnessBinarySpec, override: string): string {
+  if (override && !path.isAbsolute(override)) return resolveOverride(id, spec, override, '');
+  const found = findWindowsProgram(id, { override });
+  if (found) return found;
+  throw new HarnessBinaryUnresolvedError(id, override ? 'override-not-runnable' : 'not-installed', override
+    ? `${spec.command} CLI override ${spec.overrideEnv} does not point at a runnable file.`
+    : `${spec.command} CLI not found on PATH or in npm's folder. Install it with the vendor's official method, `
+      + `or set ${spec.overrideEnv} to the absolute path of its program.`);
+}
+
 /**
  * codex: validate the machine release T-1872 launches (layout, native entry,
  * manifest) and return its launcher. The identity module owns CODEX_PATH.
@@ -210,6 +222,7 @@ export function resolveHarnessBinary(idOrAlias: string): string {
   }
   const home = os.homedir();
   if (spec.resolve) return spec.resolve(home);
+  if (process.platform === 'win32' && spec.windowsProgram) return resolveOnWindows(spec.windowsProgram, spec, override);
   if (override) return resolveOverride(id, spec, override, home);
 
   const measured = spec.measured(home);
@@ -280,10 +293,7 @@ export function inspectHarnessBinaries(): HarnessBinaryStatus[] {
  * disables that harness; the service keeps running. codex is checked through
  * the same machine-release resolver its launches use.
  *
- * A retired BODY (cursor — `shared/retiredProviders.ts`) is never reported
- * missing here: the product refuses it before any launch regardless of whether
- * its CLI is installed, so an absent binary is not an operator action item.
- * The same holds for a harness the owner turned off (ADR-258 M4): the boot caller
+ * A harness the owner turned off (ADR-258 M4) is never reported: the boot caller
  * passes that predicate, so this module never imports the database and the
  * permission registry's compiled closure stays dependency-light (B-2053).
  */
@@ -298,8 +308,7 @@ export function logUnresolvedHarnessBinaries(
     warn('[harness-binaries] boot check failed', { error: String(error) });
     return [];
   }
-  const unresolved = statuses.filter((status) => !status.resolved && !isRetiredProvider(status.id)
-    && !isTurnedOff(status.id));
+  const unresolved = statuses.filter((status) => !status.resolved && !isTurnedOff(status.id));
   if (unresolved.length > 0) {
     warn('[harness-binaries] harness CLIs not resolved; those harnesses cannot launch', {
       unresolved: unresolved.map(({ id, error, overrideEnv }) => ({

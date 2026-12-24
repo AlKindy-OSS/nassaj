@@ -12,19 +12,22 @@
  *    `formatter:false` (Claude runs neither), OPENCODE_DISABLE_LSP_DOWNLOAD=1, OPENCODE_PURE and
  *    every OPENCODE_EXPERIMENTAL_* / OPENCODE_ENABLE_* variable removed (code mode would bypass
  *    the hook), and — owner decision D2 — project config off on every spawn;
+ *  - on Windows (T-2255) also a fixed shell (platform/windows-opencode.js);
  *  - the `nassaj:<code>:` marker a refused tool call carries.
  */
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import * as databaseModule from '@/modules/database/index.js';
+import { windowsPowerShell } from '@/platform/windows-opencode.js';
 import { collectClaudePermissionRules } from '@/services/isolation/claude-permission-rules.js';
 import { readClaudeSpawnSettings } from '@/services/isolation/claude-spawn-settings.js';
 import { OPENCODE_DISABLE_PROJECT_CONFIG_ENV } from '@/services/isolation/opencode-baseurl-guard.js';
 import { emitOpenCodeRules } from '@/services/isolation/opencode-rule-emitter.js';
+import { ensureContentAddressedDir, nassajStateDir } from '@/shared/content-addressed-dir.js';
 
 export const PARITY_CODES = Object.freeze({
   denied: 'permission_denied_by_claude_rule',
@@ -70,36 +73,10 @@ export class OpenCodeParityRefusal extends Error {
  * member's home.
  */
 export function parityRoot(env: NodeJS.ProcessEnv = process.env): string {
-  const state = env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state');
-  return path.join(state, 'nassaj', 'opencode-parity');
+  return nassajStateDir('opencode-parity', env);
 }
 
 const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
-
-/** True when `dir` holds exactly the plugin file `name` with the expected content. */
-function pluginDirIntact(dir: string, source: Buffer, name: string): boolean {
-  try {
-    const names = fs.readdirSync(dir);
-    return names.length === 1 && names[0] === name
-      && fs.readFileSync(path.join(dir, name)).equals(source);
-  } catch {
-    return false;
-  }
-}
-
-/** Writes the plugin into a fresh staging dir and moves it to `dir` (first writer wins). */
-function stagePluginDir(root: string, dir: string, source: Buffer, name: string): void {
-  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  const staging = fs.mkdtempSync(path.join(root, '.staging-'));
-  // Owner-only directory, read-only file. Not a config dir (opencode never writes
-  // here); integrity is the per-spawn check, not the mode bits.
-  fs.writeFileSync(path.join(staging, name), source, { mode: 0o444 });
-  try {
-    fs.renameSync(staging, dir);
-  } catch {
-    fs.rmSync(staging, { recursive: true, force: true });
-  }
-}
 
 /**
  * The content-addressed plugin directory, created on first use and re-verified on
@@ -115,25 +92,16 @@ export function ensureParityPluginDir(root: string = parityRoot(), sourceFile: s
   const name = path.basename(sourceFile);
   const source = fs.readFileSync(sourceFile);
   const hash = sha256(source);
-  const dir = path.join(root, `nassaj-parity-${hash.slice(0, 32)}`);
-  const file = path.join(dir, name);
-  if (!fs.existsSync(dir)) stagePluginDir(root, dir, source, name);
-  if (pluginDirIntact(dir, source, name)) return { dir, file, hash };
-  const quarantine = `${dir}.quarantine-${Date.now()}-${randomUUID().slice(0, 8)}`;
-  try {
-    fs.renameSync(dir, quarantine);
-  } catch { /* gone or unmovable: re-staging below decides */ }
-  databaseModule.auditLogDb?.record('opencode_parity_plugin_quarantined', {
-    metadata: { engine: 'opencode', pluginHash: hash.slice(0, 32), quarantine: path.basename(quarantine) },
+  const dir = ensureContentAddressedDir(root, `nassaj-parity-${hash.slice(0, 32)}`, { [name]: source }, (quarantine) => {
+    databaseModule.auditLogDb?.record('opencode_parity_plugin_quarantined', {
+      metadata: { engine: 'opencode', pluginHash: hash.slice(0, 32), quarantine },
+    });
+    console.warn('[OpenCode] parity plugin dir was not intact; quarantined and re-staged', {
+      code: 'opencode_parity_plugin_quarantined', quarantine,
+    });
   });
-  console.warn('[OpenCode] parity plugin dir was not intact; quarantined and re-staged', {
-    code: 'opencode_parity_plugin_quarantined', quarantine: path.basename(quarantine),
-  });
-  if (!fs.existsSync(dir)) stagePluginDir(root, dir, source, name);
-  if (!pluginDirIntact(dir, source, name)) {
-    throw new OpenCodeParityRefusal(PARITY_CODES.unavailable, 'The OpenCode parity plugin directory is not intact.');
-  }
-  return { dir, file, hash };
+  if (!dir) throw new OpenCodeParityRefusal(PARITY_CODES.unavailable, 'The OpenCode parity plugin directory is not intact.');
+  return { dir, file: path.join(dir, name), hash };
 }
 
 /**
@@ -193,6 +161,7 @@ export function applyOpenCodeParityEnv(
   inline.plugin = [ours, ...others];
   inline.lsp = false;
   inline.formatter = false;
+  if (process.platform === 'win32') inline.shell = windowsPowerShell();
   // T-1801 M3 (qa round 1, 5): OpenCode's title agent sends the first user message (with its
   // synthetic `--file` text) to the small model without experimental.chat.messages.transform,
   // so it is the one request the redaction cannot reach. It is disabled on every parity spawn.

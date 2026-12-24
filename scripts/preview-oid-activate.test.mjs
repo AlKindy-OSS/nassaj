@@ -69,9 +69,9 @@ function cleanup(root) {
 
 function simulateAtomicExchange(command, args) {
     // Test double only: production keeps using fail-closed kernel exchange.
-    assert.equal(command, 'mv');
-    assert.deepEqual(args.slice(0, 3), ['--exchange', '--no-copy', '-T']);
-    const [left, right] = args.slice(3);
+    assert.ok(['mv', '/usr/bin/perl'].includes(command));
+    if (command === 'mv') assert.deepEqual(args.slice(0, -2), ['--exchange', '--no-copy', '-T']);
+    const [left, right] = args.slice(-2);
     const temporary = `${left}.test-exchange`;
     renameSync(left, temporary);
     renameSync(right, left);

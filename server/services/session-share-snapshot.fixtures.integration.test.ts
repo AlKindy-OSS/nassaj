@@ -73,8 +73,8 @@ test('claude: tool rows, thinking, slash commands, sidechain and image paths are
   const result = await buildSessionShareSnapshot({ sessionId, readerUserId: ownerId }, deps);
   assertClean(result, sessionId);
   const json = snapshotText(result);
-  assert.ok(json.includes('كيف استفيد من هذي وانا داخل نساج'), 'the human prompt survives');
-  assert.ok(json.includes('مخصص لجلسات Claude السحابية'), 'the assistant answer survives');
+  assert.ok(json.includes('كيف أرتّب هذه الصور'), 'the human prompt survives');
+  assert.ok(json.includes('إجابة اصطناعية أولى'), 'the assistant answer survives');
   assert.ok(!json.includes('SubagentHandback'), 'sidechain row is dropped');
   assert.ok(result.counts.toolCount >= 1);
   assert.ok(result.counts.image >= 1);
@@ -116,7 +116,7 @@ test('codex: injected context, reasoning, tool calls and agent traffic are dropp
   const result = await buildSessionShareSnapshot({ sessionId, readerUserId: ownerId, confirmUnattributed: true }, deps);
   assertClean(result, sessionId);
   const json = snapshotText(result);
-  assert.ok(json.includes('ليش ماني قادر ابدأ محادثة'), 'the human prompt survives');
+  assert.ok(json.includes('لماذا لا يعمل المثال'), 'the human prompt survives');
   assert.ok(json.includes('السبب واضح'), 'the assistant answer survives');
   for (const leaked of ['recommended_plugins', 'AGENTS.md', 'environment_context', 'Message Type:', 'permissions instructions']) {
     assert.ok(!json.includes(leaked), `snapshot leaks ${leaked}`);
@@ -126,7 +126,7 @@ test('codex: injected context, reasoning, tool calls and agent traffic are dropp
 
 test('codex: a recorded owner prompt is attributed; a member prompt blocks', async () => {
   const sessionId = '00000000-0000-7000-9000-000000000001';
-  messageAuthorsDb.recordUserMessage(sessionId, memberId, 'ليش ماني قادر ابدأ محادثة في مشروع نساج-اب ؟ ');
+  messageAuthorsDb.recordUserMessage(sessionId, memberId, 'لماذا لا يعمل المثال في مشروع تجريبي؟ ');
   try {
     const result = await buildSessionShareSnapshot({ sessionId, readerUserId: ownerId, confirmUnattributed: true }, deps);
     assert.equal(result.snapshot, null);
@@ -159,7 +159,7 @@ test('kimi (ADR-229, removed harness): the vendor transcript is never read into 
   const result = await buildSessionShareSnapshot({ sessionId, readerUserId: ownerId, confirmUnattributed: true }, deps)
     .catch((error: unknown) => error);
   const json = JSON.stringify(result);
-  assert.equal(json.includes('تسجيل دخول من هيرميز'), false, 'the hidden prompt is not shared');
+  assert.equal(json.includes('رسالة اصطناعية بلا ردّ'), false, 'the hidden prompt is not shared');
   assert.equal((result as ShareSnapshotResult)?.snapshot?.messages?.length ?? 0, 0, 'nothing is shared');
 });
 
@@ -188,8 +188,8 @@ test('opencode: reasoning, step and tool parts are dropped', async () => {
   );
   assertClean(result, data.sessionId);
   const json = snapshotText(result);
-  assert.ok(json.includes('ردود ديب سيك ما تظهر'), 'the human prompt survives');
-  assert.ok(json.includes('مشكلة معروفة في opencode'), 'the assistant answer survives');
+  assert.ok(json.includes('المثال التجريبي لا يعرض النتيجة'), 'the human prompt survives');
+  assert.ok(json.includes('مشكلة معروفة في المثال'), 'the assistant answer survives');
   for (const leaked of ['The user is asking', 'webfetch', 'step-start', 'deepseek-v4-flash-free']) {
     assert.ok(!json.includes(leaked), `snapshot leaks ${leaked}`);
   }

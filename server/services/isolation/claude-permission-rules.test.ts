@@ -20,6 +20,8 @@ function layout(files: { user?: string; managed?: string; project?: string }) {
   const managedSettingsDir = path.join(base, 'managed');
   const cwd = path.join(base, 'project');
   for (const dir of [configDir, managedSettingsDir, path.join(cwd, '.claude')]) fs.mkdirSync(dir, { recursive: true });
+  // B-2235: keep the reader's nearest Git root at cwd, even under a host repository.
+  fs.mkdirSync(path.join(cwd, '.git'));
   if (files.user !== undefined) fs.writeFileSync(path.join(configDir, 'settings.json'), files.user);
   if (files.managed !== undefined) fs.writeFileSync(path.join(managedSettingsDir, 'managed-settings.json'), files.managed);
   if (files.project !== undefined) fs.writeFileSync(path.join(cwd, '.claude', 'settings.json'), files.project);
@@ -32,7 +34,10 @@ const perms = (deny: string[] = [], ask: string[] = [], extra: object = {}) =>
 describe('readClaudeSpawnSettings', () => {
   it('classifies ok / missing / unreadable (corrupt or not an object)', () => {
     const l = layout({ user: '{bad json', managed: '[1]', project: perms(['Bash(x)']) });
-    const by = Object.fromEntries(readClaudeSpawnSettings(l.env, l.cwd, l.ctx).map((s) => [s.label, s.status]));
+    const sources = readClaudeSpawnSettings(l.env, l.cwd, l.ctx);
+    assert.deepEqual(sources.filter((s) => s.label === 'project settings').map((s) => s.file),
+      [path.join(l.cwd, '.claude', 'settings.json')]);
+    const by = Object.fromEntries(sources.map((s) => [s.label, s.status]));
     assert.equal(by['user settings'], 'unreadable');
     assert.equal(by['managed policy settings'], 'unreadable');
     assert.equal(by['project settings'], 'ok');

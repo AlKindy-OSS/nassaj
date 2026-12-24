@@ -13,6 +13,7 @@ import type { Server } from 'node:http';
 
 import express from 'express';
 
+import { OPENCODE_GEN2_RELEASE } from '@/modules/providers/list/opencode/adapter/install-layout.js';
 import { HarnessBinaryUnresolvedError } from '@/shared/harness-binaries.js';
 import { AppError } from '@/shared/utils.js';
 
@@ -42,6 +43,7 @@ function deps(over: Partial<InstallDeps> = {}): void {
     serverEnv: () => ({}),
     resolveBinary: (id) => { throw new HarnessBinaryUnresolvedError(id, 'not-installed', 'missing'); },
     audit: () => {},
+    newestOpenCodeAsset: async () => OPENCODE_GEN2_RELEASE,
     installCompatAsset: async () => {},
     verifyInstalled: async () => '1.0.0',
     fetchImpl: (async () => { throw new Error('no network in tests'); }) as typeof fetch,
@@ -105,7 +107,7 @@ test('a member gets 403 and nothing starts', async () => {
 
 test('unknown harness 404 UNKNOWN_HARNESS; a non-installable one 404 HARNESS_NOT_INSTALLABLE', async () => {
   assert.deepEqual([(await post('/api/providers/nope/install', OWNER)).json.code], ['UNKNOWN_HARNESS']);
-  const res = await post('/api/providers/cursor/install', OWNER);
+  const res = await post('/api/providers/glm/install', OWNER);
   assert.equal(res.status, 404);
   assert.equal(res.json.code, 'HARNESS_NOT_INSTALLABLE');
 });

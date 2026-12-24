@@ -54,6 +54,10 @@ named('child_process', {
 mock.module('./sessionManager.js', {
   defaultExport: { getSession: () => null, createSession() {}, saveSession() {}, addMessage() {} },
 });
+// ADR-280: the session relay is not under test here (its own suite: agy-cli.peer-relay.acceptance.test.ts).
+named('./modules/peer-relay/index.js', {
+  attachRelayToRun: async () => null, relayAddressFor: async () => null, openRelayProcess: () => null, readPeerDeliveryTurn: () => null, recordSessionMode: () => undefined, carryPeerStop: () => undefined,
+});
 named('./modules/database/index.js', {
   sessionsDb: { getSessionById: () => null, recordDiscoveredSession() {} },
   participantsDb: { recordSpawn() {} },
@@ -72,7 +76,10 @@ named('./modules/providers/services/turn-timing.service.js', {
 named('./modules/providers/services/provider-auth.service.js', { providerAuthService: { isProviderInstalled: () => io(true) } });
 named('./modules/session-workspaces/index.js', { logicalProjectPathForWorkspace: (value: string) => value });
 named('./services/isolation/resolve-provider-env.js', { resolveProviderEnv: () => ({ HOME: root }) });
-named('./services/isolation/provider-cage-wiring.js', { resolveCagedLaunch: (value: unknown) => value });
+named('./services/isolation/provider-cage-wiring.js', {
+  buildCagedSdkSpawn: () => { throw new Error('unexpected SDK spawn during an agy turn'); },
+  resolveCagedLaunch: (value: unknown) => value,
+});
 named('./services/isolation/sanitize-vendor-agent-env.js', { sanitizeVendorAgentEnv: (value: unknown) => value });
 named('./services/assistant-image-dir.js', { withAssistantImageDir: (value: unknown) => value });
 named('./services/provider-run-presence.js', { beginProviderRun: () => ({ end() {}, rekey() {} }) });

@@ -17,7 +17,9 @@ import { inspectLocalUpdatePolicyGrant } from './lib/local-update-policy.mjs';
 import { hashDependencyTreeV2 } from './lib/dependency-tree-identity-v2.mjs';
 import { captureServiceOwnerObserver, observeServiceOwnerPm2, executeServiceOwnerPm2Step, serviceOwnerSlotControls, assertServiceOwnerEnvironmentCopies } from './lib/pm2-service-owner.mjs';
 import { validateOidTripleTargetDescriptor, computeOidTripleTargetDigest } from './lib/oid-triple-target.mjs';
-import { UPDATE_GENERATION_NAMES, reconcileUpdateGenerations } from './lib/update-generation-reconciliation.mjs';
+import {
+    UPDATE_GENERATION_NAMES, atomicExchangeCommand, exchangePaths, reconcileUpdateGenerations,
+} from './lib/update-generation-reconciliation.mjs';
 import { verifyOidDependencyCandidate, computeDependencyContractV2 } from './lib/oid-dependency-candidate.mjs';
 import {
     bootstrapClock, bootstrapJournalBinding, consumeBootstrapTicket, inspectBootstrapQualification,
@@ -492,7 +494,8 @@ function provenance(directory) {
 
 function exchange(left, right) {
     return new Promise((resolve, reject) => {
-        const child = spawn('/usr/bin/mv', ['--exchange', '--no-copy', '-T', left, right], { stdio: ['ignore', 'pipe', 'pipe'] });
+        const { command, args } = atomicExchangeCommand(left, right, { mv: '/usr/bin/mv' });
+        const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
         let error = '';
         child.stderr.on('data', (chunk) => { error += chunk; });
         child.on('error', reject);
@@ -1468,8 +1471,8 @@ function exchangeBootstrapModeFile(envFile, bytes, beforeSha256, afterSha256, st
         fsyncDir(path.dirname(staged));
     }
     if (sha(read(staged, 'bootstrap_mode_exchange_proposal')) !== afterSha256) throw new Error('oid_bootstrap_mode_cas_changed');
-    const result = spawnSync('/usr/bin/mv', ['--exchange','--no-copy','-T',staged,envFile],
-        { env: { PATH: '/usr/bin:/bin', LANG: 'C' }, encoding: 'utf8', timeout: 5000 });
+    const result = exchangePaths(staged, envFile, { mv: '/usr/bin/mv',
+        options: { env: { PATH: '/usr/bin:/bin', LANG: 'C' }, timeout: 5000 } });
     fsyncDir(path.dirname(envFile));
     if (result.status !== 0 || result.error || sha(read(envFile, 'bootstrap_mode_exchange_after')) !== afterSha256
         || sha(read(staged, 'bootstrap_mode_exchange_previous')) !== beforeSha256) throw new Error('oid_bootstrap_mode_cas_unknown');
@@ -1629,8 +1632,8 @@ function applyTripleDumpCAS(supervisor, slot, intent) {
     if (process.env.NODE_ENV === 'test' && process.env.NASSAJ_OID_CAPSULE_FAIL_AT === 'triple_dump_competing_writer') {
         writeFileSync(file, read(path.join(supervisor.pm2Home, 'competing-dump-fixture.json')));
     }
-    const result = spawnSync('/usr/bin/mv', ['--exchange','--no-copy','-T',staged,file],
-        { env: { PATH: '/usr/bin:/bin', LANG: 'C' }, encoding: 'utf8', timeout: 5000 });
+    const result = exchangePaths(staged, file, { mv: '/usr/bin/mv',
+        options: { env: { PATH: '/usr/bin:/bin', LANG: 'C' }, timeout: 5000 } });
     fsyncDir(supervisor.pm2Home);
     injectFailure('triple_after_dump_cas');
     if (result.status !== 0 || result.error || sha(read(file)) !== intent.afterSha256 || sha(read(staged)) !== intent.beforeSha256) {

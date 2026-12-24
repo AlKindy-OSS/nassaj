@@ -284,7 +284,7 @@ function parseSiteManifest(bytes, pointer) {
  *
  * @param {string} dataRoot absolute private content root (0700, owned by us)
  * @param {string} siteId publication id (slug or hash form)
- * @param {string} relativePath bundle-relative file path, e.g. `lifetrip/index.html`
+ * @param {string} relativePath bundle-relative file path, e.g. `sitedemo/index.html`
  * @returns {{ bytes: Buffer, mime: string, revision: string, epoch: number }}
  */
 export function readPublicSiteAsset(dataRoot, siteId, relativePath) {

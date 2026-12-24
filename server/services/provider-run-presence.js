@@ -6,7 +6,7 @@
  * liveness probe are all fed from ONE place: `registerSessionProcess` in
  * session-process-monitor.js. Until this module, the only caller in the whole
  * server was `server/claude-sdk.js` — so the badge was a Claude-only feature and
- * a Codex/Cursor/OpenCode/… run that was demonstrably mid-turn (STOP
+ * a Codex/OpenCode/… run that was demonstrably mid-turn (STOP
  * button on screen, tokens streaming) showed no badge at all, and its header
  * read "Unknown liveness" because no pid ever reached the liveness registry.
  *
@@ -53,7 +53,7 @@ import { beginHarnessLaunch } from '../modules/providers/harness-update/spawn-ad
  * of a run whose id only arrives with the first stream event.
  *
  * @param {Object} details
- * @param {string} details.provider - Provider name ('codex', 'cursor', …).
+ * @param {string} details.provider - Provider name ('codex', 'opencode', …).
  * @param {Object|null} details.writer - WebSocketWriter for the run (the `ws`
  *   the provider already streams through). Supplies the JWT-sourced userId.
  * @param {string|null} [details.sessionId] - Best-known session id at spawn time.
@@ -66,6 +66,7 @@ import { beginHarnessLaunch } from '../modules/providers/harness-update/spawn-ad
  *   acquired immediately before spawn; omitted when this call precedes spawn.
  * @returns {{ rekey: (sessionId: string|null|undefined) => void,
  *             setPid: (pid: number|null|undefined) => void,
+ *             clearPid: () => void,
  *             end: () => void }}
  */
 export function beginProviderRun({
@@ -82,7 +83,7 @@ export function beginProviderRun({
   let currentPid = pid ?? null;
   let ended = false;
 
-  const register = (id) => {
+  const register = (id, pidGone = false) => {
     if (!id || !writer) {
       return;
     }
@@ -91,6 +92,7 @@ export function beginProviderRun({
       provider,
       writer,
       pid: currentPid,
+      ...(pidGone ? { pidGone } : {}),
       runTag,
       projectPath,
     });
@@ -126,6 +128,13 @@ export function beginProviderRun({
       }
       currentPid = nextPid;
       register(currentId);
+    },
+
+    /** The child ended but its turn goes on (a Stop hook runs, another child may follow). */
+    clearPid() {
+      if (ended || !currentPid) return;
+      currentPid = null;
+      register(currentId, true);
     },
 
     /** Terminal: clears the badge everywhere. Idempotent. */

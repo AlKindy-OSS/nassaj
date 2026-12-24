@@ -46,7 +46,7 @@ import os from 'node:os';
 
 // T-2147 (ADR-236 U3): the single rule for swapping the tagged redaction pair (built-ins only).
 // eslint-disable-next-line boundaries/no-unknown
-import { withoutDeployedHooks, withRedactionEntries } from '../model-redaction/redaction-entries.js';
+import { deployedEntriesIn, withoutDeployedHooks, withRedactionEntries } from '../model-redaction/redaction-entries.js';
 
 // ---------- Policy key registry ----------
 
@@ -151,7 +151,7 @@ function toCanonical(obj) {
 /**
  * T-2147 (ADR-236 Addendum U3): what the server's redaction bundle deploy returned for this call,
  * provided by redaction-bundle-deploy.js once the server has started it (null before, and in any
- * process that never starts it, where the policy passes through unchanged).
+ * process that never starts it, which keeps the pair it finds: KEEP_DEPLOYED).
  * @type {null | (() => {verified: boolean, entries: object[]|null})}
  */
 let redactionBundleSource = null;
@@ -161,8 +161,14 @@ export function setRedactionBundleSource(source) {
   redactionBundleSource = typeof source === 'function' ? source : null;
 }
 
-/** True when the server's deploy ran in this call and did NOT verify: its earlier pair must go (qa H1). */
-const withdrawsDeployed = (redaction) => redaction?.verified === false;
+/** T-2255: the entries are `sh` commands. Windows cannot run them; there the SDK callbacks do their work. */
+const rendersEntries = () => process.platform !== 'win32';
+
+/**
+ * True when the pair the server rendered earlier must go: its deploy ran in this call and did NOT verify
+ * (qa H1), or this platform takes no entries.
+ */
+const withdrawsDeployed = (redaction) => redaction?.verified === false || (Boolean(redaction) && !rendersEntries());
 
 /** `settings` without the tagged hooks that name a server-deployed bundle (operator-owned ones stay). */
 function withoutDeployedPair(settings) {
@@ -170,14 +176,27 @@ function withoutDeployedPair(settings) {
   return { ...settings, hooks: withoutDeployedHooks(settings.hooks) };
 }
 
-/** `explicit` when the caller passed one (null included), else a fresh result from the provider. */
+/**
+ * T-2273: this process knows nothing about the bundle (the background supervisor never deploys it), so
+ * it can neither render the pair nor say that it must go: the one already on disk stays.
+ */
+const KEEP_DEPLOYED = Object.freeze({ verified: null, entries: null });
+
+/** `explicit` when the caller passed one (null included), else a fresh result from the provider, else KEEP_DEPLOYED. */
 function redactionFor(explicit) {
   if (explicit !== undefined) return explicit;
   try {
-    return redactionBundleSource?.() ?? null;
+    return redactionBundleSource?.() ?? KEEP_DEPLOYED;
   } catch {
-    return null;
+    return KEEP_DEPLOYED;
   }
+}
+
+/** Under KEEP_DEPLOYED, `policy` with the deployed pair of the first of `settingsList` that has one; else `policy`. */
+function keepingDeployedPair(policy, bundle, ...settingsList) {
+  if (bundle !== KEEP_DEPLOYED) return policy;
+  const entries = settingsList.map((settings) => deployedEntriesIn(settings.hooks)).find((list) => list.length > 0);
+  return entries ? { ...policy, hooks: withRedactionEntries(policy.hooks, entries) } : policy;
 }
 
 // ---------- Public API ----------
@@ -203,7 +222,7 @@ export function readOperatorPolicySettings(claudeDir, redaction = null) {
       policy[key] = settings[key];
     }
   }
-  if (!redaction?.verified || !Array.isArray(redaction.entries)) return policy;
+  if (!redaction?.verified || !Array.isArray(redaction.entries) || !rendersEntries()) return policy;
   return { ...policy, hooks: withRedactionEntries(policy.hooks, redaction.entries) };
 }
 
@@ -280,7 +299,7 @@ export function syncManagedSettingsFile(claudeDir, redaction) {
     const current = safeReadJson(managedPath);
     // T-2147 qa H1: with no operator policy, an unverified bundle still takes back the pair the
     // server rendered earlier; nothing else in the managed file is touched.
-    const target = Object.keys(policy).length > 0 ? policy : withoutDeployedPair(current);
+    const target = Object.keys(policy).length > 0 ? keepingDeployedPair(policy, bundle, current) : withoutDeployedPair(current);
 
     if (toCanonical(current) === toCanonical(target)) {
       return; // Already current — skip the write.
@@ -369,7 +388,8 @@ export function mergePolicyIntoUserSettings(userClaudeDir, policySettings, { wit
  * Call this in resolveProviderEnv's claude case, after provisionUserDirs(), before
  * setting CLAUDE_CONFIG_DIR.
  *
- * T-2147: one redaction bundle result (ensured once, before both tiers) feeds both writes.
+ * T-2147: one redaction bundle result (ensured once, before both tiers) feeds both writes. T-2273: in a
+ * process with no bundle provider, both tiers keep the deployed pair they hold.
  *
  * @param {string} userClaudeDir  absolute path to the user's isolated .claude/ dir
  * @param {string} [operatorHome] operator home directory (default: os.homedir())
@@ -379,8 +399,10 @@ export function applyOperatorPolicy(userClaudeDir, operatorHome = os.homedir(), 
   try {
     const operatorClaudeDir = path.join(operatorHome, '.claude');
     const bundle = redactionFor(redaction);
-    const policy = readOperatorPolicySettings(operatorClaudeDir, bundle);
     syncManagedSettingsFile(operatorClaudeDir, bundle);
+    // A new config dir has no pair of its own yet: the managed tier's is the current one.
+    const policy = keepingDeployedPair(readOperatorPolicySettings(operatorClaudeDir, bundle), bundle,
+      safeReadJson(path.join(userClaudeDir, 'settings.json')), safeReadJson(path.join(operatorClaudeDir, 'managed-settings.json')));
     mergePolicyIntoUserSettings(userClaudeDir, policy, { withdrawDeployed: withdrawsDeployed(bundle) });
   } catch (err) {
     // Outer safety net: individual functions already catch; this guards against

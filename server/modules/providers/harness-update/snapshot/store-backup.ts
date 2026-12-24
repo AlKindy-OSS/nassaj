@@ -1,21 +1,25 @@
 /**
- * SQLite store coverage, set backup and journaled restore (T-1871 stage 3,
+ * SQLite store coverage and journaled restore (T-1871 stage 3,
  * spec §5, C-B).
  *
  * Coverage = host home + every `~/.nassaj-users/*` home, per store kind; an
- * absent store dir is recorded `absent`. A database is backed up with its
- * `-wal` and `-shm` as one set (copies, never hard links: a hard-linked db
- * would share the live inode). Restore is all-or-nothing and journaled in the
- * manifest BEFORE each phase:
+ * absent store dir is recorded `absent`. Only the OpenCode 2 crossing copies
+ * stores (sqlite-store-backup.ts; ADR-275: an ordinary update copies none), but
+ * snapshots of older versions may carry `-wal`/`-shm` sets that still restore
+ * here. Restore is all-or-nothing and journaled in the manifest BEFORE each
+ * phase:
  *   staging   verify backup digests, copy to `<file>.nassaj-restore-<jobId>`
  *   asiding   move every current store file aside — including a stale WAL and
  *             stores that appeared where coverage said `absent`
  *   swapping  rename staged files in, fsync dirs
  *   committed
- * An error before `swapping` reverts the asides; a crash during `swapping` is
- * rolled forward by boot reconcile (`resumeStoreRestore`).
+ * An error before `swapping` reverts the asides. A crash during `swapping` is
+ * rolled forward (`resumeStoreRestore`), except the automatic restore of an
+ * ordinary update by an older version, which is undone (ADR-275). No step
+ * overwrites a store it did not expect: that file is moved aside first.
  */
 
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,7 +37,7 @@ import {
   type StoreSuffix,
 } from './manifest.js';
 import { assertNoStoreHolders } from './open-handles.js';
-import { ASIDE_INFIX, asidePath, ensurePrivateDir, isPathInside, PRIVATE_DIR_MODE, RESTORE_TEMP_INFIX, restoreTempPath } from './paths.js';
+import { ASIDE_INFIX, asidePath, isPathInside, PRIVATE_DIR_MODE, RESTORE_TEMP_INFIX, restoreTempPath } from './paths.js';
 
 /** A kind of harness SQLite store, located relative to each home. */
 export interface StoreSpec {
@@ -64,6 +68,8 @@ const STORE_SPECS: Record<string, StoreSpec> = {
   codex: CODEX_STORE, opencode: OPENCODE_STORE, [OPENCODE_AUTH_STORE.id]: OPENCODE_AUTH_STORE,
 };
 
+type StageOp = Extract<RestoreFileOp, { op: 'stage' }>;
+
 const SUFFIXES: StoreSuffix[] = ['', '-wal', '-shm'];
 
 /** Live coverage: where each store kind lives and which sets exist now. */
@@ -72,11 +78,17 @@ export interface StoreCoverage {
   sets: StoreSet[];
 }
 
+/** Told how many files, created since an interrupted restore, were moved aside (never which). */
+export type SetAsideListener = (count: number) => void;
+
 /** Restore options (fault-injection hook and the holder check are injectable). */
 export interface StoreRestoreOptions {
   now?: number;
   dataLossAck?: boolean;
   assertNoHolders?: (paths: string[]) => void;
+  /** The stores to restore; the manifest's own record when absent (a crossing restores part of it). */
+  record?: StoreBackupRecord;
+  onSetAside?: SetAsideListener;
   /** Called before every file operation; throwing simulates a failure there. */
   beforeStep?: (phase: RestorePhase, index: number) => void;
 }
@@ -117,6 +129,11 @@ function enumerateSets(dir: string, spec: StoreSpec): StoreSet[] {
   }));
 }
 
+/** The store kinds a snapshot covers, read from its own record (older snapshots carry stores). */
+export function storeSpecsOf(rec: StoreBackupRecord): StoreSpec[] {
+  return [...new Set(rec.coverage.map((c) => c.storeId))].map((id) => STORE_SPECS[id]);
+}
+
 /** Enumerates store coverage of `specs` across the host and every member home. */
 export function enumerateStoreCoverage(specs: StoreSpec[], home: string = os.homedir()): StoreCoverage {
   const coverage: StoreCoverageEntry[] = [];
@@ -132,11 +149,15 @@ export function enumerateStoreCoverage(specs: StoreSpec[], home: string = os.hom
   return { coverage, sets };
 }
 
-/** Every path an open-handle / privacy check must cover (dirs + all set members). */
+/**
+ * Every file a holder check must cover: the recorded sets, and what the covered dirs hold now (a
+ * store that appeared since is moved aside by a restore too).
+ */
 export function storeCheckPaths(cov: StoreCoverage): string[] {
-  const dirs = cov.coverage.filter((c) => c.status === 'present').map((c) => c.dir);
-  const files = cov.sets.flatMap((s) => SUFFIXES.map((suffix) => path.join(s.dir, s.base + suffix)));
-  return [...dirs, ...files];
+  const live = cov.coverage.filter((c) => lstatOrNull(c.dir)?.isDirectory())
+    .flatMap((c) => enumerateSets(c.dir, STORE_SPECS[c.storeId]));
+  const files = [...cov.sets, ...live].flatMap((s) => SUFFIXES.map((suffix) => path.join(s.dir, s.base + suffix)));
+  return [...new Set(files)];
 }
 
 /** Bytes a backup of `cov` will copy (always copies). */
@@ -167,39 +188,6 @@ export function storesFingerprint(coverage: StoreCoverageEntry[]): string {
   return fingerprintOf(files);
 }
 
-/**
- * Copies every present set member into `<dest>/stores/<setId>/` (0600, fsync)
- * after proving no process holds a store. A member that changes size while
- * being copied is STORE_IN_USE.
- */
-export function backupStores(
-  cov: StoreCoverage,
-  dest: string,
-  assertNoHolders: (paths: string[]) => void = assertNoStoreHolders,
-): StoreBackupRecord {
-  assertNoHolders(storeCheckPaths(cov));
-  const sets: StoreSet[] = [];
-  const files: { path: string; sha: string }[] = [];
-  let totalBytes = 0;
-  for (const set of cov.sets) {
-    const setDir = path.join(dest, 'stores', set.id);
-    ensurePrivateDir(setDir);
-    const members = set.members.map((m) => {
-      if (!m.present) return { ...m };
-      const src = path.join(set.dir, set.base + m.suffix);
-      const backupRel = path.join('stores', set.id, set.base + m.suffix);
-      const res = copyFileHashed(src, path.join(dest, backupRel));
-      if (lstatOrNull(src)?.size !== res.size) throw snapshotError('STORE_IN_USE');
-      files.push({ path: src, sha: res.sha256 });
-      totalBytes += res.size;
-      return { ...m, size: res.size, sha256: res.sha256, backupRel };
-    });
-    fsyncPath(setDir);
-    sets.push({ ...set, members });
-  }
-  return { coverage: cov.coverage, sets, preFingerprint: fingerprintOf(files), postFingerprint: null, totalBytes };
-}
-
 // ------------------------------------------------------------------ restore
 
 function planStaging(dir: string, rec: StoreBackupRecord, jobId: string): { op: RestoreFileOp; backup: string }[] {
@@ -225,10 +213,34 @@ function planAsides(rec: StoreBackupRecord, jobId: string): RestoreFileOp[] {
       const base = d.name.replace(/-(wal|shm)$/, '');
       if (!knownBases.has(base) && !STORE_SPECS[c.storeId].matchBase(base)) continue;
       const target = path.join(c.dir, d.name);
-      ops.set(target, { op: 'aside', target, aside: asidePath(target, jobId) });
+      ops.set(target, { op: 'aside', target, aside: freeAsidePath(target, jobId) });
     }
   }
   return [...ops.values()].sort((a, b) => (a.target < b.target ? -1 : 1));
+}
+
+/** Where a live file is moved aside; the aside of an earlier attempt is never overwritten. */
+function freeAsidePath(target: string, jobId: string): string {
+  const first = asidePath(target, jobId);
+  return lstatOrNull(first) ? strayPath(target, jobId) : first;
+}
+
+/** A unique aside name, swept with the orphan asides once it is old enough. */
+const strayPath = (target: string, jobId: string): string => asidePath(target, `${jobId}-${randomUUID().slice(0, 8)}`);
+
+const databaseOf = (file: string): string => file.replace(/-(wal|shm)$/, '');
+
+/** Moves aside what now stands where `targets` go, sidecars included (a foreign WAL would corrupt), except `keep`. */
+function moveStraysAside(targets: string[], keep: ReadonlySet<string>, jobId: string): number {
+  let count = 0;
+  for (const base of new Set(targets.map(databaseOf))) {
+    for (const file of SUFFIXES.map((suffix) => base + suffix)) {
+      if (keep.has(file) || !lstatOrNull(file)) continue;
+      fs.renameSync(file, strayPath(file, jobId));
+      count += 1;
+    }
+  }
+  return count;
 }
 
 function fsyncParents(ops: RestoreFileOp[]): void {
@@ -251,20 +263,42 @@ function runAsides(ops: RestoreFileOp[], hook: StoreRestoreOptions['beforeStep']
   ops.forEach((op, i) => {
     if (op.op !== 'aside') return;
     hook?.('asiding', i);
-    fs.rmSync(op.aside, { recursive: true, force: true });
     fs.renameSync(op.target, op.aside);
   });
   fsyncParents(ops);
 }
 
-function runSwaps(ops: RestoreFileOp[], hook: StoreRestoreOptions['beforeStep']): void {
-  ops.forEach((op, i) => {
-    if (op.op !== 'stage') return;
-    hook?.('swapping', i);
+/** Databases swapped in earlier and used since (changed, or with a sidecar of their own). */
+function usedSinceSwap(done: StageOp[]): Set<string> {
+  const swapped = new Set(done.map((op) => op.target));
+  const ownSidecar = (file: string): boolean => lstatOrNull(file) !== null && !swapped.has(file);
+  return new Set(done.filter((op) => op.target === databaseOf(op.target))
+    .filter((op) => ownSidecar(`${op.target}-wal`) || !isInPlace(op)).map((op) => op.target));
+}
+
+/**
+ * Puts the staged files in place. A staged file that is gone while its target exists was swapped in
+ * before the crash. The staged sidecars of a database used since go aside: they would corrupt it.
+ */
+function swapIn(ops: RestoreFileOp[], jobId: string, opts: StoreRestoreOptions): void {
+  const staged = ops.filter((op) => op.op === 'stage');
+  const done = staged.filter((op) => !lstatOrNull(op.temp));
+  if (!done.every((op) => lstatOrNull(op.target))) throw snapshotError('SNAPSHOT_TAMPERED');
+  const pending = staged.filter((op) => !done.includes(op));
+  const used = pending.length > 0 ? usedSinceSwap(done) : new Set<string>();
+  const late = pending.filter((op) => used.has(databaseOf(op.target)));
+  const next = pending.filter((op) => !late.includes(op));
+  for (const op of late) fs.renameSync(op.temp, strayPath(op.target, jobId));
+  const setAside = moveStraysAside(next.map((op) => op.target), new Set(done.map((op) => op.target)), jobId);
+  if (setAside > 0) opts.onSetAside?.(setAside);
+  next.forEach((op, i) => {
+    opts.beforeStep?.('swapping', i);
     fs.renameSync(op.temp, op.target);
   });
   fsyncParents(ops);
 }
+
+const isInPlace = (op: StageOp): boolean => Boolean(lstatOrNull(op.target)) && hashFile(op.target).sha256 === op.sha256;
 
 function withPhase(dir: string, m: HarnessSnapshotManifest, phase: RestorePhase, files?: RestoreFileOp[]): HarnessSnapshotManifest {
   const restore = m.restore as NonNullable<HarnessSnapshotManifest['restore']>;
@@ -283,7 +317,7 @@ export function restoreStores(
   kind: 'auto' | 'manual',
   opts: StoreRestoreOptions = {},
 ): HarnessSnapshotManifest {
-  const rec = manifest.stores;
+  const rec = opts.record ?? manifest.stores;
   if (!rec) throw snapshotError('MANIFEST_INVALID');
   (opts.assertNoHolders ?? assertNoStoreHolders)(storeCheckPaths(rec));
   const staging = planStaging(dir, rec, manifest.jobId);
@@ -302,37 +336,72 @@ export function restoreStores(
     throw error;
   }
   m = withPhase(dir, m, 'swapping');
-  runSwaps(m.restore!.files, opts.beforeStep);
+  swapIn(m.restore!.files, m.jobId, opts);
   return withPhase(dir, m, 'committed');
 }
 
-/** Undo of a restore that never reached `swapping`: asides back, temps removed. */
-export function revertStoreRestore(dir: string, m: HarnessSnapshotManifest): HarnessSnapshotManifest {
-  const ops = m.restore?.files ?? [];
-  for (const op of [...ops].reverse()) {
-    if (op.op === 'aside' && lstatOrNull(op.aside)) fs.renameSync(op.aside, op.target);
-    if (op.op === 'stage') fs.rmSync(op.temp, { force: true });
-  }
-  fsyncParents(ops);
-  return m.restore ? withPhase(dir, m, 'reverted') : m;
+/** Backups swapped in where the journal moved nothing aside, and unchanged since: undoing takes them out again. */
+function swappedIntoEmpty(ops: RestoreFileOp[]): string[] {
+  const occupied = new Set(ops.filter((op) => op.op === 'aside').map((op) => databaseOf(op.target)));
+  const staged = ops.filter((op) => op.op === 'stage' && !occupied.has(databaseOf(op.target))) as StageOp[];
+  const targets = new Set(staged.filter(isInPlace).map((op) => op.target));
+  const untouched = (target: string): boolean => SUFFIXES.map((suffix) => databaseOf(target) + suffix)
+    .every((file) => targets.has(file) || !lstatOrNull(file));
+  return [...targets].filter(untouched);
 }
 
-/** Completes a restore interrupted during `swapping`; a swapped file must match its digest. */
-export function rollForwardStoreRestore(dir: string, m: HarnessSnapshotManifest): HarnessSnapshotManifest {
-  const ops = m.restore?.files ?? [];
-  for (const op of ops) {
-    if (op.op !== 'stage') continue;
-    if (lstatOrNull(op.temp)) fs.renameSync(op.temp, op.target);
-    else if (!lstatOrNull(op.target) || hashFile(op.target).sha256 !== op.sha256) throw snapshotError('SNAPSHOT_TAMPERED');
-  }
+/** Undo of an interrupted restore: asides back, temps removed. A store created since is kept aside. */
+export function revertStoreRestore(dir: string, m: HarnessSnapshotManifest, onSetAside?: SetAsideListener): HarnessSnapshotManifest {
+  if (!m.restore) return m;
+  const ops = m.restore.files;
+  const moved = ops.filter((op) => op.op === 'aside');
+  const pending = moved.filter((op) => lstatOrNull(op.aside));
+  // An aside op with no aside file is an original still, or again, in its place.
+  const originals = new Set(moved.filter((op) => !pending.includes(op)).map((op) => op.target));
+  const swapping = m.restore.phase === 'swapping';
+  const swappedIn = swapping ? ops.filter((op) => op.op === 'stage' && isInPlace(op)).length : 0;
+  const strays = swapping ? swappedIntoEmpty(ops) : [];
+  const setAside = moveStraysAside([...pending.map((op) => op.target), ...strays], originals, m.jobId);
+  // The backups this restore had swapped in go aside too; only what is not one of them is news.
+  if (setAside > swappedIn) onSetAside?.(setAside - swappedIn);
+  for (const op of pending.reverse()) fs.renameSync(op.aside, op.target);
+  for (const op of ops) if (op.op === 'stage') fs.rmSync(op.temp, { force: true });
   fsyncParents(ops);
+  return withPhase(dir, m, 'reverted');
+}
+
+/** Completes a restore interrupted during `swapping`. */
+export function rollForwardStoreRestore(dir: string, m: HarnessSnapshotManifest, onSetAside?: SetAsideListener): HarnessSnapshotManifest {
+  swapIn(m.restore?.files ?? [], m.jobId, { onSetAside });
   return withPhase(dir, m, 'committed');
 }
 
-/** Boot-reconcile entry: revert before `swapping`, roll forward from `swapping`, else no-op. */
-export function resumeStoreRestore(dir: string, m: HarnessSnapshotManifest): HarnessSnapshotManifest {
+/**
+ * Settles an interrupted journal: undone before `swapping`; from it the restore is completed, except
+ * the automatic one of an ordinary update, which is undone so newer conversations stay live (ADR-275).
+ */
+export function resumeStoreRestore(dir: string, m: HarnessSnapshotManifest, onSetAside?: SetAsideListener): HarnessSnapshotManifest {
   const phase = m.restore?.phase;
-  if (phase === 'staging' || phase === 'asiding') return revertStoreRestore(dir, m);
-  if (phase === 'swapping') return rollForwardStoreRestore(dir, m);
-  return m;
+  if (phase === 'staging' || phase === 'asiding') return revertStoreRestore(dir, m, onSetAside);
+  if (phase !== 'swapping') return m;
+  const ordinaryAuto = m.restore?.kind === 'auto' && m.kind !== 'crossing';
+  return ordinaryAuto ? revertStoreRestore(dir, m, onSetAside) : rollForwardStoreRestore(dir, m, onSetAside);
+}
+
+/**
+ * Older versions could lose the journal of a failed restore and leave a store only as this job's
+ * aside. Every covered store that is missing while its aside exists is put back.
+ */
+export function returnLostAsides(m: HarnessSnapshotManifest): void {
+  if (!m.stores || m.restore?.phase === 'committed' || (m.restore?.files.length ?? 0) > 0) return;
+  for (const dir of new Set(m.stores.coverage.map((c) => c.dir))) {
+    if (!lstatOrNull(dir)?.isDirectory()) continue;
+    const files = fs.readdirSync(dir).map((name) => path.join(dir, name));
+    const targetsOf = (artifact: string): string[] => files.filter((f) => f.endsWith(artifact)).map((f) => f.slice(0, -artifact.length));
+    const lost = targetsOf(`${ASIDE_INFIX}${m.jobId}`).filter((target) => !lstatOrNull(databaseOf(target)));
+    moveStraysAside(lost, new Set(), m.jobId);
+    for (const target of lost) fs.renameSync(asidePath(target, m.jobId), target);
+    for (const target of targetsOf(`${RESTORE_TEMP_INFIX}${m.jobId}`)) fs.rmSync(restoreTempPath(target, m.jobId), { force: true });
+    fsyncPath(dir);
+  }
 }

@@ -37,6 +37,7 @@ import fs from 'fs';
 import path from 'path';
 
 import { appConfigDb } from '../modules/database/index.js';
+import { ALL_HARNESS_UPDATERS_OFF_ENV } from '../shared/harness-updater-switches.js';
 import { getAction, APP_ROOT } from './server-actions.js';
 
 /** app_config key holding the JSON array of owner-defined custom commands. */
@@ -343,7 +344,7 @@ export function getCustomAction(key) {
     gateArgs: undefined, // custom commands have no pre-flight gate
     detachExec: false,
     cwd: APP_ROOT,
-    env: cleanSpawnEnv(),
+    env: { ...cleanSpawnEnv(), ...ALL_HARNESS_UPDATERS_OFF_ENV },
     timeoutMs: CUSTOM_ACTION_TIMEOUT_MS,
     commandPreview: exec.preview,
     minRole,

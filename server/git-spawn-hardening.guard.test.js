@@ -38,6 +38,14 @@ const ALLOWED = [
   { file: 'server/services/git-tag-release-discovery.js', reason: 'ls-remote of the release remote' },
   { file: 'server/services/preview-runtime-attestation.js', reason: 'rev-parse of APP_ROOT' },
   { file: 'server/services/command-board-custom.js', reason: 'a list of command names, not a spawn' },
+  {
+    file: 'server/services/permission-parity/claude-plugin-installs.js', before: /REMOTE_SOURCES = \['github', 'url', $/,
+    reason: 'a list of plugin source kinds, not a spawn',
+  },
+  {
+    file: 'server/services/permission-parity/claude-protected-names.js', before: /CONFIG_DIRS = new Set\(\[$/,
+    reason: 'a list of folder names inside .config, not a spawn',
+  },
 ];
 
 const HARDENED_AFTER = /^\s*(\.\.\.)?hardenGitArgs\(|^\s*\[\s*\.\.\.GIT_(CLONE|READ_ONLY|SAFE_CONFIG)_ARGS\b/;
@@ -98,4 +106,15 @@ test('the scan catches an unhardened spawn (self-test)', () => {
     "spawn('git', [...GIT_CLONE_ARGS, 'clone']);",
   ].join('\n');
   assert.deepEqual(scan([{ file: 'server/probe.js', source }]).unhardened, ['server/probe.js:1', 'server/probe.js:2']);
+});
+
+test('a file whose name list is accepted still fails on an unhardened spawn', () => {
+  const spawns = ["spawn('git', ['status']);", "spawnSync('flock', ['-x', 'l', 'git', 'gc']);", "const argv = ['git', 'fetch'];"];
+  for (const name of ['claude-plugin-installs.js', 'claude-protected-names.js']) {
+    const file = `server/services/permission-parity/${name}`;
+    const real = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8').trimEnd();
+    const next = real.split('\n').length + 1;
+    const { unhardened } = scan([{ file, source: [real, ...spawns].join('\n') }]);
+    assert.deepEqual(unhardened, spawns.map((_, index) => `${file}:${next + index}`));
+  }
 });

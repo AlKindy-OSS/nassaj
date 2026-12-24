@@ -17,6 +17,8 @@ type ThinkingModeSelectorProps = {
    * فسلوك claude يبقى حرفياً كما كان قبل T-905.
    */
   modes?: EffortMode[];
+  /** Locks the control, for a level that cannot change now (T-2274). */
+  disabled?: boolean;
 };
 
 function ThinkingModeSelector({
@@ -25,6 +27,7 @@ function ThinkingModeSelector({
   onClose,
   className = '',
   modes = effortModes,
+  disabled = false,
 }: ThinkingModeSelectorProps) {
   const { t } = useTranslation('chat');
   const [isOpen, setIsOpen] = useState(false);
@@ -191,6 +194,7 @@ function ThinkingModeSelector({
       <button
         ref={triggerRef}
         type="button"
+        disabled={disabled}
         onClick={() => {
           if (isOpen) {
             closeDropdown();
@@ -198,7 +202,7 @@ function ThinkingModeSelector({
           }
           setIsOpen(true);
         }}
-        className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-200 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+        className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-200 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
         title={t('effortMode.buttonTitle', { mode: currentMode.displayName })}
         aria-haspopup="listbox"
         aria-expanded={isOpen}
@@ -207,7 +211,7 @@ function ThinkingModeSelector({
         <IconComponent className={`h-4 w-4 ${triggerIconColor[selectedMode] || triggerIconColor.none}`} />
       </button>
 
-      {isOpen && typeof document !== 'undefined' && createPortal(
+      {isOpen && !disabled && typeof document !== 'undefined' && createPortal(
         <div
           ref={dropdownRef}
           dir="ltr"
@@ -226,7 +230,7 @@ function ThinkingModeSelector({
           </div>
 
           <div className="min-h-0 overflow-y-auto p-1.5">
-            {translatedModes.map((mode) => {
+            {translatedModes.map((mode, index) => {
               const ModeIcon = mode.icon;
               const isSelected = mode.id === selectedMode;
               const isUC = mode.id === 'ultracode';
@@ -236,7 +240,7 @@ function ThinkingModeSelector({
               // so a filtered `modes` subset (T-905, e.g. codex without max/ultracode)
               // degrades gracefully — the 'ultracode' separator simply never renders
               // when 'ultracode' itself is absent from the list.
-              const showSeparatorBefore = mode.id === 'low' || mode.id === 'ultracode';
+              const showSeparatorBefore = index > 0 && (mode.id === 'low' || mode.id === 'ultracode');
 
               return (
                 <div key={mode.id}>

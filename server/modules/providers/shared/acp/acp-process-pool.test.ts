@@ -133,11 +133,21 @@ test('a dead child leaves the pool; rekey moves an entry; killKey (QA 5) and shu
   assert.equal(pool.size(), 0);
 });
 
-test('killMember can be limited to one project path', () => {
+test('killMember ends a process whose folder check throws, and no other member\'s', () => {
+  const pool = createAcpProcessPool({ provider: 'test-j', capacity: () => 12 });
+  const mine = pool.acquire(spec('a', 1));
+  const other = pool.acquire(spec('b', 2));
+  assert.equal(pool.killMember(1, { inScope: () => { throw new Error('unreadable'); } }), 1);
+  assert.equal(mine.entry.handle.killed.length, 1);
+  assert.equal(other.entry.handle.killed.length, 0);
+  pool.shutdown();
+});
+
+test('killMember can be limited to some working folders', () => {
   const pool = createAcpProcessPool({ provider: 'test-i', capacity: () => 12 });
   const a = pool.acquire({ ...spec('a', 1), cwd: '/proj/one/sub' });
   const b = pool.acquire({ ...spec('b', 1), cwd: '/proj/two' });
-  assert.equal(pool.killMember(1, { cwdPrefix: '/proj/one' }), 1);
+  assert.equal(pool.killMember(1, { inScope: (cwd: string) => cwd.startsWith('/proj/one/') }), 1);
   assert.equal(a.entry.handle.killed.length, 1);
   assert.equal(b.entry.handle.killed.length, 0);
   pool.shutdown();

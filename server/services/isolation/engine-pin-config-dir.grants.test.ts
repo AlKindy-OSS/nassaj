@@ -32,6 +32,7 @@ assert.equal(os.homedir(), sandboxHome);
 const { initializeDatabase, closeConnection, userDb, credentialGrantsDb } =
   await import('@/modules/database/index.js');
 const { resolveProviderEnv } = await import('@/services/isolation/resolve-provider-env.js');
+const { resolveCredentialChoice } = await import('@/services/isolation/credential-choice.js');
 const { userConfigDir } = await import('@/services/isolation/provision-user-dirs.js');
 const { prepareEnginePinConfigDir } = await import('./engine-pin-config-dir.js');
 
@@ -49,6 +50,10 @@ after(() => {
   fs.rmSync(sandbox, { recursive: true, force: true });
 });
 
+/** The grantee's spawn env, on the credential decided for them (ADR-273: the handle is passed in). */
+const granteeEnv = () => resolveProviderEnv(grantee.id, 'claude', {}, 'chat',
+  { credential: resolveCredentialChoice({ user: grantee.id, unit: 'claude' }) });
+
 describe('ADR-200 S2 — derived dir under a grant', () => {
   let grantorTree = '';
 
@@ -63,12 +68,12 @@ describe('ADR-200 S2 — derived dir under a grant', () => {
   });
 
   it('the grantee spawn resolves the grantor tree (precondition)', () => {
-    const env = resolveProviderEnv(grantee.id, 'claude', {});
+    const env = granteeEnv();
     assert.equal(env.CLAUDE_CONFIG_DIR, userConfigDir(grantor.id, '.claude'));
   });
 
   it('the derived dir comes from the grantor tree and holds none of its keys', async () => {
-    const env = resolveProviderEnv(grantee.id, 'claude', {});
+    const env = granteeEnv();
     const derived = await prepareEnginePinConfigDir(env, { operatorHome: sandboxHome });
     assert.equal(derived, path.join(path.dirname(grantorTree), '.claude-engine-pin'));
     const config = JSON.parse(fs.readFileSync(path.join(derived, '.claude.json'), 'utf8'));

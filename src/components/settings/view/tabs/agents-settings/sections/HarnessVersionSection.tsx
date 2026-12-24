@@ -5,8 +5,8 @@ import { useTranslation } from 'react-i18next';
 import type { AgentProvider } from '../../../../types/types';
 import { useOptionalAuth } from '../../../../../auth/context/AuthContext';
 import { isolateBidi } from '../../../../../quick-settings-panel/subscriptionHelpers';
-import type { HarnessUncheckedProcess, HarnessUncheckedReason } from '../../../../../../../shared/harness-update.contract';
-import { mayRetryAfterFreshStatus, type HarnessUncheckedDetails } from '../../../../../../hooks/harnessVersionMapping';
+import type { HarnessSnapshotSummary, HarnessStoreHolder } from '../../../../../../../shared/harness-update.contract';
+import { mayRetryAfterFreshStatus } from '../../../../../../hooks/harnessVersionMapping';
 import { useHarnessVersion } from '../../../../../../hooks/useHarnessVersion';
 import { Button } from '../../../../../../shared/view/ui';
 import { useSettingsNavigation } from '../../../SettingsNavigationContext';
@@ -18,20 +18,14 @@ import HarnessUpdateConfirmDialog from './HarnessUpdateConfirmDialog';
 const busy = new Set(['queued', 'running']);
 const terminal = new Set(['succeeded', 'failed', 'skipped-live', 'pinned-refused', 'noop', 'rolled-back', 'rollback-failed']);
 
-/**
- * B-1468: STORE_IN_USE (a process really holds the data files) and
- * STORE_ACCESS_UNPROVABLE (Nassaj could not *verify* that no process does)
- * are different facts and must not share one string. The latter also needs
- * `uncheckedProcesses` named when the server sent them — handled separately
- * below via `actionErrorText`, not through this flat per-code map.
- */
+/** Fallback text per refusal code; STORE_IN_USE names the programs when the server sent them (`storeInUseText`). */
 const ACTION_ERROR_DEFAULTS: Record<string, string> = {
   STORE_IN_USE: 'الأداة تستخدم ملفات بياناتها الآن؛ أغلقها ثم أعد المحاولة.',
   INSUFFICIENT_STORAGE: 'المساحة المتاحة لا تكفي لتحديث آمن.',
   CROSSING_UNAVAILABLE: 'الانتقال إلى OpenCode 2 غير متاح الآن.',
   CROSSING_ROLLBACK_NEEDS_DATA: 'رُحِّلت بيانات عضو إلى OpenCode 2؛ اختر «مع البيانات».',
-  OPENCODE_GEN2_UPDATE_PINNED: 'OpenCode 2 مثبّت على نسخة مراجَعة، ويُحدَّث مع إصدار نسّاج.',
-  RESTORE_COMPATIBLE_CROSSED: 'OpenCode 2 مثبّت؛ للعودة إلى OpenCode 1 استرجع الانتقال إلى OpenCode 2.',
+  RESTORE_COMPATIBLE_CROSSED: 'OpenCode 2 مثبّت بالفعل. اختر نسخة احتياطية متوافقة معه.',
+  ROLLBACK_GENERATION_CHANGED: 'هذه النسخة من جيل آخر من OpenCode، فلا يمكن الرجوع إليها الآن. اختر نسخة احتياطية متوافقة مع OpenCode 2.',
 };
 
 /** ADR-268: why the OpenCode 2 crossing is shown but not offered (other reasons show nothing). */
@@ -44,45 +38,12 @@ const CROSSING_REASON_DEFAULTS: Record<string, string> = {
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
-const UNCHECKED_REASON_DEFAULTS: Record<HarnessUncheckedReason, string> = {
-  fd_unreadable: 'ملفاتها المفتوحة غير مقروءة',
-  identity_unverified: 'تعذّر تأكيد هويتها',
-};
-
-/** "comm (pid N)", bidi-isolated (LTR token inside an Arabic sentence), plus the reason when known. */
-function formatUncheckedProcess(t: Translate, process: HarnessUncheckedProcess): string {
-  const token = isolateBidi(`${process.comm} (pid ${process.pid})`);
-  if (!process.reason) return token;
-  const reason = t(`harnessVersion.uncheckedReason.${process.reason}`, { defaultValue: UNCHECKED_REASON_DEFAULTS[process.reason] });
-  return `${token} (${reason})`;
-}
-
-/** Locale-aware list of the shown processes, then "+N more" when the server capped the list (B-1468). */
-function formatUncheckedProcesses(t: Translate, details: HarnessUncheckedDetails): string {
-  const separator = t('vendors.listSeparator', { defaultValue: ' · ' });
-  const entries = details.processes.map((process) => formatUncheckedProcess(t, process));
-  const hidden = details.total - details.processes.length;
-  if (hidden > 0) {
-    entries.push(t('harnessVersion.uncheckedMore', { count: hidden, defaultValue: '+{{count}} أخرى' }));
-  }
-  return entries.join(separator);
-}
-
-/**
- * STORE_ACCESS_UNPROVABLE reads honestly: named processes when known, an
- * honest "could not verify" otherwise. Shared by the synchronous 423 refusal
- * and a job that failed with the same code, so both read the same (B-1468).
- */
-function storeAccessUnprovableText(t: Translate, details: HarnessUncheckedDetails | undefined): string {
-  if (!details) {
-    return t('harnessVersion.actionError.STORE_ACCESS_UNPROVABLE_UNKNOWN', {
-      defaultValue: 'تعذّر التأكد من أن ملفات بيانات الأداة محمية من المستخدمين الآخرين على هذا الجهاز؛ لم يُنفَّذ التحديث.',
-    });
-  }
-  return t('harnessVersion.actionError.STORE_ACCESS_UNPROVABLE_PROCESSES', {
-    count: details.total,
-    processes: formatUncheckedProcesses(t, details),
-    defaultValue: 'تعذّر التأكد من أن الأداة لا تستخدم ملفات بياناتها: لم يُسمح بفحص: {{processes}}. أغلقها أو أعد المحاولة لاحقاً.',
+/** STORE_IN_USE with the programs to close (bidi-isolated LTR tokens), shared by the 423 refusal and a failed job. */
+function storeInUseText(t: Translate, holders: HarnessStoreHolder[] | undefined): string {
+  if (!holders) return t('harnessVersion.actionError.STORE_IN_USE', { defaultValue: ACTION_ERROR_DEFAULTS.STORE_IN_USE });
+  const programs = holders.map(({ pid, comm }) => isolateBidi(`${comm} (pid ${pid})`)).join(t('vendors.listSeparator', { defaultValue: ' · ' }));
+  return t('harnessVersion.actionError.STORE_IN_USE_BY', {
+    programs, defaultValue: 'ملفات بيانات الأداة مفتوحة الآن في: {{programs}}. أغلق ما ذُكر ثم أعد المحاولة.',
   });
 }
 
@@ -125,6 +86,7 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
   const carrierOnly = agent === 'glm';
   const lockReference = agent === 'dsh' && (state.status === 'current' || state.status === 'update-available');
   const canStart = !carrierOnly && isOwner && (lockReference || state.status === 'update-available' || state.status === 'unverified' || mayRetryAfterFreshStatus(state));
+  const newGeneration = state.reason === 'new-generation' && (state.status === 'unverified' || state.status === 'new-generation');
   const needsOperator = state.reason === 'recovery_failed';
   const noRollback = state.reason === 'rollback-unavailable' || state.reason === 'rollback_unavailable';
   const needsFreshCheck = state.status === 'skipped-live' || (state.status === 'failed' && !noRollback && (needsOperator || !state.retryReady));
@@ -147,21 +109,27 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
   const crossing = isOwner && !carrierOnly ? state.crossing : undefined;
   const crossingWaitReason = crossing && !crossing.available && crossing.reason ? CROSSING_REASON_DEFAULTS[crossing.reason] : undefined;
 
-  const latestSnapshot = snapshots && snapshots.length > 0
-    ? snapshots.reduce((newest, entry) => (entry.createdAt >= newest.createdAt ? entry : newest))
-    : null;
+  // ADR-275 I2: a failed move's copy is its own choice. The oldest one is offered: a later copy may hold converted data.
+  const crossingOffer = snapshots?.filter((entry) => entry.crossingDataOffer)
+    .reduce<HarnessSnapshotSummary | null>((oldest, entry) => (oldest && oldest.createdAt <= entry.createdAt ? oldest : entry), null) ?? null;
+  const latestSnapshot = snapshots?.filter((entry) => !entry.crossingDataOffer)
+    .reduce<HarnessSnapshotSummary | null>((newest, entry) => (newest && newest.createdAt > entry.createdAt ? newest : entry), null) ?? null;
+  // ADR-275: the server says which snapshots can return data (the OpenCode 2 crossing, or one of an older version).
+  const dataRestorable = latestSnapshot?.dataRestorable === true;
+  const rollbackScope = dataRestorable && rollbackWithData ? 'binary+data' : 'binary';
   const actionErrorText = actionError
-    ? (actionError.code === 'STORE_ACCESS_UNPROVABLE'
-        ? storeAccessUnprovableText(t, actionError.unchecked)
+    ? (actionError.code === 'STORE_IN_USE'
+        ? storeInUseText(t, actionError.holders)
         : t(`harnessVersion.actionError.${actionError.code}`, {
             defaultValue: ACTION_ERROR_DEFAULTS[actionError.code] ?? t('harnessVersion.actionError.generic', { defaultValue: 'تعذّر تنفيذ الإجراء.' }),
           }))
     : '';
-  // B-1468: a job that failed with STORE_ACCESS_UNPROVABLE carries the same
-  // details in `job.error`; the 423 path above already says it, so no repeat.
-  const jobErrorText = !actionError && state.status === 'failed' && state.reason === 'STORE_ACCESS_UNPROVABLE'
-    ? storeAccessUnprovableText(t, state.unchecked)
+  // A job refused under the lease carries the same names in `job.error`; the 423 path above already says it.
+  const jobErrorText = !actionError && state.status === 'failed' && state.reason === 'STORE_IN_USE'
+    ? storeInUseText(t, state.holders)
     : '';
+  // ADR-275 I2: the move failed, but a member's data was already converted. Its copy goes back only on the owner's word.
+  const crossingDataOffered = isOwner && state.status === 'rolled-back' && state.reason === 'CROSSING_DATA_RESTORE_OFFERED';
 
   return (
     <SettingsCard>
@@ -178,7 +146,8 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
                 : t('harnessVersion.managedExternal', { defaultValue: 'تُدار هذه الأداة من خارج نسّاج.' }))}
               {lockReference && t('harnessBatch.state.native')}
               {!lockReference && state.status === 'current' && t('harnessVersion.current', { defaultValue: 'تعمل بأحدث إصدار.' })}
-              {state.status === 'unverified' && t('harnessVersion.unverified', { defaultValue: 'تعذّر التحقق من أحدث إصدار.' })}
+              {newGeneration && t('harnessVersion.newGeneration', { defaultValue: 'صدر جيل جديد من هذه الأداة، ولا يُثبَّت تلقائياً.' })}
+              {state.status === 'unverified' && !newGeneration && t('harnessVersion.unverified', { defaultValue: 'تعذّر التحقق من أحدث إصدار.' })}
               {!lockReference && state.status === 'update-available' && t('harnessVersion.available', { defaultValue: 'يتوفر إصدار أحدث.' })}
               {state.status === 'pinned-refused' && t('harnessVersion.pinned', { defaultValue: 'قفل الإصدار المفعَّل يمنع التحديث.' })}
               {state.status === 'skipped-live' && (state.reason === 'live_gate_unverifiable'
@@ -192,7 +161,8 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
               {busy.has(state.status) && t(`harnessVersion.phase.${state.phase ?? 'queued'}`, { defaultValue: state.phase ?? 'queued' })}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          {/* "old → new" is one left-to-right run; the lock reference has an Arabic label instead. */}
+          <div dir={lockReference ? undefined : 'ltr'} className="flex items-center gap-2">
             {state.version && <bdi dir="ltr" className="rounded-md bg-muted px-2 py-1 font-mono text-[13px] text-foreground">{state.version}</bdi>}
             {lockReference && state.latestVersion && <span className="text-[13px]">{t('harnessBatch.lockVersion')} <bdi dir="ltr">{state.latestVersion}</bdi></span>}
             {agent !== 'dsh' && state.latestVersion && state.latestVersion !== state.version && <bdi dir="ltr" className="font-mono text-[13px] text-foreground">→ {state.latestVersion}</bdi>}
@@ -226,8 +196,14 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
           </HarnessWarningLine>
         )}
 
+        {crossingDataOffered && (
+          <HarnessWarningLine testId="harness-crossing-data-offered">
+            {t('harnessVersion.crossing.dataRestoreOffered', { defaultValue: 'حُوّلت بيانات عضو إلى صيغة OpenCode 2 قبل فشل الانتقال، ولم نستبدلها. لإعادة نسختها السابقة افتح «خيارات الاسترجاع». وتُحفظ البيانات المستبدلة جانباً 7 أيام.' })}
+          </HarnessWarningLine>
+        )}
+
         <div className="flex flex-wrap gap-2">
-          {(state.status === 'unknown' || state.status === 'unverified' || needsFreshCheck) && <Button type="button" size="sm" variant="outline" onClick={checkNow}><RefreshCw className="me-2 h-4 w-4" aria-hidden />{t('harnessVersion.recheck', { defaultValue: 'إعادة التحقق' })}</Button>}
+          {(state.status === 'unknown' || state.status === 'unverified' || newGeneration || needsFreshCheck) && <Button type="button" size="sm" variant="outline" onClick={checkNow}><RefreshCw className="me-2 h-4 w-4" aria-hidden />{t('harnessVersion.recheck', { defaultValue: 'إعادة التحقق' })}</Button>}
           {openCenter && <Button type="button" onClick={() => openCenter(agent)}>{t('maintenance.openUpdates')}</Button>}
           {canStart && <Button type="button" size="sm" onClick={() => void startUpdate()} disabled={submitting}>{t(mayRetryAfterFreshStatus(state) ? 'harnessVersion.retry' : 'harnessVersion.update', { defaultValue: mayRetryAfterFreshStatus(state) ? 'إعادة المحاولة' : 'تحديث' })}</Button>}
           {isOwner && !carrierOnly && state.restoreCompatible && (
@@ -281,17 +257,46 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
                     size="sm"
                     variant="outline"
                     disabled={submitting}
-                    onClick={() => void startRollback(latestSnapshot.jobId, rollbackWithData ? 'binary+data' : 'binary')}
+                    onClick={() => void startRollback(latestSnapshot.jobId, rollbackScope)}
                   >
                     {t('harnessVersion.rollback.button', { defaultValue: 'الرجوع إلى ما قبل آخر تحديث' })}
                   </Button>
-                  <label className="flex min-h-11 items-center gap-1.5 text-[13px] text-foreground">
-                    <input type="checkbox" checked={rollbackWithData} onChange={(event) => setRollbackWithData(event.target.checked)} disabled={submitting} />
-                    {t('harnessVersion.rollback.withData', { defaultValue: 'مع البيانات' })}
-                  </label>
+                  {dataRestorable && (
+                    <label className="flex min-h-11 items-center gap-1.5 text-[13px] text-foreground">
+                      <input type="checkbox" checked={rollbackWithData} onChange={(event) => setRollbackWithData(event.target.checked)} disabled={submitting} />
+                      {t('harnessVersion.rollback.withData', { defaultValue: 'مع البيانات' })}
+                    </label>
+                  )}
+                  {rollbackScope === 'binary' && (
+                    <p className="basis-full text-[12px] leading-snug text-muted-foreground" data-testid="harness-rollback-program-only">
+                      {t('harnessVersion.rollback.programOnly', { defaultValue: 'يعود البرنامج وحده إلى إصداره السابق. تبقى محادثاتك كما هي. وقد يتعذّر الإرسال في بعضها بالإصدار الأقدم حتى تُحدِّث الأداة مرة أخرى.' })}
+                    </p>
+                  )}
                 </div>
                 )
-              : <p className="text-[13px] text-muted-foreground">{t('harnessVersion.rollback.none', { defaultValue: 'لا توجد نسخة استرجاع لهذه الأداة.' })}</p>
+              : !crossingOffer && <p className="text-[13px] text-muted-foreground">{t('harnessVersion.rollback.none', { defaultValue: 'لا توجد نسخة استرجاع لهذه الأداة.' })}</p>
+        )}
+
+        {isOwner && !carrierOnly && rollbackPanelOpen && crossingOffer && (
+          <div className="flex flex-wrap items-center gap-2" data-testid="harness-crossing-offer">
+            <Button
+              type="button"
+              size="smWrap"
+              variant="outline"
+              disabled={submitting}
+              onClick={() => void startRollback(crossingOffer.jobId, 'binary+data')}
+            >
+              {t('harnessVersion.crossing.dataRestoreButton', { defaultValue: 'استرجاع محادثات ما قبل الانتقال إلى OpenCode 2' })}
+            </Button>
+            <p className="basis-full text-[12px] leading-snug text-muted-foreground">
+              {t('harnessVersion.crossing.dataRestoreNote', {
+                version: isolateBidi(crossingOffer.fromVersion ?? '1'),
+                date: isolateBidi(new Date(crossingOffer.createdAt).toISOString().slice(0, 10)),
+                expires: isolateBidi(new Date(crossingOffer.expiresAt).toISOString().slice(0, 10)),
+                defaultValue: 'نسخة محفوظة بتاريخ {{date}} قبل انتقال لم يكتمل، وتبقى محفوظة حتى {{expires}}. يعود OpenCode إلى الإصدار {{version}}، ولا تتغيّر إلا البيانات التالفة أو التي حوّلها OpenCode 2. وسترى العدد قبل التأكيد.',
+              })}
+            </p>
+          </div>
         )}
 
         {actionError && <p role="alert" className="text-[13px] text-destructive">{actionErrorText}</p>}

@@ -129,6 +129,20 @@ describe('project_visibility_changed frame', () => {
       await waitFor(() => expect(result.current.selectedProject).toBeNull());
     });
 
+    it('keeps the project open but read-only when only writing is lost (T-2278)', async () => {
+      const { result, navigate, rerender } = await renderSelected([{ ...selectedProject, canWrite: true }]);
+      expect(result.current.selectedProject?.canWrite).toBe(true);
+      projectsApi.mockImplementation(listing([{ ...selectedProject, canWrite: false }]));
+      rerender({
+        latestMessage: {
+          type: 'project_membership_revoked', projectId: 'project-1', accessRevoked: false, writeRevoked: true,
+        },
+        sessionId: 'session-1',
+      });
+      await waitFor(() => expect(result.current.selectedProject?.canWrite).toBe(false));
+      expect(navigate).not.toHaveBeenCalled();
+    });
+
     it('lands home with no auto-selected project, no shell tab, and a named notice', async () => {
       localStorage.setItem('activeTab', 'shell');
       const other = { projectId: 'project-2', displayName: 'Other', fullPath: '/workspace/other', sessions: [] };

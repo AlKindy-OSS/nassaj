@@ -51,7 +51,6 @@ async function remoteStatus(t, { home, root }) {
     },
   });
   mock.module('@/claude-sdk.js', { namedExports: { queryClaudeSDK: async () => undefined } });
-  mock.module('@/cursor-cli.js', { namedExports: { spawnCursor: async () => undefined } });
   mock.module('@/services/isolation/credential-gate.js', {
     namedExports: { admitCredentialTurn: () => null, credentialNotLinkedPayload: () => null },
   });

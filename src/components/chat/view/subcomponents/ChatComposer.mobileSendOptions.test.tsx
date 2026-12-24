@@ -162,6 +162,18 @@ describe('T-2203 phone composer: one send-options menu', () => {
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
+  // ADR-275 S12: OpenCode has no classifier, so its auto mode asks like the default mode.
+  it.each([['opencode', 'auto', true], ['dsh', 'auto', true], ['opencode', 'default', false], ['claude', 'auto', false]])(
+    'says whether auto asks like default (%s, %s)', (displayProvider, permissionMode, says) => {
+      const { container } = render(<ChatComposer {...props({ displayProvider, provider: displayProvider, permissionMode } as never)} />);
+      const button = within(footer(container)).getByRole('button', { name: /input\.clickToChangeMode/ });
+      expect(button.title.includes('codex.autoAsksLikeDefault')).toBe(says);
+      expect(button.getAttribute('aria-label')?.includes('codex.autoAsksLikeDefault')).toBe(says);
+      fireEvent.click(screen.getByRole('button', { name: 'input.sendOptions.open' }));
+      const item = within(screen.getByRole('menu')).getByRole('menuitem', { name: new RegExp(`codex\\.modes\\.${permissionMode}`) });
+      expect(item.textContent?.includes('codex.autoAsksLikeDefault')).toBe(says);
+    });
+
   it('drops clear input from the menu when there is nothing to clear', () => {
     render(<ChatComposer {...props({ hasInput: false, input: '' })} />);
     fireEvent.click(screen.getByRole('button', { name: 'input.sendOptions.open' }));

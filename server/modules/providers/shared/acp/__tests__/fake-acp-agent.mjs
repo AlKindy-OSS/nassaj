@@ -12,10 +12,12 @@
  *   #crash  exit mid-turn          #hang         answer only to session/cancel
  *   #deaf   ignore session/cancel  #permission   ask a tool permission first
  *   #interaction  ask a question   #overflow     print a 17 MB line
- *   #fail   stderr Error: + JSON-RPC error
+ *   #fail   stderr Error: + JSON-RPC error   #tool   report a tool as run, then keep working
+ *   #late-tool   report a tool as run and end the turn at once
  * Env: FAKE_ACP_REQUIRE_AUTH=1 makes session calls need `authenticate` first;
  * FAKE_ACP_PROTOCOL overrides the protocolVersion; FAKE_ACP_NO_RESUME=1 makes
  * session/resume unsupported (forces the session/load fallback).
+ * FAKE_ACP_DEFAULT_MODEL is the model replies name when none was set.
  */
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -41,6 +43,7 @@ log({ event: 'spawn', argv: process.argv.slice(2), home: HOME });
 let authenticated = process.env.FAKE_ACP_REQUIRE_AUTH !== '1';
 const pendingOut = new Map();
 const cancelled = new Set();
+const models = new Map();
 let nextOutId = 1000;
 
 const write = (msg) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n`);
@@ -121,7 +124,8 @@ async function prompt(id, params) {
     write({ id, error: { code: -32603, message: 'fixture failure' } });
     return;
   }
-  if (text.includes('#hang') || text.includes('#deaf')) {
+  if (text.includes('#tool') || text.includes('#late-tool')) update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'tool_1', status: 'completed', title: 'fixture tool' });
+  if (text.includes('#hang') || text.includes('#deaf') || text.includes('#tool')) {
     update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working' } });
     await waitCancelled(sessionId, text.includes('#hang'));
     write({ id, result: { stopReason: 'cancelled' } });
@@ -136,7 +140,7 @@ async function prompt(id, params) {
   update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } });
   update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply.slice(0, 3) } });
   update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply.slice(3) } });
-  appendStep(sessionId, { source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: reply });
+  appendStep(sessionId, { source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: reply, model: models.get(sessionId) ?? process.env.FAKE_ACP_DEFAULT_MODEL });
   write({ id, result: { stopReason: 'end_turn' } });
 }
 
@@ -174,7 +178,10 @@ const handlers = {
     replayHistory(params.sessionId);
     write({ id, result: null });
   },
-  'session/set_model': (id, params) => { log({ event: 'set_model', modelId: params.modelId }); write({ id, result: {} }); },
+  'session/set_model': (id, params) => {
+    if (params.modelId === 'fixture-refused') return write({ id, error: { code: -32602, message: 'fixture refusal' } });
+    models.set(params.sessionId, params.modelId); log({ event: 'set_model', modelId: params.modelId }); write({ id, result: {} });
+  },
   'session/prompt': (id, params) => { void prompt(id, params); },
   'session/cancel': (_id, params) => { log({ event: 'cancel', sessionId: params.sessionId }); cancelled.add(params.sessionId); },
 };

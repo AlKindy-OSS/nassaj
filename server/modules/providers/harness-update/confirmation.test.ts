@@ -131,14 +131,38 @@ test('texts: pinBreak all, dataLoss known and unknown ledger (ar/en exact)', () 
   assert.match(unknown.ar, /شُغِّل Codex عدداً غير معروف من المرات، أولها في وقت غير معروف،/);
 });
 
-test('B-2083: memberDataRestore text promises no keys and shows restored and moved-aside counts', () => {
-  const t = memberDataRestoreTexts({ storeCount: 3, newStores: 2, migratedStores: 1, backupAt: Date.UTC(2026, 8, 27, 9) });
-  assert.doesNotMatch(t.en, /keys? to the copy|and keys/u);
-  assert.doesNotMatch(t.ar, /ومفاتيحها/u);
-  assert.match(t.en, /3 OpenCode store\(s\) return to the copy taken before OpenCode 2/u);
-  assert.match(t.en, /2 store\(s\) created after it are moved aside, kept on disk, not deleted/u);
-  assert.match(t.en, /API keys stay as they are now/u);
-  assert.match(t.ar, /يعيد 3 من مخازن OpenCode إلى النسخة المأخوذة قبل OpenCode 2/u);
-  assert.match(t.ar, /2 من المخازن المنشأة بعدها تُنقل جانباً وتبقى على القرص ولا تُحذف/u);
-  assert.match(t.ar, /مفاتيح API تبقى كما هي الآن/u);
+test('B-2104: the member data restore reads as short lines, one fact each', () => {
+  // One plain day that neither splits at its hyphens nor reorders inside Arabic.
+  const day = '\u20662026-\u206009-\u206027\u2069';
+  const facts = { storeCount: 3, newStores: 2, alreadyMigrated: 0, backupAt: Date.UTC(2026, 8, 27, 9) };
+  const t = memberDataRestoreTexts(facts);
+  assert.deepEqual(t.ar.split('\n'), [
+    `تعود محادثات 3 أعضاء إلى نسخة ${day}، لأن OpenCode 2 حوّلها أو لأنها تالفة.`,
+    'تُنقل جانباً محادثات عضوين، إذ لا توجد لها نسخة سابقة.',
+    'لا يتغيّر شيء لبقية الأعضاء، وتبقى مفاتيح API كما هي للجميع.',
+    'تُحفظ الملفات الحالية جانباً 7 أيام، ولن تُفتح محادثات OpenCode 2 بعد الاستعادة. ويُطلب هذا الإذن عند كل استعادة.',
+  ]);
+  assert.deepEqual(t.en.split('\n'), [
+    `Conversations of 3 members go back to the copy of ${day}, because OpenCode 2 converted them or they are damaged.`,
+    'Conversations of 2 members are set aside, because they have no earlier copy.',
+    'Nothing changes for other members, and everyone’s API keys stay as they are.',
+    'The current files are kept aside for 7 days, and OpenCode 2 conversations will not open after the restore. This permission is asked for every restore.',
+  ]);
+});
+
+test('B-2104: nobody to set aside is not mentioned; data already converted in the copy is', () => {
+  const t = memberDataRestoreTexts({ storeCount: 0, newStores: 0, alreadyMigrated: 1, backupAt: 0 });
+  assert.match(t.ar, /^لا تعود محادثات أي عضو إلى نسخة /u);
+  assert.match(t.en, /^No member’s conversations go back to the copy of /u);
+  assert.doesNotMatch(`${t.ar}${t.en}`, /تُنقل جانباً|set aside/u);
+  assert.match(t.ar, /\nتبقى محادثات عضو واحد بصيغة OpenCode 2، لأنها كانت محوّلة عند أخذ النسخة\.\n/u);
+  assert.match(t.en, /\nConversations of 1 member stay in the OpenCode 2 format, because they were already converted when the copy was taken\.\n/u);
+});
+
+test('B-2104: Arabic member counts agree with their number', () => {
+  const firstLine = (storeCount: number) => memberDataRestoreTexts({ storeCount, newStores: 0, alreadyMigrated: 0, backupAt: 0 }).ar;
+  const forms: [number, string][] = [
+    [1, 'عضو واحد'], [2, 'عضوين'], [3, '3 أعضاء'], [10, '10 أعضاء'], [11, '11 عضواً'], [99, '99 عضواً'], [100, '100 عضو'], [102, '102 عضو'], [103, '103 أعضاء'],
+  ];
+  for (const [n, form] of forms) assert.ok(firstLine(n).startsWith(`تعود محادثات ${form} إلى نسخة `), firstLine(n));
 });

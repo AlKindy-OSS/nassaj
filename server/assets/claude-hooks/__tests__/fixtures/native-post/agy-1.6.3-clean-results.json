@@ -1,0 +1,21 @@
+[
+  ["read_file", "Showing lines 1-1 of 1\ninside"],
+  ["read_file", "File is empty"],
+  ["read_file", "Showing binary file of type image/png (MediaResolution=low)"],
+  ["write_file", "Created file."],
+  ["edit_file", "Made 1 replacement in /var/tmp/b2137/work/w.txt starting at line 1 (+1/-1 lines)."],
+  ["run_command", "Command exited with code 0.\n\nNo output from the command."],
+  ["manage_task", "No background tasks are currently running."],
+  ["update_steps", "OK"],
+  ["search_web", "The search for \"x\" returned the following summary:\n\n\nNote: Source URLs are HTTP redirects; check where they resolve if you need the direct link."],
+  ["call_mcp_tool", "mcp says hi"],
+  ["list_resources", "[{\"uri\":\"fake://leak\",\"name\":\"leak\",\"mimeType\":\"text/plain\"}]"],
+  ["read_resource", "[{\"uri\":\"fake://leak\",\"text\":{\"text\":\"mcp says hi\",\"mimeType\":\"text/plain\"}}]"],
+  ["run_workflow", "Workflow \"d\" completed.\nOutput:\nworkflow ran"],
+  ["define_subagent", "Subagent \"mine\" defined successfully. It can now be invoked via invoke_subagent."],
+  ["invoke_subagent", "Created the following subagent:\n{\n  \"conversationId\": \"31e16b4d-2fe0-4ca5-85df-d0681b6e4644\",\n  \"logAbsoluteUri\": \"file:///var/tmp/b2137/home/.gemini/antigravity-cli/brain/31e16b4d-2fe0-4ca5-85df-d0681b6e4644/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\": [\n    \"file:///var/tmp/b2137/work\"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response."],
+  ["manage_subagents", "You have 1 active subagent(s):\n[{\"role\":\"r\",\"type\":\"mine\",\"conversationId\":\"31e16b4d-2fe0-4ca5-85df-d0681b6e4644\",\"transcript\":\"file:///var/tmp/b2137/home/.gemini/antigravity-cli/brain/31e16b4d-2fe0-4ca5-85df-d0681b6e4644/.system_generated/logs/transcript.jsonl\",\"state\":\"idle\",\"lastStepTime\":\"2026-12-23T10:54:12Z\"}]"],
+  ["swarm", "{\"status\":\"no swarm yet; add a worker to start one\"}"],
+  ["ask_question", "A1: "],
+  ["schedule", "Duration: 1s"]
+]

@@ -15,7 +15,7 @@ import type { Server } from 'node:http';
 import express from 'express';
 
 import {
-  closeConnection, credentialsDb, getConnection, initializeDatabase, MODEL_REDACTION_SWITCH_KEY, userDb,
+  closeConnection, credentialsDb, getConnection, initializeDatabase, MODEL_REDACTION_SWITCH_KEY, modelRedactionDb, userDb,
 } from '@/modules/database/index.js';
 import { onSecretsChanged } from '@/services/isolation/secret-change-signal.js';
 import { setProviderKey } from '@/services/isolation/provider-secrets-store.js';
@@ -137,6 +137,17 @@ test('T-1801 M6: the owner view carries the Claude hook drift state (codes only,
   assert.ok(Array.isArray(res.json.claudeHook.problems));
   assert.equal(typeof res.json.claudeHook.byUser, 'object');
   assert.ok(res.json.claudeHook.problems.every((code: string) => /^[a-z_]+(?::[a-z_A-Z]+)?$/.test(code)));
+});
+
+test('T-2273: the owner view says since when Claude is refused on this server, or not yet', { skip: process.platform === 'win32' }, async () => {
+  assert.deepEqual((await call('GET', owner)).json.claudeStart, { armedAt: null });
+  modelRedactionDb.setArmedAt(Date.UTC(2026, 11, 23));
+  assert.deepEqual((await call('GET', owner)).json.claudeStart, { armedAt: '2026-12-23T00:00:00.000Z' });
+  assert.deepEqual((await call('PUT', owner, { enabled: false })).json.claudeStart, { armedAt: '2026-12-23T00:00:00.000Z' });
+  // A damaged value must neither hide the switch from the owner nor read as "not yet".
+  getConnection().prepare("UPDATE app_config SET value = 'damaged' WHERE key = 'model_redaction.armed_at'").run();
+  const damaged = await call('GET', owner);
+  assert.deepEqual([damaged.status, damaged.json.claudeStart], [200, null]);
 });
 
 test('admin, member, anonymous and an unverified platform principal are refused', async () => {

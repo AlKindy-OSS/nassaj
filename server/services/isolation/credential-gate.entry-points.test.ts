@@ -92,7 +92,8 @@ describe('REST /api/agent', () => {
   it('the refusal runs before clone, registration or writer (handler order)', () => {
     const source = read('server/routes/agent.js');
     const handler = source.slice(source.indexOf("router.post('/', agentLimiter"));
-    const gate = handler.indexOf('refuseUnlinkedAgentRun(');
+    // ADR-273 P1-L2: the handler keeps the admission (admitAgentRunCredential).
+    const gate = handler.indexOf('admitAgentRunCredential(');
     assert.ok(gate > 0, 'the handler calls the gate');
     for (const later of ['validateWorkspacePath(', 'createProjectPath(', 'new SSEStreamWriter', 'queryClaudeSDK(']) {
       const at = handler.indexOf(later);
@@ -129,7 +130,10 @@ describe('turn supervisor', () => {
 
 describe('workflow supervisor and background tasks', () => {
   it('the supervisor env resolver is the gated seam; an unlinked member is refused before any env', () => {
-    assert.match(read('server/modules/workflow-supervisor/supervisor-cycle.ts'), /return resolveModelRunEnv\(userId, provider, baseEnv, 'agent'\)/);
+    // ADR-273 M5: the cycle wires the background env resolver (stored credential, flag on).
+    assert.match(read('server/modules/workflow-supervisor/supervisor-cycle.ts'), /resolveEnv: resolveBackgroundTaskEnv,/);
+    assert.match(read('server/modules/workflow-supervisor/background-env.ts'),
+      /return resolveModelRunEnv\(userId, provider, baseEnv, 'agent', \{ requestedCredentialId, storedRequest: true \}\)/);
     const user = ebtehal();
     assert.throws(() => resolveModelRunEnv(user.id, 'claude', { PATH: '/usr/bin' }, 'agent'), { code: 'CREDENTIAL_NOT_LINKED' });
     assert.equal(fs.existsSync(userConfigDir(user.id, '.claude')), false, 'nothing provisioned');
@@ -166,7 +170,9 @@ describe('PTY terminals are not gated (linking happens there)', () => {
       'server/services/standalone-terminals/standalone-terminal-registry.ts']) {
       const source = read(file);
       assert.doesNotMatch(source, /credential-gate/, file);
-      assert.match(source, /honorGrants: false/, file);
+      // ADR-273 rule OWN: the env is built with no credential handle (own primary tree).
+      assert.match(source, /resolveProviderEnv\(userId, [\w']+, process\.env(, 'chat')?\);/, file);
+      assert.doesNotMatch(source, /resolveProviderEnv\([^)]*credential/, file);
     }
   });
 });

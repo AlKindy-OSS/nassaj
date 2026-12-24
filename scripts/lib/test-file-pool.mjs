@@ -21,6 +21,7 @@ import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { killProcessTree } from './process-tree.mjs';
 import { fileExitLine, fileHeader } from './test-file-report.mjs';
 import { checkAfterFile, worktreeStatus } from './test-file-residue.mjs';
 
@@ -28,6 +29,8 @@ export const FILE_CONCURRENCY_ENV = 'NASSAJ_TEST_FILE_CONCURRENCY';
 export const SERIAL_FILES_ENV = 'NASSAJ_TEST_SERIAL_FILES';
 const MAX_WIDTH = 8;
 const MEMORY_CEILING = 0.8;
+/** How long after a deadline kill the output pipes may stay open before the file is settled anyway. */
+const KILL_GRACE_MS = 5000;
 
 /**
  * Files that must never run beside another file of their suite.
@@ -57,6 +60,13 @@ export const SERIAL_TEST_FILES = Object.freeze([
     'scripts/lib/client-publication-runtime-rollback.test.mjs',
     // Timing-sensitive (a ~100 ms lease window) under the load of a width-4 run.
     'scripts/pm2-singleton-require-existing.test.mjs',
+    // Each compiles the whole server (about 1.5 GiB) and boots it: several at once went over
+    // the green worker's memory cap and froze the run (B-2172).
+    'server/platform/__tests__/packaged-default.acceptance.test.js',
+    'server/platform/__tests__/packaged-desktop.acceptance.test.js',
+    'server/platform/__tests__/packaged-desktop.recovery.acceptance.test.js',
+    'server/platform/__tests__/packaged-desktop.versions.acceptance.test.js',
+    'server/platform/__tests__/packaged-desktop.windows-terminal.acceptance.test.js',
 ]);
 
 /**
@@ -92,24 +102,37 @@ export function serialFileSet(env = process.env) {
 }
 
 /**
- * Spawn a child with its output buffered; resolve (never reject) once it is gone.
- * `timeoutMs` kills it with SIGKILL, like the serial runner's spawnSync timeout.
+ * Spawn a child and resolve (never reject) once it is gone, with its buffered output
+ * (empty when `stdio` is 'inherit'). Past `timeoutMs` its whole process tree is killed;
+ * a pipe that something outside the tree still holds cannot delay the result further.
  * @returns {Promise<{status:number|null, signal:string|null, timedOut:boolean, stdout:string, stderr:string}>}
  */
-export function spawnBuffered(command, args, { env, timeoutMs }) {
+export function spawnBounded(command, args, { env, timeoutMs, stdio = ['ignore', 'pipe', 'pipe'] }) {
     return new Promise((resolve) => {
-        const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+        const child = spawn(command, args, { env, stdio });
         const out = [];
         const err = [];
         let timedOut = false;
-        const timer = timeoutMs ? setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeoutMs) : null;
-        child.stdout.on('data', chunk => out.push(chunk));
-        child.stderr.on('data', chunk => err.push(chunk));
+        let grace = null;
         const settle = (status, signal, error) => {
-            if (timer) clearTimeout(timer);
+            clearTimeout(timer);
+            clearTimeout(grace);
             const stderr = Buffer.concat(err).toString('utf8') + (error ? `\n${error.message}\n` : '');
             resolve({ status, signal, timedOut, stdout: Buffer.concat(out).toString('utf8'), stderr });
         };
+        const expire = () => {
+            timedOut = true;
+            // Once the child has been reaped its pid may belong to someone else.
+            if (child.exitCode === null && child.signalCode === null) killProcessTree(child.pid);
+            grace = setTimeout(() => {
+                child.stdout?.destroy();
+                child.stderr?.destroy();
+                settle(null, 'SIGKILL', null);
+            }, KILL_GRACE_MS);
+        };
+        const timer = timeoutMs ? setTimeout(expire, timeoutMs) : null;
+        child.stdout?.on('data', chunk => out.push(chunk));
+        child.stderr?.on('data', chunk => err.push(chunk));
         child.once('error', error => settle(1, null, error));
         child.once('close', (status, signal) => settle(status, signal, null));
     });
@@ -154,7 +177,8 @@ export async function runFilePool({ files, width, isSerial, runRoot, runFile, pr
     let next = 0;
     await Promise.all(roots.map(async (root) => {
         while (next < pooled.length) {
-            while (running > 0 && memoryHigh()) await sleep(pollMs);
+            // Re-check after every wait: another worker may have taken the last file (B-2176).
+            if (running > 0 && memoryHigh()) { await sleep(pollMs); continue; }
             const index = pooled[next];
             next += 1;
             await runOne(index, root);
@@ -189,7 +213,7 @@ export async function runSuiteFilesPooled({ scope, files, width, runRoot, cwd, p
         const childEnv = { ...env };
         delete childEnv[FILE_CONCURRENCY_ENV];
         delete childEnv[SERIAL_FILES_ENV];
-        const result = await spawnBuffered(process.execPath, args, { env: childEnv, timeoutMs });
+        const result = await spawnBounded(process.execPath, args, { env: childEnv, timeoutMs });
         let err = result.stderr;
         if (result.timedOut || result.signal) {
             err += `## test file ${file} exceeded ${timeoutMs}ms or died by ${result.signal ?? 'timeout'}\n`;

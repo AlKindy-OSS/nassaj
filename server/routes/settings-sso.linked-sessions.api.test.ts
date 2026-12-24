@@ -50,7 +50,7 @@ test('GET: safe defaults (no owner entry cap any more); admin and member get 403
 });
 
 test('PUT needs step-up: none → 403, a wrong password → 401, the local password → saved and audited', async () => {
-  const body = { settings: { autoSignIn: false, ownerLoginHint: 'ibrahim@example.org' } };
+  const body = { settings: { autoSignIn: false, ownerLoginHint: 'owner@example.org' } };
   const missing = await api('PUT', '/linked-sessions', body);
   assert.equal(missing.status, 403);
   assert.equal(missing.body.code, 'step_up_required');
@@ -60,7 +60,7 @@ test('PUT needs step-up: none → 403, a wrong password → 401, the local passw
   const saved = await api('PUT', '/linked-sessions', { ...body, stepUp: STEP_UP });
   assert.equal(saved.status, 200);
   assert.equal(saved.body.settings.autoSignIn, false, 'an explicit off is stored and respected');
-  assert.equal(saved.body.settings.ownerLoginHint, 'ibrahim@example.org');
+  assert.equal(saved.body.settings.ownerLoginHint, 'owner@example.org');
   assert.deepEqual(audits(), [{ changed: ['autoSignIn', 'ownerLoginHint'] }]);
 });
 

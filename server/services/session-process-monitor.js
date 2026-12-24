@@ -323,11 +323,13 @@ function stopPolling() {
  * @param {string} details.provider - Provider name ('claude', ...).
  * @param {Object} details.writer - WebSocketWriter for this session.
  * @param {number|null} [details.pid] - Child pid when the spawner exposes it.
+ * @param {boolean} [details.pidGone] - The run goes on between two children: forget the
+ *   last pid, so the run is not reaped as dead while no child exists.
  * @param {string|null} [details.runTag] - Env tag to resolve the pid from /proc.
  * @param {string|null} [details.projectPath] - Working dir of the run, surfaced
  *   in the live presence panel ("what is this brother working on now").
  */
-function registerSessionProcess(sessionId, { provider, writer, pid = null, runTag = null, projectPath = null }) {
+function registerSessionProcess(sessionId, { provider, writer, pid = null, pidGone = false, runTag = null, projectPath = null }) {
     if (!sessionId || !writer) return;
 
     const existing = runs.get(sessionId);
@@ -352,8 +354,8 @@ function registerSessionProcess(sessionId, { provider, writer, pid = null, runTa
     if (existing) {
         existing.writer = writer;
         // B-213: a new pid is a new CLI; its predecessor's ledger row ends here.
-        if (pid && existing.pid && pid !== existing.pid) endRunInLedger(existing);
-        if (pid) existing.pid = pid;
+        if ((pid || pidGone) && existing.pid && pid !== existing.pid) endRunInLedger(existing);
+        if (pid || pidGone) existing.pid = pid;
         if (runTag) existing.runTag = runTag;
         if (projectPath) existing.projectPath = projectPath;
         const refreshed = { sessionId, provider: existing.provider, token: existing, writer };

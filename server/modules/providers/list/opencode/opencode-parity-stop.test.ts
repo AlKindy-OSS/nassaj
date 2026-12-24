@@ -13,8 +13,8 @@ import path from 'node:path';
 import { Duplex } from 'node:stream';
 import { after, describe, it } from 'node:test';
 
+import { OPENCODE_PARITY_PROTOCOL } from './adapter/__tests__/single-child.js';
 import {
-  OPENCODE_PARITY_PROTOCOL,
   OPENCODE_RUNTIME_CODES,
   type ParityTurnIo,
   prepareOpenCodeParityTurn,
@@ -44,7 +44,7 @@ function pluginChannel(onAccepted: () => void): Duplex {
 
 type Harness = { delivered: string[]; kills: number; gate: (verdict: object) => void; accepted: Promise<void> };
 
-function startTurn(isRevoked?: () => boolean) {
+function startTurn(isRevoked?: () => boolean, over: { io?: Partial<ParityTurnIo>; timeoutMs?: number } = {}) {
   let release!: (verdict: object) => void;
   const gatePromise = new Promise<object>((resolve) => { release = resolve; });
   let accept!: () => void;
@@ -54,17 +54,19 @@ function startTurn(isRevoked?: () => boolean) {
     channel: pluginChannel(() => accept()) as unknown as ParityTurnIo['channel'],
     exited: new Promise(() => {}),
     protocol: OPENCODE_PARITY_PROTOCOL,
+    helloPolicy: (nonce) => ({ nonce, protocol: OPENCODE_PARITY_PROTOCOL, pluginDigest: 'digest-1' }),
     deliver: (text) => { harness.delivered.push(text); },
     kill: () => { harness.kills += 1; },
     cleanup: async () => {},
     callIdOf: (part) => part.callID,
+    ...over.io,
   };
   const prepared = prepareOpenCodeParityTurn({
     createEngine: () => ({ decideTool: async () => ({ decision: 'deny' as const }), userPromptSubmit: () => gatePromise }),
     mirrorHome: scratch, sessionId: null, cwd: scratch,
   });
   const parity = startParityTurnWith(prepared, { pluginDigest: 'digest-1', prompt: 'the prompt', userText: 'the prompt',
-    userId: null, writer: null, timeoutMs: 4000, ...(isRevoked ? { isRevoked } : {}) } as never, io);
+    userId: null, writer: null, timeoutMs: over.timeoutMs ?? 4000, ...(isRevoked ? { isRevoked } : {}) } as never, io);
   return { harness, parity };
 }
 
@@ -96,6 +98,31 @@ describe('a stopped or revoked turn never releases its prompt', () => {
     harness.gate({ blocked: false });
     assert.equal((await parity.released).ok, false);
     assert.deepEqual(harness.delivered, []);
+  });
+
+  for (const noticed of ['the exit', 'the exit, before the stop', 'the hello timeout', 'a failed start'] as const) {
+    it(`stop() before the hello, and ${noticed} is noticed first: still ends as stopped`, async () => {
+      let exit!: () => void;
+      const exited = new Promise<void>((resolve) => { exit = resolve; });
+      let started!: (ready: boolean) => void;
+      const ready = new Promise<boolean>((resolve) => { started = resolve; });
+      const { parity } = startTurn(undefined, { timeoutMs: noticed === 'the hello timeout' ? 20 : 4000,
+        io: { exited, ready, kill: () => { if (noticed === 'the exit') exit(); if (noticed === 'a failed start') started(false); } } });
+      if (noticed === 'the exit, before the stop') exit();
+      parity.stop();
+      const outcome = await parity.released;
+      assert.equal(!outcome.ok && outcome.code, OPENCODE_RUNTIME_CODES.stopped);
+    });
+  }
+
+  it('a process that is gone, or a refused hello, without a stop is still reported as not loaded', async () => {
+    const { parity } = startTurn(undefined, { io: { exited: Promise.resolve(), ready: new Promise(() => {}) } });
+    const outcome = await parity.released;
+    parity.stop();
+    assert.equal(!outcome.ok && outcome.code, OPENCODE_RUNTIME_CODES.notLoaded);
+    const refused = startTurn(undefined, { io: { helloPolicy: () => ({}) } });
+    const answer = await refused.parity.released;
+    assert.equal(!answer.ok && answer.code, OPENCODE_RUNTIME_CODES.notLoaded);
   });
 
   it('the run fence revoked while the hooks run: nothing delivered, the tree is killed', async () => {

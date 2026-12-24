@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { authenticatedFetch } from '../../../utils/api';
+import { noteMainAccountChanged } from '../../credential-switch/credentialTurns';
 
 import { NETWORK_FAILURE, readApiFailure, type ApiFailure } from './vendorKeyApi';
 
@@ -137,6 +138,7 @@ export function useCompanyKey(companyId: string) {
         return { success: false, failure: next };
       }
       const payload = (await response.json()) as CompanyKeyResponse;
+      noteMainAccountChanged();
       await refresh();
       return { success: true, slots: (payload.data?.slots ?? []) as CompanySlotResult[] };
     } catch {

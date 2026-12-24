@@ -26,12 +26,18 @@ export type DraftContent = { text: string; images: File[]; files: File[] };
 type AttachmentKind = 'image' | 'file';
 type AttachmentMeta = { id: string; kind: AttachmentKind; size: number };
 type StoredDraft = { text: string; updatedAt: number; attachments: AttachmentMeta[] };
-/** `volatile`: attachments over the cap, kept in memory only (lost on reload). */
-type MemoryDraft = DraftContent & { volatile: number };
+/**
+ * `volatile`: attachments over the cap, kept in memory only (lost on reload).
+ * `unsaved`: the browser refused the record, so `text` here is newer than the stored one.
+ */
+type MemoryDraft = DraftContent & { volatile: number; unsaved?: boolean };
 
 const memory = new Map<string, MemoryDraft>();
 const fileIds = new WeakMap<File, string>();
 const listeners = new Set<() => void>();
+/** New-conversation slots written by `placeDraft` and not shown in the composer since. */
+const placedKeys = new Set<string>();
+const placedListeners = new Set<(key: string) => void>();
 let blobStore: DraftBlobStore = defaultDraftBlobStore();
 let prepared = false;
 
@@ -66,8 +72,8 @@ function readStored(key: string): StoredDraft | null {
   }
 }
 
-function writeStored(key: string, draft: StoredDraft): void {
-  safeLocalStorage.setItem(DRAFT_STORAGE_PREFIX + key, JSON.stringify(draft));
+function writeStored(key: string, draft: StoredDraft): boolean {
+  return safeLocalStorage.setItem(DRAFT_STORAGE_PREFIX + key, JSON.stringify(draft));
 }
 
 function storedKeys(): string[] {
@@ -119,8 +125,8 @@ export function isDraftVolatile(key: string): boolean {
 export function readDraft(key: string): DraftContent & { complete: boolean } {
   ensurePrepared();
   const stored = readStored(key);
-  const text = stored?.text ?? '';
   const inMemory = memory.get(key);
+  const text = inMemory?.unsaved ? inMemory.text : stored?.text ?? '';
   if (inMemory) return { text, images: inMemory.images, files: inMemory.files, complete: true };
   return { text, images: [], files: [], complete: !stored?.attachments.length };
 }
@@ -182,7 +188,11 @@ export function saveDraft(key: string, content: DraftContent): void {
     if (volatileChanged) notify();
     return;
   }
-  writeStored(key, { text: content.text, updatedAt: Date.now(), attachments: persisted });
+  if (!writeStored(key, { text: content.text, updatedAt: Date.now(), attachments: persisted })) {
+    memory.set(key, { ...content, volatile, unsaved: true });
+    notify();
+    return;
+  }
   syncBlobs(key, previous?.attachments ?? [], persisted, content);
   enforceTotalCap(key);
   if (!previous || volatileChanged) notify();
@@ -199,8 +209,69 @@ export function deleteDraft(key: string): void {
 
 /** Moves a draft to another conversation, replacing what that one held. */
 export function moveDraft(from: string, to: string, content: DraftContent): void {
-  saveDraft(to, content);
+  // Deleted first: with full storage, its space is what the new record needs.
   deleteDraft(from);
+  saveDraft(to, content);
+}
+
+/** The whole draft, with attachments read back from IndexedDB when this page does not hold them. */
+async function readFullDraft(key: string): Promise<DraftContent> {
+  const { images, files, complete } = readDraft(key);
+  const attachments = complete ? { images, files } : await loadDraftAttachments(key);
+  // Read again: the text may have changed while the attachments loaded.
+  return { text: readDraft(key).text, ...attachments };
+}
+
+/** `added` as its own block below `current`; nothing when those lines are already there. */
+function appendText(current: string, added: string): string {
+  if (!added || `\n${current}\n`.includes(`\n${added}\n`)) return current;
+  return current.trim() === '' ? added : `${current}\n\n${added}`;
+}
+
+const appendFiles = (current: File[], added: File[]) => [...current, ...added.filter((file) => !current.includes(file))];
+
+/**
+ * Adds content to a new conversation's draft without replacing what it holds (ADR-281).
+ * The composer reloads if it is on that conversation; otherwise its next visit reads this
+ * draft instead of carrying over the text of the conversation being left. False when the
+ * browser could not store it (full storage): the draft is then as it was before.
+ */
+export async function placeDraft(key: string, content: DraftContent): Promise<boolean> {
+  placedKeys.add(key);
+  const current = await readFullDraft(key);
+  const text = appendText(current.text, content.text);
+  saveDraft(key, {
+    text, images: appendFiles(current.images, content.images), files: appendFiles(current.files, content.files),
+  });
+  if (memory.get(key)?.unsaved) {
+    placedKeys.delete(key);
+    saveDraft(key, current);
+    return false;
+  }
+  placedListeners.forEach((listener) => listener(key));
+  return true;
+}
+
+/**
+ * Moves a whole draft into another new conversation, below what that one holds. False when
+ * it could not be stored there; it then stays where it was.
+ */
+export async function transferDraft(from: string, to: string): Promise<boolean> {
+  const draft = await readFullDraft(from);
+  const moved = await placeDraft(to, draft);
+  if (moved) deleteDraft(from);
+  return moved;
+}
+
+/** Subscribe to the key of every draft `placeDraft` wrote. */
+export function subscribePlacedDrafts(listener: (key: string) => void): () => void {
+  placedListeners.add(listener);
+  return () => { placedListeners.delete(listener); };
+}
+
+/** True once after `placeDraft`: the composer now shows this conversation. */
+export function consumePlacedDraft(key: string): boolean {
+  return placedKeys.delete(key);
 }
 
 /** Over the total cap, the oldest other drafts lose their stored attachments first (text stays). */
@@ -234,7 +305,8 @@ function migrateLegacyDrafts(now: number): void {
     .forEach((name) => {
       const text = safeLocalStorage.getItem(name) ?? '';
       const key = draftKeyFor(name.slice(LEGACY_DRAFT_PREFIX.length), null);
-      if (key && text !== '' && !readStored(key)) writeStored(key, { text, updatedAt: now, attachments: [] });
+      const convert = key !== null && text !== '' && !readStored(key);
+      if (convert && !writeStored(key, { text, updatedAt: now, attachments: [] })) return;
       safeLocalStorage.removeItem(name);
     });
 }
@@ -261,7 +333,7 @@ function ensurePrepared(): void {
 
 if (typeof window !== 'undefined') {
   // The account purge removes the stored records; the files of this page go with them.
-  window.addEventListener('auth:identity-changing', () => { memory.clear(); notify(); });
+  window.addEventListener('auth:identity-changing', () => { memory.clear(); placedKeys.clear(); notify(); });
 }
 
 /** Replaces the attachment store (tests, or an environment without IndexedDB). */
@@ -272,5 +344,6 @@ export function setDraftBlobStore(store: DraftBlobStore | null): void {
 /** Forgets this page's in-memory files and the prune flag, as a reload would. */
 export function resetDraftMemoryForTests(): void {
   memory.clear();
+  placedKeys.clear();
   prepared = false;
 }

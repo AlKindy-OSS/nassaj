@@ -183,6 +183,10 @@ function resetState(): void {
   };
 }
 
+// eslint-disable-next-line boundaries/dependencies -- the database barrel is mocked in this file; the row is real.
+const { getConnection } = await import('@/modules/database/connection.js');
+const { HARNESS_AVAILABILITY_KEY } = await import('../../../../../shared/harness-availability.contract.js');
+
 const PARAMS = {
   sessionId: SESSION_ID,
   question: 'why is the build slow?',
@@ -458,10 +462,6 @@ describe('buildForkTitle', () => {
 });
 
 // ── ADR-258 C4 (T-2231): no fork of a harness the owner turned off ──
-
-// eslint-disable-next-line boundaries/dependencies -- the database barrel is mocked in this file; the row is real.
-const { getConnection } = await import('@/modules/database/connection.js');
-const { HARNESS_AVAILABILITY_KEY } = await import('../../../../../shared/harness-availability.contract.js');
 
 function storeAvailability(value: string | null): void {
   const db = getConnection();

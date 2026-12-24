@@ -2,8 +2,9 @@
  * hook-events-summary (T-1801 M5, ADR-236 §7): reads the Claude hook's
  * `hook-events.jsonl` (and its rotated `.1`) into counts for the owner. Only the
  * tail of each file is read, links are not followed, a broken line is skipped,
- * and nothing from a line but its time, event and code is looked at,
- * so no tool name, version or value can reach a response.
+ * and nothing from a line but its time, event and code is looked at (its session only
+ * to leave out the server's own self-tests), so no tool name, version or value can
+ * reach a response.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,6 +13,8 @@ const EVENTS_FILE = 'hook-events.jsonl';
 /** The hook rotates past 1 MiB; one append past the cap still fits. */
 const MAX_READ_BYTES = 2 * 1024 * 1024;
 const DAY_MS = 24 * 3_600_000;
+/** The session id of the self-test before a chat (T-2273): its made-up token is not a real secret. */
+export const SELF_TEST_SESSION = 'nassaj-self-test';
 
 export type HookEventsSummary = {
   windowHours: number;
@@ -67,7 +70,7 @@ function parseLine(raw: string): EventLine | null {
   try {
     const value = JSON.parse(raw) as Record<string, unknown>;
     const atMs = typeof value?.at === 'string' ? Date.parse(value.at) : NaN;
-    if (!Number.isFinite(atMs) || typeof value.event !== 'string') return null;
+    if (!Number.isFinite(atMs) || typeof value.event !== 'string' || value.session === SELF_TEST_SESSION) return null;
     return {
       atMs,
       event: value.event,

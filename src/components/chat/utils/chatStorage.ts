@@ -3,27 +3,17 @@ import type { ClaudeSettings } from '../types/types';
 export const CLAUDE_SETTINGS_KEY = 'claude-settings';
 
 export const safeLocalStorage = {
-  setItem: (key: string, value: string) => {
+  /**
+   * False when the browser refused the write (full or blocked storage). Nothing is deleted to
+   * make room: the drafts kept here are the user's unsent text (B-2179).
+   */
+  setItem: (key: string, value: string): boolean => {
     try {
       localStorage.setItem(key, value);
-    } catch (error: any) {
-      if (error?.name === 'QuotaExceededError') {
-        console.warn('localStorage quota exceeded, clearing old data');
-
-        const keys = Object.keys(localStorage);
-        const draftKeys = keys.filter((k) => k.startsWith('draft_input_'));
-        draftKeys.forEach((k) => {
-          localStorage.removeItem(k);
-        });
-
-        try {
-          localStorage.setItem(key, value);
-        } catch (retryError) {
-          console.error('Failed to save to localStorage even after cleanup:', retryError);
-        }
-      } else {
-        console.error('localStorage error:', error);
-      }
+      return true;
+    } catch (error) {
+      console.error('localStorage setItem error:', error);
+      return false;
     }
   },
   getItem: (key: string): string | null => {

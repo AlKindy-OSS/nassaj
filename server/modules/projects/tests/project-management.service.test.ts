@@ -145,9 +145,9 @@ test('B-1423: an inadmissible path is refused before any lookup or write', async
       ),
     (error: unknown) => {
       assert.ok(error instanceof AppError);
-      assert.equal(error.code, 'INVALID_PROJECT_PATH');
-      assert.equal(error.statusCode, 400);
-      assert.equal(error.details, 'Path validation failed');
+      // ADR-282: in mode 'all' the project is visible, so the refusal names the reason.
+      assert.equal(error.code, 'PROJECT_WRITE_REQUIRED');
+      assert.equal(error.statusCode, 403);
       return true;
     },
   );

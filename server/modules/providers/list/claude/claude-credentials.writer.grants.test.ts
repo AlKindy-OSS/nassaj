@@ -39,6 +39,7 @@ assert.equal(os.homedir(), sandboxHome);
 const { initializeDatabase, closeConnection, userDb, credentialGrantsDb } =
   await import('@/modules/database/index.js');
 const { resolveProviderEnv } = await import('@/services/isolation/resolve-provider-env.js');
+const { resolveCredentialChoice } = await import('@/services/isolation/credential-choice.js');
 const { userConfigDir } = await import('@/services/isolation/provision-user-dirs.js');
 const { ClaudeCredentialsWriter } = await import('./claude-credentials.writer.js');
 
@@ -75,17 +76,20 @@ describe('B-1251 — a credential write never follows a grant', () => {
 
   it('the grant is live: a SPAWN for B resolves A tree (the behavior we keep)', () => {
     assert.equal(
-      resolveProviderEnv(grantee.id, 'claude', {}).CLAUDE_CONFIG_DIR,
+      // ADR-273: a spawn carries the admitted handle (the member's current choice).
+      resolveProviderEnv(grantee.id, 'claude', {}, 'chat', {
+        credential: resolveCredentialChoice({ user: grantee.id, unit: 'claude' }),
+      }).CLAUDE_CONFIG_DIR,
       userConfigDir(grantor.id, '.claude'),
       'precondition — without an active grant this test proves nothing',
     );
   });
 
-  it('B-1260: an interactive `claude auth login` for B (honorGrants:false) resolves B own tree', () => {
-    // The PTY login path in shell-websocket.service passes honorGrants:false, so
-    // the CLI that writes .credentials.json runs against B's OWN config dir — a
-    // full OAuth login typed by the grantee can never land in the grantor tree.
-    const loginEnv = resolveProviderEnv(grantee.id, 'claude', {}, 'chat', { honorGrants: false });
+  it('B-1260: an interactive `claude auth login` for B (no handle) resolves B own tree', () => {
+    // The PTY login path in shell-websocket.service passes no credential handle
+    // (ADR-273 rule OWN), so the CLI that writes .credentials.json runs against B's
+    // OWN config dir — a full OAuth login typed by the grantee can never land in the grantor tree.
+    const loginEnv = resolveProviderEnv(grantee.id, 'claude', {});
     assert.equal(
       loginEnv.CLAUDE_CONFIG_DIR,
       userConfigDir(grantee.id, '.claude'),

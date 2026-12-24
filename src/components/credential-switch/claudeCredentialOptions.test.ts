@@ -40,6 +40,18 @@ describe('parseClaudeCredentialOptions', () => {
     expect(parsed.selectionLost).toBeNull();
   });
 
+  it('only allows confirming a legacy fallback with an active personal subscription and no alternatives', () => {
+    const own = { source: { kind: 'own' }, active: true, availability: 'fresh', code: null };
+    const eligible = (options: unknown[]) => parseClaudeCredentialOptions({
+      selected: { kind: 'own' }, options, selectionLost: { ownerUserId: 2, reason: 'grant_unavailable' },
+    }).confirmableOwnerId;
+    expect(eligible([own])).toBe(2);
+    expect(eligible([{ ...own, active: false }])).toBeUndefined();
+    expect(eligible([{ ...own, code: 'CLAUDE_TOKEN_REJECTED' }])).toBeUndefined();
+    expect(eligible([{ ...own, credentialId: 'p1' }])).toBeUndefined();
+    expect(eligible([own, { source: { kind: 'api_key' } }])).toBeUndefined();
+  });
+
   it('reads a lost selection and defaults an unknown reason to grant_unavailable', () => {
     expect(parseClaudeCredentialOptions({ selectionLost: { ownerUserId: 2, reason: 'grantor_not_linked' } }).selectionLost)
       .toEqual({ ownerUserId: 2, reason: 'grantor_not_linked' });

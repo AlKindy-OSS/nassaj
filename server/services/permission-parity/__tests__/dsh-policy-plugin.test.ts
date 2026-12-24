@@ -69,6 +69,30 @@ describe('T-2089/T-2091 dsh policy plugin', async () => {
     }
   });
 
+  it('a sub-agent about to end is asked about, and sent back with what the server says; the main agent and a stopped one are not', async () => {
+    const asked: Array<Record<string, any>> = [];
+    let next: unknown = 'GO ON';
+    const listener = plugin.agentStopping({ request: async (frame: Record<string, any>) => { asked.push(frame); return next === undefined ? null : { next }; } });
+    const agent = (delegationDepth?: number) => {
+      const steered: Array<Record<string, any>> = [];
+      return { steered, id: 'kid', options: {}, steer: (message: Record<string, any>) => steered.push(message), session: { header: { delegationDepth },
+        deriveMessages: () => [{ role: 'assistant', content: [{ type: 'text', text: 'first' }] }, { role: 'user', content: [] },
+          { role: 'assistant', content: [{ type: 'thinking', thinking: 'x' }, { type: 'text', text: 'KID SAID' }] }] } };
+    };
+    const signal = new AbortController().signal;
+    const main = agent();
+    await listener({ agent: main, turn: 1, signal });
+    assert.deepEqual([asked, main.steered], [[], []]);
+    const kid = agent(1);
+    await listener({ agent: kid, turn: 3, signal });
+    assert.deepEqual(asked, [{ type: 'agent-stop', agent: { id: 'kid', type: null }, task: '3', text: 'KID SAID' }]);
+    assert.deepEqual(kid.steered.map(({ role, content, source }) => ({ role, content, source })), [{ role: 'user', content: [{ type: 'text', text: 'GO ON' }], source: { kind: 'user' } }]);
+    assert.ok(kid.steered[0].id);
+    await listener({ agent: kid, turn: 3, signal: AbortSignal.abort() });
+    for (next of [null, undefined, '']) await listener({ agent: kid, turn: 3, signal });
+    assert.equal(kid.steered.length, 1);
+  });
+
   describe('broker handshake (protocol 2)', () => {
     const probes = { P1: { ok: true }, P2: { ok: true }, P3: { ok: true } };
     const declared = () => recorded.tools.map((tool: { name: string, input_schema: unknown }) => ({ name: tool.name, schema: tool.input_schema, schemaIssues: [] }));

@@ -45,6 +45,8 @@ export type EnvResolver = (
   userId: number,
   provider: 'claude',
   baseEnv: NodeJS.ProcessEnv,
+  /** ADR-273 M5: the credential the task stored at creation (null for a legacy task). */
+  stored?: { credentialId: string | null },
 ) => NodeJS.ProcessEnv;
 
 export type AuthorizeDeps = {
@@ -131,7 +133,9 @@ export function authorizeLaunch(raw: unknown, deps: AuthorizeDeps): AuthorizeRes
   // the strict wrapper does not throw on this path; this is defense-in-depth.)
   let env: NodeJS.ProcessEnv;
   try {
-    env = deps.resolveEnv(intent.userId, 'claude', deps.baseEnv ?? process.env);
+    env = deps.resolveEnv(intent.userId, 'claude', deps.baseEnv ?? process.env, {
+      credentialId: intent.credentialId ?? null,
+    });
   } catch (error) {
     return {
       allow: false,

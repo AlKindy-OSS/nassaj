@@ -113,7 +113,7 @@ beforeEach(() => {
   }
   fs.rmSync(path.join(world.root, 'supervisor'), { recursive: true, force: true });
   now = Date.now();
-  resetPeerRelayForTests({ canWriteSession: () => true, now: () => now });
+  resetPeerRelayForTests({ canReadSession: () => true, now: () => now });
   resetPeerParkForTests();
   peerMessagesDb.setSessionParked(world.b, null);
   for (const s of [world.b, world.d, world.e]) peerMessagesDb.setSessionMode(s, world.alice, 'bypassPermissions', now);
@@ -263,5 +263,6 @@ test('L5: a row parked for 72 hours expires with a notice; it is never delivered
   await dispatcher().tick();
   assert.equal(row(id).state, 'failed');
   assert.equal(row(id).cause, 'parked_expired');
-  assert.deepEqual(resumed, []);
+  assert.deepEqual(resumed, [world.a], 'only its sender is woken, by the notice (T-2276)');
+  assert.equal(row(`pm_notice_${id}`).state, 'delivered');
 });

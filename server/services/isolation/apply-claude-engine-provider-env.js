@@ -35,6 +35,8 @@ import {
   isEngineProviderEligible,
 } from '../../../shared/engineProviders.js';
 
+import { resolveHandleSlotKey } from './chosen-slot-key.js';
+import { isExtraHandle } from './credential-extras.js';
 import { resolveSlotKey } from './provider-slot-key.js';
 import { ELIGIBLE_ENGINE_PROVIDERS, PROVIDER_ANTHROPIC_ENDPOINT } from './provider-anthropic-endpoints.js';
 
@@ -50,6 +52,12 @@ import { ELIGIBLE_ENGINE_PROVIDERS, PROVIDER_ANTHROPIC_ENDPOINT } from './provid
  */
 export const ENGINE_API_TIMEOUT_MS = '3000000';
 
+/** True when the admitted handle is the caller's OWN extra key of this engine's vendor. */
+function ownExtraFor(credential, userId, engine) {
+  return isExtraHandle(credential) && credential.grantedBy === null
+    && Number(credential.actorId) === Number(userId) && credential.credentialUnit === engine;
+}
+
 /**
  * Decides — without throwing — what the engine-provider seam does for a spawn,
  * and applies it to `env` when it can be honoured.
@@ -61,7 +69,7 @@ export const ENGINE_API_TIMEOUT_MS = '3000000';
  *   the authorized hostname set, or `unavailable` with the reason. Nothing is
  *   written to `env` unless the verdict is `applied`.
  */
-export function applyClaudeEngineProviderEnv(env, userId, provider) {
+export function applyClaudeEngineProviderEnv(env, userId, provider, credential = null) {
   // (a) No engine requested: the official Claude path. Leave env untouched.
   const requested = typeof provider === 'string' ? provider.trim() : '';
   if (!requested) {
@@ -81,7 +89,9 @@ export function applyClaudeEngineProviderEnv(env, userId, provider) {
   // (c) Resolve the key: the caller's OWN key only (ADR-152 A1 §3.8, D1). The
   // install-wide slot that T-1208 fell back to is inert; a member with no key
   // of their own is refused with `missing_key`, never billed to someone else.
-  const resolved = resolveSlotKey(userId, requested);
+  // ADR-273 §2.2: the caller may have chosen one of their own extra keys of this vendor.
+  const resolved = ownExtraFor(credential, userId, requested)
+    ? resolveHandleSlotKey(credential, requested) : resolveSlotKey(userId, requested);
   const token = resolved?.key ?? null;
 
   // No key anywhere: inject nothing and refuse. Returning early here is what
@@ -147,11 +157,12 @@ export function engineProviderUnavailableError(verdict) {
  * @param {NodeJS.ProcessEnv} env spawn env to mutate IN PLACE
  * @param {string|number|null} userId authenticated user id
  * @param {string|null|undefined} provider engine provider id
+ * @param {import('./credential-choice.js').CredentialHandle|null} [credential] the admitted handle
  * @returns {Set<string>|null}
  * @throws {Error} code ENGINE_PROVIDER_UNAVAILABLE when the engine cannot be honoured
  */
-export function applyClaudeEngineProviderEnvOrThrow(env, userId, provider) {
-  const verdict = applyClaudeEngineProviderEnv(env, userId, provider);
+export function applyClaudeEngineProviderEnvOrThrow(env, userId, provider, credential = null) {
+  const verdict = applyClaudeEngineProviderEnv(env, userId, provider, credential);
   if (verdict.status === 'unavailable') {
     throw engineProviderUnavailableError(verdict);
   }

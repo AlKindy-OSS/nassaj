@@ -13,10 +13,15 @@ import {
   type ForkExtraMessage,
 } from '@/modules/providers/list/claude/claude-transcript-fork.js';
 import { isLinkModeRunRefusal } from '@/modules/providers/services/harness-link-mode.service.js';
+import { copySessionPins } from '@/services/isolation/session-credential-pin.js';
 import { localEngineSpawnRefusal } from '@/services/isolation/local-engine-pin.js';
 import { sessionSynchronizerService } from '@/modules/providers/services/session-synchronizer.service.js';
 import { notifySessionMetadataChanged } from '@/modules/providers/services/sessions-watcher.service.js';
 
+import {
+  HARNESS_NOT_READY_ON_WINDOWS_CODE,
+  HARNESS_NOT_READY_ON_WINDOWS_MESSAGE,
+} from '../../../../shared/harness-availability.contract.js';
 import { openCodexForkCutoff } from '../list/codex/codex-fork-cutoff.js';
 import type { CodexForkCutoff } from '../list/codex/codex-fork-cutoff.js';
 import {
@@ -113,7 +118,10 @@ export type SessionForkErrorCode =
   | 'local_engine_unsupported'
   /** ADR-258 C4: the owner turned the session's harness off, or the setting is unreadable. */
   | 'harness_disabled'
-  | 'harness_availability_unavailable';
+  | 'harness_not_ready_on_windows'
+  | 'harness_availability_unavailable'
+  /** ADR-273 §3.3 (qa H1): the rollout lives in another credential's home; start a new chat. */
+  | 'credential_session_home_changed';
 
 export class SessionForkError extends Error {
   readonly code: SessionForkErrorCode;
@@ -130,6 +138,9 @@ export class SessionForkError extends Error {
 function assertForkHarnessAvailable(provider: string | null | undefined): void {
   const refusal = availabilityRefusal(provider);
   if (!refusal) return;
+  if (refusal.code === HARNESS_NOT_READY_ON_WINDOWS_CODE) {
+    throw new SessionForkError(refusal.code, HARNESS_NOT_READY_ON_WINDOWS_MESSAGE);
+  }
   throw new SessionForkError(refusal.code, refusal.code === 'harness_disabled'
     ? 'This conversation\'s harness is turned off on this node.'
     : 'Harness availability cannot be read right now. Please try again in a moment.');
@@ -364,6 +375,7 @@ export async function forkSessionFromSideQuery(
       userId as number,
       spawnProjectPath ? { provider: 'claude', projectPath: spawnProjectPath } : undefined,
     );
+    copySessionPins({ fromSessionId: sessionId, toSessionId: forked.forkedSessionId, userId: userId as number });
   } catch {
     await removeFailedFork(forked.filePath, forked.forkedSessionId);
     throw new SessionForkError('fork_failed', 'The fork could not be registered.');
@@ -467,6 +479,7 @@ async function forkSessionAtMessageLocked(
       userId,
       { provider: 'claude', projectPath: projectPath ?? forked.cwd ?? undefined },
     );
+    copySessionPins({ fromSessionId: sessionId, toSessionId: forked.forkedSessionId, userId });
   } catch (error) {
     console.error('[MESSAGE-FORK] registration failed');
     await removeFailedFork(forked.filePath, forked.forkedSessionId);
@@ -581,6 +594,20 @@ function linkModeForkRefusal(error: unknown): SessionForkError | null {
   return new SessionForkError(code, error.message);
 }
 
+/** The member's Codex choice for the fork, or a typed refusal when the rollout lives elsewhere. */
+function codexForkCredential<T>(
+  decide: (userId: unknown, sessionId: string, jsonlPath: string | null | undefined) => T,
+  params: ForkSessionAtMessageParams,
+  jsonlPath: string | null | undefined,
+): T {
+  try {
+    return decide(params.userId, params.sessionId, jsonlPath);
+  } catch (error) {
+    if ((error as { code?: unknown })?.code !== 'CREDENTIAL_SESSION_HOME_CHANGED') throw error;
+    throw new SessionForkError('credential_session_home_changed', (error as Error).message);
+  }
+}
+
 async function createCodexFork(params: ForkSessionAtMessageParams, attempt: CodexForkAttempt) {
   const row = await authorizeCodexFork(params);
   // ADR-B913 extends the existing legacy App Server transport; no parallel transport service.
@@ -590,7 +617,11 @@ async function createCodexFork(params: ForkSessionAtMessageParams, attempt: Code
   try { runtime = assertCodexMessageForkRuntimeReady(); }
   catch { throw new SessionForkError('runtime_not_ready', 'This runtime cannot fork the selected Codex response.'); }
   const { resolveProviderEnv } = await import('../../../services/isolation/resolve-provider-env.js');
-  const codexHome = resolveProviderEnv(params.userId, 'codex', process.env).CODEX_HOME;
+  const { codexSessionCredential } = await import('../list/codex/codex-home.js');
+  // ADR-273 §3.3 (qa H1): the member's current choice; a rollout recorded in another
+  // credential's home is refused (start a new chat), never forked there.
+  const credential = codexForkCredential(codexSessionCredential, params, row.jsonl_path);
+  const codexHome = resolveProviderEnv(params.userId, 'codex', process.env, 'chat', { credential }).CODEX_HOME;
   if (!codexHome || !row.project_path || !row.jsonl_path) {
     throw new SessionForkError('unsupported_cutoff', 'The selected response has no trusted transcript.');
   }
@@ -654,6 +685,7 @@ async function registerCodexFork(params: ForkSessionAtMessageParams, attempt: Co
         throw new Error('registration missing');
       }
       participantsDb.recordSpawn(target.sessionId, params.userId!, { provider: 'codex', projectPath: target.projectPath });
+      copySessionPins({ fromSessionId: params.sessionId, toSessionId: target.sessionId, userId: params.userId! });
       sessionsDb.updateSessionCustomName(target.sessionId, 'Forked conversation');
       await proof.verify();
     } finally { await proof.close(); }

@@ -21,6 +21,7 @@
  * one place: write the text as if it will be posted in a public issue.
  */
 
+import { CAGE_DATABASE_REFUSALS } from '../../../services/isolation/provider-cage-refusal.js';
 import { sanitizeTerminalText } from '../../../../shared/terminalText.js';
 
 /** Reason code for an exception with no publishable diagnostic. */
@@ -69,6 +70,9 @@ export const SHELL_ERROR_DIAGNOSTICS: readonly ShellErrorDiagnostic[] = [
       'This terminal was opened as a session-bound Claude terminal without a session. '
       + 'Reopen it from the session you want to resume.',
   },
+  // B-2161: constants without paths, written for the user where the refusal is made.
+  ...Object.entries(CAGE_DATABASE_REFUSALS)
+    .map(([reason, text]) => ({ code: `shell_sandbox_refused_${reason}`, match: text, text })),
 ];
 
 /** Classification of a thrown shell error into what the pane may show. */

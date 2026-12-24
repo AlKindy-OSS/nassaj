@@ -103,6 +103,9 @@ export {
 } from '@/modules/database/repositories/project-visibility-mode.db.js';
 export type { ProjectVisibilityMode } from '@/modules/database/repositories/project-visibility-mode.db.js';
 export { credentialGrantsDb } from '@/modules/database/repositories/credential-grants.db.js';
+export { credentialRegistryDb } from '@/modules/database/repositories/credential-registry.db.js';
+export { credentialExtrasDb } from '@/modules/database/repositories/credential-extras.db.js';
+export type { NamedCredentialRow, SharedCredentialRow } from '@/modules/database/repositories/credential-extras.db.js';
 export type { CredentialGrantRow } from '@/modules/database/repositories/credential-grants.db.js';
 export type { GovernanceExemptionRow } from '@/modules/database/repositories/governance-exemptions.db.js';
 export { githubTokensDb } from '@/modules/database/repositories/github-tokens.js';
@@ -213,6 +216,7 @@ export {
   canSeeAllProjects,
   describePlatformModeVisibilityRisk,
   findOwningProject,
+  findProjectWriteOwners,
   ProjectOwnershipAmbiguousError,
   captureProjectFence,
   captureWorkspaceTopologyFence,
@@ -221,6 +225,7 @@ export {
   isWorkspaceTopologyFenceCurrent,
   isProjectMembershipEnforced,
   invalidateProjectFormsCache,
+  isAddedToProject,
   listAccessibleProjectPaths,
   readProjectMembershipEnvOverride,
   setProjectVisibilityRuntimeMode,
@@ -232,6 +237,7 @@ export {
   rotateProjectSubjectAccess,
   rotateWorkspaceTopology,
   revalidateUserProjectAccess,
+  unaddedRoleMayWrite,
   userCanSeeAllProjects,
   userIsActivePlatformOwner,
 } from '@/modules/database/repositories/project-access.js';
@@ -240,6 +246,7 @@ export type {
   FencedRunRevokeReason,
   ProjectAccessFence,
   ProjectlessTopologyFence,
+  ProjectWriteAct,
   WorkspaceTopologyFence,
 } from '@/modules/database/repositories/project-access.js';
 export type { ProjectMemberRole, ProjectMemberRow } from '@/modules/database/repositories/project-members.db.js';
@@ -313,10 +320,10 @@ export type { ShellOneShotRunRow, ShellOneShotRunState } from '@/modules/databas
 export { runLivenessDb } from '@/modules/database/repositories/run-liveness.db.js';
 export type { RunLivenessKey, RunLivenessRow } from '@/modules/database/repositories/run-liveness.db.js';
 export {
-  PEER_PARKED_CAUSE, PEER_PARKED_CLOSED_CAUSE, PEER_PARKED_UNTIL, PEER_RELEASED_CAUSE, peerMessagesDb,
+  PEER_PARKED_CAUSE, PEER_PARKED_CLOSED_CAUSE, PEER_PARKED_UNTIL, PEER_RELEASED_CAUSE, PEER_UNCONFIRMED_CAUSE, peerMessagesDb,
 } from '@/modules/database/repositories/peer-messages.db.js';
 export type {
-  NewPeerMessage, OwnedSessionRow, PeerDeliveryPath, PeerMessageRow, PeerMessageState,
+  NewPeerMessage, SidebarSessionRow, PeerDeliveryPath, PeerMessageRow, PeerMessageState,
 } from '@/modules/database/repositories/peer-messages.db.js';
 export type { RevokedTokenSidRow } from '@/modules/database/repositories/revoked-token-sids.db.js';
 export {

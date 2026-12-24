@@ -16,7 +16,7 @@ import {
   provisionUserDirs,
 } from '@/services/isolation/provision-user-dirs.js';
 import type { LLMProvider } from '@/shared/types.js';
-import { resolveCredentialPrincipal } from '@/services/isolation/credential-principal.js';
+import { treeGrantorOf } from '@/services/isolation/credential-choice.js';
 import { AppError } from '@/shared/utils.js';
 
 export type GovernanceMode = 'governed' | 'exempt';
@@ -216,7 +216,7 @@ export const governancePreferencesService = {
     // tree — removal would strip the grantor's governance and restoration would
     // repair the member's own. Neither side may be touched from here.
     const sharingKey = provider === 'antigravity' ? 'agy' : provider;
-    if (resolveCredentialPrincipal(principal, sharingKey).grantedBy !== null) {
+    if (treeGrantorOf(principal, sharingKey) !== null) {
       throw new AppError(
         'Governance cannot be changed while this engine runs on a credential shared with you. Switch to your own credential first.',
         { code: 'GOVERNANCE_MODE_DELEGATED', statusCode: 409 },

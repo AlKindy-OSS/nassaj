@@ -229,7 +229,7 @@ describe('ADR-268 an unsupported OpenCode version is refused', () => {
     const code = 'opencode_major_unsupported';
     const text = (locale.serverError as Record<string, string>)[code];
     expect(text).toContain('OpenCode');
-    expect(text).toContain('OpenCode 1');
+    expect(text).not.toMatch(/OpenCode 1\b/u);
     expect(text).toContain('OpenCode 2');
     expect(text).toMatch(/unknown|غير معروف/u);
     expect(resolveServerErrorMessage({ kind: 'error', code } as never, translate(locale)))
@@ -246,4 +246,9 @@ describe('B-1374 / B-1367 pre-run refusals name their own cause', () => {
         .toBe(`${text}. ${locale.serverError.codeLabel}: ${code}`);
     }
   });
+});
+
+it.each([['ar', ar], ['en', en]] as const)('T-2255 a harness not ready on Windows reads as one full sentence in %s', (_name, locale) => {
+  expect(resolveServerErrorMessage({ code: 'harness_not_ready_on_windows' }, translate(locale)))
+    .toBe(locale.serverError.harness_not_ready_on_windows);
 });

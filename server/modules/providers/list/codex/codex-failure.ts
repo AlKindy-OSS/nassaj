@@ -5,7 +5,8 @@ export type CodexFailure = {
   command?: string;
 };
 
-function readCodexFailureMessage(error: unknown): string {
+/** Codex's own words for a failure, unwrapped from the JSON it nests them in. */
+export function readCodexFailureMessage(error: unknown): string {
   const record = error && typeof error === 'object' ? error as Record<string, unknown> : null;
   const nestedError = record?.error && typeof record.error === 'object'
     ? record.error as Record<string, unknown>

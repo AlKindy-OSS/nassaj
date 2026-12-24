@@ -26,6 +26,7 @@
  */
 
 import { assertNotClaudeSubscriptionToken } from '@/modules/providers/shared/credentials/subscription-token-guard.js';
+import { isCredentialHomeLedgerEntry } from '@/services/isolation/provider-secrets-store.js';
 import { AppError } from '@/shared/utils.js';
 
 import { VENDOR_KEY_CATALOGUE } from '../../../../shared/vendors.js';
@@ -34,6 +35,7 @@ import {
   clearVendorDeleted,
   findEntry,
   markVendorDeleted,
+  readFanoutEntries,
   readLedgerEntries,
   updateLedger,
   withEntry,
@@ -382,7 +384,7 @@ async function retryProjections(deps: VendorKeyFanoutDeps, userId: Member, vendo
   const ctx: SaveContext = {
     deps, userId, vendorId, key, replaceForeignKey: false, principal: undefined, sweepRetry: true,
   };
-  const retry = readLedgerEntries(userId, vendorId).filter((entry) => entry.state === 'failed' || entry.state === 'stale');
+  const retry = readFanoutEntries(userId, vendorId).filter((entry) => entry.state === 'failed' || entry.state === 'stale');
   for (const entry of retry) {
     const pair = { harness: entry.harness, target: entry.target };
     const slot = slotFor([], vendorId, pair);
@@ -397,7 +399,7 @@ async function retryProjections(deps: VendorKeyFanoutDeps, userId: Member, vendo
 function tombstoneOrphans(deps: VendorKeyFanoutDeps, userId: Member, vendorId: string): void {
   const nowIso = deps.now().toISOString();
   updateLedger(userId, vendorId, (entries) => entries.map((entry) => (
-    entry.origin === 'fanout' && entry.state !== 'tombstone' ? { ...entry, state: 'tombstone', updatedAt: nowIso } : entry
+    entry.origin === 'fanout' && entry.state !== 'tombstone' && !isCredentialHomeLedgerEntry(entry) ? { ...entry, state: 'tombstone', updatedAt: nowIso } : entry
   )));
 }
 
@@ -407,13 +409,13 @@ async function sweepVendor(
   userId: Member,
   vendor: { vendorId: string; secretId: string },
 ): Promise<void> {
-  if (readLedgerEntries(userId, vendor.vendorId).length === 0) return;
+  if (readFanoutEntries(userId, vendor.vendorId).length === 0) return;
   const key = deps.secrets.readState(userId, vendor.secretId);
   // G2: an undecryptable record is not a deleted key; nothing is tombstoned or removed.
   if (key.state === 'unreadable') return;
   if (key.state === 'ok') await retryProjections(deps, userId, vendor.vendorId, key.value);
   else tombstoneOrphans(deps, userId, vendor.vendorId);
-  for (const entry of readLedgerEntries(userId, vendor.vendorId).filter((candidate) => candidate.state === 'tombstone')) {
+  for (const entry of readFanoutEntries(userId, vendor.vendorId).filter((candidate) => candidate.state === 'tombstone')) {
     const pair = { harness: entry.harness, target: entry.target };
     await drainTombstone(deps, userId, vendor.vendorId, slotFor([], vendor.vendorId, pair), pair);
   }

@@ -78,10 +78,10 @@ describe('provider visibility (installed field)', () => {
   });
 
   it('(باگ مُصلَح) installed===false + error مملوء + checkFailed===false → يُخفى (error وحده لا يمنع الإخفاء)', () => {
-    // Backend fills error="Cursor CLI is not installed" on a successful 200 response.
+    // Backend fills error="OpenCode CLI is not installed" on a successful 200 response.
     // The old code used error==null as fail-open guard → provider was always shown.
     // The fix: only checkFailed (HTTP/network failure) triggers fail-open.
-    const status = makeStatus({ installed: false, error: 'Cursor CLI is not installed', checkFailed: false });
+    const status = makeStatus({ installed: false, error: 'OpenCode CLI is not installed', checkFailed: false });
     expect(isProviderVisible(status)).toBe(false);
   });
 
@@ -183,14 +183,14 @@ describe('toProviderAuthStatus payload parsing (installed field)', () => {
 
   it('استجابة ناجحة (200) بـerror مملوء → checkFailed=false (الحالة محسومة، ليست فشل طلب)', () => {
     // Simulate what toProviderAuthStatus produces for a 200 with error payload
-    // (e.g. cursor: installed=false, error="Cursor CLI is not installed")
+    // (e.g. opencode: installed=false, error="OpenCode CLI is not installed")
     // checkFailed must be false — this is a confirmed state, not a request failure.
     const simulatedStatus = {
       authenticated: false,
       installed: false,
       email: null,
       method: null,
-      error: 'Cursor CLI is not installed',
+      error: 'OpenCode CLI is not installed',
       loading: false,
       checkFailed: false, // ← key: 200 response always sets this to false
     };

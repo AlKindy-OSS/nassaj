@@ -8,8 +8,8 @@
  *     `provider_removed` — never a 5xx, and never the old behaviour;
  *   - the surfaces where the same id has a live non-body meaning keep working:
  *     kimi is an engine (catalog + key status) and a key slot, qwen is a key slot;
- *   - historical cursor conversations stay listable and open; since ADR-229 S3
- *     those of hermes, qwen and kimi are hidden from every list (rows kept).
+ *   - their old conversations are hidden from every list, rows kept (ADR-229 S3;
+ *     cursor since its body code was deleted, 2026-12-22).
  *
  * The router runs behind a header-less stand-in for `authenticateToken`, against
  * the case-local database and HOME the test runner provides. History fixtures
@@ -230,7 +230,7 @@ describe('ids outside the retired list are unaffected', () => {
   });
 });
 
-describe('historical conversations: cursor stays listable, the removed harnesses are hidden', () => {
+describe('historical conversations: the removed harnesses are hidden, their rows stay', () => {
   const PROMPT: Record<RetiredBody, string> = {
     cursor: 'cursor prompt', hermes: 'hermes prompt', qwen: 'qwen prompt', kimi: 'kimi prompt',
   };
@@ -257,23 +257,18 @@ describe('historical conversations: cursor stays listable, the removed harnesses
     }
   });
 
-  it('cursor is listed in its own bucket; hermes, qwen and kimi are hidden (ADR-229)', async () => {
+  it('no removed body is listed in any bucket (ADR-229)', async () => {
     const page = await getProjectSessionsPage(projectId, { currentUserId: requesterId }) as unknown as
       Record<string, Array<{ id: string }> | undefined>;
     for (const provider of RETIRED_BODIES) {
       const listed = (page[sessionBucketKey(provider)] ?? []).some((session) => session.id === SESSION_ID[provider]);
-      assert.equal(listed, !isHiddenHistoryProvider(provider), `${provider}: listed only when not hidden`);
+      assert.equal(isHiddenHistoryProvider(provider), true, `${provider}: declared hidden`);
+      assert.equal(listed, false, `${provider}: never listed`);
       assert.ok(sessionsDb.getSessionById(SESSION_ID[provider]), `${provider}: the row stays`);
     }
   });
 
-  // ADR-229 deleted the qwen (S1), hermes and kimi (S2) readers; opening their
+  // ADR-229 deleted the qwen (S1), hermes, kimi (S2) and cursor readers; opening their
   // conversations is the provider_removed contract of
   // removed-harness-hidden.acceptance.test.ts (d).
-
-  it('cursor: the history route is not refused (its store is the external CLI\'s and is empty here)', async () => {
-    const response = await call('GET', `/sessions/${SESSION_ID.cursor}/messages`);
-    assert.equal(response.status, 200, JSON.stringify(response.body));
-    assert.deepEqual(response.body.messages, []);
-  });
 });

@@ -45,6 +45,10 @@ import {
 import BuildUpdateBanner from './BuildUpdateBanner';
 import ProjectAccessRevokedNotice from './ProjectAccessRevokedNotice';
 import StartupDialogs from './StartupDialogs';
+import { useNotifications } from '../mention-notifications/NotificationsProvider';
+import ReminderProjectBar from '../reminders/ReminderProjectBar';
+import { pushNavigationPath } from '../reminders/remindersApi';
+import { useReminderOpener } from '../reminders/useReminderOpener';
 import RetirementNoticeBanner from '../credential-link/RetirementNoticeBanner';
 import { useUpdateCompletionNotice } from '../version-upgrade/useUpdateCompletionNotice';
 import { UpdateCompletionBanner } from '../version-upgrade/view/UpdateCompletionBanner';
@@ -141,6 +145,7 @@ function AppContentInner() {
     activeTab,
     sidebarOpen,
     isLoadingProjects,
+    projectsLoaded,
     externalMessageUpdate,
     newSessionTrigger,
     setActiveTab,
@@ -166,6 +171,17 @@ function AppContentInner() {
     latestMessage,
     isMobile,
     activeSessions,
+  });
+
+  const notifications = useNotifications();
+  const { chat: reminderChat, switchProject: switchReminderProject } = useReminderOpener({
+    projects,
+    projectsLoaded,
+    selectedProject,
+    hasSession: Boolean(sessionId || selectedSession),
+    newSessionTrigger,
+    handleNewSession,
+    onRead: () => notifications?.refresh(),
   });
 
   const handledProjectToolLocationRef = useRef<string | null>(null);
@@ -505,12 +521,7 @@ function AppContentInner() {
       setSidebarOpen(false);
       void refreshProjectsSilently();
 
-      if (typeof message.sessionId === 'string' && message.sessionId) {
-        navigate(`/session/${encodeURIComponent(message.sessionId)}`);
-        return;
-      }
-
-      navigate('/');
+      navigate(pushNavigationPath(message));
     };
 
     navigator.serviceWorker.addEventListener('message', handleServiceWorkerMessage);
@@ -771,6 +782,14 @@ function AppContentInner() {
           }}
           externalMessageUpdate={externalMessageUpdate}
           newSessionTrigger={newSessionTrigger}
+          newChatNotice={reminderChat && (
+            <ReminderProjectBar
+              projects={projects}
+              projectId={reminderChat.projectId}
+              projectMissing={reminderChat.projectMissing}
+              onSwitch={(projectId) => { void switchReminderProject(projectId); }}
+            />
+          )}
           onNewSession={selectedProject ? () => handleNewSession(selectedProject) : undefined}
           terminals={terminalItems}
           selectedTerminalId={selectedTerminalId}

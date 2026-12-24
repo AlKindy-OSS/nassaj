@@ -11,6 +11,9 @@ import { openOrAttestRootFile } from '../scripts/lib/root-executable-attestation
 
 import { ROOT_ADMISSION_REQUIRED, PROFILE_ID } from './bootstrap-release-profile.js';
 
+/** The build-time profile, for the bootstrap that already depends on this leaf. */
+export { PROFILE_ID };
+
 // The forward build selects true before provenance/closure sealing. Never selected by environment.
 const PUBLIC_DESCRIPTOR = '/etc/nassaj/startup-admission-client.json';
 // Keep equal to RELEASE_ASSET_LIMITS.manifestBytes without importing the release tooling into the pure app closure.

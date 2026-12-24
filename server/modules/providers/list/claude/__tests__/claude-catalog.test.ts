@@ -65,6 +65,7 @@ const MEMBER = 7;
 const {
   buildClaudeModelsDefinition,
   getClaudeModelCatalog,
+  forgetClaudeCatalogAccount,
   __resetClaudeCatalogCircuit,
 } = await import('@/modules/providers/list/claude/claude-catalog.client.js');
 const { CLAUDE_FALLBACK_MODELS } = await import(
@@ -288,6 +289,53 @@ test('getClaudeModelCatalog: opens the circuit breaker after repeated failures',
   const afterOpen = await getClaudeModelCatalog(MEMBER);
   assert.deepEqual(afterOpen, { ...CLAUDE_FALLBACK_MODELS, degraded: true });
   assert.equal(constructCalls, 3, 'breaker open: no further probe was spawned');
+
+  __resetClaudeCatalogCircuit();
+});
+
+test('B-2133: an explicit refresh passes the open breaker once; an ordinary read does not', async () => {
+  __resetClaudeCatalogCircuit();
+  let probes = 0;
+  let recovered = false;
+  currentProbe = {
+    onConstruct: () => { probes += 1; },
+    supportedModels: async () => {
+      if (!recovered) throw new Error('down');
+      return SAMPLE_LIVE_MODELS;
+    },
+  };
+  for (let i = 0; i < 3; i += 1) await getClaudeModelCatalog(MEMBER);
+  assert.equal((await getClaudeModelCatalog(MEMBER, null, { explicitRefresh: true })).degraded, true);
+  assert.equal(probes, 4, 'one real attempt');
+  assert.equal((await getClaudeModelCatalog(MEMBER)).degraded, true);
+  assert.equal(probes, 4, 'the failed attempt leaves the breaker open');
+  recovered = true;
+  const presses = await Promise.all([1, 2].map(() => getClaudeModelCatalog(MEMBER, null, { explicitRefresh: true })));
+  assert.deepEqual(presses.map((result) => result.degraded), [undefined, undefined]);
+  assert.equal(probes, 5, 'both presses share one attempt');
+
+  __resetClaudeCatalogCircuit();
+});
+
+test('B-2133: after an account switch the open breaker closes and the old probe is not joined', async () => {
+  __resetClaudeCatalogCircuit();
+  currentProbe = { supportedModels: async () => { throw new Error('old account'); } };
+  for (let i = 0; i < 3; i += 1) await getClaudeModelCatalog(MEMBER);
+  forgetClaudeCatalogAccount(MEMBER);
+
+  let failOld: (error: Error) => void = () => {};
+  let startOld: () => void = () => {};
+  const started = new Promise<void>((resolve) => { startOld = resolve; });
+  currentProbe = { supportedModels: () => new Promise((_resolve, reject) => { failOld = reject; startOld(); }) };
+  const old = getClaudeModelCatalog(MEMBER);
+  await started;
+  forgetClaudeCatalogAccount(MEMBER);
+  currentProbe = { supportedModels: async () => SAMPLE_LIVE_MODELS };
+  const fresh = await getClaudeModelCatalog(MEMBER);
+  assert.equal(fresh.degraded, undefined);
+  assert.ok(fresh.OPTIONS.some((option) => option.value === 'claude-opus-4-8'));
+  failOld(new Error('old account'));
+  assert.equal((await old).degraded, true);
 
   __resetClaudeCatalogCircuit();
 });

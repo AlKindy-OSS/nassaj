@@ -310,6 +310,14 @@ for(const failCleanup of [false,true]) test(`cold compiled bootstrap ${failClean
     const prefix=failCleanup ? 'cleanup-failure-' : '';
     fs.writeFileSync(path.join(evidenceRoot,`${prefix}bootstrap-forward-sql-trace.json`),JSON.stringify(statements,null,2));
     const effects=assertStartupSqlTrace(statements);
+    // T-2278: the cold fixture has only its owner. Check the bound values behind the two writes.
+    const observed = new Database(databasePath, { readonly: true, fileMustExist: true });
+    try {
+      const row = observed.prepare('SELECT value FROM app_config WHERE key = ?').get('project_visibility.launcher_record_v1');
+      assert.deepEqual(JSON.parse(row.value), { people: [] });
+      const audit = observed.prepare('SELECT user_id, metadata FROM audit_log WHERE action = ?').all('project_unadded_launchers_recorded');
+      assert.deepEqual(audit, [{ user_id: null, metadata: row.value }]);
+    } finally { observed.close(); }
     fs.writeFileSync(path.join(evidenceRoot,`${prefix}bootstrap-forward-security-effects.json`),JSON.stringify(effects,null,2));
   }
   if(failCleanup) {

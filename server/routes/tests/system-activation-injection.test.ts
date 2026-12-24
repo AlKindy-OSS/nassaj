@@ -48,6 +48,8 @@ const { initializeDatabase } = await import('@/modules/database/init-db.js');
 const {
     sourceUpdateJobsDb, hashSourceUpdateIdempotencyKey, sourceUpdateRequestFingerprint,
 } = await import('@/modules/database/repositories/source-update-jobs.db.js');
+const { pendingServerActionsDb } = await import('@/modules/database/repositories/pending-server-actions.db.js');
+const { deriveUpdateJobAutomaticReturn } = await import('../../services/update-job-snapshot.js');
 const { executeSourceUpdateActivation, reconcileStrandedActivationJobs, recordHandoffDrainMark } = await import('../system.js');
 await initializeDatabase();
 
@@ -208,8 +210,45 @@ test('boot settlement: a degraded reopen of the same transaction needs the human
     assert.equal(jobState(created.id), 'manual_recovery_required');
 });
 
-test('boot settlement: a MANUAL gate past the handoff makes its job manual, never leaves it pending', async () => {
-    const fx = await crashedAndRecovered('HANDOFF');
+/** The command-board "Restart" row an earlier version put back to `pending` before it restarted. */
+function restartRow(fx: Fixture, created: ReturnType<typeof job>) {
+    const id = crypto.randomUUID();
+    assert.equal(pendingServerActionsDb.insert({ id, actionType: 'safe-restart', expectedServerBuildId: fx.serverBuildId,
+        sourceUpdateJobId: created.id, sourceUpdateTransactionId: created.transactionId,
+        activationIdentitySha256: created.activationIdentitySha256, releaseCommit: fx.targetCommit }), 1);
+    return id;
+}
+
+test('boot settlement: an automatic return closes its job and the leftover Restart row, and says so to the interface (ADR-283)', async () => {
+    const fx = await crashedAndRecovered('CLAIMED');
+    const created = job(fx, 'runtime_verifying');
+    const actionHash = crypto.createHash('sha256').update(JSON.stringify(fx.action)).digest('hex');
+    getConnection().prepare(`UPDATE source_update_jobs SET activation_identity_sha256 = ?, expected_server_build_id = ?,
+        expected_client_build_id = ? WHERE id = ?`).run(actionHash, fx.serverBuildId, fx.clientBuildId, created.id);
+    const row = restartRow(fx, { ...created, activationIdentitySha256: actionHash });
+    const provenance = (directory: string) => JSON.parse(fs.readFileSync(path.join(fx.root, directory, 'BUILD_PROVENANCE.json'), 'utf8'));
+    const settled = reconcileStrandedActivationJobs({
+        projectRoot: fx.root, controlRoot: fx.gate.paths.controlRoot, readGate: () => fx.gate.readRecoveryEvidence(),
+        runtime: { commit: provenance('dist-server').commit, serverBuildId: provenance('dist-server').buildId,
+            clientBuildId: provenance('dist').buildId, version: '1.0.0.0' },
+    }).find((entry: { jobId: string }) => entry.jobId === created.id);
+    assert.deepEqual([settled?.state, settled?.rows], ['rolled_back', 1]);
+    assert.equal(jobState(created.id), 'rolled_back');
+    const closed = getConnection().prepare('SELECT status, error FROM pending_server_actions WHERE id = ?').get(row);
+    assert.deepEqual(closed, { status: 'superseded', error: 'source_update_rollback_recovered' });
+    assert.deepEqual(pendingServerActionsDb.listOpenForSourceUpdateJob(created.id), []);
+
+    const shown = deriveUpdateJobAutomaticReturn(sourceUpdateJobsDb.getById(created.id)!, sourceUpdateJobsDb);
+    assert.deepEqual({ ...shown, at: typeof shown?.at }, { failedVersion: VERSION, returnedToVersion: '1.0.0.0',
+        reasonCode: 'release_did_not_start', at: 'string' });
+    // The failed release stays on offer: a new job for the same version is accepted.
+    assert.ok(job(fx, 'restart_queued', 'update-the-same-version-again').id);
+});
+
+// Changed on purpose (ADR-283): a crash at the handoff itself is now returned, so the
+// MANUAL gate this settlement needs comes from a crash after the migrations began.
+test('boot settlement: a MANUAL gate past the migrations mark makes its job manual, never leaves it pending', async () => {
+    const fx = await crashedAndRecovered('MIGRATIONS_STARTED');
     assert.equal(fx.gate.readPublicStatus().state, 'MANUAL');
     const created = job(fx, 'activating');
     assert.equal(settleOnly(fx, created.id)?.code, 'source_update_manual_recovery_required');
@@ -642,6 +681,12 @@ test('ب.2 row 21 in-process — a post-handoff rollback ends MANUAL without an 
     assert.equal(journal.recoveryError, 'update_database_state_unknown');
     assert.equal(journal.owner, null, `MANUAL still names this live process as owner (pid ${journal.owner?.pid})`);
     assert.ok(TERMINAL_JOB.has(jobState(created.id)), `job left in ${jobState(created.id)}`);
+    // Added with ADR-283: MANUAL holds for this process's life, but the target never ran, so
+    // the next process start returns the previous release (B-2197 refusals end here).
+    const next = await fx.gate.recoverOrDeclareManual({ waitMs: 2_000 });
+    assert.deepEqual(next, { state: 'OPEN', recovered: true, phase: 'ROLLED_BACK' });
+    assert.notEqual(generationsAt(fx), 'target');
+    assert.equal(sourceState(fx).atOriginal, true);
 });
 
 /* ---- 3. the H1 chain: a real apply failure, then a real rollback failure — no injection ---- */

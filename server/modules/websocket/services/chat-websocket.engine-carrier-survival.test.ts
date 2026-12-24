@@ -22,6 +22,7 @@ import type { WebSocketWriter } from '@/modules/websocket/services/websocket-wri
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 import { chatImageStoreDatabaseLinkStubs } from '../../../../tests/helpers/chat-image-store-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
 import { createPermissionTestWorkspaceModule, dispatchAuthorizedProviderCommand } from './chat-websocket.permission-test-helper.js';
 
 /**
@@ -37,6 +38,7 @@ type SessionRow = {
 };
 const sessionRows = new Map<string, SessionRow>();
 
+await mockProjectFolders(() => ({ project_id: 'test-project' }));
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
@@ -44,6 +46,7 @@ mock.module('@/modules/database/index.js', {
     projectsDb: {
       getProjectPath: () => ({ project_id: 'test-project' }),
       isProjectVisibleToUser: () => true,
+      isProjectWritableByUser: () => true,
     },
     sessionsDb: {
       getSessionById: (sessionId: string) => sessionRows.get(sessionId) ?? null,
@@ -92,7 +95,6 @@ function makeDeps() {
     queryCodex: spawn('codex'),
     spawnAntigravity: spawn('antigravity'),
     spawnOpenCode: spawn('opencode'),
-    spawnCursor: spawn('cursor'),
     spawnHermes: spawn('hermes'),
     spawnQwen: spawn('qwen'),
     spawnKimi: spawn('kimi'),

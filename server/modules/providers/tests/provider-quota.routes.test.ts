@@ -220,3 +220,31 @@ test('B-1289: an admitted read with a corrupt body is still "no source" (404), n
     assert.equal(fetchCalls, 1);
   } finally { database.close(); }
 });
+
+test('Antigravity shows consumed weekly quota for the signed-in member only', async () => {
+  const calls: Array<string | number | null> = [];
+  const bucket = { window: 'weekly', remaining_fraction: 0.9644752144813538, reset_time: '2099-12-30T09:32:17Z' };
+  const readAgy = async (id: string | number | null) => {
+    calls.push(id);
+    return JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [{ buckets: [bucket] }] } } });
+  };
+  providerQuotaService.getWindows = (provider, userId, deps, model) => {
+    assert.ok(deps?.readAgy);
+    return originalGetWindows(provider, userId, { ...deps, readAgy }, model);
+  };
+  const response = await fetch(`${baseUrl}/api/providers/antigravity/quota?model=gemini-helium`);
+  const body = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(body));
+  assert.deepEqual(body.windows, [{ key: 'weekly', usedPercent: 4, resetsAt: '2099-12-30T09:32:17.000Z', windowSeconds: 604800 }]);
+  assert.equal(await originalGetWindows('gemini', 1, { readAgy, read: async () => assert.fail('unexpected HTTP') }), null);
+  assert.equal(await originalGetWindows('antigravity', null, { readAgy, read: async () => assert.fail('unexpected HTTP') }), null);
+  bucket.remaining_fraction = 1.2;
+  assert.equal(await originalGetWindows('antigravity', 2, { readAgy, read: async () => assert.fail('unexpected HTTP') }), null);
+  assert.deepEqual(calls, [1, 2]);
+});
+
+test('Antigravity: a principal without a valid runtime permission cannot start a quota read', async () => {
+  const response = await fetch(`${baseUrl}/api/providers/antigravity/quota`);
+  assert.equal(response.status, 500);
+  assert.equal((await response.json()).code, 'PROVIDER_QUOTA_ERROR');
+});

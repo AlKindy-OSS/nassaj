@@ -23,8 +23,8 @@ import {
   startRecovery,
   startRestoreCompatible,
 } from './rollback.service.js';
-import { loadManifest } from './snapshot/manifest.js';
-import { restoreStores } from './snapshot/store-backup.js';
+import { loadManifest, writeManifest, type HarnessSnapshotManifest } from './snapshot/manifest.js';
+import { CODEX_STORE, restoreStores } from './snapshot/store-backup.js';
 import { removeFixture, writeFixtureFile } from './snapshot/__tests__/fixtures.js';
 import { _setSnapshotRuntimeOverrides } from './snapshot-runtime.js';
 import {
@@ -32,11 +32,14 @@ import {
   beginHarnessLaunch,
   clearHarnessRecoveryBlocked,
   isHarnessRecoveryBlocked,
+  markHarnessRecoveryBlocked,
 } from './spawn-admission.js';
 import { _setSharedSpawnLedger } from './spawn-ledger.js';
 import { _awaitHarnessJob, _resetHarnessJobs, getHarnessUpdateJob, startHarnessUpdate } from './update.service.js';
 import {
+  carryLegacyStores,
   codexInstaller,
+  failStoreSwap,
   fakeAsset,
   installCodex,
   installSingleFile,
@@ -57,7 +60,7 @@ beforeEach(() => {
   _resetHarnessLeases();
   _resetHarnessJobs();
   _resetHarnessLaunches();
-  for (const id of ['codex', 'opencode', 'cursor', 'antigravity', 'claude']) clearHarnessRecoveryBlocked(id);
+  for (const id of ['codex', 'opencode', 'antigravity', 'claude']) clearHarnessRecoveryBlocked(id);
   w = makeWorld();
   worlds.push(w);
   _setSnapshotRuntimeOverrides(w.rt);
@@ -83,15 +86,19 @@ async function requiredOf(p: Promise<unknown>): Promise<Required> {
   throw new Error('expected CONFIRMATION_REQUIRED');
 }
 
-/** A succeeded codex update (1.0.0 → 2.0.0) whose member store the update migrated. */
+/**
+ * A succeeded codex update (1.0.0 → 2.0.0) whose member store the update migrated, taken by a
+ * version before ADR-275: such snapshots carry the stores and stay restorable with their data.
+ */
 async function succeededCodexRun(): Promise<{ jobId: string; store: string }> {
   const { codexHome } = installCodex(w, '1.0.0');
   const store = path.join(codexHome, 'state_5.sqlite');
   writeStore(store, 'v1');
-  w.updater = codexInstaller(w, '2.0.0', 0, () => fs.writeFileSync(store, 'v2-migrated'));
+  w.updater = codexInstaller(w, '2.0.0');
   const job = await startHarnessUpdate('codex', { userId: 1 });
   await _awaitHarnessJob(job.jobId);
   assert.equal(getHarnessUpdateJob(job.jobId)!.status, 'succeeded');
+  carryLegacyStores(w, path.join(w.snapshotRoot, 'codex', job.jobId), CODEX_STORE, () => fs.writeFileSync(store, 'v2-migrated'));
   return { jobId: job.jobId, store };
 }
 
@@ -187,7 +194,7 @@ test('refusals: unknown/expired run 404, bad scope 400, tampered snapshot 409, n
 });
 
 test('restore-compatible: 404 for every harness but opencode', async () => {
-  for (const id of ['claude', 'codex', 'kimi', 'qwen', 'antigravity', 'cursor']) {
+  for (const id of ['claude', 'codex', 'kimi', 'qwen', 'antigravity']) {
     await assert.rejects(() => startRestoreCompatible(id, { userId: 1, acks: undefined }), codeOf('NOT_RESTORE_COMPATIBLE'));
   }
 });
@@ -282,7 +289,7 @@ test('snapshot listing: facts only — no paths, no member ids', async () => {
   assert.deepEqual(list[0].dataRestore, { requiresAck: true, firstSpawnAt: w.clock.now, spawnCount: 1, storesChanged: null, unknown: false });
   const text = JSON.stringify(list);
   assert.ok(!text.includes(w.home) && !text.includes('.nassaj-users') && !text.includes('/'), text);
-  assert.deepEqual(listHarnessSnapshots('cursor'), []);
+  assert.deepEqual(listHarnessSnapshots('antigravity'), []);
   // The GET never hashes stores: an unreadable store does not break (or slow) it.
   fs.chmodSync(run.store, 0o000);
   try {
@@ -297,13 +304,14 @@ test('M-1: acknowledge settles a half-swapped store journal before abandoning', 
   const { codexHome } = installCodex(w, '1.0.0');
   const store = path.join(codexHome, 'state_5.sqlite');
   writeStore(store, 'v1');
-  w.updater = codexInstaller(w, '2.0.0', 1, () => fs.writeFileSync(store, 'v2'));
+  w.updater = codexInstaller(w, '2.0.0', 1);
   let reads = 0;
   w.versionOverride = () => ['codex-cli 1.0.0', 'codex-cli 1.0.0', 'codex-cli 2.0.0'][reads++] ?? 'codex-cli 9.9.9';
   const job = await startHarnessUpdate('codex', { userId: 1 });
   await _awaitHarnessJob(job.jobId);
   w.versionOverride = null;
   const dir = path.join(w.snapshotRoot, 'codex', job.jobId);
+  carryLegacyStores(w, dir, CODEX_STORE, () => fs.writeFileSync(store, 'v2'));
   fs.writeFileSync(store, 'v3-after-failure');
   assert.throws(() => restoreStores(dir, loadManifest(dir), 'auto', {
     now: w.clock.now, assertNoHolders: () => {}, beforeStep: (phase) => { if (phase === 'swapping') throw new Error('crash'); },
@@ -312,27 +320,28 @@ test('M-1: acknowledge settles a half-swapped store journal before abandoning', 
   await startRecovery('codex', { action: 'acknowledge', userId: 1 });
   const m = loadManifest(dir);
   assert.equal(m.state, 'abandoned');
-  assert.equal(m.restore?.phase, 'committed', 'rolled forward, never left half-swapped');
-  assert.equal(fs.readFileSync(store, 'utf8'), 'v1');
+  assert.equal(m.restore?.phase, 'reverted', 'F7: an automatic restore is undone, never left half-swapped');
+  assert.equal(fs.readFileSync(store, 'utf8'), 'v3-after-failure');
 });
 
 test('M-1: a journal that cannot be settled refuses the acknowledgement (409)', async () => {
   const { codexHome } = installCodex(w, '1.0.0');
   const store = path.join(codexHome, 'state_5.sqlite');
   writeStore(store, 'v1');
-  w.updater = codexInstaller(w, '2.0.0', 1, () => fs.writeFileSync(store, 'v2'));
+  w.updater = codexInstaller(w, '2.0.0', 1);
   let reads = 0;
   w.versionOverride = () => ['codex-cli 1.0.0', 'codex-cli 1.0.0', 'codex-cli 2.0.0'][reads++] ?? 'codex-cli 9.9.9';
   const job = await startHarnessUpdate('codex', { userId: 1 });
   await _awaitHarnessJob(job.jobId);
   w.versionOverride = null;
   const dir = path.join(w.snapshotRoot, 'codex', job.jobId);
-  assert.throws(() => restoreStores(dir, loadManifest(dir), 'auto', {
+  carryLegacyStores(w, dir, CODEX_STORE, () => fs.writeFileSync(store, 'v2'));
+  assert.throws(() => restoreStores(dir, loadManifest(dir), 'manual', {
     now: w.clock.now, assertNoHolders: () => {}, beforeStep: (phase) => { if (phase === 'swapping') throw new Error('crash'); },
   }));
   const staged = loadManifest(dir).restore!.files.find((op) => op.op === 'stage')!;
   fs.rmSync((staged as { temp: string }).temp);
-  fs.writeFileSync(store, 'neither backup nor staged');
+  fs.rmSync(store, { force: true });
   await assert.rejects(() => startRecovery('codex', { action: 'acknowledge', userId: 1 }), codeOf('RECOVERY_UNVERIFIED'));
   assert.equal(loadManifest(dir).state, 'rollback_failed');
   assert.equal(isHarnessRecoveryBlocked('codex'), true);
@@ -350,4 +359,87 @@ test('B-1474: rollback refused by an unverifiable gate returns its own code and 
   assert.doesNotMatch(job.error?.message ?? '', /bus/);
   assert.equal(isHarnessLeased('codex'), false);
   assert.equal(liveVersion(launcher()), '2.0.0');
+});
+
+const codexDir = (jobId: string) => path.join(w.snapshotRoot, 'codex', jobId);
+
+/** A manual rollback with data, acknowledged by the owner; returns its settled status. */
+async function rollbackWithData(jobId: string): Promise<string> {
+  beginHarnessLaunch('codex')();
+  const request = { harness: 'codex', jobId, scope: 'binary+data', userId: 1 };
+  const required = await requiredOf(startManualRollback({ ...request, acks: undefined }));
+  const job = await startManualRollback({ ...request, acks: required.map(({ kind, token }) => ({ kind, token })) });
+  await _awaitHarnessJob(job.jobId);
+  return getHarnessUpdateJob(job.jobId)!.status;
+}
+
+for (const action of ['retry', 'acknowledge'] as const) {
+  test(`F1: a data rollback that failed while swapping keeps its journal; ${action} finishes it`, async () => {
+    const { jobId, store } = await succeededCodexRun();
+    const undo = failStoreSwap(store);
+    try {
+      assert.equal(await rollbackWithData(jobId), 'rollback_failed');
+    } finally {
+      undo();
+    }
+    assert.equal(loadManifest(codexDir(jobId)).restore?.phase, 'swapping', 'the record of the moved files survives');
+    const result = await startRecovery('codex', { action, userId: 1 });
+    if ('jobId' in result) await _awaitHarnessJob(result.jobId);
+    assert.equal(loadManifest(codexDir(jobId)).state, action === 'retry' ? 'rolled_back' : 'abandoned');
+    assert.equal(fs.readFileSync(store, 'utf8'), 'v1', 'the restore the owner acknowledged');
+    assert.equal(fs.readFileSync(`${store}.nassaj-pre-restore-${jobId}`, 'utf8'), 'v2-migrated');
+  });
+}
+
+test('a store created after the crash and moved aside leaves an audit entry without paths', async () => {
+  const { jobId, store } = await succeededCodexRun();
+  const undo = failStoreSwap(store);
+  try {
+    await rollbackWithData(jobId);
+  } finally {
+    undo();
+  }
+  fs.writeFileSync(store, 'created-after-the-crash');
+  await _awaitHarnessJob((await startRecovery('codex', { action: 'retry', userId: 1 }) as { jobId: string }).jobId);
+  const entry = w.audits.find((a) => a.action === 'harness_store_set_aside');
+  assert.deepEqual(entry?.metadata, { provider: 'codex', jobId, count: 1 });
+});
+
+/** What F1 left behind on older versions: rollback_failed, no journal, the store only as an aside. */
+async function lostJournal(restore: HarnessSnapshotManifest['restore']): Promise<{ jobId: string; store: string; aside: string }> {
+  const { jobId, store } = await succeededCodexRun();
+  const aside = `${store}.nassaj-pre-restore-${jobId}`;
+  writeManifest(codexDir(jobId), { ...loadManifest(codexDir(jobId)), state: 'rollback_failed', restore });
+  fs.renameSync(store, aside);
+  markHarnessRecoveryBlocked('codex');
+  return { jobId, store, aside };
+}
+
+const manualRestore = { kind: 'manual' as const, scope: 'binary+data' as const, startedAt: 1, phase: 'staging' as const, files: [], dataLossAck: true };
+
+for (const [name, restore, action] of [
+  ['automatic restore, retry', null, 'retry'],
+  ['automatic restore, acknowledge', null, 'acknowledge'],
+  ['manual restore, acknowledge', manualRestore, 'acknowledge'],
+] as const) {
+  test(`F1: a store left aside with no journal (${name}) comes back`, async () => {
+    const { jobId, store, aside } = await lostJournal(restore);
+    const result = await startRecovery('codex', { action, userId: 1 });
+    if ('jobId' in result) await _awaitHarnessJob(result.jobId);
+    assert.equal(loadManifest(codexDir(jobId)).state, action === 'retry' ? 'rolled_back' : 'abandoned');
+    assert.equal(fs.readFileSync(store, 'utf8'), 'v2-migrated');
+    assert.equal(fs.existsSync(aside), false);
+  });
+}
+
+test('F1: retrying a manual data restore never deletes the aside of the failed one', async () => {
+  const { store, aside } = await lostJournal(manualRestore);
+  fs.writeFileSync(store, 'written-after-the-failure');
+  const result = await startRecovery('codex', { action: 'retry', userId: 1 });
+  await _awaitHarnessJob((result as { jobId: string }).jobId);
+  assert.equal(fs.readFileSync(store, 'utf8'), 'v1');
+  const kept = fs.readdirSync(path.dirname(store)).filter((n) => n.includes('.nassaj-pre-restore-'))
+    .map((n) => fs.readFileSync(path.join(path.dirname(store), n), 'utf8')).sort();
+  assert.deepEqual(kept, ['v2-migrated', 'written-after-the-failure']);
+  assert.ok(fs.existsSync(aside));
 });

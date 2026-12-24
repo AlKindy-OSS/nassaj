@@ -279,9 +279,9 @@
       "usingProvidedToken": "Using provided token",
       "noAuthentication": "No authentication",
       "sshKey": "SSH Key",
-      "existingInfo": "The workspace will be added to your project list and will be available for Claude/Cursor sessions.",
+      "existingInfo": "The workspace will be added to your project list and will be available for Claude sessions.",
       "newWithClone": "The repository will be cloned from this folder.",
-      "newEmpty": "The workspace will be added to your project list and will be available for Claude/Cursor sessions.",
+      "newEmpty": "The workspace will be added to your project list and will be available for Claude sessions.",
       "cloningRepository": "Cloning repository..."
     },
     "buttons": {
@@ -381,7 +381,7 @@
       "lowMemory": "Not prepared: not enough memory",
       "lowDisk": "Not prepared: not enough disk space",
       "stopped": "Background preparation is off",
-      "busy": "Not prepared: the server is busy",
+      "busy": "The server is busy; it will be prepared once it calms down",
       "settling": "Will be prepared shortly",
       "otherUpdate": "Not prepared: another update is running",
       "maintenance": "Not prepared: the server is in maintenance",
@@ -559,6 +559,13 @@
       "truncatedView": "Showing the last {{count}} lines. Copy the log for all of it.",
       "toggle": "Terminal output"
     },
+    "automaticReturn": {
+      "both": "Version {{failed}} could not start on this device, so Nassaj returned to version {{returned}} by itself. Your data is intact.",
+      "unknownFailed": "The new version could not start on this device, so Nassaj returned to version {{returned}} by itself. Your data is intact.",
+      "unknownPrevious": "Version {{failed}} could not start on this device, so Nassaj returned to the previous version by itself. Your data is intact.",
+      "unknown": "The new version could not start on this device, so Nassaj returned to the previous version by itself. Your data is intact.",
+      "dismiss": "Dismiss notice"
+    },
     "completionNotice": {
       "message": "The update to version {{version}} completed successfully.",
       "dismiss": "Dismiss update completion notice"
@@ -617,8 +624,8 @@
         "hint": "The activation path contains a Git submodule, which is not supported."
       },
       "exchange_capability": {
-        "title": "Capability exchange conflict",
-        "hint": "Another governed update is active. Wait for it to finish, then retry."
+        "title": "This server cannot swap versions safely",
+        "hint": "The update did not start and nothing changed. The server lacks a system tool needed to switch versions in one step. Ask its administrator to install coreutils 9.5 or newer, or Perl (perl-base), then retry."
       },
       "activation_filesystem_mismatch": {
         "title": "Filesystem layout mismatch",
@@ -631,6 +638,10 @@
       "candidate_memory_insufficient": {
         "title": "Not enough free memory",
         "hint": "The server does not have enough free memory to build the update, so the build was not started and the running version is unchanged. The free and needed amounts are shown below. Free memory (close idle sessions or programs) or retry later."
+      },
+      "candidate_redaction_failed": {
+        "title": "The new version does not hide secrets",
+        "hint": "The server tried the new version before installing it, and it could not prove that it hides secrets from Claude. Once installed, Claude would not start, so the update was cancelled and the running version is unchanged. Try again; if it happens again, wait for the next release and send the code below to support."
       },
       "candidate_manifest_invalid": {
         "title": "Invalid candidate manifest",
@@ -1103,6 +1114,7 @@
     "searchPlaceholder": "Type to search anything…",
     "searchIn": "Search {{page}}…",
     "empty": "No results.",
+    "emptyNamesOnly": "No matching names. Search inside conversations is not available on Windows yet.",
     "switchTo": "Switch to: {{name}}",
     "settingsItem": "Settings: {{label}}",
     "pages": {
@@ -1319,6 +1331,7 @@
     "confirm": "This is a secrets file. Do you want to open it?\n{{fileName}}",
     "declined": "Not opened: this is a secrets file and opening it was not confirmed.",
     "adminOnly": "Only an administrator can open this secrets file: {{fileName}}",
+    "deleteAdminOnly": "Only an administrator or owner can delete a secrets file or a folder that contains one.",
     "badge": "Secrets file: opening it asks for confirmation",
     "badgeAdminOnly": "Secrets file: reserved for administrators"
   },
@@ -1421,9 +1434,36 @@
     "errors": {
       "HARD_DELETE_REQUIRES_TRANSCRIPT": "A permanent delete must also remove the conversation file. Nothing was deleted.",
       "DELETION_UNAVAILABLE": "Permanent delete is temporarily unavailable. Archiving still works.",
+      "DELETION_UNSUPPORTED": "Permanent delete is not available on Windows yet. Nothing was deleted, and archiving still works.",
       "DELETE_CONFIRM_MISMATCH": "The text you typed did not match. Nothing was deleted.",
       "SESSION_BUSY": "This conversation is still running. Stop it first, then delete it.",
       "OPENCODE_DELETE_RETRY": "The OpenCode conversation could not be removed right now. Nothing was deleted. Try again?"
     }
+  },
+  "notificationCenter": {
+    "title": "Notifications",
+    "bellLabel_one": "Notifications, {{count}} unread",
+    "bellLabel_other": "Notifications, {{count}} unread",
+    "mentions": "Mentions",
+    "markAllRead": "Mark all as read",
+    "close": "Close notifications",
+    "loading": "Loading notifications…",
+    "empty": "No notifications yet. Your reminders and mentions from teammates appear here.",
+    "error": "Couldn't load notifications.",
+    "retry": "Try again",
+    "unread": "Unread"
+  },
+  "reminders": {
+    "title": "Reminders",
+    "announce": "Reminder: {{text}}",
+    "open": "Open",
+    "dismiss": "Dismiss reminder",
+    "projectLabel": "Reminder · Project",
+    "projectMissing": "The reminder's project is not available. This chat is in another project.",
+    "storageFull": "The browser storage is full, so the reminder text could not be saved."
+  },
+  "chatNotice": {
+    "agyConversationUnidentified": "The Antigravity conversation that answered here could not be identified, so this chat cannot be continued. The answer itself is fine. Send your next message in a new chat, which will not remember this one.",
+    "agyUncheckedSubagent": "This is the chat of an Antigravity sub-agent that was started without the permission checks, so it cannot be continued and your message was not sent. Start a new chat, which will not remember this one."
   }
 }

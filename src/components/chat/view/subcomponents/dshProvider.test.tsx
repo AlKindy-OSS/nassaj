@@ -28,6 +28,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
   Trans: ({ defaults }: { defaults?: string }) => (defaults ? defaults.replace(/<\/?\w+>/g, '') : null),
 }));
 vi.mock('../../../auth/context/AuthContext', () => ({
+  useOptionalAuth: () => ({ user: { id: 1, username: "owner" } }),
   useAuth: () => ({ user: { id: 1, username: 'owner' } }),
 }));
 vi.mock('react-dropzone', () => ({

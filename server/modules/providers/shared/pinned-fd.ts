@@ -2,6 +2,9 @@ import fs, { type BigIntStats } from 'node:fs';
 import fsp, { type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 
+import { platformSupports } from '../../../platform/capabilities.js';
+import { openPathChecked, openPathCheckedSync, PathCheckError, stillPathChecked } from '../../../platform/path-checked-open.js';
+
 /**
  * Pinned open of a file or directory by its expected realpath (ADR-201 A1.5).
  *
@@ -28,12 +31,15 @@ import path from 'node:path';
  * rewritten and rotated), so callers may keep them as diagnostics only.
  *
  * Linux only by design: without `/proc/self/fd` the descriptor's real name
- * cannot be proven, so the open fails closed with `proc_unavailable`.
+ * cannot be proven, so the open fails closed with `proc_unavailable`. Where the
+ * platform is known to lack it (ADR-276 D3) the refusal names the capability, and
+ * only an everyday reader that passes `pathCheckedFallback` gets the weaker check.
  */
 
 export type PinnedRefusal =
   | 'not_absolute' | 'missing' | 'symlink' | 'wrong_kind' | 'changed_during_open'
-  | 'path_mismatch' | 'multiply_linked' | 'proc_unavailable' | 'unreadable' | 'io_error';
+  | 'path_mismatch' | 'multiply_linked' | 'proc_unavailable' | 'unreadable' | 'io_error'
+  | 'platform_feature_unsupported: pinned-file-read';
 
 /** Permission errnos: the name exists but this process may not reach it (N1, never retryable). */
 const DENIED = new Set(['EACCES', 'EPERM']);
@@ -64,6 +70,8 @@ export type PinnedOpenOptions = {
   release?: (handle: FileHandle) => Promise<void>;
   /** Refuse a regular file with more than one hard link. */
   singleLink?: boolean;
+  /** Everyday reads only: use the path check where the platform has no pinned reads. */
+  pathCheckedFallback?: boolean;
   /** Open this spelling instead of `expected` (e.g. `/proc/self/fd/<dir>/<name>`). */
   via?: string;
   /** `/proc/self/fd` replacement; tests use it to model a host without /proc. */
@@ -94,6 +102,16 @@ function isKind(stat: fs.BigIntStats, kind: PinnedKind): boolean {
   return kind === 'file' ? stat.isFile() : stat.isDirectory();
 }
 
+/** Refuses by name where the platform cannot prove a descriptor's real name. */
+export function requirePinnedReads(): void {
+  if (!platformSupports('pinned-file-read')) throw new PinnedOpenError('platform_feature_unsupported: pinned-file-read');
+}
+
+/** A path-check refusal in the pinned reader's vocabulary; anything else passes through. */
+function asPinnedRefusal(error: unknown): unknown {
+  return error instanceof PathCheckError ? new PinnedOpenError(error.reason as PinnedRefusal) : error;
+}
+
 /**
  * Name the kernel reports for descriptor `fd`: the `/proc/self/fd/<fd>` link
  * text, NOT its realpath. Resolving the text by name would follow whatever is
@@ -102,6 +120,7 @@ function isKind(stat: fs.BigIntStats, kind: PinnedKind): boolean {
  * directory itself is missing, `io_error` for any other failure.
  */
 export async function descriptorPath(fd: number, procFdDir: string = PROC_FD_DIR): Promise<string> {
+  requirePinnedReads();
   try {
     return await fsp.readlink(path.join(procFdDir, String(fd)));
   } catch {
@@ -183,6 +202,14 @@ export async function descriptorNamed(
   return await descriptorPath(fd, options.procFdDir) === expected;
 }
 
+/**
+ * {@link descriptorNamed} for an everyday reader's open source: without /proc,
+ * `expected` must still pass the path check and name the object of `stat`.
+ */
+export async function everydayDescriptorNamed(fd: number, expected: string, stat: fs.BigIntStats): Promise<boolean> {
+  return platformSupports('pinned-file-read') ? descriptorNamed(fd, expected) : stillPathChecked(expected, stat);
+}
+
 async function lstatExpected(target: string, kind: PinnedKind): Promise<fs.BigIntStats> {
   let stat: fs.BigIntStats;
   try {
@@ -239,6 +266,10 @@ async function admitDescriptor(
 export async function openPinned(
   expected: string, kind: PinnedKind, options: PinnedOpenOptions = {},
 ): Promise<PinnedHandle> {
+  if (options.pathCheckedFallback === true && kind === 'file' && !platformSupports('pinned-file-read')) {
+    return openPathChecked(expected, options).catch((error: unknown) => { throw asPinnedRefusal(error); });
+  }
+  requirePinnedReads();
   if (!path.isAbsolute(expected) || path.resolve(expected) !== expected) throw new PinnedOpenError('not_absolute');
   const spelling = options.via ?? expected;
   options.checkpoint?.();
@@ -353,6 +384,7 @@ function settleDirectorySync(directory: string): void {
  * caller owns and closes `fd`.
  */
 export function openPinnedSync(expected: string, flags: number = fs.constants.O_RDONLY, mode = 0o600): PinnedSyncHandle {
+  requirePinnedReads();
   if (!path.isAbsolute(expected) || path.resolve(expected) !== expected) throw new PinnedOpenError('not_absolute');
   const creating = (flags & fs.constants.O_CREAT) !== 0;
   if (creating && (flags & fs.constants.O_EXCL) === 0) throw new PinnedOpenError('io_error');
@@ -372,6 +404,16 @@ export function openPinnedSync(expected: string, flags: number = fs.constants.O_
   } catch (error) {
     fs.closeSync(fd);
     throw error;
+  }
+}
+
+/** {@link openPinnedSync} for reading by an everyday reader, path-checked where pinned reads do not exist. */
+export function openEverydaySync(expected: string): PinnedSyncHandle {
+  if (platformSupports('pinned-file-read')) return openPinnedSync(expected);
+  try {
+    return openPathCheckedSync(expected);
+  } catch (error) {
+    throw asPinnedRefusal(error);
   }
 }
 

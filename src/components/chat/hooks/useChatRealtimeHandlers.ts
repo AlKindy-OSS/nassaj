@@ -1,3 +1,4 @@
+import { bindPendingClaudeModel } from './pendingModelStamp';
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import {
   applyPendingCodexPermissionStamp, carryPermissionModeToSession, clearPendingCodexPermissionStamp,
@@ -45,6 +46,7 @@ import {
   readSessionEngineProvider,
   stampSessionEngineProvider,
 } from './useChatProviderState';
+import { CREDENTIAL_REJECTED, noteCredentialRejected, noteSessionBorn, noteTurnEnded } from '../../credential-switch/credentialTurns';
 import {
   bumpSessionActivityEpoch,
   readIsProcessing,
@@ -565,6 +567,21 @@ export function useChatRealtimeHandlers({
     // True only when the event belongs to the session currently on screen.
     const isActiveViewSession = !sid || sid === activeViewSessionId;
 
+    // Usage has no implicit session. A background or misrouted frame must
+    // never replace the current reading, including its cache information.
+    if (msg.kind === 'status' && msg.text === 'token_budget') {
+      const budget = msg.tokenBudget;
+      const activeProvider = selectedSession?.__provider ?? provider;
+      if (!activeViewSessionId || msg.sessionId !== activeViewSessionId ||
+        !budget || typeof budget !== 'object' || Array.isArray(budget)) return;
+      for (const source of [msg, budget.contextSnapshot, budget.cacheSnapshot]) {
+        if (source?.provider != null && source.provider !== activeProvider) return;
+        if (source?.sessionId != null && source.sessionId !== activeViewSessionId) return;
+      }
+      setTokenBudget(budget);
+      return;
+    }
+
     // ADR-173 P8 B2: a refusal of someone else's send (another member, or an
     // older server that fanned it out) is not about this viewer: no banner, no
     // spinner change, the live turn on screen stays exactly as it is.
@@ -605,8 +622,8 @@ export function useChatRealtimeHandlers({
       showError: (code) => onServerError?.(excerptRefusalMessage(t, code)),
     })) return;
 
-    const refusedSend = msg.sessionId ? readSendRefusalClientMsgId(msg) : null;
-    if (refusedSend && !isOwnSend(msg.sessionId, refusedSend)) return;
+    const refusedSend = readSendRefusalClientMsgId(msg);
+    if (refusedSend && msg.sessionId && !isOwnSend(msg.sessionId, refusedSend)) return;
 
 
     switch (msg.kind) {
@@ -645,6 +662,7 @@ export function useChatRealtimeHandlers({
         // when this event arrives while the view is on another session (the later
         // branches may `break`). Gated on the event's own provider, not the screen's;
         // safe because the stamp is bound to the send's clientMsgId.
+        if (typeof msg.clientMsgId === 'string') noteSessionBorn(msg.clientMsgId, newSessionId);
         const eventProvider = (msg as { provider?: string }).provider;
         const isCodexEvent = eventProvider ? eventProvider === 'codex' : provider === 'codex';
         if (isCodexEvent) {
@@ -712,6 +730,7 @@ export function useChatRealtimeHandlers({
           // the slot, so every session_created event sees the right value.
           // Only meaningful for claude; other providers never write the stamp.
           if (provider === 'claude') {
+            bindPendingClaudeModel(newSessionId);
             stampSessionEngineProvider(newSessionId, consumePendingEngineStamp());
           }
           setCurrentSessionId(newSessionId);
@@ -841,6 +860,7 @@ export function useChatRealtimeHandlers({
       }
 
       case 'complete': {
+        if (sid) noteTurnEnded(sid, { provider: msg.provider ?? provider, engine: readSessionEngineProvider(sid) }, msg);
         // ADR-173 P6: a refused stop is not the end of anything — the turn it
         // names is still live (its stream, spinner and approvals stay as they are).
         if (isTurnStopForbidden(msg)) {
@@ -873,9 +893,12 @@ export function useChatRealtimeHandlers({
         }
         // ADR-173 P8: an own send refused before it ran becomes its outbox card
         // (text, retry, edit); the bubble above it would look sent, so it goes.
-        if (refusedSend && sid && msg.success === false
-          && getOutboxSnapshot().some((entry) => entry.id === refusedSend)) {
-          sessionStore.withdrawOptimisticUserRow(sid, refusedSend);
+        // A refusal may name no session (the credential gate): the card knows the chat it was sent in.
+        const refusedEntry = refusedSend && msg.success === false
+          ? getOutboxSnapshot().find((entry) => entry.id === refusedSend) : undefined;
+        const refusedIn = msg.sessionId || refusedEntry?.sessionId || sid;
+        if (refusedSend && refusedEntry && refusedIn) {
+          sessionStore.withdrawOptimisticUserRow(refusedIn, refusedSend);
         }
         // A turn ended on this session: whoever held it no longer does.
         if (isActiveViewSession && sid) {
@@ -1059,6 +1082,8 @@ export function useChatRealtimeHandlers({
         // `AppContent` فتبقى حتى تُفتح المحادثة بدل ثانيتين. والصوت باقٍ: قناةٌ
         // لحظية بطبعها، ولها إعدادها وحدها.
         const isSendRejection = readServerErrorCode(msg) === 'session_busy';
+        // ADR-273: the notice above the composer names the refused account and the ways out.
+        const isAccountNamed = readServerErrorCode(msg) === CREDENTIAL_REJECTED && noteCredentialRejected(sid, msg);
         if (!isSendRejection) {
           void playChatErrorSound().catch(() => {});
         }
@@ -1102,7 +1127,7 @@ export function useChatRealtimeHandlers({
           // ADR-173 P6: a busy refusal with occupancy gets its own notice instead.
           if (busyInfo && sid) {
             onSharedWritingNotice?.({ kind: 'busy', sessionId: sid, ...busyInfo });
-          } else {
+          } else if (!isAccountNamed) {
             onServerError?.(resolveServerErrorMessage(msg, t));
           }
 
@@ -1189,6 +1214,7 @@ export function useChatRealtimeHandlers({
     setClaudeStatus,
     setCurrentSessionId,
     setIsLoading,
+    setTokenBudget,
     setPendingPermissionRequests,
     streamTimerRef,
     t,
@@ -1449,6 +1475,7 @@ export function useChatRealtimeHandlers({
 
   useEffect(() => {
     if (!latestMessage) return;
+    if (latestMessage.kind === 'status' && latestMessage.text === 'token_budget') return;
     if (lastProcessedMessageRef.current === latestMessage) return;
     lastProcessedMessageRef.current = latestMessage;
 
@@ -1728,12 +1755,10 @@ export function useChatRealtimeHandlers({
           // sessionProcessStateStore). Never treat it as a spinner status.
           break;
         }
-        // Status text / token budget are active-view concerns: a background
+        // Status text is an active-view concern: a background
         // session's status must not overwrite the on-screen status line.
         if (!isActiveViewSession) break;
-        if (msg.text === 'token_budget' && msg.tokenBudget) {
-          setTokenBudget(msg.tokenBudget as Record<string, unknown>);
-        } else if (msg.text) {
+        if (msg.text) {
           // T-1933 (review round 2, finding 3 — corrected): نصّ حالةٍ حيّ غير
           // نصّ انتظار الورشة يعني جولة جديدة تعمل فعلياً على هذه الجلسة
           // (إرسالٌ تالٍ بينما ورشةُ الجولة السابقة ما تزال معلّقة) — احذف
@@ -1790,7 +1815,6 @@ export function useChatRealtimeHandlers({
     setIsLoading,
     setCanAbortSession,
     setClaudeStatus,
-    setTokenBudget,
     setPendingPermissionRequests,
     streamTimerRef,
     accumulatedStreamRef,

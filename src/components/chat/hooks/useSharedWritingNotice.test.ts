@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import { useSharedWritingNotice } from './useSharedWritingNotice';
 
-const owner = { userId: 1, username: 'ibrahim' };
+const owner = { userId: 1, username: 'idris' };
 
 type HookProps = Parameters<typeof useSharedWritingNotice>[0];
 
@@ -21,7 +21,7 @@ describe('useSharedWritingNotice', () => {
   it('shows the fork banner before sending in another member conversation on a creator-only provider', () => {
     const { result } = setup({});
     expect(result.current.notice).toEqual({
-      kind: 'unsupported', sessionId: 's1', provider: 'opencode', creatorName: 'ibrahim', canFork: false,
+      kind: 'unsupported', sessionId: 's1', provider: 'opencode', creatorName: 'idris', canFork: false,
     });
   });
 

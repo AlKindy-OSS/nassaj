@@ -50,15 +50,15 @@ function row(userId: number, content: string, createdAt: string): MessageAuthorR
 
 test('assistant output inherits the coordinator of the preceding attributed user prompt', () => {
   const messages = [
-    userMsg('hello from jazari', '2026-06-12T10:00:00.000Z'),
+    userMsg('hello from jamil', '2026-06-12T10:00:00.000Z'),
     assistantMsg('reply A', '2026-06-12T10:00:05.000Z'),
     toolUseMsg('2026-06-12T10:00:06.000Z'),
-    userMsg('follow up from nawras', '2026-06-12T10:01:00.000Z'),
+    userMsg('follow up from nader', '2026-06-12T10:01:00.000Z'),
     assistantMsg('reply B', '2026-06-12T10:01:05.000Z'),
   ];
   const rows = [
-    row(1, 'hello from jazari', '2026-06-12T10:00:00.000Z'),
-    row(2, 'follow up from nawras', '2026-06-12T10:01:00.000Z'),
+    row(1, 'hello from jamil', '2026-06-12T10:00:00.000Z'),
+    row(2, 'follow up from nader', '2026-06-12T10:01:00.000Z'),
   ];
 
   applyMessageAuthorAttribution(messages, rows);

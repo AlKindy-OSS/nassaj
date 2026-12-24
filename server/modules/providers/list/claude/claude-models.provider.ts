@@ -1,8 +1,10 @@
-import { getClaudeModelCatalog } from '@/modules/providers/list/claude/claude-catalog.client.js';
+import { forgetClaudeCatalogAccount, getClaudeModelCatalog } from '@/modules/providers/list/claude/claude-catalog.client.js';
 import { readPinnedTail } from '@/modules/providers/shared/pinned-tail.js';
 import { withRecordedTranscript } from '@/modules/providers/shared/session-transcript-reader.js';
+import type { CredentialHandle } from '@/services/isolation/credential-choice.js';
 import type { IProviderModels } from '@/shared/interfaces.js';
 import type {
+  ProviderCatalogReadOptions,
   ProviderChangeActiveModelInput,
   ProviderCurrentActiveModel,
   ProviderModelsDefinition,
@@ -228,8 +230,16 @@ export class ClaudeProviderModels implements IProviderModels {
    * unreleased models. When omitted/null (system/anon/platform) the operator's
    * shared environment is used — unchanged from the single-user behaviour.
    */
-  async getSupportedModels(userId?: string | number | null): Promise<ProviderModelsDefinition> {
-    return getClaudeModelCatalog(userId ?? null);
+  async getSupportedModels(
+    userId?: string | number | null,
+    credential: CredentialHandle | null = null,
+    options?: ProviderCatalogReadOptions,
+  ): Promise<ProviderModelsDefinition> {
+    return getClaudeModelCatalog(userId ?? null, credential, options);
+  }
+
+  forgetAccount(userId: string | number): void {
+    forgetClaudeCatalogAccount(userId);
   }
 
   async getCurrentActiveModel(sessionId?: string): Promise<ProviderCurrentActiveModel> {

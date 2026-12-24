@@ -51,12 +51,15 @@ import {
 } from '@/services/isolation/opencode-local-tier-material.js';
 import { userConfigDir } from '@/services/isolation/provision-user-dirs.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
+import { resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
 import { resolvedKnob } from '@/services/isolation/resolved-knob.js';
 import {
   ensureVendorCliGovernance,
   GOVERNANCE_MISSING_CODE,
   VendorGovernanceMissingError,
 } from '@/services/isolation/vendor-cli-governance.js';
+import { bundledGovernanceSource } from '@/services/isolation/codex-governance-material.js';
+import { hasUsableSource } from '@/services/isolation/vendor-cli-governance-material.js';
 import { readOptionalString } from '@/shared/utils.js';
 
 export { GOVERNANCE_MISSING_CODE, VendorGovernanceMissingError };
@@ -83,9 +86,11 @@ const operatorHome = (): string => readOptionalString(process.env.HOME) ?? os.ho
  * Claude CLAUDE.md/NASSAJ.md and Codex governance use. Resolves (via the ~/.claude ->
  * the governance repo bootstrap symlink) to the governance repo's AGENTS.md, the build-agents neutral
  * output. Reads follow the symlink chain (safe); only writes-through are the risk.
+ * A Windows PC has no governance repo, so there the file that comes with Nassaj stands in, as it does for Codex.
  */
 export function neutralOpenCodeGovernanceSource(): string {
-  return path.join(operatorHome(), '.claude', OPENCODE_AGENTS_FILENAME);
+  const operators = path.join(operatorHome(), '.claude', OPENCODE_AGENTS_FILENAME);
+  return process.platform === 'win32' && !hasUsableSource(operators) ? bundledGovernanceSource() : operators;
 }
 
 /**
@@ -127,7 +132,7 @@ export function resolveOpenCodeLocalConfigHomeForUser(userId: string | number | 
  * @returns absolute path to `<config>/opencode`
  */
 export function resolveOpenCodeConfigHomeForUser(userId: string | number | null): string {
-  const env = resolveProviderEnv(userId, 'opencode', process.env);
+  const env = resolveProviderEnv(userId, 'opencode', process.env, 'chat', { credential: resolveCredentialChoice({ user: userId, unit: 'opencode' }) });
   return path.join(resolvedKnob(env, 'XDG_CONFIG_HOME'), OPENCODE_CONFIG_SUBDIR);
 }
 

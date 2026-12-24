@@ -67,8 +67,9 @@ export async function createFakeRun(prefix: string): Promise<FakeRun> {
   return {
     dir,
     identity: acquireCodexLaunchIdentity(),
+    // A last line without its newline is still being written by the fake: left for the next read.
     trace: () => (fs.existsSync(path.join(dir, 'trace.jsonl'))
-      ? fs.readFileSync(path.join(dir, 'trace.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []),
+      ? fs.readFileSync(path.join(dir, 'trace.jsonl'), 'utf8').split('\n').slice(0, -1).filter(Boolean).map(line => JSON.parse(line)) : []),
     release: () => fs.writeFileSync(path.join(dir, 'release'), ''),
     writeScript: (steps) => {
       const file = path.join(dir, `script-${Date.now()}-${Math.random().toString(16).slice(2)}.json`);

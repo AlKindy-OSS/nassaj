@@ -91,11 +91,10 @@ const GLOBALLY_DISABLED: Array<{ provider: string; messageType: string; dep: str
   // qwen: disabled 2026-09-28 (owner decision); its launcher stays dormant.
   { provider: 'qwen', messageType: 'qwen-command', dep: 'spawnQwen' },
   // cursor: disabled 2026-09-29 (owner decision); its launcher stays dormant.
-  { provider: 'cursor', messageType: 'cursor-command', dep: 'spawnCursor' },
 ];
 
 const DEP_NAMES = [
-  'queryClaudeSDK', 'queryCodex', 'spawnCursor', 'spawnAntigravity',
+  'queryClaudeSDK', 'queryCodex', 'spawnAntigravity',
   'spawnOpenCode', 'spawnKimi', 'spawnKimiAgent',
   'spawnGlm', 'spawnQwen',
 ];

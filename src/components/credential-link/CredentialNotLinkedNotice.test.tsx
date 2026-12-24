@@ -62,9 +62,9 @@ describe('CredentialNotLinkedNotice', () => {
   });
 
   it('names the grantor when their shared credential is no longer linked', () => {
-    render(<CredentialNotLinkedNotice info={{ ...claude, reason: 'grantor_not_linked', grantorUsername: 'ibrahim' }} />);
+    render(<CredentialNotLinkedNotice info={{ ...claude, reason: 'grantor_not_linked', grantorUsername: 'idris' }} />);
     const text = strip(screen.getByRole('alert').textContent);
-    expect(text).toContain('شاركه معك ibrahim');
+    expect(text).toContain('شاركه معك idris');
   });
 
   it('code-only: a generic title and both actions still work', () => {
@@ -84,10 +84,10 @@ describe('CredentialNotLinkedNotice', () => {
 
   it('English locale has every string', () => {
     locale = enCommon;
-    render(<CredentialNotLinkedNotice info={{ ...claude, reason: 'grantor_not_linked', grantorUsername: 'ibrahim' }} />);
+    render(<CredentialNotLinkedNotice info={{ ...claude, reason: 'grantor_not_linked', grantorUsername: 'idris' }} />);
     const text = strip(screen.getByRole('alert').textContent);
     expect(text).toContain('Claude is not linked to your account');
-    expect(text).toContain('ibrahim shared this with you');
+    expect(text).toContain('idris shared this with you');
     expect(screen.getByRole('button', { name: 'Link my account' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Ask a member to share' })).toBeTruthy();
   });

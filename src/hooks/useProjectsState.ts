@@ -118,6 +118,7 @@ const projectsHaveChanges = (
       Boolean(nextProject.isStarred) !== Boolean(prevProject.isStarred) ||
       Boolean(nextProject.isMember) !== Boolean(prevProject.isMember) ||
       Boolean(nextProject.isOwner) !== Boolean(prevProject.isOwner) ||
+      nextProject.canWrite !== prevProject.canWrite ||
       serialize(nextProject.sessionMeta) !== serialize(prevProject.sessionMeta) ||
       serialize(nextProject.sessions) !== serialize(prevProject.sessions);
 
@@ -192,12 +193,15 @@ const preserveUserScopedFlags = (incomingProjects: Project[], previousProjects: 
       return project;
     }
 
-    const preservedFlags: Partial<Pick<Project, 'isMember' | 'isOwner'>> = {};
+    const preservedFlags: Partial<Pick<Project, 'isMember' | 'isOwner' | 'canWrite'>> = {};
     if (project.isMember === undefined && previousProject.isMember !== undefined) {
       preservedFlags.isMember = previousProject.isMember;
     }
     if (project.isOwner === undefined && previousProject.isOwner !== undefined) {
       preservedFlags.isOwner = previousProject.isOwner;
+    }
+    if (project.canWrite === undefined && previousProject.canWrite !== undefined) {
+      preservedFlags.canWrite = previousProject.canWrite;
     }
 
     const preservedBuckets = preserveSessionStars(project, previousProject);
@@ -509,6 +513,13 @@ export function useProjectsState({
         return projectsHaveChanges(prevProjects, mergedProjects, true)
           ? mergedProjects
           : prevProjects;
+      });
+      // ADR-282: the open project follows a change of write access at once.
+      setSelectedProject((current) => {
+        const listed = projectData.find((project) => project.projectId === current?.projectId);
+        return current && listed && listed.canWrite !== current.canWrite
+          ? { ...current, canWrite: listed.canWrite }
+          : current;
       });
       // sequence يضمن إعادة جدولة المحاولة التالية حتى إن بقيت الحالة stale.
       setProjectsSnapshotSignal((previous) => ({
@@ -1082,10 +1093,6 @@ export function useProjectsState({
 
       setActiveTab('chat');
 
-      if (session.__provider === 'cursor') {
-        sessionStorage.setItem('cursorSessionId', session.id);
-      }
-
       if (isMobile) setSidebarOpen(false);
 
       navigate(`/session/${session.id}`);
@@ -1343,6 +1350,8 @@ export function useProjectsState({
     activeTab,
     sidebarOpen,
     isLoadingProjects,
+    /** The list is final for now: not loading, and not the empty one of a starting server. */
+    projectsLoaded: !isLoadingProjects && projectsSnapshotSignal.state !== 'initializing',
     loadingProgress,
     isInputFocused,
     showSettings,

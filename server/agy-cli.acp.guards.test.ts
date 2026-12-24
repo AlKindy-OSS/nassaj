@@ -44,6 +44,10 @@ mock.module('./sessionManager.js', { defaultExport: {
   createSession: (id: string) => sessions.set(id, { id }),
   saveSession() {}, addMessage() {},
 } });
+// ADR-280: the session relay is not under test here (its own suite: agy-cli.peer-relay.acceptance.test.ts).
+named('./modules/peer-relay/index.js', {
+  attachRelayToRun: async () => null, relayAddressFor: async () => null, openRelayProcess: () => null, readPeerDeliveryTurn: () => null, recordSessionMode: () => undefined, carryPeerStop: () => undefined,
+});
 named('./modules/database/index.js', {
   sessionsDb: {
     getSessionById: (id: string) => rows.get(id) ?? null,
@@ -70,6 +74,7 @@ named('./services/isolation/resolve-provider-env.js', {
   },
 });
 named('./services/isolation/provider-cage-wiring.js', {
+  buildCagedSdkSpawn: () => { throw new Error('no SDK spawn in an ACP turn'); },
   resolveCagedLaunch: (spec: any) => { cageCalls.push(spec); return { cmd: spec.cmd, args: spec.args }; },
 });
 named('./services/provider-run-presence.js', {
@@ -92,6 +97,9 @@ named('./shared/cwd-check.js', { checkCwdExists: async () => ({ ok: true }), bui
 named('./modules/providers/list/antigravity/antigravity-project-registry.js', {
   registerAntigravityProjectPath() {}, clearAntigravityProjectPath() {},
 });
+
+// The transport alone: a run in which Claude would stop nothing (ADR-275 S7 has its own tests).
+named('./modules/providers/list/antigravity/agy-run-policy.js', { openAgyRunPolicy: async () => null });
 
 const { spawnAntigravity, abortAntigravitySession, isAntigravitySessionActive } = await import('./agy-cli.js');
 const runner = await import('./modules/providers/list/antigravity/agy-acp-runner.js');
@@ -324,7 +332,10 @@ test('stderr Error: lines and JSON-RPC errors become the error frame (B-394)', a
   assert.match(error.content, /quota|fixture failure/);
 });
 
-test('isolation: two members on the same session id get different processes with different HOME', async () => {
+test('isolation: two members on the same session id get different processes with different HOME', async (t) => {
+  // The global cap follows free memory: under 2 GiB it is 1 and the second process evicts the first (B-2168).
+  runner._setAgyAcpCapacityForTests(() => 12);
+  t.after(() => runner._setAgyAcpCapacityForTests(null));
   const { brain } = await newConversation(7);
   cpSync(path.join(memberHome(7), '.gemini'), path.join(memberHome(8), '.gemini'), { recursive: true });
   const w = writer(8);
@@ -375,7 +386,7 @@ test('ADR-152 A1 §3.5: a pooled process is a warm credential process; revoking 
   }
 });
 
-test('qa r2 #1: the admission gate unit (agy) reaches the pooled process when the owner changes', async () => {
+test('qa r2 #1: the gate storage unit (gemini) reaches the pooled process when the owner changes', async () => {
   await emptyPool();
   grants.set(14, 7);
   try {
@@ -384,7 +395,7 @@ test('qa r2 #1: the admission gate unit (agy) reaches the pooled process when th
     assert.ok(entry);
     grants.set(14, 8); // the credential owner changed (old owner disabled, another grant chosen)
     // Exactly what credential-gate.js runs at the next admission of an agy turn.
-    assert.equal(warm.terminateStaleWarmProcesses({ userId: 14, unit: 'agy' }), 1);
+    assert.equal(warm.terminateStaleWarmProcesses({ userId: 14, unit: 'gemini' }), 1);
     assert.equal(agyAcpPool.get(runner.agyAcpPoolKey(14, brain)), null, 'idle process killed now');
     await waitFor(() => entry.dead === true, 'process exited');
   } finally {
@@ -401,7 +412,7 @@ test('qa r2 #3: a revoke during a live turn names the reason in the error frame'
     const run = spawnAntigravity('#hang', { sessionId: brain, cwd: root }, w);
     await waitFor(() => w.sent.some((m) => m.kind === 'stream_delta'), 'first chunk');
     grants.delete(15);
-    assert.equal(warm.terminateStaleWarmProcesses({ userId: 15, unit: 'agy' }), 1);
+    assert.equal(warm.terminateStaleWarmProcesses({ userId: 15, unit: 'gemini' }), 1);
     const result = await run;
     assert.equal(result.code, 1);
     const error = w.sent.find((m) => m.kind === 'error');

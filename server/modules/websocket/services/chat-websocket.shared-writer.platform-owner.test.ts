@@ -18,6 +18,7 @@ import type { WebSocketWriter } from '@/modules/websocket/services/websocket-wri
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 import { chatImageStoreDatabaseLinkStubs } from '../../../../tests/helpers/chat-image-store-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
 import { dispatchAuthorizedProviderCommand } from './chat-websocket.permission-test-helper.js';
 
 const BASE = fs.realpathSync(fs.mkdtempSync(path.join('/var/tmp', 'nassaj-shared-owner-')));
@@ -41,16 +42,20 @@ type SessionRow = { session_id: string; project_path: string; provider: string; 
 let sessionRow: SessionRow | null = null;
 let projectPath = '';
 
+const projectAt = (candidate: string) => (candidate === projectPath
+    ? { project_id: 'project-odoo', created_by: CREATOR } : null);
+await mockProjectFolders(projectAt);
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
     ...chatImageStoreDatabaseLinkStubs(),
     projectsDb: {
-      getProjectPath: (candidate: string) => (candidate === projectPath
-        ? { project_id: 'project-odoo', created_by: CREATOR } : null),
+      getProjectPath: projectAt,
       isProjectVisibleToUser: () => true,
-      // Mirrors the real legacy predicate: creator, or the active platform owner (B-1902).
-      isProjectWritableByUser: (_projectId: string, userId: number) => userId === CREATOR || activeOwner(userId),
+      // Mirrors the real mode-'all' rule: creator, the active platform owner (B-1902), and an
+      // unadded admin for launching only (ADR-282 §3).
+      isProjectWritableByUser: (_projectId: string, userId: number, act?: string) => userId === CREATOR
+        || activeOwner(userId) || (act === 'launch' && userId === ADMIN),
     },
     projectMembersDb: { getRole: () => null },
     participantsDb: {
@@ -180,9 +185,10 @@ test('ADR-272: the platform owner continues Codex under own identity; admin role
         cliTurnSupervisor: { supports: () => supervised, enabledCell: () => supervised },
         queryCodex: async (_: string, options: Frame) => { calls.push(options); },
       }, id);
-      return frames.find(frame => frame.code === 'shared_writing_unsupported');
+      return frames.find(frame => frame.success === false);
     };
-    for (const id of [ADMIN, PLAIN, DISABLED_OWNER]) assert.equal((await send(id, false))?.canFork, true);
+    assert.equal((await send(ADMIN, false))?.code, 'shared_writing_unsupported');
+    for (const id of [PLAIN, DISABLED_OWNER]) assert.equal((await send(id, false))?.code, 'project_write_required');
     assert.equal((await send(OWNER, true))?.canFork, true);
     assert.equal(await send(OWNER, false), undefined);
     assert.equal(calls.length, 1);

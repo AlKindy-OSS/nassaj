@@ -4,9 +4,9 @@
  * check and the hook runner read hooks the same way Claude does: settings `hooks`, and
  * every enabled plugin (its hooks/hooks.json and its manifest `hooks`, inline or by path).
  */
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+
+import { locatePlugins, readJsonIfPresent } from './claude-plugin-installs.js';
 
 /** Claude hook events that can stop a tool call or a prompt before it runs. */
 export const BLOCKING_HOOK_EVENTS = Object.freeze(['PreToolUse', 'UserPromptSubmit', 'PermissionRequest']);
@@ -27,24 +27,12 @@ export function hookState(hooks) {
   return state;
 }
 
-/** Parsed JSON at `file`, undefined when absent; throws when unreadable or malformed. */
-export function readJsonIfPresent(file) {
-  let text;
-  try {
-    text = fs.readFileSync(file, 'utf8');
-  } catch (error) {
-    if (error?.code === 'ENOENT') return undefined;
-    throw error;
-  }
-  return JSON.parse(text);
-}
-
 /** The hooks object of a hooks document (`{ hooks: {...} }` or the events themselves). */
 const hooksOf = (doc) => (doc && typeof doc === 'object' && !Array.isArray(doc) && 'hooks' in doc ? doc.hooks : doc);
 
-/** Every hooks value one installed plugin declares; throws when it cannot be read. */
-export function pluginHookValues(installPath) {
-  const values = [];
+/** Every hooks value one plugin declares, those of its marketplace entry included; throws when it cannot be read. */
+export function pluginHookValues(installPath, entryHooks = []) {
+  const values = entryHooks.map(hooksOf);
   const hooksFile = readJsonIfPresent(path.join(installPath, 'hooks', 'hooks.json'));
   if (hooksFile !== undefined) values.push(hooksOf(hooksFile));
   const declared = readJsonIfPresent(path.join(installPath, '.claude-plugin', 'plugin.json'))?.hooks;
@@ -75,29 +63,20 @@ export function enabledPluginIds(sources) {
 }
 
 /**
- * Install paths of every enabled plugin; throws when one is not installed or unreadable.
- * @returns {Array<{ id: string, installPath: string }>}
+ * Where every enabled plugin is read from, and the hooks its marketplace entry adds.
+ * Throws when one cannot be read.
+ * @returns {Array<{ id: string, installPath: string, entryHooks: object[] }>}
  */
 export function enabledPluginInstalls(sources, env) {
   const enabled = enabledPluginIds(sources);
-  if (enabled.size === 0) return [];
-  const configDir = env?.CLAUDE_CONFIG_DIR || path.join(env?.HOME || os.homedir(), '.claude');
-  const installed = readJsonIfPresent(path.join(configDir, 'plugins', 'installed_plugins.json'))?.plugins;
-  return [...enabled].flatMap((id) => {
-    const installs = installed?.[id];
-    if (!Array.isArray(installs) || installs.length === 0) throw new Error(`plugin ${id} is not installed`);
-    return installs.map((install) => {
-      if (typeof install?.installPath !== 'string') throw new Error(`plugin ${id} has no install path`);
-      return { id, installPath: install.installPath };
-    });
-  });
+  return enabled.size === 0 ? [] : locatePlugins(enabled, sources, env);
 }
 
 /** True when every plugin enabled in `sources` is proven free of blocking hooks. */
 export function pluginsFreeOfBlockingHooks(sources, env) {
   try {
     return enabledPluginInstalls(sources, env)
-      .every(({ installPath }) => pluginHookValues(installPath).every((value) => hookState(value) === 'none'));
+      .every(({ installPath, entryHooks }) => pluginHookValues(installPath, entryHooks).every((value) => hookState(value) === 'none'));
   } catch {
     return false;
   }

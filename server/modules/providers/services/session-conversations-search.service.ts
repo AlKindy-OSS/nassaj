@@ -20,6 +20,7 @@ import {
   pinnedReadStream,
   type SessionTranscriptHandle,
 } from '@/modules/providers/shared/session-transcript.js';
+import { requirePinnedReads } from '@/modules/providers/shared/pinned-fd.js';
 // eslint-disable-next-line boundaries/no-unknown -- ADR-210: display masking is a leaf service shared by every viewer egress.
 import { displayLiteralsForSession, isDisplayMaskingEnabled, maskText } from '@/services/display-secret-mask.js';
 // eslint-disable-next-line boundaries/no-unknown -- B-1668: one title/snippet text pipeline for every viewer egress.
@@ -652,6 +653,7 @@ async function runRipgrepFilesWithMatches(
   if (!pattern || descriptors.length === 0 || signal?.aborted) {
     return new Set();
   }
+  requirePinnedReads(); // ripgrep would silently match nothing without /proc
 
   return new Promise((resolve, reject) => {
     const args = [

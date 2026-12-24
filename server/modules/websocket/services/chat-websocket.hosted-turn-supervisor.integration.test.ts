@@ -8,6 +8,9 @@ import { createPermissionTestWorkspaceModule, dispatchAuthorizedProviderCommand 
 
 let ingressClaim: () => { action: string } = () => ({ action: 'dispatch' });
 
+/** ADR-273 pins written while the flag is on. */
+const pins: unknown[][] = [];
+
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
@@ -16,6 +19,10 @@ mock.module('@/modules/database/index.js', {
     sessionsDb: { getSessionById: () => null },
     sessionWorkspaceModesDb: { markOverlay: () => undefined },
     sessionOutcomesDb: {},
+    credentialRegistryDb: {
+      parityHolds: () => true, getPin: () => null,
+      pinSession: (...pin: unknown[]) => { pins.push(pin); return true; },
+    },
     messageCoordinationDb: {
       claim: () => ingressClaim(), bindSession: () => true,
       markStarted: () => undefined, recordVerdict: () => undefined,
@@ -41,7 +48,7 @@ function harness(options: { enabled: boolean; supported: boolean }) {
   };
   const spawn = async () => { calls.legacy += 1; };
   const dependencies = {
-    queryClaudeSDK: spawn, queryCodex: spawn, spawnCursor: spawn,
+    queryClaudeSDK: spawn, queryCodex: spawn,
     spawnAntigravity: spawn, spawnOpenCode: spawn,
     spawnKimi: spawn, spawnGlm: spawn,
     getSessionProvider: () => null,
@@ -210,4 +217,24 @@ test('ambiguous hosted ingress reaches durable supervisor replay instead of dyin
   } finally {
     ingressClaim = () => ({ action: 'dispatch' });
   }
+});
+
+test('ADR-273 P3: the supervisor runs on the admitted credential and the chat is pinned to it, flag on only', async () => {
+  const { ownCredentialHandle } = await import('@/services/isolation/credential-choice.js');
+  const run = async (provider: string, handle: object) => {
+    const ctx = harness({ enabled: true, supported: true });
+    await dispatchProviderCommand(`${provider}-command` as never, {
+      command: 'request', options: { clientMsgId: `cmid-pin-${provider}`, coordinationLevel: 'direct' },
+    } as never, ctx.writer as never, { ...ctx.dependencies, admitCredentialTurn: () => handle } as never, 77);
+    assert.equal(ctx.calls.input?.credential, handle);
+    return pins.splice(0);
+  };
+  assert.deepEqual(await run('deepseek', ownCredentialHandle(77, 'deepseek')), [], 'flag off');
+  process.env.NASSAJ_MULTI_CREDENTIALS = '1';
+  try {
+    for (const provider of ['deepseek', 'glm', 'claude']) {
+      assert.deepEqual(await run(provider, ownCredentialHandle(77, provider)), [[`${provider}_supervised_1`, 77, provider, `p77-${provider}`]]);
+    }
+    assert.deepEqual(await run('claude', ownCredentialHandle(77, 'glm')), [], 'not what this role runs on');
+  } finally { delete process.env.NASSAJ_MULTI_CREDENTIALS; }
 });

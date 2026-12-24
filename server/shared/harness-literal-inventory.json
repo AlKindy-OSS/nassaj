@@ -53,12 +53,6 @@
     "server/modules/execution-permissions/validation.ts": {
       "claude": 1
     },
-    "server/modules/peer-relay/peer-relay.service.ts": {
-      "claude": 1
-    },
-    "server/modules/peer-relay/peer-turn-runner.ts": {
-      "claude": 1
-    },
     "server/modules/projects/services/project-delete.service.ts": {
       "opencode": 2
     },
@@ -85,7 +79,6 @@
       "antigravity": 1,
       "claude": 3,
       "codex": 2,
-      "cursor": 1,
       "deepseek": 1,
       "glm": 1,
       "opencode": 1,
@@ -157,13 +150,11 @@
       "codex": 3
     },
     "server/modules/providers/services/session-history-light.service.ts": {
-      "cursor": 3,
-      "opencode": 3
+      "opencode": 2
     },
     "server/modules/providers/services/session-token-usage.service.ts": {
       "claude": 1,
       "codex": 1,
-      "cursor": 1,
       "opencode": 1
     },
     "server/modules/providers/services/sessions-watcher.service.ts": {
@@ -217,7 +208,6 @@
       "antigravity": 1,
       "claude": 1,
       "codex": 1,
-      "cursor": 1,
       "deepseek": 1,
       "glm": 1,
       "opencode": 1
@@ -252,7 +242,6 @@
       "antigravity": 4,
       "claude": 15,
       "codex": 12,
-      "cursor": 4,
       "deepseek": 2,
       "dsh": 6,
       "glm": 5,
@@ -263,16 +252,14 @@
       "antigravity": 3,
       "claude": 3,
       "codex": 7,
-      "cursor": 3,
       "opencode": 3
     },
     "server/modules/workflow-supervisor/supervisor-cycle.ts": {
-      "claude": 3
+      "claude": 2
     },
     "server/routes/agent.js": {
       "claude": 5,
       "codex": 5,
-      "cursor": 1,
       "glm": 4,
       "opencode": 2
     },
@@ -286,7 +273,6 @@
     },
     "server/routes/git.js": {
       "claude": 4,
-      "cursor": 1,
       "dsh": 1
     },
     "server/services/codex-app-server.js": {
@@ -317,11 +303,10 @@
       "agy": 2,
       "claude": 3,
       "codex": 2,
-      "cursor": 2,
       "deepseek": 1,
       "dsh": 2,
       "glm": 1,
-      "opencode": 3
+      "opencode": 2
     },
     "server/services/isolation/vendor-cli-permissions.js": {
       "glm": 1,
@@ -364,7 +349,6 @@
       "opencode": 1
     },
     "shared/harness-update-batch.ts": {
-      "antigravity": 1,
       "dsh": 1
     },
     "shared/model-redaction-coverage.ts": {
@@ -381,10 +365,9 @@
       "codex": 4
     },
     "src/components/chat/hooks/useChatComposerState.ts": {
-      "antigravity": 4,
+      "antigravity": 3,
       "claude": 1,
       "codex": 9,
-      "cursor": 2,
       "deepseek": 3,
       "dsh": 4,
       "glm": 3,
@@ -404,7 +387,6 @@
     "src/components/chat/hooks/useChatSessionState.ts": {
       "claude": 1,
       "codex": 1,
-      "cursor": 1,
       "opencode": 1
     },
     "src/components/chat/hooks/useExecutionLimits.ts": {
@@ -577,20 +559,13 @@
       "claude": 1,
       "codex": 1
     },
-    "src/components/shell/utils/auth.ts": {
-      "cursor": 1
-    },
     "src/components/sidebar/utils/utils.ts": {
       "codex": 1,
-      "cursor": 1,
       "opencode": 1
     },
     "src/hooks/harnessVersionMapping.ts": {
       "agy": 1,
       "glm": 1
-    },
-    "src/hooks/useProjectsState.ts": {
-      "cursor": 1
     },
     "src/stores/useSessionStore.ts": {
       "codex": 1

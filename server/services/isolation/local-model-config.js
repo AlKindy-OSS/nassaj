@@ -1,6 +1,6 @@
 import { appConfigDb, localModelServersDb } from '../../modules/database/index.js';
 
-import { resolveCredentialPrincipal } from './credential-principal.js';
+import { credentialChoiceOf } from './credential-choice.js';
 import { LOCAL_MODEL_PROVIDER_PREFIX, isLocalModelId } from './local-engine-pin.js';
 import { getLocalModelSecret } from './provider-secrets-store.js';
 
@@ -169,7 +169,7 @@ function localKeyOption(server, callerId) {
 /** Sharing remains blocked by B-1243 until the T-1807 permission work is accepted. */
 export function localModelsRunnable(callerId) {
   const id = Number(callerId);
-  return Number.isSafeInteger(id) && id > 0 && resolveCredentialPrincipal(id, 'opencode').grantedBy === null;
+  return Number.isSafeInteger(id) && id > 0 && credentialChoiceOf(id, 'opencode').grantedBy === null;
 }
 /**
  * T-2098 stage 3b: the Claude body may use the caller's local servers only on the
@@ -179,7 +179,7 @@ export function localModelsRunnable(callerId) {
  * @returns {boolean}
  */
 export function claudeLocalModelsRunnable(callerId) {
-  return localModelsRunnable(callerId) && resolveCredentialPrincipal(Number(callerId), 'claude').grantedBy === null;
+  return localModelsRunnable(callerId) && credentialChoiceOf(Number(callerId), 'claude').grantedBy === null;
 }
 /**
  * T-2107: the Codex body may use the caller's local servers only on the caller's
@@ -188,7 +188,7 @@ export function claudeLocalModelsRunnable(callerId) {
  * @returns {boolean}
  */
 export function codexLocalModelsRunnable(callerId) {
-  return localModelsRunnable(callerId) && resolveCredentialPrincipal(Number(callerId), 'codex').grantedBy === null;
+  return localModelsRunnable(callerId) && credentialChoiceOf(Number(callerId), 'codex').grantedBy === null;
 }
 /**
  * T-2108: the DSH body never honours a credential grant (it runs on the member's

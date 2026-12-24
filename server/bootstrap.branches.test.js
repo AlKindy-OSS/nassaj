@@ -130,6 +130,10 @@ test('an application that fails after a claim releases the claim and withdraws o
     assert.equal(globalThis[OWNERSHIP_SYMBOL], undefined);
 });
 
+// Changed on purpose here and below (ADR-283 §3.3): after recovery opened the gate this process
+// ends instead of importing an application that may belong to another release.
+const ENDS_FOR_RESTART = /update_recovery_restart_required/;
+
 test('an unreadable descriptor goes to recovery instead of throwing (B-1125)', async (t) => {
     const events = [];
     const fixture = controlRoot(t, {}, { write: false });
@@ -139,9 +143,9 @@ test('an unreadable descriptor goes to recovery instead of throwing (B-1125)', a
         claimBootstrapOwnership: async () => { events.push('claim'); },
         recoverOrDeclareManual: async () => { events.push('recover'); return { state: 'OPEN' }; },
     };
-    await bootstrapServer({ projectPath: scratch(t), gateModule: { createUpdateMaintenanceGate: () => gate },
-        loadServer: async () => { events.push('load'); } });
-    assert.deepEqual(events, ['recover', 'load'], 'never a claim without a descriptor');
+    await assert.rejects(bootstrapServer({ projectPath: scratch(t), gateModule: { createUpdateMaintenanceGate: () => gate },
+        loadServer: async () => { events.push('load'); } }), ENDS_FOR_RESTART);
+    assert.deepEqual(events, ['recover'], 'never a claim without a descriptor');
 });
 
 test('the maintenance loop survives an unreadable journal and opens on a later automatic recovery', async (t) => {
@@ -159,12 +163,12 @@ test('the maintenance loop survives an unreadable journal and opens on a later a
             return events.length >= 2 ? { state: 'OPEN' } : { state: 'UPDATING', ownerAlive: true };
         },
     };
-    await bootstrapServer({
+    await assert.rejects(bootstrapServer({
         projectPath: scratch(t), maintenancePollMs: 1, gateModule: { createUpdateMaintenanceGate: () => gate },
         serveMaintenance: async () => { events.push('serve'); return { close: async () => { events.push('close'); } }; },
         loadServer: async () => { events.push('load'); },
-    });
-    assert.deepEqual(events, ['recover', 'serve', 'recover', 'close', 'load']);
+    }), ENDS_FOR_RESTART);
+    assert.deepEqual(events, ['recover', 'serve', 'recover', 'close']);
     assert.ok(polls >= 3, 'the throwing read was skipped, not fatal');
 });
 
@@ -235,9 +239,9 @@ test('maintenance defaults: the real server on SERVER_PORT/HOST and the default 
     };
     const started = Date.now();
     let loaded = false;
-    await bootstrapServer({ projectPath: scratch(t), gateModule: { createUpdateMaintenanceGate: () => gate },
-        loadServer: async () => { loaded = true; } });
-    assert.equal(loaded, true);
+    await assert.rejects(bootstrapServer({ projectPath: scratch(t), gateModule: { createUpdateMaintenanceGate: () => gate },
+        loadServer: async () => { loaded = true; } }), ENDS_FOR_RESTART);
+    assert.equal(loaded, false);
     assert.ok(Date.now() - started >= 4_500, 'the default interval is the documented five seconds');
 });
 
@@ -254,13 +258,13 @@ test('the real maintenance server ignores a query string on /health', async (t) 
 test('an unsafe descriptor is logged by message, and an artifact claim is published as such', async (t) => {
     const unsafe = controlRoot(t, {}, { mode: 0o640 });
     const events = [];
-    await bootstrapServer({ projectPath: scratch(t), loadServer: async () => { events.push('load'); },
+    await assert.rejects(bootstrapServer({ projectPath: scratch(t), loadServer: async () => { events.push('load'); },
         gateModule: { createUpdateMaintenanceGate: () => ({
             paths: { controlRoot: unsafe.controlRoot, token: unsafe.token },
             readPublicStatus: () => ({ state: 'UPDATING', gateClosed: true, phase: 'RESTARTING_HANDOFF' }),
             recoverOrDeclareManual: async () => { events.push('recover'); return { state: 'OPEN' }; },
-        }) } });
-    assert.deepEqual(events, ['recover', 'load']);
+        }) } }), ENDS_FOR_RESTART);
+    assert.deepEqual(events, ['recover']);
 
     const calls = [];
     const gate = claimingGate(t, calls);
@@ -269,6 +273,24 @@ test('an unsafe descriptor is logged by message, and an artifact claim is publis
     t.after(() => { delete globalThis[OWNERSHIP_SYMBOL]; });
     await bootstrapServer({ projectPath: scratch(t), gateModule: { createUpdateMaintenanceGate: () => gate }, loadServer: async () => ({}) });
     assert.deepEqual(globalThis[OWNERSHIP_SYMBOL].artifact, { jobId: 'job-1' });
+});
+
+test('an OID pair or a release layout keeps its own recovery: the application is imported in the same process', async (t) => {
+    for (const shape of [{ kind: 'oid-pair' }, { artifact: true }]) {
+        const events = [];
+        let closed = true;
+        await bootstrapServer({
+            projectPath: scratch(t), maintenancePollMs: 1, loadServer: async () => { events.push('load'); },
+            serveMaintenance: async () => { events.push('serve'); closed = false; return { close: async () => {} }; },
+            gateModule: { createUpdateMaintenanceGate: () => ({
+                paths: { artifact: shape.artifact ? {} : null },
+                readPublicStatus: () => ({ kind: shape.kind, state: closed ? 'MANUAL' : 'OPEN', gateClosed: closed, phase: null }),
+                inspectOidBootstrapAdmission: () => null,
+                recoverOrDeclareManual: async () => ({ state: closed ? 'MANUAL' : 'OPEN' }),
+            }) },
+        });
+        assert.deepEqual(events, ['serve', 'load'], JSON.stringify(shape));
+    }
 });
 
 test('without a project path bootstrap resolves the application root from its own location', async () => {

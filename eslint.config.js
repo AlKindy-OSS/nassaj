@@ -144,11 +144,11 @@ export default tseslint.config(
       ],
       "boundaries/elements": [
         { type: "backend-shared-type-contract", pattern: ["server/shared/types.{js,ts}","server/shared/interfaces.{js,ts}"], mode: "file" },
-        { type: "backend-shared-utils", pattern: ["server/shared/utils.{js,ts}","server/shared/frontmatter.ts","server/shared/r3-evidence-lexical.ts","server/shared/claude-cli-path.ts","server/shared/cli-executable-path.ts","server/shared/harness-binaries.ts","server/shared/__tests__/harness-binary-fixtures.ts","server/shared/__tests__/sandbox-home.ts","server/shared/__tests__/real-credential-guard.ts","server/shared/__tests__/provider-root-sandbox.ts","server/shared/__tests__/stub-harness-binaries.ts","server/shared/codex-executable.js","server/shared/codex-runtime-compat.js","server/shared/writer-target.js","server/shared/user-revocation-epoch.js","server/shared/session-id.ts","server/shared/verified-actor-kinds.ts","server/shared/progress-normalize.ts","server/shared/subagent-liveness.ts","server/services/image-signature.js","server/services/svg-sanitizer.js"], mode: "file" },
+        { type: "backend-shared-utils", pattern: ["server/shared/utils.{js,ts}","server/shared/frontmatter.ts","server/shared/content-addressed-dir.ts","server/shared/peer-delivery-key.js","server/shared/r3-evidence-lexical.ts","server/shared/claude-cli-path.ts","server/shared/cli-executable-path.ts","server/shared/harness-binaries.ts","server/shared/__tests__/harness-binary-fixtures.ts","server/shared/__tests__/sandbox-home.ts","server/shared/__tests__/real-credential-guard.ts","server/shared/__tests__/provider-root-sandbox.ts","server/shared/__tests__/stub-harness-binaries.ts","server/shared/codex-executable.js","server/shared/codex-runtime-compat.js","server/shared/harness-updater-switches.js","server/shared/writer-target.js","server/shared/user-revocation-epoch.js","server/shared/session-id.ts","server/shared/verified-actor-kinds.ts","server/shared/progress-normalize.ts","server/shared/subagent-liveness.ts","server/services/image-signature.js","server/services/svg-sanitizer.js"], mode: "file" },
         { type: "backend-test-fixture", pattern: ["server/shared/tests/*"], mode: "file" },
         { type: "backend-isolation-service", pattern: "server/services/isolation/*", mode: "file" },
         { type: "backend-permission-parity", pattern: "server/services/permission-parity/*", mode: "file" },
-        { type: "backend-service-shared", pattern: ["server/services/provider-sharing.js","server/services/agent-sse-ticket.service.js","server/services/system-resource-sampler.service.ts","server/services/update-maintenance-gate.js","server/services/update-writer-lease.js"], mode: "file" },
+        { type: "backend-service-shared", pattern: ["server/services/provider-sharing.js","server/services/agent-sse-ticket.service.js","server/services/system-resource-sampler.service.ts","server/services/update-maintenance-gate.js","server/services/update-writer-lease.js","server/platform/desktop-profile.js","server/platform/desktop-update-gate.js","server/platform/capabilities.js","server/platform/path-checked-open.js","server/platform/owner-only.js","server/platform/shared-entry.js","server/platform/windows-paths.js","server/platform/windows-programs.js","server/platform/windows-opencode.js","server/platform/windows-process-identity.js","server/platform/policy-channel.js","server/platform/kill-tree.js"], mode: "file" },
         { type: "backend-legacy-runtime", pattern: ["server/projects.js","server/sessionManager.js","server/utils/runtime-paths.js"], mode: "file" },
         { type: "backend-module", pattern: "server/modules/*", mode: "folder", capture: ["moduleName"] },
       ],
@@ -172,6 +172,19 @@ export default tseslint.config(
         ],
       }],
       "boundaries/no-unknown": "error",
+    },
+  },
+  {
+    // T-2255: the Windows launcher. Its screen runs in a browser page, the rest in Electron or Node.
+    files: ["desktop/**/*.{js,cjs,mjs}"],
+    extends: [js.configs.recommended],
+    plugins: { "import-x": importX, "unused-imports": unusedImports },
+    languageOptions: { globals: { ...globals.node, ...globals.browser } },
+    rules: {
+      "unused-imports/no-unused-imports": "warn",
+      "import-x/no-duplicates": "warn",
+      "import-x/order": ["warn", { groups: ["builtin","external","internal","parent","sibling","index"], "newlines-between": "always" }],
+      eqeqeq: ["warn", "always", { null: "ignore" }],
     },
   },
   {

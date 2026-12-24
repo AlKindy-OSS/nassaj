@@ -35,13 +35,13 @@ test('acquire, conflict for the same process, release by the holder only', () =>
 
 test('a live sibling process holds the lock; a dead or reused pid is stale', () => {
   const parent = process.ppid;
-  fs.writeFileSync(lockOf('cursor'), JSON.stringify({ pid: parent, start: processStartToken(parent), jobId: 'sibling' }));
-  assert.equal(isHarnessLockedElsewhere(root, 'cursor'), true);
-  assert.equal(acquireHarnessFileLock(root, 'cursor', 'mine'), 'sibling');
-  fs.writeFileSync(lockOf('cursor'), JSON.stringify({ pid: parent, start: 'not-its-start', jobId: 'reused' }));
-  assert.equal(isHarnessLockedElsewhere(root, 'cursor'), false);
-  assert.equal(acquireHarnessFileLock(root, 'cursor', 'mine'), null);
-  releaseHarnessFileLock(root, 'cursor', 'mine');
+  fs.writeFileSync(lockOf('antigravity'), JSON.stringify({ pid: parent, start: processStartToken(parent), jobId: 'sibling' }));
+  assert.equal(isHarnessLockedElsewhere(root, 'antigravity'), true);
+  assert.equal(acquireHarnessFileLock(root, 'antigravity', 'mine'), 'sibling');
+  fs.writeFileSync(lockOf('antigravity'), JSON.stringify({ pid: parent, start: 'not-its-start', jobId: 'reused' }));
+  assert.equal(isHarnessLockedElsewhere(root, 'antigravity'), false);
+  assert.equal(acquireHarnessFileLock(root, 'antigravity', 'mine'), null);
+  releaseHarnessFileLock(root, 'antigravity', 'mine');
   fs.writeFileSync(lockOf('agy'), '{corrupt');
   assert.equal(acquireHarnessFileLock(root, 'agy', 'mine'), null, 'an unreadable lock is stale');
   releaseHarnessFileLock(root, 'agy', 'mine');

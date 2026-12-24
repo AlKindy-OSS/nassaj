@@ -51,6 +51,7 @@ function harness(options: {
     serverErrors: [] as string[],
     restored: [] as string[],
     withdrawn: [] as string[],
+    withdrawnFrom: [] as string[],
     finalized: 0,
     notices: [] as (SharedWritingNotice | null)[],
   };
@@ -64,7 +65,8 @@ function harness(options: {
     hasMessageId: (_sid: string, id: string) => (options.ownIds ?? []).includes(id),
     hasOptimisticUserRow: (_sid: string, id: string) => (options.ownSends ?? ['cmid_1', 'cmid_2']).includes(id),
     getMessages: () => options.messages ?? [],
-    withdrawOptimisticUserRow: (_sid: string, clientMsgId: string) => {
+    withdrawOptimisticUserRow: (from: string, clientMsgId: string) => {
+      calls.withdrawnFrom.push(from);
       calls.withdrawn.push(clientMsgId);
       return options.withdrawnText ?? null;
     },
@@ -145,12 +147,12 @@ describe('shared_writing_unsupported', () => {
     const h = harness({ withdrawnText: 'continue please' });
     h.rerender({ controlEvents: log({
       kind: 'complete', code: 'shared_writing_unsupported', success: false, exitCode: 1, notStarted: true,
-      provider: 'codex', creatorName: 'ibrahim', canFork: true, sessionId: SESSION, clientMsgId: 'cmid_2',
+      provider: 'codex', creatorName: 'idris', canFork: true, sessionId: SESSION, clientMsgId: 'cmid_2',
     }) });
     expect(h.calls.withdrawn).toEqual(['cmid_2']);
     expect(h.calls.restored).toEqual(['continue please']);
     expect(h.notice()).toEqual({
-      kind: 'unsupported', sessionId: SESSION, provider: 'codex', creatorName: 'ibrahim', canFork: true,
+      kind: 'unsupported', sessionId: SESSION, provider: 'codex', creatorName: 'idris', canFork: true,
     });
     expect(h.calls.finalized).toBe(0);
   });
@@ -185,10 +187,10 @@ describe('user_turn', () => {
   });
 
   it('shows the creator own prompt to another viewer, and drops it on the creator socket (P8 B3)', () => {
-    const creatorTurn = { ...frame, authorUserId: 1, authorName: 'ibrahim', clientMsgId: 'cmid_creator', id: 'srv-c1' };
+    const creatorTurn = { ...frame, authorUserId: 1, authorName: 'idris', clientMsgId: 'cmid_creator', id: 'srv-c1' };
     const member = harness({ currentUserId: 3 });
     member.rerender({ latestMessage: creatorTurn });
-    expect(member.calls.appended[0]).toMatchObject({ userId: 1, authorName: 'ibrahim', sharedTurn: true });
+    expect(member.calls.appended[0]).toMatchObject({ userId: 1, authorName: 'idris', sharedTurn: true });
     const creator = harness({ currentUserId: 1 });
     creator.rerender({ latestMessage: creatorTurn });
     expect(creator.calls.appended).toEqual([]);
@@ -281,7 +283,7 @@ describe('who stopped the reply (P8 B4)', () => {
 
   it('says nothing when the starter stopped it, or to the member who stopped it', () => {
     const own = harness({ currentUserId: 4, messages: [starterRow] });
-    own.rerender({ controlEvents: log(stopped({ userId: 1, name: 'ibrahim' })) });
+    own.rerender({ controlEvents: log(stopped({ userId: 1, name: 'idris' })) });
     expect(own.notice()).toBeNull();
     const stopper = harness({ currentUserId: 3, messages: [starterRow] });
     stopper.rerender({ controlEvents: log(stopped({ userId: 3, name: 'sara' })) });
@@ -299,5 +301,17 @@ describe('an own send refused before it ran (P8 cosmetic)', () => {
     }) });
     expect(h.calls.withdrawn).toEqual(['cmid_card']);
     expect(h.calls.restored).toEqual([]);
+  });
+
+  // ADR-273: the credential gate answers the sender's socket before any session is looked up.
+  it('does so for a refusal that names no session, from the chat the message was sent in', () => {
+    recordOutboxEntry({ id: 'cmid_stale', projectId: 'p1', sessionId: 'sess-other', text: 'from a stale tab' });
+    const h = harness({ currentUserId: 3, ownSends: ['cmid_stale'] });
+    h.rerender({ controlEvents: log({
+      kind: 'complete', exitCode: 1, success: false, notStarted: true, code: 'CREDENTIAL_PIN_MISMATCH',
+      provider: 'claude', clientMsgId: 'cmid_stale', credential: { reason: 'credential_changed' },
+    }) });
+    expect(h.calls.withdrawn).toEqual(['cmid_stale']);
+    expect(h.calls.withdrawnFrom).toEqual(['sess-other']);
   });
 });

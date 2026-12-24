@@ -37,6 +37,7 @@ import StatusBadge from '../StatusBadge';
 
 import HarnessAvailabilityConfirmDialog from './HarnessAvailabilityConfirmDialog';
 import { HARNESS_DEPENDENT_FEATURES } from './harnessDependentFeatures';
+import LocalModelsAvailabilityRow from './LocalModelsAvailabilityRow';
 
 const NOTE_CLASS = 'text-[13px] leading-relaxed text-muted-foreground';
 const SELECT_CLASS =
@@ -171,6 +172,7 @@ function Body({ updatesFor, allowSwitch }: SectionProps & { allowSwitch: boolean
         {HARNESS_ROWS.map((id) => (
           <HarnessRow updates={updatesFor?.(id, snapshot.enabled.includes(id))} key={id} id={id} snapshot={snapshot} busy={saving} onToggle={allowSwitch ? onToggle : undefined} />
         ))}
+        <LocalModelsAvailabilityRow />
       </SettingsGroup>
       {failure && (
         <Alert variant="destructive">

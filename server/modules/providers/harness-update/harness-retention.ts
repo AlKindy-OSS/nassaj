@@ -5,21 +5,20 @@
  * from the spawn ledger (its data-restore facts can no longer be asked for).
  */
 
-import { HARNESS_UPDATE_DESCRIPTORS } from './descriptors.js';
+import path from 'node:path';
+
+import { keepsFailedCrossing } from './opencode-crossing/crossing-rollback.js';
 import { pruneSnapshots, type PruneReport } from './snapshot/retention.js';
-import { enumerateStoreCoverage, type StoreSpec } from './snapshot/store-backup.js';
+import { CODEX_STORE, listCoverageHomes, OPENCODE_STORE } from './snapshot/store-backup.js';
 import type { SnapshotRuntime } from './snapshot-runtime.js';
 
-/** Every store dir any snapshot-backed harness covers (for orphan aside sweeps). */
+/**
+ * Every folder a restore may have moved files aside in. Fixed (ADR-275 I4): ordinary updates
+ * declare no store, yet asides of older versions and of the crossing still have to expire. Only the
+ * folders are listed: judging the stores in them would let one member's link stop every update.
+ */
 function asideSweepDirs(rt: SnapshotRuntime): string[] {
-  const specs = new Map<string, StoreSpec>();
-  for (const d of Object.values(HARNESS_UPDATE_DESCRIPTORS)) {
-    for (const spec of d.snapshot?.stores ?? []) specs.set(spec.id, spec);
-  }
-  if (specs.size === 0) return [];
-  return enumerateStoreCoverage([...specs.values()], rt.home).coverage
-    .filter((c) => c.status === 'present')
-    .map((c) => c.dir);
+  return listCoverageHomes(rt.home).flatMap((home) => [CODEX_STORE, OPENCODE_STORE].map((store) => path.join(home, store.relDir)));
 }
 
 /** One audited retention pass (all harnesses, or just `harness`). */
@@ -29,6 +28,7 @@ export function pruneHarnessSnapshots(rt: SnapshotRuntime, harness?: string): Pr
     harness,
     now: rt.now(),
     asideSweepDirs: asideSweepDirs(rt),
+    keepPayload: (m) => keepsFailedCrossing(m, rt.home),
     audit: (event) => {
       rt.audit(event.action, { provider: event.harness, jobId: event.jobId, count: event.count, bytes: event.bytes }, null);
       if (event.action !== 'harness_snapshot_pruned' || !event.harness || !event.jobId) return;

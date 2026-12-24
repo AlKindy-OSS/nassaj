@@ -54,7 +54,8 @@ mock.module('@openai/codex-sdk', { namedExports: { Codex: FakeCodex } });
 
 const { setCodexRuntimeEvaluatorForTests } = await import('@/shared/codex-runtime-compat.js');
 const database = await import('@/modules/database/index.js');
-// eslint-disable-next-line boundaries/no-unknown -- the real run path and session registry under test.
+const { setCodexRunPolicyForTests } = await import('../codex-run-policy.js');
+// eslint-disable-next-line boundaries/no-unknown -- the real run path under test.
 const { queryCodex, getActiveCodexSessions } = await import('@/openai-codex.js');
 const { codexAppServerRuntime, killCodexAppServerGroupsNow, stopCodexAppServerRuns } = await import('../codex-app-server-run.js');
 // eslint-disable-next-line boundaries/no-unknown -- the real shutdown drain index.js uses.
@@ -70,6 +71,8 @@ const ANSWER = ['item/started', 'item/completed'].map(method => ({
 }));
 
 before(async () => {
+  // The stand-in cannot prove the permission hook (ADR-275 S6); codex-claude-rules.real-cli.test.ts does.
+  setCodexRunPolicyForTests(async () => null);
   fake = await createFakeRun('b2038-drain-fake');
   setCodexRuntimeEvaluatorForTests(async (identity: { version: string }) => ({
     compatible: true, version: identity.version, reason: null,
@@ -85,6 +88,7 @@ after(() => {
   database.closeConnection();
   Object.assign(codexAppServerRuntime, savedRuntime);
   setCodexRuntimeEvaluatorForTests(null);
+  setCodexRunPolicyForTests(null);
   for (const key of Object.keys(process.env)) if (!(key in ORIGINAL)) delete process.env[key];
   Object.assign(process.env, ORIGINAL);
   fake.cleanup();
@@ -273,7 +277,7 @@ it('ADR-272 queryCodex resumes a project member’s thread as the writer and rem
   process.env.FAKE_RC_STATUS = 'enabled';
   try { await queryCodex('blocked', options, ws); } finally { delete process.env.FAKE_RC_STATUS; }
   assert.equal(writerRow(), undefined);
-  assert.ok(frames.some(row => row.code === 'shared_writing_unsupported'));
+  assert.ok(frames.some(row => row.code === 'shared_write_transcript_unavailable'));
   const first = queryCodex('continue', options, ws);
   await queryCodex('overlap', options, ws);
   await first;

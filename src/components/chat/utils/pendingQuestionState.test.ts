@@ -50,6 +50,13 @@ describe('classifyPendingQuestions', () => {
     expect(states.get('a2')).toBe('active');
   });
 
+  // Chat rows store the input as text (useChatMessages), and OpenCode reports a call only once it
+  // has finished: a repeated question has no open row of its own, so it must stay answerable.
+  it('keeps a repeated question active when only its earlier, finished row exists', () => {
+    const states = classifyPendingQuestions([ask('a2', askA)], [toolUse(JSON.stringify(askA, null, 2), true)]);
+    expect(states.get('a2')).toBe('active');
+  });
+
   it('a resolved stale ask does not supersede the live one', () => {
     const states = classifyPendingQuestions([ask('a', askA), ask('b', askB)], [toolUse(askA, true), toolUse(askB, false)]);
     expect([states.get('a'), states.get('b')]).toEqual(['resolved', 'active']);

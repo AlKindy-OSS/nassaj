@@ -113,12 +113,12 @@ test('armed pin over a pinned NON-snapshot harness is refused (item 5 rule)', ()
 test('T-1871: the scheduler can never start a manual-only (snapshot-backed) harness', async () => {
   reset();
   const rec = recorder();
-  for (const id of ['claude', 'codex', 'antigravity', 'cursor', 'opencode']) {
+  for (const id of ['claude', 'codex', 'antigravity', 'opencode']) {
     await assert.rejects(() => startHarnessUpdate(id, { trigger: 'scheduler', deps: depsFor(rec) }),
       (error: unknown) => error instanceof AppError && error.code === 'HARNESS_MANUAL_ONLY');
   }
   assert.equal(rec.commands.length, 0);
-  assert.equal(isHarnessLeased('cursor'), false);
+  assert.equal(isHarnessLeased('antigravity'), false);
 });
 
 test('unknown harness → 404, non-updatable harness → 400', async () => {

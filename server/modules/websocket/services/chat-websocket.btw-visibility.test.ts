@@ -26,6 +26,8 @@ import { test, describe, mock, beforeEach } from 'node:test';
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 import { chatImageStoreDatabaseLinkStubs } from '../../../../tests/helpers/chat-image-store-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
+
 const PRIVATE_PATH = '/workspace/private-project';
 const PUBLIC_PATH = '/workspace/public-project';
 const PRIVATE_PROJECT_ID = 'proj-private';
@@ -47,6 +49,13 @@ const SESSION_PROVIDER: Record<string, string> = {
   'sess-public-codex': 'codex',
 };
 
+const projectAt = (projectPath: string) =>
+    projectPath === PRIVATE_PATH
+      ? { project_id: PRIVATE_PROJECT_ID }
+      : projectPath === PUBLIC_PATH
+        ? { project_id: PUBLIC_PROJECT_ID }
+        : null;
+await mockProjectFolders(projectAt);
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
@@ -62,12 +71,7 @@ mock.module('@/modules/database/index.js', {
           : null,
     },
     projectsDb: {
-      getProjectPath: (projectPath: string) =>
-        projectPath === PRIVATE_PATH
-          ? { project_id: PRIVATE_PROJECT_ID }
-          : projectPath === PUBLIC_PATH
-            ? { project_id: PUBLIC_PROJECT_ID }
-            : null,
+      getProjectPath: projectAt,
       isProjectVisibleToUser: (projectId: string, userId: number | null) =>
         projectId === PUBLIC_PROJECT_ID ||
         (projectId === PRIVATE_PROJECT_ID && userId === OWNER_USER_ID),
@@ -152,7 +156,7 @@ type SideQueryCall = {
   callbacks: {
     onStarted?: (handle: { interrupt: () => void }) => void;
     onChunk: (text: string) => void;
-    onError: (code: string, message: string) => void;
+    onError: (code: string, message: string, extra?: { reason?: string }) => void;
     onComplete: (fullAnswer?: string) => void;
   };
 };
@@ -213,7 +217,6 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
       codexSideQueryCalls.push(call);
       return state.sideQueryImpl(call);
     },
-    spawnCursor: async () => {},
     queryCodex: async () => {},
     spawnAntigravity: async () => {},
     spawnOpenCode: async () => {},
@@ -221,7 +224,6 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     spawnGlm: async () => {},
     getSessionProvider: (sid: string) => SESSION_PROVIDER[sid] ?? null,
     abortClaudeSDKSession: async () => false,
-    abortCursorSession: () => false,
     abortCodexSession: () => false,
     abortAntigravitySession: () => false,
     abortOpenCodeSession: () => false,
@@ -229,7 +231,6 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     abortGlmSession: () => false,
     resolveToolApproval: () => {},
     isClaudeSDKSessionActive: () => false,
-    isCursorSessionActive: () => false,
     isCodexSessionActive: () => false,
     isAntigravitySessionActive: () => false,
     isOpenCodeSessionActive: () => false,
@@ -240,7 +241,6 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     attachClaudeSDKSession: () => 0,
     getPendingApprovalsForSession: () => [],
     getActiveClaudeSDKSessions: () => [],
-    getActiveCursorSessions: () => [],
     getActiveCodexSessions: () => [],
     getActiveAntigravitySessions: () => [],
     getActiveOpenCodeSessions: () => [],
@@ -358,6 +358,15 @@ describe('T-881 /btw WS gate', () => {
     assert.equal(params.question, 'why did it fail?');
     assert.equal(params.userId, OWNER_USER_ID, 'the REQUESTER is the env owner, not the session owner (C3)');
     assert.equal(params.cwd, PRIVATE_PATH, 'fork cwd = the session project_path');
+  });
+
+  test('T-2273: a refused start reaches the client with its cause', async () => {
+    const { ws, sideQueryCalls } = connect(OWNER_USER_ID);
+    emitBtw(ws, { btwId: 'btw-redaction', sessionId: 'sess-private-claude', question: 'q' });
+    await waitForWriterLease();
+    sideQueryCalls[0].callbacks.onError('claude_redaction_unavailable', 'server text', { reason: 'hooks_disabled' });
+    const error = findSent(ws, 'btw-error');
+    assert.deepEqual([error?.code, error?.reason], ['claude_redaction_unavailable', 'hooks_disabled']);
   });
 
   test('side query consumes, starts, and settles the server permit', async () => {

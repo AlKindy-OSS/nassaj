@@ -95,6 +95,19 @@ test('owner updates installed harnesses with admission in order, without losing 
   assert.deepEqual(calls.slice(3), ['antigravity']);
 });
 
+test('a job that lands past the advertised target reached it (a release appeared meanwhile)', async () => {
+  const { batches } = fixture({
+    inspect: async id => version(id, id === 'opencode'
+      ? { installedVersion: '2.6.4', latestVersion: '2.6.7' } : { upToDate: true }),
+    settle: async id => ({ ...job(id), fromVersion: '2.6.4', toVersion: '2.6.8' }),
+    installed: async () => '2.6.8',
+  });
+  batches.start(1, request());
+  await tick();
+  const row = batches.current(1)!.rows.find(r => r.provider === 'opencode')!;
+  assert.deepEqual([row.status, row.reason, row.toVersion], ['updated', null, '2.6.8']);
+});
+
 // B-2076 (owner 2026-12-19): OpenCode moved 1.19.5 -> 1.19.6 while 2.6.4 was advertised.
 test('a job that lands below the advertised target is not reported as a plain success', async () => {
   const { batches } = fixture({
@@ -123,7 +136,7 @@ test('a job that reaches the advertised target is a plain success with its targe
 // B-2038 G4b: the target comes from the descriptor cell `batchTargetsLatest`, not a dsh literal.
 test('every row records the probed latest as its target, except dsh whose latest is a reference', async () => {
   const expected: Record<string, string | null> = {
-    claude: '3.0.0', opencode: '3.0.0', codex: '3.0.0', antigravity: '3.0.0', cursor: '3.0.0', dsh: null,
+    claude: '3.0.0', opencode: '3.0.0', codex: '3.0.0', antigravity: '3.0.0', dsh: null,
   };
   const { batches } = fixture({ inspect: async id => version(id, { latestVersion: '3.0.0', upToDate: true }) });
   batches.start(1, request());
@@ -191,12 +204,11 @@ test('only active bodies and fresh eligible installations are selected', () => {
     { reason: 'latest-stale' }, { reason: 'probe-failed' }, { updatable: false }, { updating: true },
     { integrationUpdate: { state: 'held' as const, clearable: true, code: null, candidateVersion: null } },
   ]) assert.ok(batchSkipReason(version('dsh', override)));
-  assert.equal(batchSkipReason(version('antigravity', { reason: 'no-latest-probe', latestVersion: null, upToDate: null })), null);
 });
 
 test('reject free targets, forged acknowledgements, invalid ids and nonowners', () => {
   const { batches } = fixture();
-  for (const body of [null, [], {}, { requestId: 'x' }, { ...request(), targets: ['cursor'] }, { ...request(), acks: {} }]) {
+  for (const body of [null, [], {}, { requestId: 'x' }, { ...request(), targets: ['codex'] }, { ...request(), acks: {} }]) {
     assert.throws(() => batches.start(1, body));
   }
   assert.throws(() => fixture({ owner: () => false }).batches.start(1, request()));
@@ -534,34 +546,10 @@ test('an active admin starts a batch under their own identity and demotion stops
   assert.throws(() => batches.start(admin.id, request()), { code: 'FORBIDDEN' });
 });
 
-test('update all reports an unverified store at admission and backup without exposing process details', async () => {
-  const code = 'STORE_ACCESS_UNPROVABLE';
-  const details = { uncheckedProcesses: [{ pid: 123, comm: 'private', reason: 'fd_unreadable' as const }] };
+test('unknown failures, rollbacks and failed recoveries stay distinct and expose no message', async () => {
+  const error = { code: 'unknown', message: 'private' };
   const { batches, calls } = fixture({
     launch: async id => {
-      if (id === 'codex') throw new AppError('private', { code, statusCode: 423, details });
-      return job(id);
-    },
-    settle: async id => id === 'opencode'
-      ? { ...job(id, 'failed'), error: { code, message: 'private', uncheckedProcessCount: 2 } }
-      : job(id),
-  });
-  batches.start(1, request());
-  await tick();
-  const batch = batches.current(1)!;
-  assert.equal(JSON.stringify(batch).includes('private'), false);
-  const failed = batch.rows.filter(row => row.status === 'failed');
-  assert.deepEqual(failed.map(row => row.reason), ['store_processes_unchecked', 'store_processes_unchecked']);
-  batches.start(1, { ...request(), retryOf: batch.batchId });
-  await tick();
-  assert.deepEqual(calls.slice(BATCH_HARNESS_IDS.length), ['codex', 'opencode']);
-});
-
-test('store privacy refusals stay distinct from unknown failures and rollback outcomes', async () => {
-  const error = { code: 'STORE_ACCESS_UNPROVABLE', message: 'private' };
-  const { batches } = fixture({
-    launch: async id => {
-      if (id === 'codex') throw new AppError('private', { code: error.code, statusCode: 423 });
       if (id === 'claude') throw new AppError('private', { code: 'unknown' });
       return job(id);
     },
@@ -571,8 +559,12 @@ test('store privacy refusals stay distinct from unknown failures and rollback ou
   });
   batches.start(1, request());
   await tick();
-  assert.deepEqual(Object.fromEntries(batches.current(1)!.rows.map(r => [r.provider, r.reason])), {
-    codex: 'store_access_unprovable', opencode: 'store_access_unprovable', claude: 'failed',
-    antigravity: 'rolled_back', dsh: 'rollback_failed',
+  const batch = batches.current(1)!;
+  assert.equal(JSON.stringify(batch).includes('private'), false);
+  assert.deepEqual(Object.fromEntries(batch.rows.map(r => [r.provider, r.reason])), {
+    codex: 'failed', opencode: 'failed', claude: 'failed', antigravity: 'rolled_back', dsh: 'rollback_failed',
   });
+  batches.start(1, { ...request(), retryOf: batch.batchId });
+  await tick();
+  assert.equal(calls.slice(BATCH_HARNESS_IDS.length).includes('codex'), true, 'a failed row can be retried');
 });

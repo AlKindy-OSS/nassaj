@@ -22,17 +22,23 @@
 // Namespace import on purpose: claude-usage.service is on the claude-sdk import
 // graph, whose tests mock the database barrel with a partial export set.
 import * as database from '@/modules/database/index.js';
-import { resolveCredentialPrincipal } from '@/services/isolation/credential-principal.js';
+import { credentialChoiceOf, primaryCredentialId, treeGrantorOf } from '@/services/isolation/credential-choice.js';
+import { extraServes } from '@/services/isolation/credential-extras.js';
+import { multiCredentialsEnabled } from '@/services/isolation/multi-credentials-flag.js';
 import { AppError } from '@/shared/utils.js';
 
 export type ClaudeUsageSource =
   | { kind: 'own' }
-  | { kind: 'grant'; ownerUserId: number; ownerUsername: string | null };
+  | { kind: 'grant'; ownerUserId: number; ownerUsername: string | null }
+  /** ADR-273: an extra Anthropic key; it has no subscription window to read. `ownerUserId` null: the caller's. */
+  | { kind: 'api_key'; ownerUserId: number | null; ownerUsername: string | null };
 
 export type ClaudeUsageSourcePlan = {
   source: ClaudeUsageSource;
   /** True for the credential the caller's next Claude spawn runs on. */
   active: boolean;
+  /** ADR-273 §3.8 (feature on only): the credential this option is. */
+  credentialId?: string;
 };
 
 export type ClaudeSelectionState = {
@@ -58,14 +64,13 @@ function liveGrantors(userId: number): number[] {
 
 /** The caller's effective Claude choice, and the lost one if it fell back to own. */
 export function claudeSelectionState(userId: number): ClaudeSelectionState {
-  const principal = resolveCredentialPrincipal(userId, 'claude') as {
-    grantedBy: number | null;
+  // An extra key (own or shared) has no subscription window; it is never read as its grantor's.
+  const grantor = treeGrantorOf(userId, 'claude');
+  const principal = credentialChoiceOf(userId, 'claude') as {
     selectionLost?: { ownerUserId: number; reason: string };
   };
   return {
-    selected: principal.grantedBy === null
-      ? { kind: 'own' }
-      : { kind: 'grant', ownerUserId: Number(principal.grantedBy) },
+    selected: grantor === null ? { kind: 'own' } : { kind: 'grant', ownerUserId: Number(grantor) },
     selectionLost: principal.selectionLost ?? null,
   };
 }
@@ -81,18 +86,51 @@ export function listClaudeUsageSources(userId: number): ClaudeSelectionState & {
       active: ownerUserId === activeOwner,
     });
   }
-  return { ...state, sources };
+  return { ...state, sources: multiCredentialsEnabled() ? withCredentialIds(userId, sources) : sources };
+}
+
+/** The extra Anthropic keys the caller may use, own first. */
+function extraKeySources(userId: number): Array<{ source: ClaudeUsageSource; credentialId: string }> {
+  const serves = (row: { id: string; kind: string | null; unit: string; isPrimary: boolean }) => extraServes(row, 'claude');
+  const own = database.credentialExtrasDb.listOwned(userId).filter(serves)
+    .map((row) => ({ source: { kind: 'api_key' as const, ownerUserId: null, ownerUsername: null }, credentialId: row.id }));
+  const shared = database.credentialExtrasDb.listShared(userId).filter((row) => serves(row) && row.declinedAt === null)
+    .map((row) => ({ source: { kind: 'api_key' as const, ownerUserId: row.ownerUserId, ownerUsername: usernameOf(row.ownerUserId) }, credentialId: row.id }));
+  return [...own, ...shared];
+}
+
+/** ADR-273 §3.8: every option by credential id; exactly the one a new chat runs on is active. */
+function withCredentialIds(userId: number, sources: ClaudeUsageSourcePlan[]): ClaudeUsageSourcePlan[] {
+  const primaries = sources.map(({ source }) => ({
+    source, credentialId: primaryCredentialId(source.kind === 'own' ? userId : source.ownerUserId, 'claude'),
+  }));
+  const choice = credentialChoiceOf(userId, 'claude') as { credentialId?: string };
+  return [...primaries, ...extraKeySources(userId)].map((plan) => ({ ...plan, active: plan.credentialId === choice.credentialId }));
+}
+
+/** True when the caller's next Claude spawn runs on an extra Anthropic key. */
+export function activeClaudeCredentialIsApiKey(userId: number): boolean {
+  return multiCredentialsEnabled() && listClaudeUsageSources(userId).sources.some(({ active, source }) => active && source.kind === 'api_key');
+}
+
+/** The option of one credential id, or the same 404 for a foreign and an unknown one. */
+function usageSourceOf(userId: number, credentialId: unknown): ClaudeUsageSourcePlan {
+  const match = listClaudeUsageSources(userId).sources.find((plan) => plan.credentialId === credentialId);
+  if (!match) throw new AppError('No such credential.', { code: 'CREDENTIAL_NOT_FOUND', statusCode: 404 });
+  return match;
 }
 
 /**
- * The one option named by a request: `?source=own` or `?grantor=<id>`. A
+ * The one option named by a request: `?source=own` or `?grantor=<id>`, or, with ADR-273 on,
+ * `?credential=<id>`. A
  * grantor without a live grant to the caller is a 404 — no way to probe whose
  * quota exists. Returns null when neither parameter is given (the active one).
  */
 export function pickClaudeUsageSource(
   userId: number,
-  query: { grantor?: unknown; source?: unknown },
+  query: { grantor?: unknown; source?: unknown; credential?: unknown },
 ): ClaudeUsageSourcePlan | null {
+  if (query.credential !== undefined && multiCredentialsEnabled()) return usageSourceOf(userId, query.credential);
   const hasGrantor = query.grantor !== undefined;
   const hasSource = query.source !== undefined;
   if (!hasGrantor && !hasSource) return null;

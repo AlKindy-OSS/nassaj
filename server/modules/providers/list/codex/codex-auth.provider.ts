@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { isMemberActor } from '@/services/isolation/credential-actor.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
+import { resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
 import { resolvedKnob } from '@/services/isolation/resolved-knob.js';
 import { resolveCodexMachineRuntime } from '@/shared/codex-executable.js';
 import type { IProviderAuth } from '@/shared/interfaces.js';
@@ -121,7 +122,7 @@ export class CodexProviderAuth implements IProviderAuth {
    * A member's own ~/.nassaj-users/<userId>/.codex (or a grantor's).
    */
   private resolveCodexHome(userId?: string | number | null): string {
-    const env = resolveProviderEnv(userId, 'codex', process.env);
+    const env = resolveProviderEnv(userId, 'codex', process.env, 'chat', { credential: resolveCredentialChoice({ user: userId, unit: 'codex' }) });
     return resolvedKnob(env, 'CODEX_HOME');
   }
 

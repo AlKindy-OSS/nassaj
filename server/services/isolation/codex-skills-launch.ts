@@ -11,6 +11,7 @@
 
 import { materializeSharedSkills } from './codex-shared-skills.js';
 import { userIdFromUserHome } from './claude-skills-link.js';
+import { extraCredentialOfCodexHome } from './credential-extras.js';
 import { tryWithHarnessFilesLockSync } from './harness-files-lock.js';
 import { resolveHarnessFilesMode } from './harness-files-mode.js';
 import {
@@ -48,7 +49,8 @@ function materializeForOwner(codexHome: string, owner: number): MaterializeResul
  * @param codexHome the launch's effective CODEX_HOME
  */
 export function materializeCodexSkillsForLaunch(codexHome: string): MaterializeResult {
-  const owner = userIdFromUserHome(codexHome, '.codex');
+  // An extra Codex key's own home (ADR-273 M4) belongs to the credential's owner, as `.codex` does.
+  const owner = userIdFromUserHome(codexHome, '.codex') ?? extraCredentialOfCodexHome(codexHome)?.ownerId ?? null;
   if (owner === null) return materializeSharedSkills(codexHome);
   const result = tryWithHarnessFilesLockSync(owner, () => materializeForOwner(codexHome, owner));
   if (result.ran) return result.value;

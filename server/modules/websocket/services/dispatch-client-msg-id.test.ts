@@ -26,13 +26,17 @@ import test, { mock } from 'node:test';
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 import { chatImageStoreDatabaseLinkStubs } from '../../../../tests/helpers/chat-image-store-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
 import { createPermissionTestWorkspaceModule, dispatchAuthorizedProviderCommand } from './chat-websocket.permission-test-helper.js';
 
+await mockProjectFolders(() => ({ project_id: 'test-project' }));
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
     ...chatImageStoreDatabaseLinkStubs(),
-    projectsDb: { getProjectPath: () => ({ project_id: 'test-project' }) },
+    projectsDb: {
+      getProjectPath: () => ({ project_id: 'test-project' }), isProjectWritableByUser: () => true,
+    },
     sessionsDb: { getSessionById: (id: string) => id.startsWith('limits-')
       ? { project_path: process.cwd(), provider: id.slice(7) } : null },
     sessionWorkspaceModesDb: { markOverlay: () => undefined, readLegacyEligibility: () => null },
@@ -70,7 +74,6 @@ function fakeWriter() {
 /**
  * تبعيّات صوريّة: كل `spawn*` يبعث حمولات المزوّد الحقيقية **كما هي في شفرته**
  * — عاريةً من `clientMsgId` تماماً كالإنتاج (تُحقّق من `openai-codex.js:737`،
- * `cursor-cli.js:248`، `kimi-agent-cli.js:495`،
  * `opencode-cli.js:343`، `agy-cli.js:1143`).
  */
 function fakeDependencies(emit: (writer: { send(p: unknown): void }) => void) {
@@ -78,7 +81,6 @@ function fakeDependencies(emit: (writer: { send(p: unknown): void }) => void) {
     emit(writer);
   };
   return {
-    spawnCursor: spawn,
     spawnAntigravity: spawn,
     spawnKimi: spawn,
     spawnKimiAgent: spawn,

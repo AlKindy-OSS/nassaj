@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { closeConnection, initializeDatabase, participantsDb, sessionsDb, userDb } from '@/modules/database/index.js';
+import { closeConnection, initializeDatabase, participantsDb, projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
 import { vendorProjectHash } from '@/modules/providers/shared/vendor/vendor-transcript.js';
 // eslint-disable-next-line boundaries/no-unknown -- ADR-210 test seam of the display masking leaf service.
@@ -37,6 +37,7 @@ async function withSession(runTest: (ownerId: number) => Promise<void>): Promise
       JSON.stringify({ type: 'message', message: { role: 'assistant', content: 'commit 3636a7419ff81202f2b224e8e953781cdf8c7ace' } }),
     ];
     await fs.writeFile(path.join(dir, `${SESSION_ID}.jsonl`), `${lines.join('\n')}\n`);
+    projectsDb.createProjectPath(PROJECT_PATH, 'mask', ownerId); // ADR-282: renaming needs write.
     sessionsDb.createSession(SESSION_ID, 'glm', PROJECT_PATH);
     participantsDb.recordSpawn(SESSION_ID, ownerId);
     configureDisplayMaskForTests({ env: () => undefined, serviceLiterals: () => [], allUserIds: () => [] });

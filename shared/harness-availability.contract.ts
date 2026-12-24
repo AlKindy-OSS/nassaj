@@ -25,6 +25,7 @@
  * Launch refusals (terminal frame or thrown error, always `notStarted: true`):
  *   `harness_disabled`                  not retryable; the owner turned the harness off.
  *   `harness_availability_unavailable`  retryable; the stored setting cannot be read.
+ *   `harness_not_ready_on_windows`      not retryable; its secret hiding is not proven on Windows (ADR-276).
  *
  * Scope: the BODY axis only. Engines, vendor keys, grants and history do not read
  * this contract. The switch controls what the product launches; it is not a sandbox.
@@ -44,6 +45,10 @@ export type { BodyAxisId };
 export const HARNESS_DISABLED_CODE = 'harness_disabled';
 /** Launch refusal: the stored setting is unreadable or corrupt. Retryable. */
 export const HARNESS_AVAILABILITY_UNAVAILABLE_CODE = 'harness_availability_unavailable';
+/** Launch refusal: this server runs on Windows, where secrets are not yet hidden from this harness. Not retryable. */
+export const HARNESS_NOT_READY_ON_WINDOWS_CODE = 'harness_not_ready_on_windows';
+export const HARNESS_NOT_READY_ON_WINDOWS_MESSAGE = 'This agent does not run in Nassaj for Windows yet, because Nassaj cannot hide'
+  + ' your secrets from it there. Nothing was sent.';
 /** PUT 400: the body is outside the closed shape or breaks an invariant. */
 export const INVALID_HARNESS_AVAILABILITY_CODE = 'invalid_harness_availability';
 /** PUT 409: the sent revision is not the stored one. */
@@ -67,7 +72,8 @@ export const HARNESS_DEFAULT_CONFIRMED_KEY = `${HARNESS_AVAILABILITY_RESERVED_PR
 
 export type HarnessAvailabilityRefusalCode =
   | typeof HARNESS_DISABLED_CODE
-  | typeof HARNESS_AVAILABILITY_UNAVAILABLE_CODE;
+  | typeof HARNESS_AVAILABILITY_UNAVAILABLE_CODE
+  | typeof HARNESS_NOT_READY_ON_WINDOWS_CODE;
 
 /** What a gate returns when it refuses a launch on the availability axis. */
 export interface HarnessAvailabilityRefusal {
@@ -98,6 +104,8 @@ export interface HarnessAvailabilityResponse {
   revision: number;
   /** True once the owner chose the default agent on this node (T-2237). */
   defaultConfirmed: boolean;
+  /** Harnesses that cannot start on this server whatever the owner chose. Only sent by a server on Windows. */
+  notReadyOnWindows?: BodyAxisId[];
 }
 
 export interface HarnessAvailabilityChangedFrame {
@@ -123,7 +131,6 @@ export const RUN_PROVIDER_TO_HARNESS: Readonly<Record<string, string>> = Object.
   codex: 'codex',
   antigravity: 'antigravity',
   agy: 'antigravity',
-  cursor: 'cursor',
   opencode: 'opencode',
   glm: 'opencode',
   deepseek: 'deepseek',
@@ -180,7 +187,7 @@ export function deriveDefaultHarness(enabled: readonly string[], ...preferred: u
 
 /** The typed refusal for an availability code, or null for any other code. */
 export function harnessAvailabilityRefusal(code: unknown): HarnessAvailabilityRefusal | null {
-  if (code === HARNESS_DISABLED_CODE) return { code, retryable: false };
+  if (code === HARNESS_DISABLED_CODE || code === HARNESS_NOT_READY_ON_WINDOWS_CODE) return { code, retryable: false };
   if (code === HARNESS_AVAILABILITY_UNAVAILABLE_CODE) return { code, retryable: true };
   return null;
 }

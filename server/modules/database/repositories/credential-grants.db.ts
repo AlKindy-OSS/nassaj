@@ -10,12 +10,17 @@
  * server/services/isolation/credential-principal.js, the single seam every
  * spawn path already funnels through.
  *
+ * ADR-273 §6.2: every write here also writes the credential registry in the
+ * same transaction, flag on or off, so no path in this binary changes one side
+ * alone (credential-registry.db.ts `mirror*`).
+ *
  * `version()` is a monotonic counter bumped by every write in this process, so
  * the spawn-path cache can answer "has anything changed since I looked" without
  * a query. This install runs one server process, so in-process is enough.
  */
 
 import { getConnection } from '@/modules/database/connection.js';
+import { credentialRegistryDb } from '@/modules/database/repositories/credential-registry.db.js';
 import { guardSchemaGroup } from '@/modules/database/schema-catchup-registry.js';
 
 export type CredentialGrantRow = {
@@ -65,8 +70,10 @@ const toSelection = (row: SelectionDbRow): CredentialSelectionRow => ({
   selectedAt: row.selected_at,
 });
 
+/** Uses of a grantor's PRIMARY; an extra key's use carries its own `credentialId` (ADR-273 §3.8). */
 const GRANT_USE_WHERE = `action = 'credential_grant_used' AND user_id IS NOT NULL
-  AND json_extract(metadata, '$.ownerUserId') = ? AND json_extract(metadata, '$.provider') = ?`;
+  AND json_extract(metadata, '$.ownerUserId') = ? AND json_extract(metadata, '$.provider') = ?
+  AND json_extract(metadata, '$.credentialId') IS NULL`;
 
 const SELECT_COLUMNS =
   'owner_user_id, grantee_user_id, provider, created_at, declined_at';
@@ -214,17 +221,30 @@ const credentialGrantsDbUnguarded = {
     if (grantee === null || !provider || (ownerUserId !== null && owner === null) || owner === grantee) {
       throw new Error('credential selection requires a valid grantee, provider and owner');
     }
-    getConnection()
-      .prepare(`INSERT INTO provider_credential_selections (grantee_user_id, provider, owner_user_id)
-                VALUES (?, ?, ?)
-                ON CONFLICT (grantee_user_id, provider)
-                DO UPDATE SET owner_user_id = excluded.owner_user_id, selected_at = CURRENT_TIMESTAMP`)
-      .run(grantee, provider, owner);
+    getConnection().transaction(() => {
+      getConnection()
+        .prepare(`INSERT INTO provider_credential_selections (grantee_user_id, provider, owner_user_id)
+                  VALUES (?, ?, ?)
+                  ON CONFLICT (grantee_user_id, provider)
+                  DO UPDATE SET owner_user_id = excluded.owner_user_id, selected_at = CURRENT_TIMESTAMP`)
+        .run(grantee, provider, owner);
+      credentialRegistryDb.mirrorSelection(grantee, provider, owner);
+    })();
     writeVersion += 1;
   },
 
-  /** True once `credential_grant_used` was recorded for this grantee, owner, unit and session. */
-  hasGrantUse(granteeUserId: number, ownerUserId: number, provider: string, sessionId: string): boolean {
+  /**
+   * True once `credential_grant_used` was recorded for this grantee and session: on the
+   * owner's primary of the unit, or on the extra key named by `credentialId`.
+   */
+  hasGrantUse(
+    granteeUserId: number, ownerUserId: number, provider: string, sessionId: string, credentialId: string | null = null,
+  ): boolean {
+    if (credentialId !== null) {
+      return getConnection().prepare(`SELECT 1 FROM audit_log WHERE action = 'credential_grant_used' AND user_id = ?
+        AND json_extract(metadata, '$.credentialId') = ? AND json_extract(metadata, '$.sessionId') = ? LIMIT 1`)
+        .get(granteeUserId, credentialId, sessionId) !== undefined;
+    }
     return getConnection()
       .prepare(`SELECT 1 FROM audit_log WHERE ${GRANT_USE_WHERE} AND user_id = ?
                   AND json_extract(metadata, '$.sessionId') = ? LIMIT 1`)
@@ -268,20 +288,23 @@ const credentialGrantsDbUnguarded = {
     if (owner === null || grantee === null || owner === grantee || !provider) {
       throw new Error('credential grant requires two distinct valid user ids and a provider');
     }
-    const result = getConnection()
-      .prepare(
-        `INSERT OR IGNORE INTO provider_credential_grants (owner_user_id, grantee_user_id, provider)
-         VALUES (?, ?, ?)`,
-      )
-      .run(owner, grantee, provider);
-    if (result.changes > 0) {
+    const inserted = getConnection().transaction(() => {
+      const result = getConnection()
+        .prepare(
+          `INSERT OR IGNORE INTO provider_credential_grants (owner_user_id, grantee_user_id, provider)
+           VALUES (?, ?, ?)`,
+        )
+        .run(owner, grantee, provider);
+      if (result.changes === 0) return false;
       getConnection()
         .prepare(`INSERT OR IGNORE INTO provider_credential_selections (grantee_user_id, provider, owner_user_id)
                   VALUES (?, ?, ?)`)
         .run(grantee, provider, owner);
-      writeVersion += 1;
-    }
-    return result.changes > 0;
+      credentialRegistryDb.mirrorGrant(owner, grantee, provider);
+      return true;
+    })();
+    if (inserted) writeVersion += 1;
+    return inserted;
   },
 
   /**
@@ -297,14 +320,18 @@ const credentialGrantsDbUnguarded = {
     const owner = numericUserId(ownerUserId);
     const grantee = numericUserId(granteeUserId);
     if (owner === null || grantee === null || !provider) return false;
-    const result = getConnection()
-      .prepare(
-        `DELETE FROM provider_credential_grants
-          WHERE owner_user_id = ? AND grantee_user_id = ? AND provider = ?`,
-      )
-      .run(owner, grantee, provider);
-    if (result.changes > 0) writeVersion += 1;
-    return result.changes > 0;
+    const changes = getConnection().transaction(() => {
+      const result = getConnection()
+        .prepare(
+          `DELETE FROM provider_credential_grants
+            WHERE owner_user_id = ? AND grantee_user_id = ? AND provider = ?`,
+        )
+        .run(owner, grantee, provider);
+      credentialRegistryDb.mirrorRevoke(owner, grantee, provider);
+      return result.changes;
+    })();
+    if (changes > 0) writeVersion += 1;
+    return changes > 0;
   },
 
   /**
@@ -321,15 +348,19 @@ const credentialGrantsDbUnguarded = {
     const owner = numericUserId(ownerUserId);
     const grantee = numericUserId(granteeUserId);
     if (owner === null || grantee === null || !provider) return false;
-    const result = getConnection()
-      .prepare(
-        `UPDATE provider_credential_grants
-            SET declined_at = ${declined ? 'CURRENT_TIMESTAMP' : 'NULL'}
-          WHERE owner_user_id = ? AND grantee_user_id = ? AND provider = ?`,
-      )
-      .run(owner, grantee, provider);
-    if (result.changes > 0) writeVersion += 1;
-    return result.changes > 0;
+    const changes = getConnection().transaction(() => {
+      const result = getConnection()
+        .prepare(
+          `UPDATE provider_credential_grants
+              SET declined_at = ${declined ? 'CURRENT_TIMESTAMP' : 'NULL'}
+            WHERE owner_user_id = ? AND grantee_user_id = ? AND provider = ?`,
+        )
+        .run(owner, grantee, provider);
+      if (result.changes > 0) credentialRegistryDb.mirrorDeclined(owner, grantee, provider, declined);
+      return result.changes;
+    })();
+    if (changes > 0) writeVersion += 1;
+    return changes > 0;
   },
 };
 /** ADR-242 C-1: methods touching catch-up group objects refuse with 503 when the group failed. */

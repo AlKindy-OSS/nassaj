@@ -13,6 +13,8 @@ import { readReleaseActivationAction, validateReleaseActivationAction } from '..
 import { hashTree } from '../../scripts/lib/source-update-tree-identity.mjs';
 import { assertSourceUpdateAction } from '../../scripts/lib/source-update-action-schema.mjs';
 import { readDatabaseSnapshot, captureDatabaseSnapshot } from '../../scripts/lib/source-update-database-snapshot.mjs';
+import { isDesktopBuild, requireDesktopProfile } from '../platform/desktop-profile.js';
+import { createDesktopUpdateGate } from '../platform/desktop-update-gate.js';
 import { isNassajReleaseVersion } from '../../shared/release-version-policy.js';
 import { validateOidPairMaintenance, recoverOidPairAdmission, inspectOidBootstrapAdmission as inspectPairBootstrap } from '../../scripts/oid-control-capsule.mjs';
 
@@ -35,6 +37,7 @@ const RECOVERY_PHASES = new Set([
 ]);
 const SHA = /^[0-9a-f]{40}$/;
 const TOKEN = /^[A-Za-z0-9_-]{16,128}$/;
+const REASON_CODE = /^[a-z][a-z0-9_]{0,79}$/;
 const OWNED_LEASE = Symbol('nassajUpdateMaintenanceLease');
 
 // ADR-156 ب.5 (WI-12/T-1727). The three live generations, named as the
@@ -268,6 +271,11 @@ function proveGenerationsAtPrevious(root, candidateRoot, journal) {
  *   generations previous + source original -> OPEN
  *   generations previous + source target   -> OPEN, degraded, exit path named
  *   anything else                          -> not eligible, MANUAL stands
+ *
+ * ADR-283 §3.3 adds one row, for a return only: generations previous + source
+ * mixed -> OPEN, degraded. The service runs from its generations, and a file the
+ * operator edited must not keep the site down. The label stays the one earlier
+ * doctors accept; `sourceState.treeApplied` says what was observed.
  */
 function decidePreviousGenerationReopen(paths, journal, commandRunner) {
     if (paths.artifact) return { eligible: false, reason: 'update_reopen_artifact_layout_unsupported' };
@@ -284,10 +292,107 @@ function decidePreviousGenerationReopen(paths, journal, commandRunner) {
     }
     const source = readSourceTreeState(paths.root, journal, commandRunner);
     if (source.treeApplied === 'original') return { eligible: true, degraded: null, exitPath: null, source, ...proof };
-    if (source.treeApplied === 'target') {
+    if (source.treeApplied === 'target' || returnRecorded(journal)) {
         return { eligible: true, degraded: SOURCE_TREE_AT_TARGET, exitPath: SOURCE_REOPEN_EXIT_PATH, source, ...proof };
     }
     return { eligible: false, reason: 'update_reopen_source_tree_mixed', source };
+}
+
+/**
+ * ADR-283: a record the journal keeps for ONE transaction, or null. Every write
+ * copies old fields forward and earlier versions never clear these, so a record
+ * that names another transaction, or none, says nothing about this one.
+ */
+function transactionRecord(journal, field) {
+    const record = journal[field];
+    return record && typeof record === 'object' && typeof journal.transactionId === 'string' && journal.transactionId
+        && record.transactionId === journal.transactionId ? record : null;
+}
+
+/** ADR-283 §3.3: this transaction's update is being, or was, returned to the previous release. */
+function returnRecorded(journal) {
+    return transactionRecord(journal, 'returnFacts') !== null;
+}
+
+/**
+ * ADR-283 §3.1: may the previous release be put back without asking whether its
+ * code still fits the database? Only while the candidate's migrations provably
+ * never started: the application was never imported (RESTARTING_HANDOFF), the
+ * claim's explicit `not_started` still stands, or this return already began from
+ * one of those. An absent mark, another transaction's mark and an owner whose
+ * liveness could not be read are all "unknown": the caller declares MANUAL.
+ */
+function returnIsProven(journal) {
+    if (journal.identity?.artifact || transactionRecord(journal, 'ownerLiveness')?.state === 'unknown') return false;
+    const mark = transactionRecord(journal, 'migrations')?.state;
+    if (mark === 'started') return false;
+    if (journal.phase === 'RESTARTING_HANDOFF') return true;
+    if (journal.phase === 'BOOTSTRAP_CLAIMED') return mark === 'not_started';
+    return journal.phase === 'ROLLBACK_PREPARED' && journal.databaseState === 'PRE_CANDIDATE' && returnRecorded(journal);
+}
+
+/**
+ * ADR-283 (B1): the `recovery` label once generations AND source are previous. A
+ * returned update's job is still `runtime_verifying`, and its boot settlement
+ * accepts only ROLLED_BACK (after proving receipt, trees, source and runtime
+ * again); any other label left it unresolved for good and blocked every update.
+ */
+function fullReopenRecovery(journal, label) {
+    return returnRecorded(journal) ? 'ROLLED_BACK' : label;
+}
+
+/**
+ * Why the update is returned: the claim's own refusal when it recorded one, else
+ * by phase. `release_did_not_start`: the new release took over and then ended.
+ * `release_never_took_over`: no process of it ever claimed the update, for example
+ * after a restart refused for a live session (B-2197). `update_database_state_unknown`
+ * is the old process's or an older version's generic verdict and explains nothing.
+ */
+function returnReason(journal) {
+    const recorded = journal.recoveryError;
+    if (typeof recorded === 'string' && REASON_CODE.test(recorded) && recorded !== 'update_database_state_unknown') return recorded;
+    return journal.phase === 'RESTARTING_HANDOFF' ? 'release_never_took_over' : 'release_did_not_start';
+}
+
+/**
+ * ADR-283 §3.6: what may be told about a MANUAL gate, or null when it is not one a
+ * failed update left. Version, whether the new release began changing the database
+ * (`started`, `untouched`, `unknown`) and whether a restart returns the previous one.
+ */
+function failedUpdateFacts(journal) {
+    if (journal.state !== 'MANUAL' || !journal.identity || journal.identity.kind === 'oid-pair') return null;
+    const restartReturns = returnIsProven(journal);
+    const claimed = journal.phase === 'BOOTSTRAP_CLAIMED';
+    const mark = transactionRecord(journal, 'migrations')?.state;
+    const database = !claimed || mark === 'not_started' ? 'untouched' : mark === 'started' ? 'started' : 'unknown';
+    return { version: isNassajReleaseVersion(journal.identity.expectedVersion) ? journal.identity.expectedVersion : null,
+        database, restartReturns };
+}
+
+/**
+ * ADR-283 §3.6: the last automatic return, for the status the interface reads, or
+ * null. It is dropped once another update owns the journal: `returnFacts` is copied
+ * forward by every write and must not describe a later update.
+ */
+function lastAutomaticReturn(journal) {
+    const facts = journal.returnFacts;
+    if (journal.state !== 'OPEN' || !facts || typeof facts !== 'object' || typeof facts.transactionId !== 'string'
+        || (journal.transactionId && journal.transactionId !== facts.transactionId)) return null;
+    return { transactionId: facts.transactionId, version: isNassajReleaseVersion(facts.version) ? facts.version : null,
+        reason: REASON_CODE.test(facts.reason || '') ? facts.reason : 'release_did_not_start',
+        at: Number.isFinite(Date.parse(facts.at)) ? facts.at : null };
+}
+
+/** The one journal transition that begins (or takes up again) a return; it keeps the first facts. */
+function beginReturnPatch(journal, at) {
+    return {
+        state: 'RECOVERING', gateClosed: true, owner: null, phase: 'ROLLBACK_PREPARED',
+        databaseState: 'PRE_CANDIDATE', recoveryError: null,
+        returnFacts: transactionRecord(journal, 'returnFacts') ?? {
+            transactionId: journal.transactionId, targetCommit: journal.identity?.targetCommit ?? null,
+            version: journal.identity?.expectedVersion ?? null, reason: returnReason(journal), at: new Date(at).toISOString(),
+        },
+    };
 }
 
 /**
@@ -344,7 +449,9 @@ async function rollbackStaleSourceUpdate(paths, journal) {
         || action.originalHead !== journal.identity?.originalHead
         || action.targetCommit !== journal.identity?.targetCommit
         || action.version !== journal.identity?.expectedVersion) throw new Error('update_recovery_action_mismatch');
-    if (!['SOURCE_APPLYING', 'SOURCE_APPLIED'].includes(journal.phase)) {
+    // ADR-283: a return never uses the snapshot (the database was not touched), and
+    // the driver that reads it may be the very part of the release that is broken.
+    if (!['SOURCE_APPLYING', 'SOURCE_APPLIED'].includes(journal.phase) && !returnRecorded(journal)) {
         const databasePath = resolveDatabaseFilePath();
         readDatabaseSnapshot({ databasePath, snapshotRoot: path.join(path.dirname(databasePath), 'nassaj-update-db-snapshots'),
             transactionId: journal.transactionId, targetCommit: journal.identity.targetCommit });
@@ -585,6 +692,7 @@ function readExistingMaintenanceFile(file, read) {
 function maintenanceRecoveryEvidence(current) {
     return { state: current.state, phase: current.phase, gateClosed: current.gateClosed,
         transactionId: current.transactionId, degraded: current.degraded ?? null,
+        automaticReturn: lastAutomaticReturn(current),
         identity: current.identity, runtimeIdentities: current.runtimeIdentities,
         databaseState: current.databaseState, recovery: current.recovery, oidAdmissionIntentPending: Boolean(current.oidAdmissionIntent) };
 }
@@ -809,6 +917,11 @@ export function createUpdateMaintenanceGate({
     afterRecoveryStart = () => {},
     now = Date.now,
 } = {}) {
+    // ADR-276 D2: the one substitution point, so bootstrap, the application and every writer lease agree.
+    if (isDesktopBuild()) {
+        requireDesktopProfile();
+        return createDesktopUpdateGate({ projectPath });
+    }
     requireStartupAdmission();
     const paths = resolvePaths(projectPath, commandRunner);
     let initialized;
@@ -957,6 +1070,7 @@ export function createUpdateMaintenanceGate({
             });
             current = transition(current.sequence, ['OPEN'], {
                 state: 'DRAINING', gateClosed: true, phase: 'PREPARED', databaseState: 'PRE_CANDIDATE',
+                migrations: null, ownerLiveness: null, returnFacts: null, // ADR-283: they describe an earlier update
                 transactionId: identity.transactionId,
                 identity: { expectedVersion: identity.expectedVersion, originalHead: identity.originalHead, targetCommit: identity.targetCommit, manifestSha256: identity.manifestSha256 || null, ...(identity.artifact ? { artifact: identity.artifact } : {}) },
                 owner: {
@@ -1128,6 +1242,7 @@ export function createUpdateMaintenanceGate({
         }
         current = transition(current.sequence, ['UPDATING'], {
             phase: 'BOOTSTRAP_CLAIMED', databaseState: 'UNKNOWN',
+            migrations: { transactionId, state: 'not_started' },
             owner: { ...current.owner, ...ownerIdentity },
         });
         let released = false;
@@ -1137,6 +1252,15 @@ export function createUpdateMaintenanceGate({
         };
         return {
             ownershipContext, artifact: current.identity?.artifact || null,
+            /**
+             * ADR-283 §3.1: recorded durably immediately before the first migration.
+             * From here on no recovery puts the previous release back by itself. A
+             * throw means the migrations must not run: the caller ends the process.
+             */
+            markMigrationsStarted() {
+                if (released) throw new Error('update_ownership_released');
+                current = transition(current.sequence, ['UPDATING'], { migrations: { transactionId, state: 'started' } });
+            },
             complete(patch = {}) {
                 if (released) throw new Error('update_ownership_released');
                 if (current.identity?.artifact) validateArtifactCompletion(paths, current, patch);
@@ -1151,6 +1275,39 @@ export function createUpdateMaintenanceGate({
                 released = true; ownershipLease.held = false; activity.release(); admission.release();
             },
         };
+    };
+
+    /** Run the rollback of a RECOVERING journal, both locks held, and record how it ended. */
+    const rollBackToPrevious = async (current, intervention) => {
+        try {
+            await recoveryRunner(paths, current);
+            transition(current.sequence, ['RECOVERING'], {
+                state: 'OPEN', gateClosed: false, phase: null, owner: null,
+                transactionId: null, identity: null, recovery: 'ROLLED_BACK', intervention,
+            });
+            return { state: 'OPEN', recovered: true, phase: 'ROLLED_BACK' };
+        } catch (error) {
+            // ADR-156 ب.5 (WI-12). Before declaring MANUAL, take the one
+            // declared exit path: if the receipt proves every live
+            // generation is still the PREVIOUS one, the service is sound
+            // and the gate may reopen — degraded and named when the
+            // source tree is still at the target commit, never silently.
+            const decision = decidePreviousGenerationReopen(paths, current, commandRunner);
+            if (decision.eligible) {
+                applyPreviousGenerationReopen(current, decision, error, intervention);
+                return {
+                    state: 'OPEN', recovered: true,
+                    phase: decision.degraded ? 'REOPENED_PREVIOUS_DEGRADED' : 'REOPENED_PREVIOUS',
+                    degraded: decision.degraded, exitPath: decision.exitPath,
+                };
+            }
+            const manual = transition(current.sequence, ['RECOVERING'], {
+                state: 'MANUAL', gateClosed: true, owner: null,
+                recoveryError: String(error?.message || 'rollback_failed').slice(0, 200),
+                reopenRefusedReason: decision.reason || null,
+            });
+            return { state: 'MANUAL', recovered: false, phase: manual.phase };
+        }
     };
 
     const recoverOrDeclareManual = async ({ ownershipContext, signal, waitMs } = {}) => {
@@ -1183,10 +1340,16 @@ export function createUpdateMaintenanceGate({
                 return { state: current.state, recovered: false, ownerAlive: true, phase: current.phase };
             }
             if (liveness === null && current.owner) {
-                current = transition(current.sequence, [current.state], { state: 'MANUAL', gateClosed: true, owner: null });
+                // ADR-283 §3.3: clearing the owner would lose the fact that it may
+                // still live, so the fact is recorded and no later start returns.
+                current = transition(current.sequence, [current.state], { state: 'MANUAL', gateClosed: true, owner: null,
+                    ownerLiveness: { transactionId: current.transactionId, state: 'unknown' } });
                 return { state: 'MANUAL', recovered: false, phase: current.phase };
             }
-            if (current.identity?.artifact || current.databaseState === 'UNKNOWN' || ['RESTARTING_HANDOFF', 'BOOTSTRAP_CLAIMED'].includes(current.phase)) {
+            if (returnIsProven(current)) {
+                current = transition(current.sequence, [current.state], beginReturnPatch(current, now()));
+                afterRecoveryStart(current);
+            } else if (current.identity?.artifact || current.databaseState === 'UNKNOWN' || ['RESTARTING_HANDOFF', 'BOOTSTRAP_CLAIMED'].includes(current.phase)) {
                 current = transition(current.sequence, [current.state], { state: 'MANUAL', gateClosed: true, owner: null, recoveryError: 'update_database_state_unknown' });
                 return { state: 'MANUAL', recovered: false, phase: current.phase };
             }
@@ -1199,35 +1362,7 @@ export function createUpdateMaintenanceGate({
                     current = transition(current.sequence, ['UPDATING'], { state: 'RECOVERING', gateClosed: true, owner: null });
                     afterRecoveryStart(current);
                 }
-                try {
-                    await recoveryRunner(paths, current);
-                    current = transition(current.sequence, ['RECOVERING'], {
-                        state: 'OPEN', gateClosed: false, phase: null, owner: null,
-                        transactionId: null, identity: null, recovery: 'ROLLED_BACK', intervention: 'automatic',
-                    });
-                    return { state: 'OPEN', recovered: true, phase: 'ROLLED_BACK' };
-                } catch (error) {
-                    // ADR-156 ب.5 (WI-12). Before declaring MANUAL, take the one
-                    // declared exit path: if the receipt proves every live
-                    // generation is still the PREVIOUS one, the service is sound
-                    // and the gate may reopen — degraded and named when the
-                    // source tree is still at the target commit, never silently.
-                    const decision = decidePreviousGenerationReopen(paths, current, commandRunner);
-                    if (decision.eligible) {
-                        current = applyPreviousGenerationReopen(current, decision, error, 'automatic');
-                        return {
-                            state: 'OPEN', recovered: true,
-                            phase: decision.degraded ? 'REOPENED_PREVIOUS_DEGRADED' : 'REOPENED_PREVIOUS',
-                            degraded: decision.degraded, exitPath: decision.exitPath,
-                        };
-                    }
-                    current = transition(current.sequence, ['RECOVERING'], {
-                        state: 'MANUAL', gateClosed: true, owner: null,
-                        recoveryError: String(error?.message || 'rollback_failed').slice(0, 200),
-                        reopenRefusedReason: decision.reason || null,
-                    });
-                    return { state: 'MANUAL', recovered: false, phase: current.phase };
-                }
+                return await rollBackToPrevious(current, 'automatic');
             }
             current = transition(current.sequence, [current.state], safelyUnstarted
                 ? { state: 'OPEN', gateClosed: false, phase: null, transactionId: null, identity: null, owner: null, intervention: 'automatic' }
@@ -1251,10 +1386,25 @@ export function createUpdateMaintenanceGate({
         return transition(current.sequence, [current.state], {
             state: 'OPEN', gateClosed: false, phase: null, owner: null, sourceState: decision.source,
             degraded: decision.degraded, exitPath: decision.exitPath,
-            recovery: decision.degraded ? 'REOPENED_PREVIOUS_DEGRADED' : 'REOPENED_PREVIOUS', intervention,
+            recovery: decision.degraded ? 'REOPENED_PREVIOUS_DEGRADED' : fullReopenRecovery(current, 'REOPENED_PREVIOUS'), intervention,
             recoveryError: cause ? String(cause?.message || 'rollback_failed').slice(0, 200) : null,
             ...(decision.degraded ? {} : { transactionId: null, identity: null }),
         });
+    };
+
+    /**
+     * ADR-283 §3.8: the same return a process start makes, asked for by a person on a
+     * node whose installed version lacks it. Both locks are held by the caller.
+     */
+    const returnByHand = async (current, from, dryRun) => {
+        const to = { state: 'OPEN', gateClosed: false, phase: null, degraded: null, exitPath: null };
+        if (dryRun) return { changed: false, applied: false, reason: 'dry_run', returnsPrevious: true, from, to };
+        const started = transition(current.sequence, [current.state], beginReturnPatch(current, now()));
+        const outcome = await rollBackToPrevious(started, 'human');
+        const next = readJournal(paths.journal);
+        const applied = outcome.state === 'OPEN';
+        return { changed: true, applied, returnsPrevious: true, reason: applied ? null : next.recoveryError ?? 'rollback_failed', from,
+            to: applied ? { ...to, degraded: next.degraded ?? null, exitPath: next.exitPath ?? null } : null };
     };
 
     /**
@@ -1282,6 +1432,8 @@ export function createUpdateMaintenanceGate({
             if (ownerAlive(current.owner) === true) {
                 return { changed: false, applied: false, reason: 'update_owner_alive', from, to: null };
             }
+            const ownerGone = !current.owner || ownerAlive(current.owner) === false;
+            if (current.state !== 'OPEN' && ownerGone && returnIsProven(current)) return await returnByHand(current, from, dryRun);
             const decision = decidePreviousGenerationReopen(paths, current, commandRunner);
             if (!decision.eligible) {
                 return { changed: false, applied: false, reason: decision.reason, source: decision.source ?? null, from, to: null };
@@ -1350,7 +1502,7 @@ export function createUpdateMaintenanceGate({
             if (!failure && source.treeApplied === 'original') {
                 const next = transition(current.sequence, ['OPEN'], {
                     ...to, owner: null, transactionId: null, identity: null, sourceState: source,
-                    recovery: 'SOURCE_ROLLBACK_COMPLETED', recoveryError: null, intervention: 'human',
+                    recovery: fullReopenRecovery(current, 'SOURCE_ROLLBACK_COMPLETED'), recoveryError: null, intervention: 'human',
                 });
                 return { changed: true, applied: true, reason: null, paths: plan.paths, source, from,
                     to: { state: next.state, gateClosed: next.gateClosed, phase: next.phase, degraded: next.degraded, exitPath: next.exitPath } };
@@ -1407,6 +1559,8 @@ export function createUpdateMaintenanceGate({
             return inspectPairBootstrap(paths.root, applicationPath, runtimeNonce, { databasePath: resolveDatabaseFilePath() });
         },
         reopenOnPreviousGeneration, completeSourceRollback, assertArtifactStartup, readPublicStatus, paths,
+        /** ADR-283 §3.6: the public facts of a failed update behind a MANUAL gate, or null. */
+        readFailedUpdate() { return failedUpdateFacts(readJournal(paths.journal)); },
         /** Internal, checksum-validated recovery evidence; never expose ownership secrets over HTTP. */
         readRecoveryEvidence() {
             return maintenanceRecoveryEvidence(readJournal(paths.journal));

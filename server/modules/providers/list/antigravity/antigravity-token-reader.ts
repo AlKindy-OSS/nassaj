@@ -2,7 +2,9 @@ import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import type { CredentialHandle } from '@/services/isolation/credential-choice.js';
 import { resolveCatalogEnv, resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
+import { resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
 
 /**
  * Read-only reader for the Antigravity (agy) OAuth access token.
@@ -58,7 +60,7 @@ type AntigravityTokenFile = {
  * Resolved per call so a test-time `os.homedir` patch is always honoured.
  */
 export function getAntigravityTokenPath(userId: string | number | null): string {
-  return tokenPathUnder(resolveProviderEnv(userId, 'agy', process.env));
+  return tokenPathUnder(resolveProviderEnv(userId, 'agy', process.env, 'chat', { credential: resolveCredentialChoice({ user: userId, unit: 'agy' }) }));
 }
 
 /** The token file under a resolved agy env (operator home only when that env has no HOME). */
@@ -78,12 +80,13 @@ function tokenPathUnder(env: NodeJS.ProcessEnv): string {
  */
 export async function readAntigravityAccessToken(
   userId: string | number | null,
+  credential?: CredentialHandle,
 ): Promise<string | null> {
   // B-1284: resolved fail-closed. When isolation is unavailable for this caller
   // the answer is "no token" — never the operator's file under the same name.
   let env: NodeJS.ProcessEnv | null;
   try {
-    env = resolveCatalogEnv(userId, 'agy', process.env);
+    env = resolveCatalogEnv(userId, 'agy', process.env, credential);
   } catch {
     // The member tree could not be provisioned (EACCES, …): no token either.
     return null;

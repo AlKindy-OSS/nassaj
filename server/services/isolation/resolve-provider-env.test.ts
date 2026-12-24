@@ -37,6 +37,11 @@ assert.equal(os.homedir(), sandboxHome, 'os.homedir() must honor the sandboxed $
 
 const { initializeDatabase, closeConnection } = await import('@/modules/database/index.js');
 const { resolveProviderEnv } = await import('./resolve-provider-env.js');
+const { resolveCredentialChoice } = await import('./credential-choice.js');
+/** ADR-273: a spawn passes its admitted handle, the member's current choice for the unit. */
+const spawnEnv = (user: unknown, provider: string, base: NodeJS.ProcessEnv = {}, mode: 'chat' | 'agent' = 'chat') =>
+  resolveProviderEnv(user as never, provider as never, base, mode,
+    { credential: resolveCredentialChoice({ user, unit: provider }) });
 const { SYSTEM_ACTOR } = await import('./credential-actor.js');
 const { setProviderKey, _resetProviderSecretsServerKeyCache } = await import('./provider-secrets-store.js');
 
@@ -114,7 +119,7 @@ describe('resolveProviderEnv — hosted vendor key injection', () => {
     for (const [provider, keyEnv] of Object.entries(VENDOR_KEY_ENV)) {
       credentialGrantsDb.grant(keylessOwner.id, grantee.id, provider);
       for (const [label, actor] of [['member', keyless.id], ['grantee', grantee.id]] as const) {
-        const env = resolveProviderEnv(actor, provider, operatorEnv(), 'agent');
+        const env = spawnEnv(actor, provider, operatorEnv(), 'agent');
         assert.equal(env[keyEnv], undefined, `${provider}/${label}: no operator key fallback`);
         for (const name of Object.values(VENDOR_KEY_ENV)) {
           assert.ok(!String(env[name] ?? '').startsWith('operator-'), `${provider}/${label}: ${name} inherited`);
@@ -123,7 +128,7 @@ describe('resolveProviderEnv — hosted vendor key injection', () => {
       // Positive control (qa L3): the grant above is in effect — once the grantor
       // holds a key, the grantee runs on it, so the keyless leg proved no-fallback.
       setProviderKey(keylessOwner.id, provider, `grantor-${provider}`);
-      const granted = resolveProviderEnv(grantee.id, provider, operatorEnv(), 'agent');
+      const granted = spawnEnv(grantee.id, provider, operatorEnv(), 'agent');
       assert.equal(granted[keyEnv], `grantor-${provider}`, `${provider}/grantee: the grant is in effect`);
     }
   });
@@ -184,6 +189,14 @@ describe('resolveProviderEnv — opencode XDG isolation (OC-07)', () => {
   it('a system-actor opencode spawn still disables the binary updater', () => {
     const env = resolveProviderEnv(SYSTEM_ACTOR as never, 'opencode', { PATH: '/usr/bin' });
     assert.equal(env.OPENCODE_DISABLE_AUTOUPDATE, '1');
+  });
+});
+
+describe('resolveProviderEnv — OpenCode never updates itself (ADR-275 S5)', () => {
+  it('every provider env carries the switch: a plain terminal resolves as claude and may start opencode', () => {
+    for (const provider of ['opencode', 'claude', 'codex', 'agy', 'kimi'] as const) {
+      assert.equal(resolveProviderEnv(412, provider, { PATH: '/usr/bin' }).OPENCODE_DISABLE_AUTOUPDATE, '1', provider);
+    }
   });
 });
 
@@ -282,44 +295,24 @@ describe('SL-5 — mode parameter is backward-compatible across ALL providers', 
     assert.equal(glm.KIMI_CODE_HOME, undefined);
   });
 
-  // ADR-105 — cursor moved OUT of this group. It used to sit here
-  // as "returns the base env unchanged", which read like a deliberate policy and
-  // was really an absence: cursor had no case, so it inherited the operator's
-  // environment in every mode. It now isolates through HOME, like agy.
-  it('cursor: HOME is redirected to the user tree in every mode', () => {
-    for (const mode of [undefined, 'chat', 'agent'] as const) {
-      const env = mode
-        ? resolveProviderEnv(503, 'cursor', { ...BASE }, mode)
-        : resolveProviderEnv(503, 'cursor', { ...BASE });
-      assert.equal(
-        env.HOME,
-        userDir(503),
-        `cursor HOME must point at the user tree (mode=${mode ?? 'default'})`
-      );
-      // Everything cursor-agent touches — ~/.cursor (login + chats) and its own
-      // ~/.local/share/cursor-agent install — hangs off HOME, so one override
-      // covers all of them. PATH is deliberately NOT rewritten: the binary lives
-      // in the operator's ~/.local/bin and must stay reachable.
-      assert.equal(env.PATH, BASE.PATH, 'PATH must be inherited so the CLI is still found');
-    }
-  });
-
-  // T-1953: the hermes body is deleted, so the id left the isolation policy and
-  // is refused like any ungoverned name — it must never fall back to the
-  // operator environment, where the operator's hermes credential still sits.
-  it('hermes: a deleted body is refused in every mode', () => {
-    for (const mode of [undefined, 'chat', 'agent'] as const) {
-      assert.throws(
-        () =>
-          mode
-            ? resolveProviderEnv(503, 'hermes' as never, { ...BASE }, mode)
-            : resolveProviderEnv(503, 'hermes' as never, { ...BASE }),
-        (error: unknown) =>
-          (error as { code?: string })?.code === 'PROVIDER_ISOLATION_UNAVAILABLE',
-        `a deleted body must be refused (mode=${mode ?? 'default'})`
-      );
-    }
-  });
+  // T-1953, ADR-229: a deleted body left the isolation policy and is refused
+  // like any ungoverned name — it must never fall back to the operator
+  // environment, where the operator's own login for it may still sit.
+  for (const removed of ['hermes', 'cursor']) {
+    it(`${removed}: a deleted body is refused in every mode`, () => {
+      for (const mode of [undefined, 'chat', 'agent'] as const) {
+        assert.throws(
+          () =>
+            mode
+              ? resolveProviderEnv(503, removed as never, { ...BASE }, mode)
+              : resolveProviderEnv(503, removed as never, { ...BASE }),
+          (error: unknown) =>
+            (error as { code?: string })?.code === 'PROVIDER_ISOLATION_UNAVAILABLE',
+          `a deleted body must be refused (mode=${mode ?? 'default'})`
+        );
+      }
+    });
+  }
 
   // A provider the policy has never heard of is refused, shown with a name that
   // cannot silently become governed later.

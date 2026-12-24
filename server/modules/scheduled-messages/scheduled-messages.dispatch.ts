@@ -1,7 +1,9 @@
 import type { ScheduledMessage } from '@/modules/database/index.js';
 
-import { HARNESS_DISABLED_CODE, harnessAvailabilityRefusal } from '../../../shared/harness-availability.contract.js';
+import { HARNESS_DISABLED_CODE, HARNESS_NOT_READY_ON_WINDOWS_CODE, harnessAvailabilityRefusal } from '../../../shared/harness-availability.contract.js';
 import { SESSION_EXCERPT_PERMANENT_REFUSAL_CODES } from '../../../shared/session-excerpt.contract.js';
+import { STORED_CREDENTIAL_REQUEST } from '../../services/isolation/credential-handle-key.js';
+import { multiCredentialsEnabled, storedCredentialRequest } from '../../services/isolation/multi-credentials-flag.js';
 import { isDeferrableGateDenial, runOutsideWriterContext } from '../../services/update-writer-lease.js';
 
 import { ScheduledMessageError, UPDATE_MAINTENANCE_ACTIVE, scheduledTurnOptions } from './scheduled-messages.service.js';
@@ -23,6 +25,8 @@ export type ScheduledTurnDispatcherDeps<W extends TurnWriter> = {
   getSession(sessionId: string): { project_path?: string | null; provider?: string | null } | null | undefined;
   /** A real writer (mirror fan-out, durable side effects) with an inert primary sink. */
   createWriter(userId: number, sessionId: string | null): W;
+  /** ADR-273 §3.5: true when the member's turns in this chat are pinned; the pin then decides, not the stored id. */
+  hasCredentialPin?(sessionId: string, userId: number): boolean;
   canWriteProject?(cwd: string, userId: number): boolean;
   dispatchProviderCommand(
     messageType: string, data: Record<string, unknown>, writer: W, userId: number, principal: unknown, sourceSessionId: string,
@@ -77,7 +81,7 @@ export function verdictFromTerminal(terminal: TerminalFrame | null): ScheduledDi
 }
 
 const PERMANENT_DISPATCH_REFUSALS: ReadonlySet<string> = new Set([
-  ...SESSION_EXCERPT_PERMANENT_REFUSAL_CODES, HARNESS_DISABLED_CODE,
+  ...SESSION_EXCERPT_PERMANENT_REFUSAL_CODES, HARNESS_DISABLED_CODE, HARNESS_NOT_READY_ON_WINDOWS_CODE,
 ]);
 
 /** Reject unsupported persisted choices before a writer or a provider lease is created. */
@@ -90,7 +94,7 @@ function dispatchOptions(provider: string, message: ScheduledMessage) {
   }
 }
 
-function turnPayload(message: ScheduledMessage, user: ActiveUser, projectPath: string, options: object) {
+function turnPayload(message: ScheduledMessage, user: ActiveUser, projectPath: string, options: object, pinned: boolean) {
   const principal = {
     ...user,
     authenticationKind: 'internal_service',
@@ -98,6 +102,9 @@ function turnPayload(message: ScheduledMessage, user: ActiveUser, projectPath: s
     authorizationGeneration: user.authorization_generation,
   };
   const resume = message.options?.sessionTarget === 'new' ? {} : { sessionId: message.sessionId };
+  // ADR-273 M5: the credential stored when scheduled (flag on); a server-only key. A chat that
+  // has a pin by now runs on it, also when its writer moved it after scheduling (§3.5).
+  const stored = pinned ? null : storedCredentialRequest(message.credentialId ?? null);
   const data = {
     command: message.content,
     ...resume,
@@ -106,6 +113,7 @@ function turnPayload(message: ScheduledMessage, user: ActiveUser, projectPath: s
       ...resume,
       cwd: projectPath,
       clientMsgId: `scheduled:${message.id}`,
+      ...(stored ? { [STORED_CREDENTIAL_REQUEST]: stored } : {}),
     },
   };
   return { principal, data };
@@ -192,7 +200,8 @@ export function createScheduledTurnDispatcher<W extends TurnWriter>(deps: Schedu
     if (fresh && !deps.canWriteProject?.(session.project_path, message.userId)) {
       return Promise.resolve({ success: false, retryable: false, errorCode: 'project_write_revoked' });
     }
-    const { principal, data } = turnPayload(message, user, session.project_path, resolved.options);
+    const pinned = !fresh && multiCredentialsEnabled() && deps.hasCredentialPin?.(message.sessionId, message.userId) === true;
+    const { principal, data } = turnPayload(message, user, session.project_path, resolved.options, pinned);
     let finishTurn!: (outcome: ScheduledTurnOutcome) => void;
     const completion = new Promise<ScheduledTurnOutcome>((settle) => { finishTurn = settle; });
     return new Promise((resolve, reject) => {

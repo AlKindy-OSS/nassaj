@@ -71,11 +71,12 @@ function ensureOpenCodeDb(): void {
 }
 
 /** Plants a parent with two children in opencode.db and indexes the parent in our DB. */
-async function seedOpenCodeSession(parentId: string, title: string): Promise<void> {
+async function seedOpenCodeSession(parentId: string, title: string, migrated = false): Promise<void> {
   const db = new Database(openCodeDb());
   db.prepare('INSERT OR IGNORE INTO project (id, worktree, time_created, time_updated, sandboxes) VALUES (?,?,1,1,?)')
     .run('prj_b1880', projectDir, '[]');
-  const insert = db.prepare(`INSERT INTO session (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
+  const table = migrated ? 'session_v2' : 'session';
+  const insert = db.prepare(`INSERT INTO ${table} (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
     VALUES (?, 'prj_b1880', ?, 's', ?, ?, '1', ?, ?)`);
   const now = Date.now();
   insert.run(parentId, null, projectDir, title, now, now);
@@ -87,10 +88,10 @@ async function seedOpenCodeSession(parentId: string, title: string): Promise<voi
   participantsDb.recordSpawn(parentId, alice.id);
 }
 
-function openCodeIds(): string[] {
+function openCodeIds(migrated = false): string[] {
   const db = new Database(openCodeDb(), { readonly: true });
   try {
-    return (db.prepare('SELECT id FROM session ORDER BY id').all() as Array<{ id: string }>).map((row) => row.id);
+    return (db.prepare(migrated ? 'SELECT id FROM session_v2 ORDER BY id' : 'SELECT id FROM session ORDER BY id').all() as Array<{ id: string }>).map((row) => row.id);
   } finally {
     db.close();
   }
@@ -274,24 +275,25 @@ test('AT11: a deleted OpenCode chat (children included) does not come back', { s
   process.env.OPENCODE_PATH = REAL_BINARY;
   // A data home the real binary migrates itself, so the schema is the binary's own.
   process.env.XDG_DATA_HOME = path.join(work, 'real-xdg');
-  const init = spawnSync(REAL_BINARY, ['session', 'list', '--pure'], {
+  const init = spawnSync(REAL_BINARY, ['session', 'list', '--standalone'], {
     cwd: work, encoding: 'utf8', timeout: 90_000,
     env: { HOME: SANDBOX_HOME, PATH: '/usr/bin:/bin', XDG_DATA_HOME: process.env.XDG_DATA_HOME, LANG: 'C.UTF-8' },
   });
   assert.equal(init.status, 0, init.stderr);
-  await seedOpenCodeSession('ses_fixturerealcase', 'Real case');
+  await seedOpenCodeSession('ses_fixturerealcase', 'Real case', true);
   const response = await call('/api/providers/sessions/ses_fixturerealcase?force=true', { confirm: 'Real case' });
   assert.equal(response.status, 200, JSON.stringify(response.json));
-  assert.deepEqual(openCodeIds().filter((id) => id.startsWith('ses_fixturerealcase')), [], 'parent and children gone');
-  const listed = spawnSync(REAL_BINARY, ['session', 'list', '--pure', '--format', 'json'], {
+  assert.deepEqual(openCodeIds(true).filter((id) => id.startsWith('ses_fixturerealcase')), [], 'parent and children gone');
+  const listed = spawnSync(REAL_BINARY, ['session', 'list', '--standalone', '--format', 'json'], {
     cwd: projectDir, encoding: 'utf8', timeout: 60_000,
     env: { HOME: SANDBOX_HOME, PATH: '/usr/bin:/bin', XDG_DATA_HOME: path.dirname(dataHome()), LANG: 'C.UTF-8' },
   });
+  assert.equal(listed.status, 0, listed.stderr);
   assert.equal(listed.stdout.includes('ses_fixturerealcase'), false, 'opencode session list no longer shows it');
   await new OpenCodeSessionSynchronizer().synchronize();
   assert.equal(sessionsDb.getSessionById('ses_fixturerealcase'), null, 'a synchronizer scan does not re-create the row');
   const late = new Database(openCodeDb());
-  late.prepare(`INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated)
+  late.prepare(`INSERT INTO session_v2 (id, project_id, slug, directory, title, version, time_created, time_updated)
     VALUES ('ses_fixturerealcase', 'prj_b1880', 's', ?, 'late write', '1', 1, 1)`).run(projectDir);
   late.close();
   await new OpenCodeSessionSynchronizer().synchronize();

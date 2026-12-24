@@ -13,7 +13,6 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { OPENCODE_AUTH_ERROR_CODE } from '../../opencode-sessions.provider.js';
-import { OPENCODE_GEN1_EVENTS } from '../gen1/events.js';
 
 import {
   OPENCODE2_AUTH_ERROR_CODE, OPENCODE2_RETRY_LIMIT, OPENCODE_RETRY_EXHAUSTED_CODE, OPENCODE_GEN2_EVENTS,
@@ -125,9 +124,18 @@ describe('gen-2 events: the retry cap', () => {
     assert.deepEqual(verdicts, [null, null, null, null, null]);
   });
 
-  it('gen 1 keeps today\'s behaviour: no retry cap', () => {
-    const gate = OPENCODE_GEN1_EVENTS.createRetryGate();
-    assert.deepEqual(s3('provider-500').events.map((event: Row) => gate.observe(event, null)).filter(Boolean), []);
+
+});
+
+describe('ADR-275 S12: a question reads as Claude\'s AskUserQuestion', () => {
+  it('the settled part carries the card\'s own name and input', () => {
+    const option = { label: 'blue', description: 'calm' };
+    const part = { type: 'tool', id: 'call_1', partID: 'prt_1', tool: 'question', state: { status: 'completed', output: 'answered',
+      input: { questions: [{ question: 'Which colour?', header: 'Colour', options: [option], multiple: true }] } } };
+    const [message] = normalizeAll([{ type: 'tool_use', sessionID: 's', timestamp: 1, part }]) as Row[];
+    assert.equal(message.toolName, 'AskUserQuestion');
+    assert.deepEqual(message.toolInput, { questions: [{ question: 'Which colour?', header: 'Colour', options: [option], multiSelect: true }] });
+    assert.deepEqual(message.toolResult, { content: 'answered', isError: false });
   });
 });
 
@@ -141,7 +149,6 @@ describe('gen-2 stdout and stderr', () => {
     assert.equal(errors[0].kind === 'error' && errors[0].error.code, 'opencode_cli_args_rejected');
     assert.deepEqual(lines.filter((line, i) => line.trim() && verdicts[i].kind === 'plain'), [], 'no usage line shown as text');
     assert.equal(OPENCODE_GEN2_EVENTS.nonJsonStdout, 'drop');
-    assert.equal(OPENCODE_GEN1_EVENTS.nonJsonStdout, 'reply');
   });
 
   it('an ordinary stderr line stays plain', () => {

@@ -219,9 +219,9 @@
       "usingProvidedToken": "Girilen token kullanılıyor",
       "noAuthentication": "Kimlik doğrulama yok",
       "sshKey": "SSH Anahtarı",
-      "existingInfo": "Çalışma alanı proje listene eklenecek ve Claude/Cursor oturumları için kullanılabilir olacak.",
+      "existingInfo": "Çalışma alanı proje listene eklenecek ve Claude oturumları için kullanılabilir olacak.",
       "newWithClone": "Depo bu klasöre klonlanacak.",
-      "newEmpty": "Çalışma alanı proje listene eklenecek ve Claude/Cursor oturumları için kullanılabilir olacak.",
+      "newEmpty": "Çalışma alanı proje listene eklenecek ve Claude oturumları için kullanılabilir olacak.",
       "cloningRepository": "Depo klonlanıyor..."
     },
     "buttons": {
@@ -270,6 +270,13 @@
     }
   },
   "versionUpdate": {
+    "automaticReturn": {
+      "both": "{{failed}} sürümü bu cihazda başlatılamadı; Nassaj kendiliğinden {{returned}} sürümüne döndü. Verileriniz olduğu gibi duruyor.",
+      "unknownFailed": "Yeni sürüm bu cihazda başlatılamadı; Nassaj kendiliğinden {{returned}} sürümüne döndü. Verileriniz olduğu gibi duruyor.",
+      "unknownPrevious": "{{failed}} sürümü bu cihazda başlatılamadı; Nassaj kendiliğinden önceki sürüme döndü. Verileriniz olduğu gibi duruyor.",
+      "unknown": "Yeni sürüm bu cihazda başlatılamadı; Nassaj kendiliğinden önceki sürüme döndü. Verileriniz olduğu gibi duruyor.",
+      "dismiss": "Bildirimi kapat"
+    },
     "title": "Güncelleme Mevcut",
     "newVersionReady": "Yeni bir sürüm hazır",
     "currentVersion": "Mevcut Sürüm",
@@ -340,5 +347,31 @@
     "zoom": "Diyagramı büyüt",
     "zoomedAria": "Büyütülmüş Mermaid diyagramı",
     "close": "Kapat"
+  },
+  "notificationCenter": {
+    "title": "Bildirimler",
+    "bellLabel_one": "Bildirimler, {{count}} okunmamış",
+    "bellLabel_other": "Bildirimler, {{count}} okunmamış",
+    "mentions": "Bahsetmeler",
+    "markAllRead": "Tümünü okundu olarak işaretle",
+    "close": "Bildirimleri kapat",
+    "loading": "Bildirimler yükleniyor…",
+    "empty": "Henüz bildirim yok. Hatırlatıcılarınız ve ekip arkadaşlarınızın sizden bahsetmeleri burada görünür.",
+    "error": "Bildirimler yüklenemedi.",
+    "retry": "Tekrar dene",
+    "unread": "Okunmadı"
+  },
+  "reminders": {
+    "title": "Hatırlatıcılar",
+    "announce": "Hatırlatıcı: {{text}}",
+    "open": "Aç",
+    "dismiss": "Hatırlatıcıyı gizle",
+    "projectLabel": "Hatırlatıcı · Proje",
+    "projectMissing": "Bu hatırlatıcının projesi kullanılamıyor. Bu sohbet başka bir projede.",
+    "storageFull": "Tarayıcı depolama alanı dolu, bu yüzden hatırlatıcı metni kaydedilemedi."
+  },
+  "chatNotice": {
+    "agyConversationUnidentified": "Burada yanıt veren Antigravity konuşması belirlenemedi, bu yüzden bu sohbete devam edilemiyor. Yanıtın kendisinde sorun yok. Sonraki mesajını yeni bir sohbette gönder; yeni sohbet bu sohbeti hatırlamaz.",
+    "agyUncheckedSubagent": "Bu, izin denetimi olmadan başlatılan bir Antigravity alt ajanının sohbeti; bu yüzden devam edilemiyor ve mesajın gönderilmedi. Yeni bir sohbet başlat; yeni sohbet bu sohbeti hatırlamaz."
   }
 }

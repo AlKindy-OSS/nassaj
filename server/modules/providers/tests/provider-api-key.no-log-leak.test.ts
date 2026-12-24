@@ -209,7 +209,9 @@ test('every credential writer keeps the key out of logs across a set + delete li
   // plus the vendor path, exercised end-to-end via its route below.
   const writers = [
     new ClaudeCredentialsWriter(),
-    new OpenCodeCredentialsWriter(),
+    new OpenCodeCredentialsWriter(async () => ({
+      credentials: (await import('@/modules/providers/list/opencode/opencode-auth-file.js')).OPENCODE_AUTH_FILE_CREDENTIALS, binary: null,
+    })),
     new CodexCredentialsWriter(okSpawn as never),
   ];
 

@@ -4,7 +4,7 @@
  * `Tool` and `Tool(*)` / `Tool()` mean the whole tool (specifier null).
  */
 
-const RULE_SHAPE = /^([A-Za-z][A-Za-z0-9_]*)(?:\(([\s\S]*)\))?$/;
+const RULE_SHAPE = /^(mcp__[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9_]*)(?:\(([\s\S]*)\))?$/;
 
 /**
  * @param {unknown} raw a rule string, e.g. `Bash(pm2 restart *)`, `WebSearch`, `mcp__srv`

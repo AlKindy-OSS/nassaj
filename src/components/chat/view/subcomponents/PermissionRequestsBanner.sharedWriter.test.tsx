@@ -24,7 +24,7 @@ import PermissionRequestsBanner from './PermissionRequestsBanner';
 
 afterEach(cleanup);
 
-const resolveName = (id: number | null) => (id === 1 ? 'ibrahim' : null);
+const resolveName = (id: number | null) => (id === 1 ? 'idris' : null);
 
 function renderFor(request: Partial<PendingPermissionRequest>, viewerUserId: number, decide = vi.fn()) {
   render(
@@ -44,7 +44,7 @@ function renderFor(request: Partial<PendingPermissionRequest>, viewerUserId: num
 describe('external-identity prompt', () => {
   it('is read-only for a non-starter', () => {
     renderFor({ toolName: 'mcp__github__create_issue', externalIdentity: true, starterUserId: 1 }, 2);
-    expect(screen.getByText('sharedWriting.approval.waitingFor[name=ibrahim]')).not.toBeNull();
+    expect(screen.getByText('sharedWriting.approval.waitingFor[name=idris]')).not.toBeNull();
     expect(screen.queryByText('permissions.allowOnce')).toBeNull();
     expect(screen.queryByText('permissions.deny')).toBeNull();
   });
@@ -59,7 +59,7 @@ describe('external-identity prompt', () => {
 describe('question prompt', () => {
   it('is read-only for a non-starter (answers are edited input)', () => {
     renderFor({ toolName: 'AskUserQuestion', input: { questions: [{ question: 'Which?', options: [] }] } }, 2);
-    expect(screen.getByText('sharedWriting.approval.waitingQuestion[name=ibrahim]')).not.toBeNull();
+    expect(screen.getByText('sharedWriting.approval.waitingQuestion[name=idris]')).not.toBeNull();
   });
 });
 
@@ -70,7 +70,7 @@ describe('ordinary prompt answered by a non-starter', () => {
     expect(screen.getByText('permissions.deny')).not.toBeNull();
     expect(screen.queryByText('permissions.allowAndRemember')).toBeNull();
     expect(screen.queryByText('permissions.allowSaved')).toBeNull();
-    expect(screen.getByText('sharedWriting.approval.nonStarterNote[name=ibrahim]')).not.toBeNull();
+    expect(screen.getByText('sharedWriting.approval.nonStarterNote[name=idris]')).not.toBeNull();
   });
 
   it('caps the deny note at 500 characters, shows the counter and sends it', () => {

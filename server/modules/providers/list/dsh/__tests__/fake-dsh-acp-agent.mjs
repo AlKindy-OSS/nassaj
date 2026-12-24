@@ -229,10 +229,12 @@ async function escalate(s, target) {
   if (allowed) fs.writeFileSync(target, 'written by fake dsh');
   if (policy) await policy({ type: 'post', callId: toolCallId, tool: 'write', hash: plugin.argumentHash(plugin.canonicalJson(rawInput)),
     isError: !allowed, bodyRan: allowed, agent: { id: s.id, type: null }, output: '' });
+  await sleep(50, s.inFlight.signal); // a cancel sent with the post reply arrives on the other pipe
   const text = allowed ? `<path>${target}</path>\n<type>file</type>\n<content>\nCreated file\n</content>` : REJECTED_TEXT;
   notify(s.id, { sessionUpdate: 'tool_call_update', toolCallId, status: allowed ? 'completed' : 'failed',
     content: [{ type: 'content', content: { type: 'text', text } }] });
   s.messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: toolCallId, content: text }] });
+  if (s.inFlight.signal.aborted) return null;
   sendLlmRequest(s);
   return 'Tool step finished.';
 }
@@ -260,8 +262,17 @@ async function prompt(params) {
       orphan.unref();
       record('grandchildren', { pid: orphan.pid });
     }
+    // A sub-agent ends, as the plugin's agent/turn-stopping listener reports it, until nothing sends it back.
+    for (let task = 1; text.includes('[kid]') && task < 3; task += 1) {
+      for (let n = 0; n < 20; n += 1) {
+        const reply = await policy({ type: 'agent-stop', agent: { id: 'kid-1', type: null }, task: String(task), text: 'KID SAID' });
+        record('kid-stops', { sessionId: s.id, task, next: reply?.next ?? null });
+        if (!reply?.next) break;
+      }
+    }
     const target = /\[escalate\]\s+(\S+)/.exec(text)?.[1];
     const reply = target ? await escalate(s, target) : `Hello from fake DeepSeek: ${text.slice(0, 40)}`;
+    if (reply === null) return { stopReason: 'cancelled' };
     const messageId = crypto.randomUUID();
     const half = Math.ceil(reply.length / 2);
     for (const part of [reply.slice(0, half), reply.slice(half)]) {

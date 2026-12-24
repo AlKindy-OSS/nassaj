@@ -12,6 +12,7 @@ import { COORDINATION_LEVELS, TURN_EFFORTS, resolveTurnOptions } from '../../../
 import { startsWithPersonHandle } from '../../../shared/person-note-address.js';
 import { EXCERPT_MAX_SOURCES } from '../../../shared/session-excerpt.contract.js';
 import { harnessCapabilitiesOf, type HarnessPermissionMode } from '../../../shared/harness-capabilities.contract.js';
+import { multiCredentialsEnabled } from '../../services/isolation/multi-credentials-flag.js';
 import { runLocalUpdateBackground, withLocalUpdateWriterLease } from '../../services/update-writer-lease.js';
 
 export const MAX_SCHEDULED_CONTENT_BYTES = 32 * 1024;
@@ -71,7 +72,10 @@ type SettleOutcome = {
 };
 
 type Repository = {
-  create(input: { userId: number; sessionId: string; content: string; options: ScheduledMessageOptions; scheduledFor: string }): ScheduledMessage;
+  create(input: {
+    userId: number; sessionId: string; content: string; options: ScheduledMessageOptions; scheduledFor: string;
+    credentialId?: string | null;
+  }): ScheduledMessage;
   getOwned(id: string, userId: number): ScheduledMessage | null;
   listOwned(userId: number, filters?: { sessionId?: string; status?: ScheduledMessageStatus }): ScheduledMessage[];
   listAccessibleOwned(userId: number, filters: {
@@ -81,7 +85,9 @@ type Repository = {
   countOpenForUser(userId: number): number;
   nextDueWithin(nowIso: string, untilIso: string): { count: number; earliestAt: string | null };
   failExpiredExhausted(nowIso: string): ScheduledMessage[];
-  updateOwned(id: string, userId: number, input: { content: string; options: ScheduledMessageOptions; scheduledFor: string }): ScheduledMessage | null;
+  updateOwned(id: string, userId: number, input: {
+    content: string; options: ScheduledMessageOptions; scheduledFor: string; credentialId?: string | null;
+  }): ScheduledMessage | null;
   cancelOwned(id: string, userId: number): 'cancelled' | 'not_found' | 'conflict';
   claimDue(
     nowIso: string, leaseMs: number, excludeSessionIds?: readonly string[], excludeUserIds?: readonly number[],
@@ -270,6 +276,8 @@ export function toPublicScheduledMessage(row: ScheduledMessage) {
     scheduledFor: row.scheduledFor, status: row.status, attempts: row.attempts,
     maxAttempts: row.maxAttempts, lastErrorCode: row.lastErrorCode, sentAt: row.sentAt,
     createdAt: row.createdAt, updatedAt: row.updatedAt,
+    // ADR-273 (feature on): the credential a scheduled new chat will start on.
+    ...(row.credentialId && row.options?.sessionTarget === 'new' && multiCredentialsEnabled() ? { credentialId: row.credentialId } : {}),
   };
 }
 
@@ -282,6 +290,16 @@ export function createScheduledMessagesService(deps: {
   dispatch(message: ScheduledMessage, user: ActiveUser, onCreated: (id: string) => void): Promise<ScheduledDispatchAcceptance>;
   /** ADR-243 §4 (M1): classifier port; absent = person-addressed texts are refused. */
   personNoteCheck?: PersonNoteCheck;
+  /**
+   * ADR-273 M5: the credential the member's turn would run on now (`sessionId`
+   * null for a message that opens a new chat); stored with the message. Absent
+   * = nothing stored, so the message runs on the default at dispatch (as today).
+   * `requested`: the credential picked for the new chat; throws a typed refusal
+   * (`code`, `statusCode`) when the member may not use it.
+   */
+  credentialAtCreation?(
+    userId: number, provider: string, sessionId: string | null, choice?: { model?: string | null; requested?: unknown },
+  ): string | null;
   audit(action: AuditAction, metadata: Record<string, unknown>, userId: number): void;
   now?: () => number;
   leaseMs?: number;
@@ -332,6 +350,33 @@ export function createScheduledMessagesService(deps: {
     const provider = deps.getSessionProvider(sessionId);
     if (!provider) throw new ScheduledMessageError('session_not_found', 404);
     return scheduledTurnOptions(provider, input).stored;
+  };
+
+  /** ADR-273 M5: the credential stored with a message, or null. Refuses only one the member picked. */
+  const credentialAtCreation = (
+    userId: number, sessionId: string, options: ScheduledMessageOptions, requested?: unknown,
+  ): string | null => {
+    const fresh = options.sessionTarget === 'new';
+    if (requested !== undefined && !fresh) throw new ScheduledMessageError('credential_needs_new_chat', 400);
+    const provider = deps.getSessionProvider(sessionId);
+    if (!provider || typeof deps.credentialAtCreation !== 'function') return null;
+    try {
+      return deps.credentialAtCreation(userId, provider, fresh ? null : sessionId, { model: options.model ?? null, requested });
+    } catch (error) {
+      const refusal = error as { code?: unknown; statusCode?: unknown; message?: string };
+      if (typeof refusal.code !== 'string' || typeof refusal.statusCode !== 'number') throw error;
+      throw new ScheduledMessageError(refusal.code, refusal.statusCode, refusal.message);
+    }
+  };
+
+  /** What an edit stores: a new pick, the current choice when the target changed, else what it had. */
+  const credentialAfterEdit = (existing: ScheduledMessage, options: ScheduledMessageOptions, requested: unknown): string | null => {
+    const kept = existing.credentialId ?? null;
+    if (!multiCredentialsEnabled()) return kept;
+    const sameTarget = (existing.options?.sessionTarget === 'new') === (options.sessionTarget === 'new');
+    return requested === undefined && sameTarget
+      ? kept
+      : credentialAtCreation(existing.userId, existing.sessionId, options, requested);
   };
 
   /** ADR-243 (M1, j): a person-addressed text is refused at create and edit (422 with the hint). */
@@ -676,12 +721,14 @@ export function createScheduledMessagesService(deps: {
         throw new ScheduledMessageError('scheduled_message_limit_reached', 409);
       }
       const sessionId = assertWritable(input.sessionId, userId);
+      const options = validatedOptions(sessionId, input.options);
       const row = deps.repository.create({
         userId,
         sessionId,
         content: assertNotANote(normalizeContent(input.content), userId, sessionId),
-        options: validatedOptions(sessionId, input.options),
+        options,
         scheduledFor: normalizeScheduledFor(input.scheduledFor, now()),
+        credentialId: credentialAtCreation(userId, sessionId, options, input.credentialId),
       });
       deps.audit('scheduled_message_created', { scheduledMessageId: row.id, sessionId: row.sessionId }, userId);
       return toPublicScheduledMessage(row);
@@ -702,6 +749,7 @@ export function createScheduledMessagesService(deps: {
         scheduledFor: input.scheduledFor === undefined
           ? existing.scheduledFor
           : normalizeScheduledFor(input.scheduledFor, now()),
+        credentialId: credentialAfterEdit(existing, options, input.credentialId),
       });
       if (!row) throw new ScheduledMessageError('scheduled_message_state_conflict', 409);
       deps.audit('scheduled_message_updated', { scheduledMessageId: row.id, sessionId: row.sessionId }, userId);

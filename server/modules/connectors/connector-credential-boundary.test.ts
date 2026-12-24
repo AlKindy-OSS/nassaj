@@ -22,6 +22,8 @@ const ALLOWED_OWNERS = new Set([
   'server/modules/connectors/connector-user-grant.service.ts',
   'server/modules/database/repositories/connector-auth.db.ts',
   'server/modules/voice/voice-transcription.service.ts',
+  // ADR-273: extra API keys, namespace 'credential' only.
+  'server/services/isolation/credential-extras.js',
   'server/services/isolation/provider-secrets-store.js',
 ]);
 

@@ -77,6 +77,15 @@ describe('a new chat starts on the server default agent', () => {
     expect(result.current.provider).toBe('claude');
   });
 
+  it('a saved default changes an untouched new chat but preserves an explicit selection', () => {
+    const untouched = renderChat();
+    const picked = renderChat();
+    act(() => picked.result.current.setProvider('opencode'));
+    act(() => { applyHarnessAvailabilityResponse({ ...SERVER_DEFAULT, default: 'claude', revision: 8 }); });
+    expect(untouched.result.current.provider).toBe('claude');
+    expect(picked.result.current.provider).toBe('opencode');
+  });
+
   // M1: a new chat that never sent keeps `selectedSession` null, and the chat
   // view is not remounted, so only the trigger / project tells a new chat began.
   it('a second "new chat" after an unsent one starts on the server default again', () => {
@@ -84,6 +93,17 @@ describe('a new chat starts on the server default agent', () => {
     act(() => chat.result.current.setProvider('opencode'));
     expect(chat.result.current.provider).toBe('opencode');
     chat.rerender({ selectedSession: null, selectedProject: null, newSessionTrigger: 2 });
+    expect(chat.result.current.provider).toBe('codex');
+  });
+
+  // ADR-273: "new chat on this credential" opens the next new chat on the same harness, once.
+  it('a new chat started on a credential keeps its harness, and the one after it does not', () => {
+    const session = { id: 's1', __provider: 'opencode' } as ProjectSession;
+    const chat = renderChat({ selectedSession: session, selectedProject: null, newSessionTrigger: 1 });
+    act(() => chat.result.current.keepProviderForNextChat('opencode'));
+    chat.rerender({ selectedSession: null, selectedProject: null, newSessionTrigger: 2 });
+    expect(chat.result.current.provider).toBe('opencode');
+    chat.rerender({ selectedSession: null, selectedProject: null, newSessionTrigger: 3 });
     expect(chat.result.current.provider).toBe('codex');
   });
 

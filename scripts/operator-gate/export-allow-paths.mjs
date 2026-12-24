@@ -33,7 +33,7 @@ import { fileURLToPath } from 'node:url';
 //   - the export builder, its test and the content linker describe OUR layout;
 //   - prepare-release-version.test.mjs asserts on the excluded release.yml, so its
 //     subject is absent in the public tree;
-//   - dependabot.yml, docker.yml and discord-release.yml are not part of the public
+//   - dependabot.yml, docker.yml, discord-release.yml and windows-desktop.yml are not part of the public
 //     workflow set, which is exactly ci.yml + release-generation.yml (ADR-174 §9.3).
 const DENY_EXACT = new Set([
     'server/modules/database/deletion-writer-inventory.test.ts',
@@ -42,6 +42,7 @@ const DENY_EXACT = new Set([
     '.github/workflows/discord-release.yml',
     '.github/workflows/docker.yml',
     '.github/workflows/release.yml',
+    '.github/workflows/windows-desktop.yml',
     'scripts/export-public.sh',
     'scripts/export-public.test.mjs',
     'scripts/link-content.sh',
@@ -92,6 +93,12 @@ const DENY_EXACT = new Set([
     // T-2244: the fast checks runner calls the excluded orchestrator's fastChecks on OUR main.
     'scripts/release-fast-checks.mjs',
     'scripts/lib/release-open-next-commit.mjs',
+    // T-2267: the installer builder imports the private leak rules; what it ships is public.
+    'scripts/build-public-installer.mjs',
+    'scripts/build-public-installer.test.mjs',
+    'scripts/lib/release-public-assets.mjs',
+    'scripts/release-public-assets.test.mjs',
+    'scripts/lib/public-git-env.mjs',
 ]);
 
 // Directory trees that must not ship even though they sit under an allowed prefix.
@@ -105,8 +112,12 @@ const DENY_EXACT = new Set([
 //   - scripts/proofs/ holds operator-run experiment proofs (probe/contract scripts
 //     plus their captured JSON evidence with our home paths and real session ids);
 //     nothing shipped imports them and their write-up lives in the private
-//     docs/evidence/, so the whole tree stays private like that write-up.
+//     docs/evidence/, so the whole tree stays private like that write-up;
+//   - the public installer's builder modules and acceptance harness follow their private
+//     builder; the script, its Node half and the PM2 lockfile beside them ship (T-2267).
 const DENY_PREFIXES = [
+    'scripts/lib/public-installer/',
+    'scripts/public-installer/acceptance/',
     'scripts/proofs/',
     'src/components/code-editor/utils/office/__fixtures__/ar/',
     'src/components/code-editor/utils/office/testing/fixtures/',
@@ -139,13 +150,15 @@ const ROOT_ALLOW = new Set([
     'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.preview.json',
     'vite.config.js', 'tailwind.config.js', 'postcss.config.js', 'eslint.config.js',
     'commitlint.config.js', 'index.html', 'share.html', '.nvmrc',
-    'eslint-style-lock-plugin.js', 'STYLE_LOCK.md',
-    '.gitignore', '.npmignore', '.release-it.json', 'release.sh',
+    'eslint-style-lock-plugin.js',
+    '.gitignore', 'release.sh', 'install.sh',
     '.env.example', 'ecosystem.config.example.cjs',
     'LICENSE', 'NOTICE', 'CONTRIBUTING.md', 'CHANGELOG.md',
+    // Community files (T-2266). A listed file that does not exist yet is simply not selected.
+    'README.md', 'README.ar.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md',
 ]);
 
-const APP_PREFIXES = ['src/', 'server/', 'shared/', 'public/', 'docker/', 'plugins/', 'redirect-package/'];
+const APP_PREFIXES = ['src/', 'server/', 'shared/', 'public/', 'plugins/', 'desktop/'];
 
 /**
  * Decide whether a tracked repository path is part of the PUBLIC export.
@@ -169,8 +182,8 @@ export function isPublicExportPath(relative) {
     if (relative.startsWith('ops/')) return OPS_ALLOW.has(relative);
 
     if (ROOT_ALLOW.has(relative)) return true;
-    // README.md and README.<lang>.md.
-    if (/^README(?:\.[^/]+)?\.md$/.test(relative)) return true;
+    // The style rules the shipped lint plugin enforces.
+    if (relative === 'docs/STYLE_LOCK.md') return true;
     // The team wiki ships as user documentation.
     if (relative.startsWith('docs/team-wiki/')) return true;
     // T-2213 (ADR-256): the release-note fragments of the next version. The client reads

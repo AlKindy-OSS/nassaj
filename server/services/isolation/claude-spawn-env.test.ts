@@ -36,9 +36,9 @@ describe('ADR-226 claudeSpawnEnvFor', () => {
 
   it('is the one call behind the Claude spawn, the engine and dsh', () => {
     const read = (rel: string) => fs.readFileSync(path.join(SERVER, rel), 'utf8');
-    assert.match(read('claude-sdk.js'), /sdkOptions\.env = claudeSpawnEnvFor\(assertModelRunActor\(ws\?\.userId\), sdkOptions\.env\)/);
-    assert.match(read('services/permission-parity/claude-parity-engine.js'), /claudeSpawnEnvFor\(userId, process\.env\)/);
-    assert.match(read('modules/providers/list/dsh/dsh-permission-parity.js'), /claudeSpawnEnvFor\(userId, process\.env\)/);
+    assert.match(read('claude-sdk.js'), /sdkOptions\.env = claudeSpawnEnvFor\(assertModelRunActor\(ws\?\.userId\), sdkOptions\.env, \{ credential: turnCredential \}\)/);
+    assert.match(read('services/permission-parity/claude-parity-engine.js'), /claudeSpawnEnvFor\(userId, process\.env,\s*\{ credential: /);
+    assert.match(read('modules/providers/list/dsh/dsh-permission-parity.js'), /claudeSpawnEnvFor\(userId, process\.env,\s*\{ credential: /);
     for (const rel of ['services/permission-parity/claude-parity-engine.js', 'modules/providers/list/dsh/dsh-permission-parity.js']) {
       assert.doesNotMatch(read(rel), /honorGrants:\s*false/, `${rel}: no grant-blind Claude env`);
     }

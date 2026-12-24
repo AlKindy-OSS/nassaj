@@ -1,3 +1,4 @@
+import { TurnCredentialReports, type TurnCredentialReport } from '@/services/isolation/turn-credential-report.js';
 import { stampWriterEpoch } from '@/shared/user-revocation-epoch.js';
 
 import { DeviceBoundSseStream, type DeviceSseResponse } from './device-bound-sse-stream.js';
@@ -6,6 +7,7 @@ import { DeviceBoundSseStream, type DeviceSseResponse } from './device-bound-sse
 export class SSEStreamWriter {
   private sessionId: string | null = null;
   private readonly stream: DeviceBoundSseStream;
+  private readonly credentialReports = new TurnCredentialReports();
   readonly isSSEStreamWriter = true;
 
   constructor(
@@ -36,7 +38,13 @@ export class SSEStreamWriter {
       this.stream.invalidateAccess(stale);
       return;
     }
-    this.stream.send(data);
+    const fields = this.credentialReports.fieldsFor(data, this.sessionId ?? (data as { sessionId?: string } | null)?.sessionId, this.userId);
+    this.stream.send(fields ? { ...(data as object), ...fields } : data);
+  }
+
+  /** ADR-273 §3.3: the credential this run used; its final frame carries it. */
+  noteTurnCredential(sessionId: string, report: TurnCredentialReport): void {
+    this.credentialReports.note(sessionId, report);
   }
 
   /** Rechecks immediately after registration and before headers or first data. */

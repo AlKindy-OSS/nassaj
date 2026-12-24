@@ -5,6 +5,10 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import { findWindowsProgram } from '../platform/windows-programs.js';
+
+import { CODEX_UPDATER_OFF_ARGS } from './harness-updater-switches.js';
+
 /*
  * T-1872: Nassaj launches the MACHINE-installed Codex CLI (the standalone
  * release that `~/.local/bin/codex` points at), never the npm copy bundled next
@@ -17,8 +21,8 @@ import { fileURLToPath } from 'node:url';
  * bytes. The executable path is always the realpath INSIDE the versioned release
  * directory, so re-pointing `current` after measurement cannot change what runs.
  *
- * This module must stay self-contained (no project imports): release and
- * measurement tests copy it alone into compiled runtime roots.
+ * Keep its imports few and listed in RESOLUTION_CHAIN when they choose the executable: release and
+ * measurement tests load it from compiled runtime roots.
  */
 
 const triples = Object.freeze({
@@ -35,7 +39,8 @@ export const CODEX_MACHINE_CLI_MISSING_MESSAGE = 'Codex غير مثبّت على
 
 /** Only the release's own root alias may be a symlink, and only to its entrypoint. */
 const ROOT_ALIAS = Object.freeze({ name: 'codex', target: 'bin/codex' });
-const RESOLUTION_CHAIN = Object.freeze([fileURLToPath(import.meta.url)]);
+const RESOLUTION_CHAIN = Object.freeze([import.meta.url, new URL('../platform/windows-programs.js', import.meta.url)]
+  .map(module => fileURLToPath(module)));
 
 const codexError = code => Object.assign(new Error(code), { code });
 
@@ -105,13 +110,17 @@ export const resolveCodexSdkSourceEntry = () => fileURLToPath(import.meta.resolv
  * The machine launcher path: server-process CODEX_PATH (absolute only), else
  * ~/.local/bin/codex. Deliberately takes no env argument — a member's resolved
  * provider env can never redirect the binary. No PATH lookup, no bundled copy.
+ * Windows: the codex.exe behind the npm or vendor install (windows-programs.js).
  */
 export function codexMachineLauncherPath() {
   const override = process.env.CODEX_PATH?.trim();
-  if (override) {
-    if (!path.isAbsolute(override)) throw codexError('PERMISSION_CODEX_PATH_NOT_ABSOLUTE');
-    return override;
+  if (override && !path.isAbsolute(override)) throw codexError('PERMISSION_CODEX_PATH_NOT_ABSOLUTE');
+  if (process.platform === 'win32') {
+    const found = findWindowsProgram('codex', { override });
+    if (!found) throw codexError(override ? 'PERMISSION_CODEX_EXECUTABLE_INVALID' : CODEX_MACHINE_CLI_MISSING);
+    return found;
   }
+  if (override) return override;
   return path.join(os.homedir(), '.local', 'bin', 'codex');
 }
 
@@ -340,13 +349,14 @@ export function codexLaunchOptions(env, identity) {
 export const shellQuote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
 
 /**
- * Build a shell command that runs this identity's executable (never a PATH `codex`).
+ * Build a shell command that runs this identity's executable (never a PATH `codex`), which never
+ * updates itself there (ADR-275 S5).
  * @param {{ executablePath: string } | null} identity
  * @param {readonly string[]} [args]
  */
 export const codexShellCommand = (identity, args = []) => {
   if (!identity?.executablePath) throw codexError('PERMISSION_CODEX_IDENTITY_REQUIRED');
-  return [identity.executablePath, ...args].map(shellQuote).join(' ');
+  return [identity.executablePath, ...CODEX_UPDATER_OFF_ARGS, ...args].map(shellQuote).join(' ');
 };
 
 /** Reject wrappers even when placed at a familiar native-package pathname. */

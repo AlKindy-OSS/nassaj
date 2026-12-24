@@ -1,7 +1,12 @@
-import { getAntigravityModelCatalog } from '@/modules/providers/list/antigravity/antigravity-catalog.client.js';
-import { readAntigravityModelsFromCli } from '@/modules/providers/list/antigravity/antigravity-models-cli.client.js';
+import { lastAgyReplyModel } from '@/modules/providers/list/antigravity/agy-transcript-identity.js';
+import { forgetAntigravityCatalogAccount, getAntigravityModelCatalog } from '@/modules/providers/list/antigravity/antigravity-catalog.client.js';
+import { forgetAgyModelsCliAccount, readAntigravityModelsFromCli } from '@/modules/providers/list/antigravity/antigravity-models-cli.client.js';
+import { readPinnedTail } from '@/modules/providers/shared/pinned-tail.js';
+import { withRecordedTranscript } from '@/modules/providers/shared/session-transcript-reader.js';
+import type { CredentialHandle } from '@/services/isolation/credential-choice.js';
 import type { IProviderModels } from '@/shared/interfaces.js';
 import type {
+  ProviderCatalogReadOptions,
   ProviderChangeActiveModelInput,
   ProviderCurrentActiveModel,
   ProviderModelsDefinition,
@@ -9,6 +14,7 @@ import type {
 } from '@/shared/types.js';
 import {
   buildDefaultProviderCurrentActiveModel,
+  readObjectRecord,
   writeProviderSessionActiveModelChange,
 } from '@/shared/utils.js';
 
@@ -50,6 +56,18 @@ export const ANTIGRAVITY_FALLBACK_MODELS: ProviderModelsDefinition = {
   DEFAULT: 'auto',
 };
 
+/** Model of the last reply in transcript text; a malformed line never hides the others. */
+function lastModelInTranscript(text: string): string | null {
+  return lastAgyReplyModel(text.split('\n').flatMap((line) => {
+    try {
+      const record = readObjectRecord(JSON.parse(line));
+      return record ? [record] : [];
+    } catch {
+      return [];
+    }
+  }));
+}
+
 export class AntigravityProviderModels implements IProviderModels {
   /**
    * Resolves the Antigravity model catalog, most-authoritative source first:
@@ -68,16 +86,38 @@ export class AntigravityProviderModels implements IProviderModels {
    * "nothing" without spawning or reading the operator's files, and the caller
    * gets the degraded fallback.
    */
-  async getSupportedModels(userId?: string | number | null): Promise<ProviderModelsDefinition> {
+  async getSupportedModels(
+    userId?: string | number | null,
+    credential?: CredentialHandle | null,
+    options?: ProviderCatalogReadOptions,
+  ): Promise<ProviderModelsDefinition> {
     const identity = userId ?? null;
-    const cliCatalog = await readAntigravityModelsFromCli(identity);
+    const cliCatalog = await readAntigravityModelsFromCli(identity, options, credential ?? undefined);
     if (cliCatalog) {
       return cliCatalog;
     }
-    return getAntigravityModelCatalog(identity);
+    return getAntigravityModelCatalog(identity, options, credential ?? undefined);
   }
 
-  async getCurrentActiveModel(): Promise<ProviderCurrentActiveModel> {
+  forgetAccount(userId: string | number): void {
+    forgetAgyModelsCliAccount(userId);
+    forgetAntigravityCatalogAccount(userId);
+  }
+
+  /**
+   * The model of the chat's last reply, which its next turn runs on (T-2274), or
+   * `auto` when no reply names one. Callers check read access to the session first.
+   */
+  async getCurrentActiveModel(sessionId?: string): Promise<ProviderCurrentActiveModel> {
+    try {
+      const model = sessionId?.trim()
+        ? await withRecordedTranscript(sessionId, 'antigravity', 'models',
+          async (transcript) => lastModelInTranscript(await readPinnedTail(transcript.fd)))
+        : null;
+      if (model) return { model };
+    } catch (error) {
+      console.warn('[AntigravityProvider] last model unreadable:', error instanceof Error ? error.message : error);
+    }
     return buildDefaultProviderCurrentActiveModel(ANTIGRAVITY_FALLBACK_MODELS);
   }
 

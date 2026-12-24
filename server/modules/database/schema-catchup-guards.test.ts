@@ -20,6 +20,7 @@ const DDL_OWNERS: Readonly<Record<string, string>> = Object.freeze({
   'modules/database/migrations.ts': 'ordinary migrations own the DDL constants',
   'modules/database/schema.ts': 'schema constants',
   'modules/database/admitted-schema-catchup.ts': 'the catch-up itself',
+  'modules/database/schema-catchup-registry.ts': 'the group names; one group is named after its first table',
   'modules/database/deletion-dependency-manifest.ts': 'ADR-241 column inventory, no SQL on these columns',
 });
 
@@ -48,11 +49,15 @@ const listSourceFiles = (directory: string, out: string[] = []): string[] => {
 
 const STRING_LITERAL = /`(?:\\[\s\S]|[^`\\])*`|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g;
 const word = (name: string) => new RegExp(`\\b${name}\\b`);
+/** A one-word object name (`credentials`) is also ordinary prose, so it counts only as an SQL operand. */
+const objectReference = (name: string) => (name.includes('_')
+  ? word(name)
+  : new RegExp(`\\b(?:FROM|JOIN|INTO|UPDATE|TABLE|ON)\\s+${name}\\b`));
 
 /** True when the file's string literals name one of the group's objects. */
 const touchesGroup = (literals: string, group: SchemaGroup): boolean => {
   const objects = ADMITTED_GROUP_OBJECTS[group];
-  if (objects.names.some(name => word(name).test(literals))) return true;
+  if (objects.names.some(name => objectReference(name).test(literals))) return true;
   return objects.columns.some(spec => word(spec.table).test(literals) && word(spec.column).test(literals));
 };
 

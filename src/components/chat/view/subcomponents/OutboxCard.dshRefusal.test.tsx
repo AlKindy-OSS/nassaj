@@ -10,7 +10,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import ar from '../../../../i18n/locales/ar/chat.json';
 import en from '../../../../i18n/locales/en/chat.json';
 import { DSH_REFUSAL_CODES } from '../../utils/dshRefusal';
-import { resolveOutboxVerdict, type OutboxEntry } from '../../utils/messageOutbox';
+import { consumeOutboxIngressVerdict, resolveOutboxVerdict, type OutboxEntry } from '../../utils/messageOutbox';
 import { SERVER_ERROR_CODE_KEYS } from '../../utils/serverErrorMessage';
 
 import OutboxCard from './OutboxCard';
@@ -97,6 +97,21 @@ describe('dsh refusal copy', () => {
     } as never, { isActiveViewSession: true, readErrorCode: (m) => (m as { code: string }).code, readErrorDetail: () => null });
     expect(verdict).toMatchObject({ detail: 'busy' });
   });
+});
+
+describe('T-2273: Claude not started because secrets would not be hidden', () => {
+  it.each([[undefined, en.serverError.claude_redaction_unavailable], ['hooks_disabled', en.serverError.claude_redaction_hooks_disabled]])(
+    'the card keeps the draft and says the cause (%s) in the user\'s language only', (reason, sentence) => {
+      const verdict = consumeOutboxIngressVerdict({ kind: 'error', clientMsgId: 'm1', provider: 'claude',
+        code: 'claude_redaction_unavailable', content: 'server text', ...(reason ? { reason } : {}) });
+      expect(verdict).toMatchObject({ action: 'fail', code: 'claude_redaction_unavailable', detail: reason ?? null });
+      render(<OutboxCard entry={{ ...entry('claude_redaction_unavailable'), reasonDetail: reason ?? null }}
+        onRetry={noop} onEdit={noop} onDelete={noop} onVerify={noop} />);
+      const card = screen.getByTestId('outbox-card');
+      expect(card.textContent).toContain(sentence);
+      expect(card.textContent).toContain('my draft');
+      expect(card.textContent).not.toContain('hooks_disabled');
+    });
 });
 
 describe('retired code', () => {

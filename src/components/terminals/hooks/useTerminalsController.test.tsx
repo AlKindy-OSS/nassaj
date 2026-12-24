@@ -92,6 +92,25 @@ describe('useTerminalsController enabled gate', () => {
     expect(result.current.isLoading).toBe(false);
   });
 
+  it('a create the sandbox refused says so instead of the generic failure', async () => {
+    fetchMock.mockResolvedValueOnce(okList());
+    const { result } = renderHook(() => useTerminalsController({ enabled: true }));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    const refusal = { error: 'server text', code: 'sandbox_refused' };
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, json: async () => refusal });
+    await act(async () => { expect(await result.current.createTerminal()).toBeNull(); });
+    expect(JSON.stringify(result.current)).toContain('errors.sandboxRefused');
+    expect(JSON.stringify(result.current)).not.toContain('errors.createFailed');
+  });
+
+  it('every language has the text for a create the sandbox refused', () => {
+    const files = import.meta.glob<{ errors: Record<string, string> }>('../../../i18n/locales/*/terminals.json', { eager: true, import: 'default' });
+    const texts = Object.values(files).map(({ errors }) => errors.sandboxRefused);
+    expect(texts.length).toBeGreaterThanOrEqual(12);
+    expect(texts.every((text) => text?.length > 40)).toBe(true);
+    expect(new Set(texts).size).toBe(texts.length);
+  });
+
   it('a 403 while enabled sets the error without a console error', async () => {
     fetchMock.mockResolvedValue({ ok: false, status: 403, json: async () => ({}) });
     const { result } = renderHook(() => useTerminalsController({ enabled: true }));

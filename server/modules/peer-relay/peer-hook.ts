@@ -6,7 +6,7 @@
  * mode it is a no-op. In `relay` mode:
  *   - SendMessage: grammar-first classification; a session address becomes a
  *     relay row and the deny reason states success; subagent recipients pass.
- *   - ListAgents/ListPeers: replaced by the caller user's own sessions.
+ *   - ListAgents/ListPeers: replaced by the sessions the caller can see.
  *   - CronCreate/ScheduleWakeup/RemoteTrigger/Workflow: denied while the
  *     effective hop is > 0 (ح-2 a), subagents included.
  *   - control_sessions (ADR-254): denied while the effective hop is > 0, in
@@ -17,8 +17,9 @@
 import { SESSION_CONTROL_TOOL } from '@/modules/session-control/index.js';
 
 import { effectiveHop, nextHop, PEER_SCHEDULING_TOOLS, schedulingDenied } from './peer-policy.js';
-import { classifyRecipient, readRecipient, type ListedSession, type RecipientClass } from './peer-recipient.js';
+import { classifyRecipient, readRecipient, type ListedSession, type RecipientClass, type SessionMatcher } from './peer-recipient.js';
 import type { PeerRunState } from './peer-run.js';
+import type { PeerListRequest } from './peer-session-list.js';
 import type { PeerSendOutcome, PeerSendRequest } from './peer-relay.service.js';
 
 export const PEER_HOOK_MATCHER = 'SendMessage|ListAgents|ListPeers|CronCreate|ScheduleWakeup|RemoteTrigger|Workflow|'
@@ -31,14 +32,17 @@ export type PeerHookDependencies = {
   /** ADR-218 registry: is `value` an agent id of this session. */
   isKnownAgent: (sessionId: string, value: string) => boolean;
   agentOriginHop: (sessionId: string, agentId: string) => number;
-  listOwnSessions: (userId: number | null, excludeSessionId: string | null) => ListedSession[];
-  formatSessionList: (sessions: readonly ListedSession[]) => string;
+  /** The sessions `run` can see that pass `matches`, except the calling one (recipient resolution). */
+  findSessions: (run: PeerRunState, excludeSessionId: string | null, matches: SessionMatcher) => ListedSession[];
+  /** The ListAgents answer: one page of those sessions, described. */
+  describeSessions: (request: PeerListRequest) => string;
   enqueue: (request: PeerSendRequest) => PeerSendOutcome;
   audit: (action: 'peer_relay_unregistered_agent_send', userId: number | null, metadata: Record<string, unknown>) => void;
 };
 
 type HookInput = {
   hook_event_name?: unknown; tool_name?: unknown; tool_input?: unknown; session_id?: unknown; agent_id?: unknown;
+  cwd?: unknown;
 };
 
 export type PreToolUseDecision = Record<string, never> | {
@@ -71,21 +75,39 @@ function readMessage(toolInput: unknown): { text: string | null; structured: boo
   return { text: null, structured: value !== undefined && value !== null };
 }
 
-/** The relayed send: identity from the run entry, hop from the run (never the input). */
+const notSent = (text: string): PeerSendOutcome => ({ status: 'refused', id: null, text });
+
+/** The relayed send of any harness: identity from the run entry, hop from the run (never the input). */
+export function sendToSession(ctx: CallContext, targetSessionId: string,
+  input: { message: string; summary: unknown; notifyWhenIdle: boolean }, enqueue: PeerHookDependencies['enqueue']): PeerSendOutcome {
+  if (!input.message.trim()) return notSent('refused: an empty message cannot be relayed');
+  const hop = nextHop(ctx.effective);
+  if (hop === null) return notSent('refused: hop limit reached (4); this message would extend a relay chain too far');
+  if (!ctx.sessionId) return notSent('relay unavailable: the sending session has no id yet');
+  return enqueue({
+    run: ctx.run, senderSessionId: ctx.sessionId, senderAgentId: ctx.agentId, targetSessionId,
+    message: input.message, summary: typeof input.summary === 'string' ? input.summary : null, hop,
+    notifyWhenIdle: input.notifyWhenIdle,
+  });
+}
+
+/** SendMessage as Claude calls it; the deny reason carries the outcome. */
 function relaySend(ctx: CallContext, target: { sessionId: string }, toolInput: unknown, deps: PeerHookDependencies): PreToolUseDecision {
   const message = readMessage(toolInput);
   if (message.structured) return denyWith('refused: structured messages (shutdown or plan approval) cannot be relayed to a session');
-  if (!message.text || !message.text.trim()) return denyWith('refused: an empty message cannot be relayed');
-  const hop = nextHop(ctx.effective);
-  if (hop === null) return denyWith('refused: hop limit reached (4); this message would extend a relay chain too far');
-  if (!ctx.sessionId) return denyWith('relay unavailable: the sending session has no id yet');
   const input = toolInput as Record<string, unknown>;
-  const outcome = deps.enqueue({
-    run: ctx.run, senderSessionId: ctx.sessionId, senderAgentId: ctx.agentId, targetSessionId: target.sessionId,
-    message: message.text, summary: typeof input.summary === 'string' ? input.summary : null, hop,
-    notifyWhenIdle: input.notify_when_idle === true,
-  });
-  return denyWith(outcome.text);
+  return denyWith(sendToSession(ctx, target.sessionId, { message: message.text ?? '', summary: input.summary,
+    notifyWhenIdle: input.notify_when_idle === true }, deps.enqueue).text);
+}
+
+const AMBIGUOUS_SHOWN = 10;
+
+/** Several listed sessions share the title: name them, never pick one. */
+export function ambiguousText(candidates: readonly string[], listTool: string): string {
+  const more = candidates.length - AMBIGUOUS_SHOWN;
+  return `refused: ${candidates.length} sessions have that title; send again to the one you mean by id: `
+    + candidates.slice(0, AMBIGUOUS_SHOWN).map((id) => `nassaj:${id}`).join(', ')
+    + (more > 0 ? ` and ${more} more (use ${listTool})` : '');
 }
 
 function onSendMessage(ctx: CallContext, toolInput: unknown, deps: PeerHookDependencies): PreToolUseDecision {
@@ -94,7 +116,7 @@ function onSendMessage(ctx: CallContext, toolInput: unknown, deps: PeerHookDepen
   const sessionId = ctx.sessionId;
   const verdict: RecipientClass = classifyRecipient(recipient, {
     isKnownAgent: (value) => Boolean(sessionId) && deps.isKnownAgent(sessionId as string, value),
-    listedSessions: () => deps.listOwnSessions(ctx.run.userId, sessionId),
+    findSessions: (matches) => deps.findSessions(ctx.run, sessionId, matches),
   });
   if (verdict.kind === 'allow') return ALLOW;
   if (verdict.kind === 'allow-audit') {
@@ -102,11 +124,12 @@ function onSendMessage(ctx: CallContext, toolInput: unknown, deps: PeerHookDepen
     return ALLOW;
   }
   if (verdict.kind === 'deny') {
-    return denyWith('refused: that recipient is not a known agent of this session or one of your nassaj sessions; '
-      + 'use ListAgents to see the sessions you can message');
+    return denyWith(verdict.reason === 'ambiguous_title' ? ambiguousText(verdict.candidates, ctx.run.tools.list)
+      : 'refused: that recipient is not a known agent of this session or a nassaj session you can see; '
+        + `use ${ctx.run.tools.list} to see the sessions you can message`);
   }
   if ('unresolved' in verdict.target) {
-    return denyWith('refused: that address does not resolve to one of your nassaj sessions; use ListAgents');
+    return denyWith(`refused: that address does not resolve to a nassaj session you can see; use ${ctx.run.tools.list}`);
   }
   return relaySend(ctx, verdict.target, toolInput, deps);
 }
@@ -124,7 +147,11 @@ export function decidePeerToolUse(run: PeerRunState, input: HookInput, deps: Pee
       ? denyWith(`${tool} is not available in a turn woken by another session (no scheduling from relayed work)`)
       : ALLOW;
   }
-  if (LIST_TOOLS.has(tool)) return denyWith(deps.formatSessionList(deps.listOwnSessions(run.userId, ctx.sessionId)));
+  if (LIST_TOOLS.has(tool)) {
+    return denyWith(deps.describeSessions({ run, sessionId: ctx.sessionId,
+      cwd: typeof input.cwd === 'string' ? input.cwd : null,
+      cursor: (input.tool_input as { cursor?: unknown } | null | undefined)?.cursor }));
+  }
   if (tool === 'SendMessage') return onSendMessage(ctx, input.tool_input, deps);
   return ALLOW;
 }

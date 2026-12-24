@@ -117,7 +117,7 @@ function renderComposer(overrides: Record<string, unknown> = {}) {
     engineProvider: null,
     permissionMode: 'default',
     cyclePermissionMode: () => {},
-    cursorModel: 'cursor', claudeModel: 'claude', codexModel: 'gpt-5',
+    claudeModel: 'claude', codexModel: 'gpt-5',
     antigravityModel: 'ag', opencodeModel: 'oc', hermesModel: 'hermes', kimiModel: 'kimi',
     deepseekModel: 'deepseek', glmModel: 'glm', qwenModel: 'qwen',
     isLoading: false,

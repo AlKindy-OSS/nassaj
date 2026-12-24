@@ -122,6 +122,8 @@ export type GuardModelSwitchInput = {
   }) => Promise<boolean>;
   /** Called with the neutral "couldn't verify" line when the server cannot measure. */
   onUnknown: (line: string) => void;
+  /** T-2274: the same model on another thinking level: its size is the same, so nothing is measured. */
+  isLevelChange?: boolean;
 };
 
 /**
@@ -130,6 +132,7 @@ export type GuardModelSwitchInput = {
  */
 export async function guardModelSwitch(input: GuardModelSwitchInput): Promise<boolean> {
   const { t, model } = input;
+  if (input.isLevelChange) return true;
   const report = await fetchContextFit(input.fetcher, input.provider, input.sessionId, model);
   if (!report || report.verdict === 'fits') return true;
   if (report.verdict === 'unknown' || report.used === null || report.budget === null) {

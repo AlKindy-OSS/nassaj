@@ -26,7 +26,7 @@ describe('permission mode display (composer bar and schedules)', () => {
   });
 
   it('flags only the modes that act without asking', () => {
-    expect(['default', 'acceptEdits', 'auto', 'bypassPermissions', 'plan', undefined].map(isUnattendedRiskMode))
+    expect(['default', 'acceptEdits', 'auto', 'bypassPermissions', 'plan', undefined].map((mode) => isUnattendedRiskMode(mode, 'claude')))
       .toEqual([false, false, true, true, false, false]);
   });
 });

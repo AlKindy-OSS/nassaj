@@ -38,6 +38,7 @@ import type { Dirent } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
+import { resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
 import type { BillingAnchorSource } from '@/shared/types.js';
 import { readObjectRecord, readOptionalString } from '@/shared/utils.js';
@@ -136,14 +137,29 @@ type ProviderEnvResolver = (
   userId: string | number | null,
   provider: string,
   baseEnv?: NodeJS.ProcessEnv,
+  mode?: string,
+  options?: { credential?: unknown },
 ) => NodeJS.ProcessEnv;
+
+/**
+ * ADR-273 §3.2 rule READ: the tree of the member's current choice for the unit
+ * (a grantee reads the grantor's tree, as before P1).
+ */
+function memberChoiceEnv(
+  userId: string | number | null,
+  provider: string,
+  baseEnv?: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  const credential = resolveCredentialChoice({ user: userId, unit: provider });
+  return (resolveProviderEnv as ProviderEnvResolver)(userId, provider, baseEnv, 'chat', { credential });
+}
 
 function providerEnv(
   provider: string,
   userId: string | number | null,
   deps: BillingAnchorDeps,
 ): NodeJS.ProcessEnv | null {
-  const resolve = deps.resolveEnv ?? (resolveProviderEnv as ProviderEnvResolver);
+  const resolve = deps.resolveEnv ?? memberChoiceEnv;
   try {
     return resolve(userId, provider, deps.env ?? process.env) ?? null;
   } catch {

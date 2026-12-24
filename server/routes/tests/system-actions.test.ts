@@ -25,6 +25,8 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import * as realChildProcess from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -120,6 +122,9 @@ const {
   setServerCandidateInspectorForTests, setOidReceiptReaderForTests, readOidTransactionReceipts,
   setSourceUpdateActivationResolverForTests, setSourceActivationPreparerForTests, findSourceUpdateActivation,
 } = await import('../system.js');
+const { sourceUpdateJobsDb, hashSourceUpdateIdempotencyKey, sourceUpdateRequestFingerprint } =
+  await import('@/modules/database/repositories/source-update-jobs.db.js');
+const writerLease = await import('../../services/update-writer-lease.js');
 
 closeConnection();
 await initializeDatabase();
@@ -1182,12 +1187,6 @@ async function retryTripleTargetFixture(root: string, state: any, previousTarget
 }
 
 /* ---- B-1448: open terminals and a contended update lock defer a source activation ---- */
-
-const { sourceUpdateJobsDb, hashSourceUpdateIdempotencyKey, sourceUpdateRequestFingerprint } =
-  await import('@/modules/database/repositories/source-update-jobs.db.js');
-const writerLease = await import('../../services/update-writer-lease.js');
-const { createHash } = await import('node:crypto');
-const { writeFileSync } = await import('node:fs');
 
 /** A consented job in restart_queued and its bound safe-restart row, plus a resolver for it. */
 function consentedSourceActivation(beginUpdate: () => Promise<unknown>) {

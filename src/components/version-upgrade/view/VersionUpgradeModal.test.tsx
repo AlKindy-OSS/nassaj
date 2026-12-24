@@ -1532,6 +1532,25 @@ describe('VersionUpgradeModal tidy bottom area (T-2022)', () => {
     expect(footer.contains(toggle)).toBe(false);
   });
 
+  it('shows the missing protocol warning before starting an update', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(200, {})));
+    routeFetch({});
+    renderModal();
+    expect(await screen.findByText(arCommon.versionUpdate.blockedReasons.protocol_unavailable)).not.toBeNull();
+  });
+
+  it('omits the missing protocol warning when a resumed update has succeeded', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(200, {})));
+    localStorage.setItem(UPDATE_ATTEMPT_STORAGE_KEY, JSON.stringify({
+      idempotencyKey: 'k', jobId: 'tidy-1', statusUrl: STATUS_URL, targetVersion: '2.2.0.1', createdAt: Date.now(),
+    }));
+    serve({ state: 'activated', abandonable: false, abandonBlockedReason: 'terminal' });
+    renderModal();
+    await screen.findByRole('button', { name: 'إعادة تحميل' });
+    expect(screen.getByRole('button', { name: /9 خطوات مكتملة/ })).not.toBeNull();
+    expect(screen.queryByText(arCommon.versionUpdate.blockedReasons.protocol_unavailable)).toBeNull();
+  });
+
   it('success state: reload button, no cancel action, no resumed note, no strategy line', async () => {
     localStorage.setItem(UPDATE_ATTEMPT_STORAGE_KEY, JSON.stringify({
       idempotencyKey: 'k', jobId: 'tidy-1', statusUrl: STATUS_URL, targetVersion: '2.2.0.1', createdAt: Date.now(),
@@ -1561,7 +1580,7 @@ describe('VersionUpgradeModal never shows contradictory lines (B-1448)', () => {
   const SNAP_C = 'c'.repeat(32);
   const CLOSE_URL = '/api/system/update/jobs/term-1/close-terminals';
   const terminals = (count: number, snapshot: string) => ({
-    count, attached: count, detached: 0, usernames: ['Nawras'], detachedClosesAt: null, snapshot,
+    count, attached: count, detached: 0, usernames: ['Nader'], detachedClosesAt: null, snapshot,
   });
   const queuedJob = (autoActivation: Record<string, unknown> | null, extra: Record<string, unknown> = {}) => ({
     state: 'restart_queued', targetVersion: '1.45.0.0', strategy: 'git-checkout-v2', autoActivate: true,
@@ -1613,7 +1632,7 @@ describe('VersionUpgradeModal never shows contradictory lines (B-1448)', () => {
       () => response(200, { jobId: 'term-1', status: 'closed', closed: 1, remaining: 0, activation: 'triggered' }));
     renderModal();
     const waiting = (await screen.findByText('بانتظار إغلاق 1 طرفية مفتوحة')).closest('li') as HTMLElement;
-    expect(waiting.textContent).toContain('أصحابها: Nawras');
+    expect(waiting.textContent).toContain('أصحابها: Nader');
     await closeOne(/أغلق 1 طرفية وحدّث/);
     expect(await screen.findByText(/أُغلقت 1 طرفية/)).not.toBeNull();
     // Let a few polls land with the same (now stale) set.

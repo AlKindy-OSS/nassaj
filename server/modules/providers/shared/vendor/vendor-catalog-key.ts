@@ -1,5 +1,5 @@
-import { credentialPrincipalId } from '@/services/isolation/credential-principal.js';
-import { resolveSlotKey } from '@/services/isolation/provider-slot-key.js';
+import type { CredentialHandle } from '@/services/isolation/credential-choice.js';
+import { resolveChosenSlotKey, resolveHandleSlotKey } from '@/services/isolation/chosen-slot-key.js';
 import {
   ANONYMOUS_CATALOG_IDENTITY,
   type CatalogIdentity,
@@ -22,7 +22,9 @@ export function resolveVendorCatalogKey(
   // The store types this as its own VendorProvider union; the catalog clients
   // pass their literal provider id, so the cast stays at this single seam rather
   // than at each of the three call sites.
-  provider: Parameters<typeof resolveSlotKey>[1],
+  provider: Parameters<typeof resolveChosenSlotKey>[1],
+  // ADR-273 §4: the credential the picker asks about; default, the member's current choice.
+  credential: CredentialHandle | null = null,
 ): string | null {
   // '' and the anonymous bucket are both "no member asked" — neither is a member
   // id, and neither may reach the store, which throws on an implicit scope by
@@ -37,7 +39,7 @@ export function resolveVendorCatalogKey(
 
   try {
     if (member === null) return null;
-    return resolveSlotKey(credentialPrincipalId(member, provider), provider)?.key ?? null;
+    return (credential ? resolveHandleSlotKey(credential, provider) : resolveChosenSlotKey(member, provider))?.key ?? null;
   } catch {
     // Fail-soft is this site's own contract, not the resolver's: a bad scope
     // must degrade to the built-in fallback catalog, never surface as a 500.

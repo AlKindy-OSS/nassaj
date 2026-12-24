@@ -95,6 +95,18 @@ describe('BtwOverlay', () => {
     expect(alert.textContent).not.toContain('raw server text');
   });
 
+  it('T-2273: a side question refused because secrets would not be hidden shows the chat\'s own sentence', () => {
+    const state: BtwState = {
+      btwId: 'b1', forkStatus: 'idle', question: 'سؤال', answer: '', status: 'error',
+      errorCode: 'claude_redaction_unavailable', errorMessage: 'raw server text',
+    };
+    const { rerender } = render(<BtwOverlay state={state} onClose={() => {}} />);
+    expect(screen.getByRole('alert').textContent).toContain('serverError.claude_redaction_unavailable');
+    rerender(<BtwOverlay state={{ ...state, errorReason: 'hooks_disabled' }} onClose={() => {}} />);
+    expect(screen.getByRole('alert').textContent).toContain('serverError.claude_redaction_hooks_disabled');
+    expect(screen.getByRole('alert').textContent).not.toContain('raw server text');
+  });
+
   it('يسقط لرسالة الخادم الخام عند كود خطأ غير معروف', () => {
     const state: BtwState = {
       btwId: 'b1', forkStatus: 'idle',

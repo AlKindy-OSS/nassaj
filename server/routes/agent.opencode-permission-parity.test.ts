@@ -30,7 +30,6 @@ mock.module('@/claude-sdk.js', {
     isClaudeSDKSessionActive: () => false,
   },
 });
-mock.module('@/cursor-cli.js', { namedExports: { spawnCursor: recorder('cursor') } });
 mock.module('@/openai-codex.js', { namedExports: { queryCodex: recorder('codex') } });
 mock.module('@/opencode-cli.js', { namedExports: { spawnOpenCode: recorder('opencode') } });
 // ADR-152 A1 §3.5: the credential gate is covered by credential-gate.entry-points.test.ts;
@@ -50,6 +49,7 @@ const {
 const { currentApiKeyFence } = await import('@/modules/database/repositories/api-key-fence.fixture.js');
 const { setExternalApiEnabled } = await import('@/services/external-api-config.js');
 const { default: agentRouter } = await import('./agent.js');
+const { CODEX_POLICY_MODE } = await import('@/services/permission-parity/codex-policy-mode.js');
 
 const issued: Array<{ provider: string; execution: object }> = [];
 let server: Server;
@@ -57,11 +57,11 @@ let baseUrl = '';
 let apiKey = '';
 let projectPath = '';
 
-async function agent(provider: string): Promise<{ status: number; body: unknown }> {
+async function agent(provider: string, extra: Options = {}): Promise<{ status: number; body: unknown }> {
   const response = await fetch(`${baseUrl}/api/agent`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-    body: JSON.stringify({ projectPath, message: 'hello', provider, stream: false }),
+    body: JSON.stringify({ projectPath, message: 'hello', provider, stream: false, ...extra }),
   });
   const text = await response.text();
   return { status: response.status, body: text ? JSON.parse(text) : {} };
@@ -139,6 +139,17 @@ describe('B-1707 REST permission parity', () => {
     } finally {
       if (previous === undefined) delete process.env.NASSAJ_OPENCODE_CARRIER;
       else process.env.NASSAJ_OPENCODE_CARRIER = previous;
+    }
+  });
+
+  it('Codex keeps its sandbox ceiling and is judged in the mode Claude is, whatever the body says', async () => {
+    const lookalikes = { permissionMode: 'plan', codexPolicyMode: 'plan', CODEX_POLICY_MODE: 'plan', 'nassaj.codexPolicyMode': 'plan' };
+    for (const extra of [{}, lookalikes]) {
+      launched.length = 0;
+      const codex = optionsOf('codex', await agent('codex', extra));
+      assert.equal(codex.permissionMode, 'acceptEdits', 'the sandbox ceiling (T-884)');
+      assert.equal((codex as Record<symbol, unknown>)[CODEX_POLICY_MODE], 'bypassPermissions', 'the rules Claude is held to here');
+      assert.deepEqual(Object.keys(codex).filter((key) => key in lookalikes), ['permissionMode']);
     }
   });
 });

@@ -1,6 +1,8 @@
+import type { CredentialHandle } from '@/services/isolation/credential-choice.js';
 import type { IProviderModels } from '@/shared/interfaces.js';
 import type {
   LLMProvider,
+  ProviderCatalogReadOptions,
   ProviderChangeActiveModelInput,
   ProviderCurrentActiveModel,
   ProviderModelsDefinition,
@@ -54,8 +56,16 @@ export class VendorModelsProvider implements IProviderModels {
    * silent null. T-1260 renamed it away from the store's system scope: this
    * value picks a CACHE BUCKET, and must not double as "spend the org's key".
    */
-  async getSupportedModels(userId?: string | number | null): Promise<ProviderModelsDefinition> {
-    return this.catalog.getCatalog(userId ?? ANONYMOUS_CATALOG_IDENTITY);
+  async getSupportedModels(
+    userId?: string | number | null,
+    credential: CredentialHandle | null = null,
+    options?: ProviderCatalogReadOptions,
+  ): Promise<ProviderModelsDefinition> {
+    return this.catalog.getCatalog(userId ?? ANONYMOUS_CATALOG_IDENTITY, credential, options);
+  }
+
+  forgetAccount(userId: string | number): void {
+    this.catalog.forgetAccount(userId);
   }
 
   async getCurrentActiveModel(): Promise<ProviderCurrentActiveModel> {

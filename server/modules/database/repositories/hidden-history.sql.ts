@@ -1,6 +1,6 @@
 /**
  * ADR-229: the one SQL predicate that hides the past conversations of removed
- * harnesses (kimi, qwen, hermes) from display reads.
+ * harnesses (kimi, qwen, hermes, cursor) from display reads.
  *
  * The id list is NOT copied here: it is read from HIDDEN_HISTORY_PROVIDER_IDS.
  * The ids are compile-time constants, never caller input; each is still checked

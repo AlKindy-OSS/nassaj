@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { verifiedReleaseNode } from './release-host-profile.mjs';
+import { testRunIsTraced } from './test-report-guard.mjs';
 
 /** Names a suite or npm script resolves from PATH; none may be shadowed ahead of the release Node. */
 const NODE_TOOLS = Object.freeze(['node', 'npm', 'npx']);
@@ -15,16 +16,21 @@ const NODE_TOOLS = Object.freeze(['node', 'npm', 'npx']);
 /**
  * The release Node `{ path, sha256 }` for this orchestrating process. Refuses
  * (`release_orchestrator_node`) when this process itself runs another Node, so a run started with
- * fedora's PATH Node 22 stops before any phase.
- * @param {{verify?:Function, execPath?:string, realpath?:Function}} [seams] test seams
+ * fedora's PATH Node 22 stops before any phase. Refuses (`release_node_untraced`) a release Node on
+ * which a test file that exits early still counts as passed (B-2178): the gates would trust its green.
+ * @param {{verify?:Function, execPath?:string, realpath?:Function, version?:string}} [seams] test seams
  */
 export function orchestratorReleaseNode({ verify = verifiedReleaseNode, execPath = process.execPath,
-    realpath = fs.realpathSync } = {}) {
+    realpath = fs.realpathSync, version = process.versions.node } = {}) {
     const node = verify();
     const running = realpath(execPath);
     if (running !== node.path) {
         throw new Error(`release_orchestrator_node: this process runs ${running}, not the release Node ${node.path}; `
             + `start it as ${node.path} <script>`);
+    }
+    if (!testRunIsTraced(version)) {
+        throw new Error(`release_node_untraced: the release Node ${node.path} is ${version}; it cannot tell that a test `
+            + 'file exited before its tests had finished. Update the release Node to 24.16 or later');
     }
     return node;
 }

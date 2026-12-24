@@ -71,6 +71,7 @@
 import crypto from 'crypto';
 
 import { appConfigDb } from '../modules/database/index.js';
+import { ALL_HARNESS_UPDATERS_OFF_ENV } from '../shared/harness-updater-switches.js';
 
 import { APP_ROOT } from './server-actions.js';
 import { cleanSpawnEnv, userManagerSpawnEnv } from './command-board-custom.js';
@@ -1330,7 +1331,8 @@ export function buildRawSpawn(command) {
     args: ['-c', command],
     cwd: APP_ROOT,
     // B-678: + the user-manager keys so `systemd-run --user` reaches the bus.
-    env: { ...cleanSpawnEnv(), ...userManagerSpawnEnv() },
+    // ADR-275 S5: a harness started here never updates itself; last, so nothing overrides it.
+    env: { ...cleanSpawnEnv(), ...userManagerSpawnEnv(), ...ALL_HARNESS_UPDATERS_OFF_ENV },
     // detached:true puts bash in its OWN process group, whose id equals the
     // child's pid. That is what makes the timeout able to kill the whole tree
     // (`process.kill(-pid)`); without it a `sleep 999 &` / `nohup x &` inside the

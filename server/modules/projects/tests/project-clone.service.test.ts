@@ -25,6 +25,7 @@ function buildDependencies(overrides: Partial<NonNullable<TestDependencies>> = {
     },
     registerProject: async () => ({ project: { projectId: 'project-1' } }),
     logError: () => undefined,
+    isPathAdmitted: () => true,
     ...overrides,
   };
 }
@@ -271,4 +272,24 @@ test('startCloneProject completes and emits complete payload when git exits succ
   };
   assert.equal(resolvedCompletePayload.message, 'Repository cloned successfully');
   assert.equal((resolvedCompletePayload.project.projectId as string) || '', 'project-1');
+});
+
+test('a clone into a project the caller was not added to starts nothing (ADR-282)', async () => {
+  const touched: string[] = [];
+  await assert.rejects(
+    startCloneProject(
+      { workspacePath: '/workspace/root', githubUrl: 'https://github.com/example/repo', userId: 7 },
+      { onProgress: () => undefined, onComplete: () => undefined },
+      buildDependencies({
+        ensureDirectory: async () => { touched.push('mkdir'); },
+        spawnGitClone: () => { touched.push('clone'); return createMockGitProcess() as any; },
+        isPathAdmitted: (folder, userId) => {
+          assert.deepEqual([folder, userId], ['/workspace/root/repo', 7]);
+          return false;
+        },
+      }),
+    ),
+    (error: unknown) => error instanceof AppError && error.code === 'PROJECT_WRITE_REQUIRED',
+  );
+  assert.deepEqual(touched, []);
 });

@@ -12,6 +12,7 @@
  *  - no result reaches ACP without a recorded decision (no kill);
  *  - (S5) a PostToolUse additionalContext reaches the model; nothing prompts the model after
  *    the turn ends (no self-prompt source);
+ *  - (ADR-275 S13) a PostToolUse `continue: false` ends the turn through `session/cancel`;
  *  - (T-2091) the capability probes P1/P2 pass on the real binary; tools dsh registers outside
  *    dsh-tool-map.json are hidden (from the agent's next step) and denied when called.
  */
@@ -24,6 +25,7 @@ import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { createClaudeParityEngine } from '@/services/permission-parity/claude-parity-engine.js';
+import { createClaudeTurnHooks } from '@/services/permission-parity/claude-turn-hooks.js';
 import { createParityBroker } from '@/services/permission-parity/dsh-parity-broker.js';
 import { createToolOutputRedactor } from '@/services/permission-parity/tool-output-redaction.js';
 import { createKnownValueService } from '@/services/model-redaction/known-value.service.js';
@@ -35,12 +37,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const governance = path.resolve(here, '..', '..', '..', 'governance');
 type Row = Record<string, any>;
 
-interface LiveOptions { settings: Row; steps: (sub: string) => Row[]; files?: Record<string, string>; redactOutput?: Function }
+interface LiveOptions { onAgentStop?: (engine: Row) => Function; settings: Row; steps: (sub: string) => Row[]; files?: Record<string, string>; redactOutput?: Function }
 interface LiveRun { root: string; ws: string; updates: Row[]; decisions: Row[]; incidents: Row[]; killed: number;
-  promptReply: Row | null; shellFds: string; llmAfterEnd: number; llmAtEnd: number; llm: () => Row[]; hello: Row | null }
+  promptReply: Row | null; shellFds: string; llmAfterEnd: number; llmAtEnd: number; llm: () => Row[]; hello: Row | null; sessionId: string }
 
 /** One real dsh turn under the Nassaj layer(s), the policy plugin, broker and engine. */
-async function liveRun({ settings, steps, files = {}, redactOutput }: LiveOptions): Promise<LiveRun> {
+async function liveRun({ settings, steps, files = {}, redactOutput, onAgentStop }: LiveOptions): Promise<LiveRun> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nassaj-dsh-live-')));
   const ws = path.join(root, 'ws');
   const home = path.join(root, 'home');
@@ -66,9 +68,16 @@ async function liveRun({ settings, steps, files = {}, redactOutput }: LiveOption
   const dsh = spawn(process.execPath, [BIN, 'nassaj-acp', '--from-default-profile', 'acp', ...patches],
     { cwd: ws, env, stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'ignore', 'ignore', 'ignore', 'pipe'] });
   const run: LiveRun = { root, ws, updates: [], decisions: [], incidents: [], killed: 0, promptReply: null, shellFds: '',
-    llmAfterEnd: 0, llmAtEnd: 0, llm, hello: null };
+    llmAfterEnd: 0, llmAtEnd: 0, llm, hello: null, sessionId: '' };
   const broker = createParityBroker({ engine, kill: () => { run.killed += 1; dsh.kill('SIGKILL'); },
     onIncident: (incident: Row) => run.incidents.push(incident), askMember: async () => 'approve',
+    // As dsh-acp-runtime.js does: only for a call of the session itself (a sub-agent's is not in its view).
+    onTurnStop: (_reason: string, callId: string) => {
+      if (run.updates.some((u) => u.toolCallId === callId)) {
+        dsh.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: run.sessionId } })}\n`);
+      }
+    },
+    ...(onAgentStop ? { onAgentStop: onAgentStop(engine) } : {}),
     log: (entry: Row) => run.decisions.push(entry), ...(redactOutput ? { redactOutput } : {}) });
   const original = broker.receive;
   const tap = { ...broker, receive: async (frame: Row) => { if (frame?.type === 'hello') run.hello = frame; return original(frame); } };
@@ -129,6 +138,7 @@ async function driveAcp(run: LiveRun, dsh: ChildProcess, broker: Row, steps: (su
   assert.equal(broker.state.refusal, null, 'handshake refused');
   assert.equal(broker.state.hello, true, 'no handshake before the prompt');
   const session = await request('session/new', { cwd: run.ws, mcpServers: [] });
+  run.sessionId = session.result.sessionId;
   const subSteps = [{ name: 'bash', raw: JSON.stringify({ command: 'touch sub-witness', description: 's' }) }, { text: 'sub done' }];
   const sub = `SUB${'\\u005f'}STEPS ${JSON.stringify(subSteps)} END_SUB`;
   run.promptReply = await request('session/prompt', { sessionId: session.result.sessionId,
@@ -171,6 +181,53 @@ describe('T-2089 policy plugin on real dsh', { skip: SKIP }, () => {
     assert.equal(fs.existsSync(path.join(run.ws, 'allowed-witness')), true);
     const sub = run.decisions.filter((d) => d.tool === 'bash' && d.agent && d.decision === 'allow');
     assert.ok(sub.some((d) => !run.updates.some((u) => u.toolCallId === d.callId)), 'no decision for a call invisible on ACP');
+  });
+});
+
+describe('ADR-275 S13: PostToolUse `continue: false` on real dsh', { skip: SKIP }, () => {
+  const settings = { hooks: { PostToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command',
+    command: 'if grep -q -e stop-here -e sub-witness; then echo \'{"continue":false,"stopReason":"enough"}\'; fi' }] }] } };
+  const bash = (command: string) => ({ name: 'bash', raw: JSON.stringify({ command, description: 'x' }) });
+
+  it('ends the turn after that call; in a sub-agent the turn goes on', async () => {
+    const own = await liveRun({ settings, steps: () => [bash('touch stop-here'), bash('touch too-late'), { text: 'done' }] });
+    try {
+      assert.equal(own.promptReply?.result?.stopReason, 'cancelled', JSON.stringify(own.promptReply));
+      assert.deepEqual([own.killed, fs.existsSync(path.join(own.ws, 'stop-here')), fs.existsSync(path.join(own.ws, 'too-late'))], [0, true, false]);
+      assert.equal(own.llmAfterEnd, own.llmAtEnd);
+    } finally { fs.rmSync(own.root, { recursive: true, force: true }); }
+    const helper = await liveRun({ settings, steps: (sub) => [subagentStep(sub), bash('touch after-helper'), { text: 'done' }] });
+    try {
+      assert.equal(helper.promptReply?.result?.stopReason, 'end_turn');
+      assert.deepEqual(['sub-witness', 'after-helper'].map((name) => fs.existsSync(path.join(helper.ws, name))), [true, true]);
+    } finally { fs.rmSync(helper.root, { recursive: true, force: true }); }
+  });
+});
+
+describe('ADR-275 S13: SubagentStop on real dsh', { skip: SKIP }, () => {
+  const once = `if grep -q '"stop_hook_active":true' last; then exit 0; fi; echo KID-MORE >&2; exit 2`;
+  const held = async (then: string) => {
+    const settings = { hooks: { SubagentStop: [{ matcher: 'general-purpose', hooks: [{ type: 'command', command: `tee last >> kids; echo >> kids; ${then}` }] }] } };
+    const run = await liveRun({ settings, steps: (sub) => [subagentStep(sub), { name: 'bash', raw: JSON.stringify({ command: 'sleep 4', description: 'x' }) }, { text: 'done' }],
+      onAgentStop: (engine) => {
+        const turn = createClaudeTurnHooks({ hooks: engine.hooks, resumed: false, say: () => assert.fail('said in the chat'), log: () => {} });
+        return ({ agent, task, text }: Row) => turn.stopAgent(agent as { id: string }, text, `${agent.id} ${task}`);
+      } });
+    const seen = fs.readFileSync(path.join(run.ws, 'kids'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    const asks = JSON.stringify(run.llm());
+    fs.rmSync(run.root, { recursive: true, force: true });
+    assert.deepEqual([run.killed, run.promptReply?.result?.stopReason], [0, 'end_turn']);
+    return { seen, asks, sessionId: run.sessionId };
+  };
+
+  it('sends the sub-agent back to work, at most 8 times; `continue: false` lets it end; the chat\'s own end is not one', async () => {
+    const back = await held(once);
+    assert.deepEqual(back.seen.map((row) => row.stop_hook_active), [false, true]);
+    assert.deepEqual([back.seen[0].agent_type, back.seen[0].last_assistant_message], ['general-purpose', 'sub done']);
+    assert.notEqual(back.seen[0].agent_id, back.sessionId);
+    assert.match(back.asks, /Stop hook feedback:[\\n]+(?:\[[^\]]*\]: )?KID-MORE/u);
+    assert.equal((await held('echo again >&2; exit 2')).seen.length, 9);
+    assert.equal((await held(`echo '{"continue":false,"stopReason":"x"}'`)).seen.length, 1);
   });
 });
 

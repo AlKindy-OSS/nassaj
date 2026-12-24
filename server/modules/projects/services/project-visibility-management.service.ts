@@ -25,6 +25,7 @@ import {
   userDb,
 } from '@/modules/database/index.js';
 import type { ProjectMemberRole } from '@/modules/database/index.js';
+import { listUnaddedLaunchers, type UnaddedLauncher } from '@/modules/projects/services/project-launcher-record.service.js';
 import { emitProjectAccessLost } from '@/modules/projects/services/project-access-events.js';
 import type { ProjectRepositoryRow } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
@@ -154,8 +155,9 @@ export function addMember(
 
 /**
  * Removes a member. The acting user must have access; the project creator can
- * never be removed (409 cannot_remove_creator). Listeners then tear down the
- * removed user's live subscriptions and notify them.
+ * never be removed (409 cannot_remove_creator). Listeners then stop the removed
+ * user's running turns, shells and terminals there (ADR-282), tear down their
+ * live subscriptions when they can no longer read, and notify them.
  */
 export function removeMember(
   projectId: string,
@@ -194,6 +196,7 @@ export function removeMember(
     userId: targetUserId,
     removedBy: userId,
     stillHasAccess: projectsDb.isProjectVisibleToUser(projectId, targetUserId),
+    stillHasWrite: projectsDb.isProjectWritableByUser(projectId, targetUserId, 'launch'),
   });
   return { projectId, userId: targetUserId };
 }
@@ -217,6 +220,8 @@ export type ProjectMemberView = {
  * creator is always listed. `viewer.adminAccess` marks a caller who sees the
  * project only through the platform role (owner/admin), not membership.
  * Legacy fields (project_id, user_id, added_by, created_at) stay for old clients.
+ * `unaddedLaunchers` (platform owner only) lists who had started chats here before
+ * ADR-282 without being added.
  */
 export function listMembers(
   projectId: string,
@@ -230,6 +235,7 @@ export function listMembers(
     canManageMembers: boolean;
     canManageOwnerRole: boolean;
   };
+  unaddedLaunchers?: UnaddedLauncher[];
 } {
   requireAccess(projectId, userId);
   const members = projectMembersDb.listByProjectWithIdentity(projectId).map((row) => ({
@@ -254,6 +260,7 @@ export function listMembers(
       canManageMembers: true,
       canManageOwnerRole: canManageProject(projectId, userId, isPlatformOwner),
     },
+    ...(isPlatformOwner ? { unaddedLaunchers: listUnaddedLaunchers(projectId) } : {}),
   };
 }
 

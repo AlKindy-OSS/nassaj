@@ -11,10 +11,10 @@ import test from 'node:test';
 
 import { buildPeerRelayHookMatcher, decidePeerToolUse, PEER_HOOK_MATCHER, type PeerHookDependencies } from '../peer-hook.js';
 import { PEER_TURN_DEFAULT_BUDGET_USD } from '../peer-policy.js';
-import { classifyRecipient } from '../peer-recipient.js';
+import { classifyRecipient, type SessionMatcher } from '../peer-recipient.js';
 import type { PeerSendRequest } from '../peer-relay.service.js';
 import { createPeerRunState, createPeerDeliveryTurn, type PeerRunState } from '../peer-run.js';
-import { formatSessionList, observePeerRunMessage } from '../peer-relay.service.js';
+import { observePeerRunMessage } from '../peer-relay.service.js';
 
 const fixture = JSON.parse(readFileSync(path.join(import.meta.dirname, '../__fixtures__/peer-relay.real.json'), 'utf8'));
 const [listAgentsInput, sendMessageInput] = fixture.preToolUseInputs as Array<Record<string, unknown>>;
@@ -29,8 +29,9 @@ function harness(overrides: Partial<PeerHookDependencies> = {}): Harness {
   const deps: PeerHookDependencies = {
     isKnownAgent: (_sid, value) => value === 'af6f1f72c47f9b6ff',
     agentOriginHop: () => 0,
-    listOwnSessions: (userId) => (userId === 7 ? [{ sessionId: 's-1', title: 'demo' }, { sessionId: 's-2', title: 'notes' }] : []),
-    formatSessionList,
+    findSessions: (run, _exclude, matches) => (run.userId === 7
+      ? [{ sessionId: 's-1', title: 'demo' }, { sessionId: 's-2', title: 'notes' }].filter(matches) : []),
+    describeSessions: (request) => `SUCCESS (not an error): list for ${request.run.userId} from ${request.sessionId}`,
     enqueue: (request) => {
       sends.push(request);
       return { status: 'queued', id: 'pm_1', text: 'SUCCESS (not an error): queued' };
@@ -54,6 +55,8 @@ test('D1: one member ⇒ native (no-op); more ⇒ relay', () => {
   assert.deepEqual(decidePeerToolUse(native, sendMessageInput, harness().deps), {});
   assert.deepEqual(decidePeerToolUse(native, listAgentsInput, harness().deps), {});
   assert.equal(relayRun().relayMode, 'relay');
+  const delivery = { peerMessageId: 'pm', chainId: 'pc', hop: 2 } as never;
+  assert.equal(relayRun({ activeMemberCount: 1, delivery }).relayMode, 'relay', 'ADR-280 R5: a relayed turn keeps its guards on any node');
   assert.ok(PEER_HOOK_MATCHER.split('|').includes('SendMessage') && PEER_HOOK_MATCHER.split('|').includes('Workflow'));
 });
 
@@ -70,13 +73,16 @@ test('test 2: a real bypass-mode session SendMessage is intercepted, queued, and
   assert.equal(send!.run.userId, 7, 'identity from the run entry, never from the input');
 });
 
-test('test 7: ListAgents returns only the caller user\'s sessions, no cwd, pid or socket', () => {
-  const text = reasonOf(decidePeerToolUse(relayRun(), listAgentsInput, harness().deps))!;
-  assert.match(text, /nassaj:s-1 — demo/u);
-  assert.match(text, /nassaj:s-2 — notes/u);
-  assert.ok(!/\/redacted|cwd|pid|\.sock/u.test(text), text);
-  const other = reasonOf(decidePeerToolUse(relayRun({ userId: 9 }), listAgentsInput, harness().deps))!;
-  assert.ok(!other.includes('s-1'), 'another user sees none of user 7\'s sessions');
+test('test 7: ListAgents is answered from the run, the calling session, its cwd and the cursor (no other input)', () => {
+  const seen: unknown[] = [];
+  const h = harness({ describeSessions: ({ run, sessionId, cwd, cursor }) => {
+    seen.push({ userId: run.userId, sessionId, cwd, cursor });
+    return 'SUCCESS (not an error): list';
+  } });
+  assert.equal(reasonOf(decidePeerToolUse(relayRun(), listAgentsInput, h.deps)), 'SUCCESS (not an error): list');
+  decidePeerToolUse(relayRun(), { ...listAgentsInput, tool_input: { cursor: '60', q: 'x', user: 9 } }, h.deps);
+  assert.deepEqual(seen, [undefined, '60'].map((cursor) => (
+    { userId: 7, sessionId: 'redacted-session', cwd: listAgentsInput!.cwd, cursor })));
 });
 
 test('tests 3/9: subagent recipients pass untouched (registry match, unregistered agentId audited)', () => {
@@ -98,7 +104,7 @@ test('test 9: an unresolved session-shaped address is denied (fail closed)', () 
     assert.match(reason ?? '', /^refused:/u, to);
   }
   assert.equal(h.sends.length, 0);
-  const ctx = { isKnownAgent: () => false, listedSessions: () => [{ sessionId: 's-2', title: 'notes' }] };
+  const ctx = { isKnownAgent: () => false, findSessions: (matches: SessionMatcher) => [{ sessionId: 's-2', title: 'notes' }].filter(matches) };
   assert.deepEqual(classifyRecipient('notes', ctx), { kind: 'relay', target: { sessionId: 's-2' } });
   assert.deepEqual(classifyRecipient('notes [s-2]', ctx), { kind: 'relay', target: { sessionId: 's-2' } });
 });
@@ -157,7 +163,8 @@ test('T-2188: any harness version relays; reaching the harness is enough (no CLI
 });
 
 test('the SDK callback never throws: a routing failure fails closed', async () => {
-  const exploding = harness({ listOwnSessions: () => { throw new Error('db gone'); },
+  const exploding = harness({ findSessions: () => { throw new Error('db gone'); },
+    describeSessions: () => { throw new Error('db gone'); },
     enqueue: () => { throw new Error('db gone'); } });
   const matcher = buildPeerRelayHookMatcher(relayRun(), exploding.deps);
   assert.equal(matcher.matcher, PEER_HOOK_MATCHER);

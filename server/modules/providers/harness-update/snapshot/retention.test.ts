@@ -63,6 +63,16 @@ test('age rule: a succeeded run older than 7 days is pruned even inside the wind
   assert.equal(exists(fresh), true);
 });
 
+test('ADR-275 I2: a payload still needed is kept until it expires', () => {
+  const root = snapRoot();
+  const needed = { state: 'rolled_back' as const, kind: 'crossing' as const };
+  const kept = job(root, 'kept', { ...needed, expiresAt: NOW + 1 });
+  const expired = job(root, 'expired', { ...needed, expiresAt: NOW });
+  const other = job(root, 'other', { state: 'rolled_back' });
+  pruneSnapshots({ root, now: NOW, keepPayload: (m) => m.kind === 'crossing' });
+  assert.deepEqual([kept, expired, other].map(exists), [true, false, false]);
+});
+
 test('a restore not yet settled is never pruned', () => {
   const root = snapRoot();
   const dir = job(root, 'rest', {

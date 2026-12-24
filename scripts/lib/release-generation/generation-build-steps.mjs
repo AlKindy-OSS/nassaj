@@ -287,7 +287,7 @@ export function runLicenseGate(buildRoot, { node, env, productionRoot, target, n
  */
 export function bundleVerifier(buildRoot, outputFile, { env }) {
     const banner = [
-        '// Nassaj standalone release attestation verifier (ADR-174 §7.4). AGPL-3.0-only.',
+        '// Nassaj standalone release attestation verifier (ADR-174 §7.4). AGPL-3.0-or-later.',
         '// Bundles @sigstore/verify, @sigstore/bundle, @sigstore/core and @sigstore/protobuf-specs',
         '// (Apache-2.0, https://www.apache.org/licenses/LICENSE-2.0); their license texts and',
         '// notices are in THIRD_PARTY_NOTICES of the same release generation.',

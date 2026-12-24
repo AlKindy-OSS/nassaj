@@ -24,6 +24,8 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test, { after, before, mock } from 'node:test';
 
+import { nameConversationInRunLog } from '../../providers/list/antigravity/__tests__/agy-run-log-fixture.js';
+
 const root = fs.mkdtempSync(path.join(process.env.TMPDIR || '/var/tmp', 'agy-handover-'));
 process.env.HOME = root;
 /** Where agy files brains for the test user (per-user when agy is isolated). */
@@ -44,6 +46,7 @@ function fakeAgy(args: string[], cwd: string) {
   const brainId = conversation ?? nextBrainId ?? randomUUID();
   nextBrainId = null;
   spawned.push({ cwd, args, brainId });
+  nameConversationInRunLog(fs, path, args, brainId);
   setTimeout(() => {
     const logs = path.join(brainRoot, brainId, '.system_generated', 'logs');
     fs.mkdirSync(logs, { recursive: true });

@@ -281,6 +281,36 @@ export async function withCodexAuthLock<T>(authPath: string, operation: () => Pr
   }
 }
 
+/**
+ * ADR-273 §2.3: writes the key of an EXTRA Codex credential into `auth.json` of its own home,
+ * under the same lock and verify as the primary. The home is created by nassaj and never holds a
+ * ChatGPT login, so there is nothing for the CLI login to do. Never logs or returns the key.
+ */
+export async function writeCodexHomeApiKey(codexHome: string, apiKey: string): Promise<void> {
+  const authPath = path.join(codexHome, 'auth.json');
+  await withCodexAuthLock(authPath, async () => {
+    const before = readCodexAuthSnapshot(authPath);
+    writeCodexAuthVerified(authPath, before, withCodexApiKey({ auth_mode: 'apikey', ...before.auth }, apiKey), apiKey);
+  });
+}
+
+/**
+ * Removes the key of an extra Codex home only while `ownsKey` recognises it (ledger fingerprint,
+ * ADR-200 §2). Returns false when another key is there: it is left as found.
+ */
+export async function removeCodexHomeApiKey(codexHome: string, ownsKey: (apiKey: string) => boolean): Promise<boolean> {
+  const authPath = path.join(codexHome, 'auth.json');
+  if (!fs.existsSync(authPath)) return true;
+  return withCodexAuthLock(authPath, async () => {
+    const before = readCodexAuthSnapshot(authPath);
+    const key = readOptionalString(before.auth[CODEX_API_KEY_FIELD]);
+    if (key === undefined) return true;
+    if (!ownsKey(key)) return false;
+    writeCodexAuthVerified(authPath, before, withoutCodexApiKey(before.auth), null);
+    return true;
+  });
+}
+
 export class CodexCredentialsWriter implements IProviderCredentialWriter {
   private readonly spawnFn: SpawnFn;
 
@@ -320,7 +350,7 @@ export class CodexCredentialsWriter implements IProviderCredentialWriter {
 
   /** The caller's own codex environment — never a grantor's (see resolveCodexHome). */
   private ownProviderEnv(userId: string | number | null | undefined): NodeJS.ProcessEnv {
-    return resolveProviderEnv(userId, 'codex', process.env, 'chat', { honorGrants: false });
+    return resolveProviderEnv(userId, 'codex', process.env);
   }
 
   async setApiKey(

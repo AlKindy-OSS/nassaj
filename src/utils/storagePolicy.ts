@@ -21,6 +21,8 @@ import {
 export type StoragePolicy = {
   /** Null when the stored period is corrupt (`retentionDaysInvalid`); the owner re-enters it. */
   retentionDays: number | null;
+  closedRetentionDays?: number | null;
+  closedRetentionDaysInvalid?: boolean;
   retentionDaysIsDefault: boolean;
   retentionDaysInvalid?: boolean;
   imageMaxTotalBytes?: number;
@@ -70,7 +72,7 @@ export async function fetchStoragePolicy(): Promise<StoragePolicy> {
 }
 
 /** Writes a partial policy; throws `Error(<status>)` on a non-OK response. */
-export async function saveStoragePolicy(patch: Partial<Record<keyof StoragePolicy, number>>): Promise<StoragePolicy> {
+export async function saveStoragePolicy(patch: Partial<StoragePolicy>): Promise<StoragePolicy> {
   const res = await authenticatedFetch(STORAGE_POLICY_URL, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -170,7 +172,7 @@ export async function fetchRetentionSweep(): Promise<RetentionSweepStatus> {
 
 /** The owner's one-time go for exactly the count, period and cutoff that were shown (D4). */
 export async function confirmRetentionSweep(input: {
-  count: number; olderThanDays: number; cutoff: string; confirm: string;
+  count: number; closedRetentionDays?: number; olderThanDays: number; cutoff: string; confirm: string;
 }): Promise<void> {
   const res = await api.confirmRetentionSweep(input);
   if (!res.ok) throw await refusal(res);

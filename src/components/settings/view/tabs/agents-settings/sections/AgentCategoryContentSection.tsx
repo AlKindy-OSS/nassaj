@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useOptionalAuth } from '../../../../../auth/context/AuthContext';
 import { notifyClaudeCredentialChanged } from '../../../../../quick-settings-panel/hooks/useClaudeUsageShared';
+import { extraKeyInUse } from '../../../../hooks/namedCredentials';
 import { agentToGrantProvider, useCredentialGrants } from '../../../../hooks/useCredentialGrants';
+import { useNamedCredentials } from '../../../../hooks/useNamedCredentials';
 import type { ActiveBodyProvider } from '../../../../../../types/app';
 import type { AgentCategoryContentSectionProps } from '../types';
 import type { McpProject } from '../../../../../mcp/types';
@@ -198,12 +200,29 @@ function AccountTab({ selectedAgent, agentContextById, onRefreshAuthStatus }: Pi
   const user = useOptionalAuth()?.user;
   const provider = agentToGrantProvider(selectedAgent);
   const grants = useCredentialGrants(Boolean(provider && user));
+  const named = useNamedCredentials(Boolean(provider && user));
+  const extraKey = provider && named.phase === 'on' ? extraKeyInUse(named.overview, provider) : null;
   const [connectionKey, setConnectionKey] = useState(0);
   const selection = provider && grants.overview.selections?.[provider];
   const grant = grants.overview.received.find(row =>
     row.provider === provider && (selection ? !selection.lost && selection.ownerUserId === row.ownerUserId : row.inUse));
   // Claude shares its store with the header. Keep its subscription alive during invalidation.
   const accountKey = selectedAgent === 'claude' ? selectedAgent : connectionKey;
+
+  // Linking the main account changes its row in the list below, and what an open chat may use.
+  const refreshNamed = named.refresh;
+  const refreshConnection = useCallback(() => {
+    onRefreshAuthStatus?.();
+    void refreshNamed();
+  }, [onRefreshAuthStatus, refreshNamed]);
+  const link = agentContextById[selectedAgent]?.authStatus;
+  const linkKey = JSON.stringify([link?.authenticated, link?.email, link?.method, link?.ownAccount]);
+  const seenLink = useRef(linkKey);
+  useEffect(() => {
+    if (seenLink.current === linkKey) return;
+    seenLink.current = linkKey;
+    void refreshNamed();
+  }, [linkKey, refreshNamed]);
 
   function onSelected() {
     if (selectedAgent === 'claude') notifyClaudeCredentialChanged();
@@ -218,7 +237,7 @@ function AccountTab({ selectedAgent, agentContextById, onRefreshAuthStatus }: Pi
           key={connectionKey}
           authStatus={agentContextById.claude.authStatus}
           onLogin={agentContextById.claude.onLogin}
-          onRefreshAuthStatus={onRefreshAuthStatus}
+          onRefreshAuthStatus={refreshConnection}
         />
       ) : selectedAgent === 'antigravity' ? (
         <AgyConnectionSection
@@ -235,14 +254,15 @@ function AccountTab({ selectedAgent, agentContextById, onRefreshAuthStatus }: Pi
           // `visibleSettingsAgents()` never carries cursor/hermes/qwen/kimi.
           authStatus={agentContextById[selectedAgent as ActiveBodyProvider].authStatus}
           onLogin={agentContextById[selectedAgent as ActiveBodyProvider].onLogin}
-          onRefreshAuthStatus={onRefreshAuthStatus}
+          onRefreshAuthStatus={refreshConnection}
         />
       )}
 
       <AgentUsageSection key={accountKey} agent={selectedAgent} grant={grant}
-        resolving={grants.loading} unavailable={!!grants.error && !grants.receivedOverview} />
+        extraKeyName={extraKey?.label}
+        resolving={grants.loading || named.phase === 'loading'} unavailable={(!!grants.error && !grants.receivedOverview) || named.phase === 'failed'} />
 
-      <CredentialGrantsSection agent={selectedAgent} grants={grants} onSelected={onSelected} />
+      <CredentialGrantsSection agent={selectedAgent} grants={grants} named={named} onSelected={onSelected} />
     </div>
   );
 }

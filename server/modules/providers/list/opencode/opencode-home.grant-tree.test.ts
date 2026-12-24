@@ -19,12 +19,18 @@ const GRANT = path.join(sandboxRoot, 'grant');
 let underGrant = true;
 const calls: unknown[] = [];
 
+type Credential = { grantedBy: number | null } | null;
+// ADR-273: the member's choice is the grant while `underGrant`; no handle = own primary.
+const realChoice = await import('@/services/isolation/credential-choice.js');
+mock.module('@/services/isolation/credential-choice.js', {
+  namedExports: { ...realChoice, resolveCredentialChoice: () => ({ grantedBy: underGrant ? 1 : null }) },
+});
 mock.module('@/services/isolation/resolve-provider-env.js', {
   namedExports: {
-    resolveProviderEnv: (_userId: unknown, _provider: unknown, _base: unknown, _mode: unknown, options?: { honorGrants?: boolean }) => {
+    resolveProviderEnv: (_userId: unknown, _provider: unknown, _base: unknown, _mode: unknown,
+      options?: { credential?: Credential }) => {
       calls.push(options);
-      const own = options?.honorGrants === false || !underGrant;
-      return { XDG_DATA_HOME: own ? OWN : GRANT };
+      return { XDG_DATA_HOME: options?.credential?.grantedBy ? GRANT : OWN };
     },
   },
 });
@@ -52,7 +58,7 @@ test('a session only in the grantor dir is refused; the own dir is read with gra
   writeDb(OWN, ['ses_own']);
   writeDb(GRANT, ['ses_grant']);
   assert.equal(isOpenCodeSessionOnlyOnGrantTree(7, 'ses_grant'), true);
-  assert.ok(calls.some((options) => (options as { honorGrants?: boolean })?.honorGrants === false));
+  assert.ok(calls.some((options) => (options as { credential?: Credential })?.credential === null), 'own dir read with no handle');
   assert.equal(isOpenCodeSessionOnlyOnGrantTree(7, 'ses_own'), false, 'own session resumes');
 });
 

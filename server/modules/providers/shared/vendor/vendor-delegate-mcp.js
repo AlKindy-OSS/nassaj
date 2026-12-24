@@ -29,7 +29,7 @@ import {
 } from '../../../../services/isolation/provider-anthropic-endpoints.js';
 import { assertCredentialLinked, credentialNotLinkedPayload } from '../../../../services/isolation/credential-gate.js';
 import { isCanonicalVendorSecretId } from '../../../../services/isolation/provider-secrets-store.js';
-import { resolveSlotKey } from '../../../../services/isolation/provider-slot-key.js';
+import { resolveHandleSlotKey } from '../../../../services/isolation/chosen-slot-key.js';
 
 /** The vendor slots `delegate_to_vendor` may spend. */
 export const DELEGATE_PROVIDERS = Object.freeze(['kimi', 'deepseek', 'glm']);
@@ -56,6 +56,102 @@ function textResult(text, isError = false) {
   return { content: [{ type: 'text', text }], isError };
 }
 
+export const VENDOR_DESCRIPTION = 'Delegate a single prompt to a hosted vendor model (kimi, deepseek, or glm) ' +
+  'and return its answer as text. Use to get a second opinion or offload a ' +
+  'subtask to another model. Requires the user to have configured an API key ' +
+  'for the chosen provider.';
+
+export const VENDOR_INPUT = z.object({
+  provider: z
+    .enum(DELEGATE_PROVIDERS)
+    .describe('Which hosted vendor model to delegate to.'),
+  prompt: z.string().min(1).describe('The full prompt to send to the vendor model.'),
+  model: z
+    .string()
+    .optional()
+    .describe('Optional explicit vendor model id; defaults to the provider default.'),
+  max_tokens: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe('Optional max tokens for the vendor response.'),
+});
+
+/** Bind the delegate to one member for either MCP transport. */
+export function createVendorDelegateHandler(userId) {
+  return async ({ provider, prompt, model, max_tokens }) => {
+    // Membership gate: only the three engine providers are delegable.
+    if (!ENGINE_PROVIDERS.has(provider)) {
+      return textResult(`Unknown vendor provider: ${String(provider)}`, true);
+    }
+
+    // Per-user key: scoped to the spawning user captured in this closure.
+    // ADR-152 A1 §3.5: the credential gate admits the call on the member's
+    // own key or a grantor's; the install-wide slot is inert (§3.8), so
+    // delegation is no side door onto it.
+    let credential;
+    try {
+      credential = assertCredentialLinked({ actor: userId, provider });
+    } catch (error) {
+      if (!credentialNotLinkedPayload(error) && error?.code !== 'CREDENTIAL_ACTOR_REQUIRED') throw error;
+      return textResult(
+        `CREDENTIAL_NOT_LINKED: no ${provider} credential is linked for you. Link your own key in `
+          + 'the agent settings, or ask a member to share theirs, then retry.',
+        true,
+      );
+    }
+    const token = resolveHandleSlotKey(credential, provider)?.key ?? null;
+    if (!token) {
+      return textResult(
+        `No API key configured for ${provider}. Add one in the provider settings, ` +
+          'then retry.',
+        true,
+      );
+    }
+
+    const endpoint = PROVIDER_ANTHROPIC_ENDPOINT[provider];
+    try {
+      const response = await fetch(`${endpoint}/v1/messages`, {
+        method: 'POST',
+        headers: {
+          'x-api-key': token,
+          'anthropic-version': '2023-06-01',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: model || DEFAULT_MODEL[provider],
+          max_tokens: max_tokens || DEFAULT_MAX_TOKENS,
+          messages: [{ role: 'user', content: prompt }],
+        }),
+      });
+
+      if (!response.ok) {
+        // Surface a generic, non-leaky failure to the model; the key/body
+        // are never echoed back.
+        return textResult(
+          `Vendor ${provider} request failed with status ${response.status}.`,
+          true,
+        );
+      }
+
+      const data = await response.json();
+      const text = Array.isArray(data?.content)
+        ? data.content
+            .filter((block) => block && block.type === 'text' && typeof block.text === 'string')
+            .map((block) => block.text)
+            .join('')
+        : '';
+      return textResult(text || '(vendor returned no text content)');
+    } catch (error) {
+      return textResult(
+        `Vendor ${provider} delegation error: ${error?.message || 'request failed'}`,
+        true,
+      );
+    }
+  };
+}
+
 /**
  * Builds a per-spawn MCP server exposing `delegate_to_vendor`. The returned value
  * is dropped straight into sdkOptions.mcpServers under a stable key.
@@ -70,96 +166,9 @@ export function buildVendorDelegateMcp(userId) {
     tools: [
       tool(
         'delegate_to_vendor',
-        'Delegate a single prompt to a hosted vendor model (kimi, deepseek, or glm) ' +
-          'and return its answer as text. Use to get a second opinion or offload a ' +
-          'subtask to another model. Requires the user to have configured an API key ' +
-          'for the chosen provider.',
-        {
-          provider: z
-            .enum(DELEGATE_PROVIDERS)
-            .describe('Which hosted vendor model to delegate to.'),
-          prompt: z.string().min(1).describe('The full prompt to send to the vendor model.'),
-          model: z
-            .string()
-            .optional()
-            .describe('Optional explicit vendor model id; defaults to the provider default.'),
-          max_tokens: z
-            .number()
-            .int()
-            .positive()
-            .optional()
-            .describe('Optional max tokens for the vendor response.'),
-        },
-        async ({ provider, prompt, model, max_tokens }) => {
-          // Membership gate: only the three engine providers are delegable.
-          if (!ENGINE_PROVIDERS.has(provider)) {
-            return textResult(`Unknown vendor provider: ${String(provider)}`, true);
-          }
-
-          // Per-user key: scoped to the spawning user captured in this closure.
-          // ADR-152 A1 §3.5: the credential gate admits the call on the member's
-          // own key or a grantor's; the install-wide slot is inert (§3.8), so
-          // delegation is no side door onto it.
-          let principalId;
-          try {
-            ({ principalId } = assertCredentialLinked({ actor: userId, provider }));
-          } catch (error) {
-            if (!credentialNotLinkedPayload(error) && error?.code !== 'CREDENTIAL_ACTOR_REQUIRED') throw error;
-            return textResult(
-              `CREDENTIAL_NOT_LINKED: no ${provider} credential is linked for you. Link your own key in `
-                + 'the agent settings, or ask a member to share theirs, then retry.',
-              true,
-            );
-          }
-          const token = resolveSlotKey(principalId, provider)?.key ?? null;
-          if (!token) {
-            return textResult(
-              `No API key configured for ${provider}. Add one in the provider settings, ` +
-                'then retry.',
-              true,
-            );
-          }
-
-          const endpoint = PROVIDER_ANTHROPIC_ENDPOINT[provider];
-          try {
-            const response = await fetch(`${endpoint}/v1/messages`, {
-              method: 'POST',
-              headers: {
-                'x-api-key': token,
-                'anthropic-version': '2023-06-01',
-                'content-type': 'application/json',
-              },
-              body: JSON.stringify({
-                model: model || DEFAULT_MODEL[provider],
-                max_tokens: max_tokens || DEFAULT_MAX_TOKENS,
-                messages: [{ role: 'user', content: prompt }],
-              }),
-            });
-
-            if (!response.ok) {
-              // Surface a generic, non-leaky failure to the model; the key/body
-              // are never echoed back.
-              return textResult(
-                `Vendor ${provider} request failed with status ${response.status}.`,
-                true,
-              );
-            }
-
-            const data = await response.json();
-            const text = Array.isArray(data?.content)
-              ? data.content
-                  .filter((block) => block && block.type === 'text' && typeof block.text === 'string')
-                  .map((block) => block.text)
-                  .join('')
-              : '';
-            return textResult(text || '(vendor returned no text content)');
-          } catch (error) {
-            return textResult(
-              `Vendor ${provider} delegation error: ${error?.message || 'request failed'}`,
-              true,
-            );
-          }
-        },
+        VENDOR_DESCRIPTION,
+        VENDOR_INPUT.shape,
+        createVendorDelegateHandler(userId),
       ),
     ],
   });

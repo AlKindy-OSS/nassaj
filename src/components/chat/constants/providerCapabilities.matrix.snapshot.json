@@ -81,7 +81,8 @@
      "acceptEdits",
      "bypassPermissions",
      "plan"
-    ]
+    ],
+    "autoMode": "asks_like_default"
    },
    "quota": {
     "isClaudeAccount": false,
@@ -182,7 +183,8 @@
    "id": "antigravity",
    "displayName": "Antigravity (agy)",
    "effort": {
-    "supported": false
+    "supported": false,
+    "fromModel": true
    },
    "tokenCounter": {
     "supported": false
@@ -201,7 +203,7 @@
    },
    "quota": {
     "isClaudeAccount": false,
-    "surface": "cycle"
+    "surface": "provider-windows"
    },
    "posture": {
     "supported": true
@@ -230,56 +232,6 @@
   },
   "sharedWriting": "creator_only"
  },
- "cursor": {
-  "capabilities": {
-   "id": "cursor",
-   "displayName": "Cursor",
-   "effort": {
-    "supported": false
-   },
-   "tokenCounter": {
-    "supported": false
-   },
-   "command": {
-    "supportsImages": false,
-    "supportsFiles": false
-   },
-   "permissions": {
-    "modes": [
-     "default"
-    ]
-   },
-   "quota": {
-    "isClaudeAccount": false,
-    "surface": "none"
-   },
-   "posture": {
-    "supported": false
-   },
-   "sideChannel": {
-    "supported": false
-   },
-   "agentMode": {
-    "supported": false
-   },
-   "coordinationLevel": {
-    "supported": false,
-    "enforcement": "none"
-   },
-   "modelSwitch": {
-    "supported": false
-   },
-   "progress": {
-    "plan": "none",
-    "subagents": "none"
-   }
-  },
-  "progress": {
-   "plan": "none",
-   "subagents": "none"
-  },
-  "sharedWriting": "unknown"
- },
  "dsh": {
   "capabilities": {
    "id": "dsh",
@@ -307,7 +259,8 @@
      "acceptEdits",
      "bypassPermissions",
      "plan"
-    ]
+    ],
+    "autoMode": "asks_like_default"
    },
    "quota": {
     "isClaudeAccount": false,

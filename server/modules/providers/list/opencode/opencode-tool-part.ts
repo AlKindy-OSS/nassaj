@@ -14,6 +14,7 @@
  * - `task` → `subagent`: id `callID` (else the child `metadata.sessionId`),
  *   label `input.description` (else `input.subagent_type`); `completed` →
  *   completed, `error` → failed. No running state exists, so none is emitted.
+ * - `question` → Claude's `AskUserQuestion` name and input, so it gets the same card (ADR-275 S12).
  */
 
 import {
@@ -22,6 +23,7 @@ import {
   type ProgressPlan,
   type ProgressSubagent,
 } from '@/shared/progress-normalize.js';
+import { askUserQuestionInput } from '@/services/permission-parity/opencode-question.js';
 
 type AnyRecord = Record<string, any>;
 
@@ -108,7 +110,11 @@ export function openCodeToolPart(part: unknown, legacy: AnyRecord = {}): OpenCod
     result.toolResult = { content: formatToolContent(legacy.output ?? legacy.error), isError: legacy.error !== undefined };
   }
 
-  if (toolName === 'todowrite' && status === 'completed') {
+  const question = toolName === 'question' ? askUserQuestionInput(result.toolInput) : null;
+  if (question) {
+    result.toolName = 'AskUserQuestion';
+    result.toolInput = question;
+  } else if (toolName === 'todowrite' && status === 'completed') {
     const plan = openCodeTodoPlan(state);
     if (plan) result.plan = plan;
   } else if (toolName === 'task') {

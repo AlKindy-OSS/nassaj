@@ -84,6 +84,15 @@ export function isCodexGoalContext(payload: Row): boolean {
     && content.every((item) => item !== null && typeof item === 'object' && item.type === 'input_text');
 }
 
+/** What a Stop hook sent the model back with (ADR-275 S13c): Codex marks it as a hook's, it is not the user's. */
+export function isCodexHookPrompt(payload: Row): boolean {
+  const content = payload.content;
+  const items = payload.internal_chat_message_metadata_passthrough?.content_item_metadata;
+  return Array.isArray(content) && content.length > 0 && Array.isArray(items) && items.length === content.length
+    && items.every((item) => item?.provenance?.type === 'harness' && item.provenance.hook === true)
+    && content.every((item) => item?.type === 'input_text');
+}
+
 const bootstrapPatterns = [
   ['plugins.recommendations', /^<recommended_plugins>[\s\S]*<\/recommended_plugins>$/u],
   ['agents_md.instructions', /^# AGENTS\.md instructions(?: for [^\s<>][^\r\n<>\u2028\u2029]*\r?\n)?\s*<INSTRUCTIONS>[\s\S]*<\/INSTRUCTIONS>$/u],
@@ -228,6 +237,13 @@ class ReceiptReducer {
     if (p.role === 'user') {
       if (isCodexGoalContext(p)) {
         if (p.isSidechain || p.isSynthetic || p.isReplay || p.parent_tool_use_id || p.agentId) invalid();
+        return;
+      }
+      if (isCodexHookPrompt(p)) {
+        // The reply before it was not the turn's last one.
+        if (!this.user || this.turnDone || p.isSidechain || p.agentId) invalid();
+        if (this.followUp) this.followUp.final = false;
+        else this.final = undefined;
         return;
       }
       if (isCodexBootstrapContext(p)) {

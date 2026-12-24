@@ -55,7 +55,8 @@ import {
   geminiGovernanceSource,
 } from '@/services/isolation/gemini-governance-material.js';
 import { systemActorHome } from '@/services/isolation/credential-actor.js';
-import { credentialPrincipalId } from '@/services/isolation/credential-principal.js';
+import { credentialOwnerId, resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
+import { codexCredentialHome, isExtraHandle } from '@/services/isolation/credential-extras.js';
 import { userConfigDir } from '@/services/isolation/provision-user-dirs.js';
 import {
   LOCAL_INSTRUCTION_TIER,
@@ -275,7 +276,7 @@ function isolatedUserId(
   if (userId === null || userId === undefined || userId === '') {
     return null;
   }
-  return credentialPrincipalId(userId, provider);
+  return credentialOwnerId(userId, provider);
 }
 
 /**
@@ -284,6 +285,8 @@ function isolatedUserId(
  */
 function codexHomeFor(userId: string | number | null): string {
   const isolated = isolatedUserId(userId, 'codex');
+  const choice = isolated === null ? null : resolveCredentialChoice({ user: userId, unit: 'codex' });
+  if (choice && isExtraHandle(choice)) return codexCredentialHome(choice.ownerId, choice.credentialId);
   return isolated !== null ? userConfigDir(isolated, '.codex') : noMemberHome('.codex');
 }
 

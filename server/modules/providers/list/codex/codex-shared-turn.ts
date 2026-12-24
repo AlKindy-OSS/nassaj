@@ -1,12 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { writeJsonObjectAtomic } from '@/modules/providers/shared/credentials/atomic-json-file.js';
 import { linkSharedCodexTranscript } from '@/modules/providers/shared/session-transcript-reader.js';
+import { resolveCredentialChoice, type CredentialHandle } from '@/services/isolation/credential-choice.js';
+import { codexCredentialHome, isExtraHandle } from '@/services/isolation/credential-extras.js';
 import { userConfigDir } from '@/services/isolation/provision-user-dirs.js';
 
-type Launch = { sessionId: string; projectPath: string; cwd: string; userId: number; writer: string };
-type Grant = Omit<Launch, 'cwd' | 'writer'> & { ownerId: number; jsonlPath: string };
+import { codexCredentialIdForSessionFile, codexHomeForSessionFile } from './codex-home.js';
+
+/** `credential`: the handle the turn was admitted on; `credentialHome`: the CODEX_HOME its env was built with. */
+type Launch = { sessionId: string; projectPath: string; cwd: string; userId: number; credential: CredentialHandle | null; credentialHome: string };
+type Grant = Pick<Launch, 'sessionId' | 'projectPath' | 'userId'> & { ownerId: number; jsonlPath: string };
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 
 function requireSafe(condition: unknown): asserts condition {
@@ -27,8 +31,37 @@ function validate(grant: Grant, launch: Launch) {
   requireSafe(uuid.test(sessionId) && sessionId === launch.sessionId && grant.projectPath === launch.projectPath);
 }
 
-function privateRoot(writer: string) {
-  const root = path.join(path.dirname(writer), '.codex-shared-turns');
+/**
+ * B-2139: the one home the turn's login may come from, named by the admitted handle and never by a
+ * caller's path: the writer's own, a grantor's under a live grant, or an extra key's (ADR-273).
+ * A shared or extra credential is judged again on every call, so one revoked, declined or removed
+ * since admission is refused. The writer's own primary needs nobody's leave.
+ */
+function admittedHome({ userId, sessionId, credential }: Launch) {
+  requireSafe(credential && credential.actorId === userId && credential.unit === 'codex');
+  const { ownerId, credentialId, grantedBy } = credential;
+  requireSafe(ownerId === (grantedBy ?? userId));
+  const extra = isExtraHandle(credential);
+  if (extra || grantedBy !== null) {
+    const now = resolveCredentialChoice({ user: userId, unit: 'codex', sessionId, requestedCredentialId: credentialId });
+    requireSafe(now && !now.selectionLost && !now.pinMismatch && now.credentialId === credentialId && now.grantedBy === grantedBy);
+  }
+  return extra ? codexCredentialHome(ownerId, credentialId) : userConfigDir(ownerId, '.codex');
+}
+
+/**
+ * B-2147: the Codex home that holds the chat's record: the account the creator ran on (their own, a
+ * grantor's, an extra key's), not always the creator's. Only a home Nassaj manages for a member counts,
+ * rebuilt from its parts; the operator's ~/.codex does not. No live grant is asked for: who may continue
+ * a chat is the project's decision (`authorize`), and discovery never moves a record to another tree.
+ */
+function recordHomeOf(jsonlPath: string) {
+  requireSafe(codexCredentialIdForSessionFile(jsonlPath));
+  return codexHomeForSessionFile(jsonlPath);
+}
+
+function privateRoot(memberRoot: string) {
+  const root = path.join(memberRoot, '.codex-shared-turns');
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const stat = fs.lstatSync(root);
   requireSafe(fs.realpathSync(root) === root && stat.isDirectory()
@@ -46,93 +79,66 @@ function privateRoot(writer: string) {
   return root;
 }
 
-type Auth = { data: Buffer; stat: fs.Stats };
-
-function currentAuth(file: string): Auth {
-  const stat = checkedFile(file);
+/** The WRITER's own hooks, copied: a grantor's hooks and config stay theirs. */
+function copyHooks(source: string, home: string) {
+  if (!fs.lstatSync(source, { throwIfNoEntry: false })) return;
+  const stat = checkedFile(source);
   requireSafe(stat.size <= 1024 * 1024);
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  const fd = fs.openSync(source, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   try {
     const opened = fs.fstatSync(fd);
     requireSafe(opened.ino === stat.ino && opened.dev === stat.dev);
-    return { data: fs.readFileSync(fd), stat };
+    fs.writeFileSync(path.join(home, 'hooks.json'), fs.readFileSync(fd), { mode: 0o600, flag: 'wx' });
   } finally { fs.closeSync(fd); }
 }
 
-function validRotation(before: Auth, after: Auth) {
-  const old = JSON.parse(before.data.toString('utf8'));
-  const next = JSON.parse(after.data.toString('utf8'));
-  const tokens = next?.tokens;
-  if (!old?.tokens?.account_id || old.tokens.account_id !== tokens?.account_id
-    || !(Date.parse(next.last_refresh) > Date.parse(old.last_refresh))
-    || Date.parse(next.last_refresh) > Date.now() + 60_000) return null;
-  const { access_token, refresh_token, id_token } = tokens;
-  if (![access_token, refresh_token, id_token].every(value => typeof value === 'string' && value.trim())) return null;
-  const parts = access_token.split('.');
-  if (parts.length !== 3 || !parts[2]) return null;
-  const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
-  if (!Number.isFinite(claims.exp) || claims.exp * 1000 <= Date.now()
-    || claims['https://api.openai.com/auth']?.chatgpt_account_id !== old.tokens.account_id) return null;
-  return { ...old, last_refresh: next.last_refresh, tokens: { ...old.tokens, access_token, refresh_token, id_token } };
+/**
+ * Links the turn to the admitted account's own login file, never a copy: a refresh token works once,
+ * so a second copy would leave one side with a spent login (B-2139). Codex reads and refreshes it
+ * through the link, as an ordinary turn on that account does; removing the home removes the link only.
+ * Returns the check that it is still that link to that plain file; an account without a login has none.
+ */
+function linkLogin(source: string, home: string) {
+  if (!fs.lstatSync(source, { throwIfNoEntry: false })) return () => {};
+  const link = path.join(home, 'auth.json');
+  fs.symlinkSync(source, link);
+  return () => {
+    checkedFile(source);
+    requireSafe(fs.readlinkSync(link) === source);
+  };
 }
 
-async function preserveWriterRefresh(writer: string, home: string, original?: Auth) {
-  if (!original || fs.realpathSync(home) !== home) return;
-  const after = currentAuth(path.join(home, 'auth.json'));
-  if (after.data.equals(original.data)) return;
-  const rotated = validRotation(original, after);
-  if (!rotated || fs.realpathSync(writer) !== writer) return;
-  const { withCodexAuthLock } = await import('./codex-credentials.writer.js');
-  const target = path.join(writer, 'auth.json');
-  await withCodexAuthLock(target, async () => {
-    const now = currentAuth(target);
-    if (now.stat.ino !== original.stat.ino || now.stat.dev !== original.stat.dev
-      || !now.data.equals(original.data)) return;
-    writeJsonObjectAtomic(target, rotated, { trailingNewline: original.data.at(-1) === 10 });
-  });
-}
-
-function copyWriterFiles(writer: string, home: string) {
-  let original: Auth | undefined;
-  for (const name of ['auth.json', 'hooks.json']) {
-    const source = path.join(writer, name);
-    if (!fs.lstatSync(source, { throwIfNoEntry: false })) continue;
-    const file = currentAuth(source);
-    if (name === 'auth.json') original = file;
-    fs.writeFileSync(path.join(home, name), file.data, { mode: 0o600, flag: 'wx' });
-  }
-  return original;
-}
-
-/** ADR-272: temporary, unindexed writer home. Never expose the creator's home or session directory. */
+/**
+ * ADR-272: temporary, unindexed home in the writer's own tree, whoever's login it runs on.
+ * Of any other member's home only the one rollout and the one login file are linked in.
+ */
 export function createSharedTurn(authorize: () => Grant, launch: Launch) {
   const grant = { ...authorize() };
   const { sessionId, ownerId, jsonlPath } = grant;
   validate(grant, launch);
-  const writer = launch.writer;
-  requireSafe(writer === userConfigDir(launch.userId, '.codex') && fs.realpathSync(writer) === writer);
-  const home = fs.mkdtempSync(path.join(privateRoot(writer), 'turn-' + process.pid + '-'));
+  const credentialHome = admittedHome(launch);
+  requireSafe(launch.credentialHome === credentialHome && fs.realpathSync(credentialHome) === credentialHome);
+  const memberRoot = userConfigDir(launch.userId, '');
+  const home = fs.mkdtempSync(path.join(privateRoot(memberRoot), 'turn-' + process.pid + '-'));
   const cleanup = () => fs.rmSync(home, { recursive: true, force: true });
   try {
-    const original = copyWriterFiles(writer, home);
+    copyHooks(path.join(userConfigDir(launch.userId, '.codex'), 'hooks.json'), home);
+    const verifyLogin = linkLogin(path.join(credentialHome, 'auth.json'), home);
     const { verifyFile, link } = linkSharedCodexTranscript({
-      ownerRoot: userConfigDir(ownerId, '.codex'), home, jsonlPath, sessionId,
+      recordHome: recordHomeOf(jsonlPath), home, jsonlPath, sessionId,
       cwd: launch.cwd, projectPath: launch.projectPath,
     });
     const verify = () => {
       const current = authorize();
       requireSafe(current.sessionId === sessionId && current.userId === launch.userId && current.ownerId === ownerId
         && current.projectPath === launch.projectPath && current.jsonlPath === jsonlPath);
+      requireSafe(admittedHome(launch) === credentialHome);
+      verifyLogin();
       verifyFile();
     };
     verify();
     return {
-      home, path: jsonlPath, cleanup, verify,
-      async finish() {
-        try { await preserveWriterRefresh(writer, home, original); }
-        catch { console.warn('[Codex] writer refresh unavailable'); }
-        finally { cleanup(); }
-      },
+      home, memberRoot, path: jsonlPath, cleanup, verify,
       resumed(id: unknown, file: unknown) {
         requireSafe(id === sessionId && file === jsonlPath && fs.readlinkSync(link) === file);
         verify();

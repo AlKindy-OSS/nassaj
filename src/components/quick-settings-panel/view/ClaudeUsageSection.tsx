@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import type { ClaudeUsage } from '../claudeUsageTypes';
 // T-1822: استبدال useClaudeUsage بالمخزن المشترك لتجنّب مضاعفة الطلبات.
-import { useClaudeUsageShared as useClaudeUsage } from '../hooks/useClaudeUsageShared';
+import { CLAUDE_API_KEY_NO_USAGE, useChatClaudeUsage as useClaudeUsage } from '../../credential-switch/chatCredentialUsage';
 import { useAuth } from '../../auth/context/AuthContext';
 import { formatCredits, hasDisplayableExtraUsageCredits } from '../claudeUsageHelpers';
 import { CLAUDE_WINDOW_CYCLE_MS } from '../cycleElapsed';
@@ -92,6 +92,7 @@ function UsageContent({ data }: { data: ClaudeUsage }) {
  */
 export default function ClaudeUsageSection({ isOpen, sessionProvider }: ClaudeUsageSectionProps) {
   const { t } = useTranslation('settings');
+  const { t: tc } = useTranslation('chat');
   const { user } = useAuth();
 
   // Claude account usage doesn't apply to a non-claude session (T-5/T-904
@@ -99,6 +100,9 @@ export default function ClaudeUsageSection({ isOpen, sessionProvider }: ClaudeUs
   const capabilities = getProviderCapabilities(sessionProvider);
   const isClaudeSession = capabilities.quota.isClaudeAccount;
   const usage = useClaudeUsage(isOpen && isClaudeSession, user?.id);
+
+  // ADR-273: the chat runs on an API key, which has no plan limits.
+  const hasNoUsage = usage.status === 'error' && usage.code === CLAUDE_API_KEY_NO_USAGE;
 
   // Title row carries the plan badge once data is available.
   const plan = isClaudeSession && usage.status === 'success' ? usage.data.plan : null;
@@ -129,7 +133,11 @@ export default function ClaudeUsageSection({ isOpen, sessionProvider }: ClaudeUs
         </div>
       )}
 
-      {isClaudeSession && usage.status === 'error' && (
+      {isClaudeSession && hasNoUsage && (
+        <p className="py-2 text-sm text-muted-foreground">{tc('credentialChoice.noKeyUsage')}</p>
+      )}
+
+      {isClaudeSession && usage.status === 'error' && !hasNoUsage && (
         <div className="flex items-start gap-2 rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-900/20 dark:text-red-300">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <span>{t('claudeUsage.error')}</span>

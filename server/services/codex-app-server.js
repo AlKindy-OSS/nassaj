@@ -4,6 +4,8 @@
  */
 
 import { spawn } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { Transform } from 'node:stream';
 
@@ -16,11 +18,16 @@ import {
   assertCodexIdentityUnchanged,
 } from '../shared/codex-executable.js';
 import { codexLaunchIdentityFor, spawnReservedCodex } from '../modules/providers/list/codex/codex-reserved-spawn.js';
-import { codexAppServerEnv } from '../modules/providers/list/codex/codex-app-server-launch.js';
+import { codexAppServerEnv, codexPolicyHookProblem } from '../modules/providers/list/codex/codex-app-server-launch.js';
+import { codexSessionCredential } from '../modules/providers/list/codex/codex-home.js';
+import { openCodexRunPolicy } from '../modules/providers/list/codex/codex-run-policy.js';
 import { peekCodexRuntimeVerdict } from '../shared/codex-runtime-compat.js';
 
+import { recordCodexRedaction } from './model-redaction/codex-redaction-status.js';
+import { prepareCodexRedaction } from './model-redaction/codex-redaction-probe.js';
 import { assertLinkModeRunAllowed } from './isolation/link-mode-run-gate.js';
 import { LOCAL_ENGINE_SPAWN_UNSUPPORTED, localEngineSpawnRefusal } from './isolation/local-engine-pin.js';
+import { resolveCredentialChoice } from './isolation/credential-choice.js';
 import { assertCredentialLinked, resolveModelRunEnv } from './isolation/credential-gate.js';
 
 /**
@@ -28,17 +35,32 @@ import { assertCredentialLinked, resolveModelRunEnv } from './isolation/credenti
  * credential (own or granted) — the credential gate admits it before the env
  * exists, so an unlinked member is refused with CREDENTIAL_NOT_LINKED.
  */
-const codexModelRunEnv = (userId, provider, baseEnv) => resolveModelRunEnv(userId, provider, baseEnv, 'agent');
+const codexModelRunEnv = (userId, provider, baseEnv, options = {}) => resolveModelRunEnv(userId, provider, baseEnv, 'agent', options);
 
 /**
- * The same gate, run FIRST — before any permit, launch identity or spawn — so
- * the refusal is CREDENTIAL_NOT_LINKED, not a later runtime error. A caller that
- * injects its own `envResolver` owns the credential decision for that env.
+ * The link-mode check (B-1546) and the same gate, run FIRST — before any permit, launch
+ * identity or spawn — so the refusal is typed, not a later runtime error. Both see the
+ * session's own credential (its pin, else the member's choice). ADR-273 §3.3
+ * (qa H1): the session runs on the member's current choice, and a rollout
+ * recorded in another credential's home is refused (start a new chat), never run
+ * there. A caller that injects its own `envResolver` owns the credential decision.
  * @param {unknown} userId
  * @param {{ envResolver?: Function }} options
+ * @param {string} sessionId
+ * @param {{ jsonl_path?: string|null }} session the authorized session row
+ * @returns {Promise<void>}
  */
-function admitCodexCredential(userId, options) {
-  if (!options.envResolver) assertCredentialLinked({ actor: userId, provider: 'codex', mode: 'agent' });
+function admitCodexCredential(userId, options, sessionId, session) {
+  if (options.envResolver) return assertLinkModeRunAllowed(userId, 'codex');
+  return admitSessionCredential(userId, sessionId, session);
+}
+
+/** The admission of a caller with no credential of its own: see {@link admitCodexCredential}. */
+async function admitSessionCredential(userId, sessionId, session) {
+  const credential = resolveCredentialChoice({ user: userId, unit: 'codex', sessionId });
+  await assertLinkModeRunAllowed(userId, 'codex', { credential });
+  codexSessionCredential(userId, sessionId, session?.jsonl_path);
+  assertCredentialLinked({ actor: userId, provider: 'codex', mode: 'agent', sessionId, credential });
 }
 
 /**
@@ -178,9 +200,7 @@ async function executeCodexAppServerRpc(sessionId, userId, method, params = {}, 
   const envResolver = options.envResolver || codexModelRunEnv;
   const accessMode = options.accessMode === 'write' ? 'write' : 'read';
   const session = validateCodexSession(sessionId, userId, accessMode, authorizeImpl);
-  // B-1546: refused before any permit or spawn (api_key link mode, no key).
-  await assertLinkModeRunAllowed(userId, 'codex');
-  admitCodexCredential(userId, options);
+  await admitCodexCredential(userId, options, sessionId, session);
   const permissionExecution = options.permissionExecution !== undefined
     ? options.permissionExecution
     : authorizeImpl !== assertSessionAccessible
@@ -204,7 +224,7 @@ async function executeCodexAppServerRpc(sessionId, userId, method, params = {}, 
       session,
     );
     const spawnImpl = options.spawnImpl || spawn;
-    const env = codexAppServerEnv(envResolver(userId, 'codex', process.env));
+    const env = codexAppServerEnv(envResolver(userId, 'codex', process.env, { sessionId }));
     const child = spawnReservedCodex(spawnImpl, launchIdentity, env, appServerArgsFor(method), {
       cwd: session.project_path || process.cwd(),
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -352,6 +372,27 @@ async function forkForSideQuery(call, sessionId) {
   }
 }
 
+/**
+ * ADR-275 F2: a side turn can call tools, so it runs under Claude's rules like the main turn.
+ * Nobody can answer a card for it: what Claude would ask about is denied.
+ */
+function sideQueryPolicy({ identity, userId, cwd, env }) {
+  return openCodexRunPolicy({
+    identity, userId, cwd, env, codexHome: env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex'),
+    request: { permissionMode: 'default' }, unattended: true,
+  });
+}
+
+/** The side turn's own process must list the permission hook as trusted before any thread exists. */
+async function confirmSideQueryPolicy(call, policy, cwd, redaction) {
+  if (!policy && !redaction?.trust) return !redaction?.failed;
+  const list = await call('hooks/list', { cwds: [cwd] });
+  const problem = policy && codexPolicyHookProblem(list, policy.expectedHook);
+  if (problem) throw new Error(`The Codex /btw query was not started: ${problem}.`);
+  policy?.confirm();
+  return !redaction?.failed && (!redaction?.trust || !codexPolicyHookProblem(list, redaction.trust));
+}
+
 function stopChild(child) {
   if (!child || child.exitCode !== null || child.killed) return;
   child.kill('SIGTERM');
@@ -381,16 +422,24 @@ export async function spawnCodexSideQuery(params = {}, callbacks = {}, options =
     onError(code, error instanceof Error ? error.message : String(error));
     return;
   }
+  let credential = null;
+  try {
+    // ADR-273 §3.3 (qa H1): the member's choice, or a refusal (start a new chat).
+    if (!options.envResolver) credential = codexSessionCredential(userId, sessionId, session.jsonl_path);
+  } catch (error) {
+    onError(error?.code ?? 'sdk_error', error instanceof Error ? error.message : String(error));
+    return;
+  }
   try {
     // B-1546: refused before any spawn (api_key link mode, no key).
-    await assertLinkModeRunAllowed(userId, 'codex');
+    await assertLinkModeRunAllowed(userId, 'codex', credential ? { credential } : {});
   } catch (error) {
     onError('sdk_error', error instanceof Error ? error.message : String(error));
     return;
   }
   let governance;
   try {
-    governance = governanceImpl(userId);
+    governance = governanceImpl(userId, credential);
   } catch {
     governance = null;
   }
@@ -405,13 +454,20 @@ export async function spawnCodexSideQuery(params = {}, callbacks = {}, options =
   }
 
   let child;
+  let policy = null;
+  let redaction;
   try {
     const launchIdentity = await codexLaunchIdentityFor(null);
-    child = spawnReservedCodex(spawnImpl, launchIdentity, codexAppServerEnv(envResolver(userId, 'codex', process.env)), [...NO_MCP_ARGS], {
-    cwd,
-    stdio: ['pipe', 'pipe', 'pipe'],
+    const env = envResolver(userId, 'codex', process.env, { sessionId });
+    policy = await sideQueryPolicy({ identity: launchIdentity, userId, cwd, env });
+    redaction = await prepareCodexRedaction({ identity: launchIdentity, userId, cwd, env, detectHome: true, lines: policy?.configLines });
+    const args = [...(redaction?.lines ?? policy?.configLines ?? []).flatMap((line) => ['--config', line]), ...NO_MCP_ARGS];
+    child = spawnReservedCodex(spawnImpl, launchIdentity, codexAppServerEnv({ ...env, ...policy?.env }), args, {
+      cwd,
+      stdio: ['pipe', 'pipe', 'pipe'],
     });
   } catch (error) {
+    policy?.end();
     onError('sdk_error', error instanceof Error ? error.message : String(error));
     return;
   }
@@ -429,6 +485,7 @@ export async function spawnCodexSideQuery(params = {}, callbacks = {}, options =
   const terminalPromise = new Promise((resolve) => { resolveTerminal = resolve; });
 
   const cleanup = () => {
+    policy?.end();
     if (completionTimer) clearTimeout(completionTimer);
     lines.close();
     stopChild(child);
@@ -537,6 +594,9 @@ export async function spawnCodexSideQuery(params = {}, callbacks = {}, options =
   try {
     await call('initialize', { clientInfo: { name: 'nassaj', title: 'Nassaj', version: '1' } });
     child.stdin.write(`${JSON.stringify({ method: 'initialized', params: {} })}\n`);
+    if (!await confirmSideQueryPolicy(call, policy, cwd, redaction)) {
+      recordCodexRedaction(userId, sessionId, false);
+    }
     const forkResult = await forkForSideQuery(call, sessionId);
     forkThreadId = forkResult?.thread?.id;
     if (!forkThreadId) throw new Error('Codex did not return a forked thread id.');
@@ -570,9 +630,7 @@ export async function startCodexCompaction(sessionId, userId, options = {}) {
   const authorizeImpl = options.authorizeImpl || assertSessionAccessible;
   const envResolver = options.envResolver || codexModelRunEnv;
   const session = validateCodexSession(sessionId, userId, 'write', authorizeImpl);
-  // B-1546: refused before any permit or spawn (api_key link mode, no key).
-  await assertLinkModeRunAllowed(userId, 'codex');
-  admitCodexCredential(userId, options);
+  await admitCodexCredential(userId, options, sessionId, session);
   const key = sessionId;
   if (activeCompactions.has(key)) {
     const result = await activeCompactions.get(key).promise;
@@ -605,7 +663,7 @@ export async function startCodexCompaction(sessionId, userId, options = {}) {
   const launchIdentity = await codexLaunchIdentityFor(permissionExecution);
   return runPermissionExecutionAdapter(permissionExecution, async () => {
     const spawnImpl = options.spawnImpl || spawn;
-    const env = codexAppServerEnv(envResolver(userId, 'codex', process.env));
+    const env = codexAppServerEnv(envResolver(userId, 'codex', process.env, { sessionId }));
     const child = spawnReservedCodex(spawnImpl, launchIdentity, env, [...NO_MCP_ARGS], {
       cwd: session.project_path || process.cwd(),
       stdio: ['pipe', 'pipe', 'pipe'],

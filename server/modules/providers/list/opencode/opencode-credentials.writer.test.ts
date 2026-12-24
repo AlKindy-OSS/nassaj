@@ -39,7 +39,9 @@ const MEMBER = 7;
 const { OpenCodeCredentialsWriter } = await import('./opencode-credentials.writer.js');
 
 const authPath = path.join(sandbox, 'opencode', 'auth.json');
-const writer = new OpenCodeCredentialsWriter();
+const { OPENCODE_AUTH_FILE_CREDENTIALS } = await import('./opencode-auth-file.js');
+// Exercise the rollback copy independently of the installed CLI.
+const writer = new OpenCodeCredentialsWriter(async () => ({ credentials: OPENCODE_AUTH_FILE_CREDENTIALS, binary: null }));
 const KEY = 'sk-oc-secret-DO-NOT-LEAK';
 
 function readAuth(): Record<string, unknown> {
@@ -224,4 +226,16 @@ test('B-377: an entry with no `type` is treated as ours (legacy records)', async
   fs.writeFileSync(authPath, JSON.stringify({ anthropic: { key: 'legacy' } }));
   await writer.setApiKey(MEMBER, KEY);
   assert.deepEqual(readAuth().anthropic, { type: 'api', key: KEY });
+});
+
+test('unsupported installation refuses both writes without changing the rollback copy', async (t) => {
+  const refusal = Object.assign(new Error('upgrade required'), { code: 'opencode_major_unsupported' });
+  t.mock.module(new URL('./opencode-version-gate.js', import.meta.url).href, {
+    namedExports: { resolveOpenCodeAdapter: async () => ({ adapter: null, refusal }) },
+  });
+  await writer.setApiKey(MEMBER, KEY);
+  const installed = new OpenCodeCredentialsWriter();
+  await assert.rejects(installed.setApiKey(MEMBER, 'replacement'), { code: refusal.code, statusCode: 409 });
+  await assert.rejects(installed.deleteApiKey(MEMBER), { code: refusal.code, statusCode: 409 });
+  assert.equal(await installed.readApiKey(MEMBER), KEY);
 });

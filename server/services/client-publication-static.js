@@ -2,11 +2,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+
+import { openPathCheckedSync } from '../platform/path-checked-open.js';
+
 const HASH = /^[a-f0-9]{64}$/;
 const safePath = value => typeof value === 'string' && value.length > 0 && !value.includes('\\')
     && !value.includes('\0') && !value.startsWith('/') && value.split('/').every(part => part && part !== '.' && part !== '..');
 
+/** Windows has no /proc to pin a folder through (ADR-276 D3); the digest check of the bytes is the same. */
+function openPathCheckedRelative(root, relative, operation) {
+    const { fd } = openPathCheckedSync(path.join(fs.realpathSync(root), relative));
+    try { return operation(fd); } finally { fs.closeSync(fd); }
+}
+
 function openRelative(root, relative, operation) {
+    if (process.platform === 'win32') return openPathCheckedRelative(root, relative, operation);
     const descriptors = [];
     let directory = root;
     try {
@@ -70,15 +80,20 @@ export function createClientPublicationStaticMiddleware(root) {
     };
 }
 
+/** The served client folder: pinned for the whole operation where /proc exists, by name on Windows. */
+function withServedClient(root, operation) {
+    if (process.platform === 'win32') return operation(path.join(root, 'dist'));
+    return openRelative(root, 'dist', fd => operation(`/proc/self/fd/${fd}`));
+}
+
 /** Preserve dynamic manifest branding while binding local icon URLs to the pinned served generation. */
 export function readServedClientManifest(root) {
-    return openRelative(root, 'dist', directoryFd => {
-        const directory = `/proc/self/fd/${directoryFd}`;
+    return withServedClient(root, directory => {
         const raw = openRelative(directory, 'manifest.json', fd => fs.readFileSync(fd));
         const manifest = JSON.parse(raw);
         let assets;
         try { assets = openRelative(directory, 'CLIENT_ASSET_MANIFEST.json', fd => JSON.parse(fs.readFileSync(fd, 'utf8'))); }
-        catch (error) { if (error.code === 'ENOENT') return manifest; throw error; }
+        catch (error) { if (error.code === 'ENOENT' || error.reason === 'missing') return manifest; throw error; }
         if (assets.schema !== 'nassaj-client-assets/v1' || !HASH.test(assets.generationId || '') || !Array.isArray(assets.entries)) throw new Error('client_manifest_generation_invalid');
         const entry = assets.entries.find(item => item.path === 'manifest.json');
         if (!entry || entry.size !== raw.length || entry.sha256 !== createHash('sha256').update(raw).digest('hex')) throw new Error('client_manifest_generation_invalid');

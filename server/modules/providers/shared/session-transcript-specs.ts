@@ -2,9 +2,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { listCodexCredentialHomes } from '@/services/isolation/credential-extras.js';
 import { sanitizeLeafDirectoryName } from '@/shared/utils.js';
 
-import { AGY_BRAIN_UNDER_HOME } from '../list/antigravity/agy-brain-layout.js';
+import { AGY_BRAIN_UNDER_HOME, AGY_FULL_TRANSCRIPT_FILE } from '../list/antigravity/agy-brain-layout.js';
 
 import type { HeaderScanEnd, HeaderVisit } from './transcript-header-scan.js';
 import { vendorProviderRoot } from './vendor/vendor-transcript.js';
@@ -41,6 +42,10 @@ export type TranscriptSpec = {
   sharedRoots(): Promise<string[]>;
   /** Provider root below a member tree (`<users>/<n>/<underHome>`), or null when members have none. */
   underHome: string | null;
+  /** Further roots below ONE member tree: the homes of its extra credentials (ADR-273 M4). */
+  credentialRoots?: (memberRoot: string) => string[];
+  /** File beside the transcript that history reads too (B-2131). */
+  companionFile?: string;
   /** Candidate file for the recorded path (Claude follows legacy spellings). */
   locate(recorded: string): Promise<string | null>;
   /** Binds the pinned file to `sessionId`; null accepts. `root` is the containing root's realpath. */
@@ -212,10 +217,17 @@ const SPECS: Readonly<Record<string, TranscriptSpec>> = Object.freeze({
     locate: locateClaude,
     verify: verifyClaude,
   },
-  codex: { sharedRoots: codexSharedRoots, underHome: path.join('.codex', 'sessions'), locate: identity, verify: verifyCodex },
+  codex: {
+    sharedRoots: codexSharedRoots,
+    underHome: path.join('.codex', 'sessions'),
+    credentialRoots: (memberRoot) => listCodexCredentialHomes(path.basename(memberRoot)).map(({ home }) => path.join(home, 'sessions')),
+    locate: identity,
+    verify: verifyCodex,
+  },
   antigravity: {
     sharedRoots: async () => [path.join(os.homedir(), AGY_BRAIN_UNDER_HOME)],
     underHome: AGY_BRAIN_UNDER_HOME,
+    companionFile: AGY_FULL_TRANSCRIPT_FILE,
     locate: identity,
     verify: verifyAgy,
   },
@@ -234,11 +246,11 @@ export function transcriptSpecOf(provider: string): TranscriptSpec | null {
 }
 
 /**
- * Cursor agent chat (cursor-session-synchronizer): exactly
+ * Cursor agent chat (harness removed, ADR-229 amendment; removal of old rows only): exactly
  * `<root>/<slug>/agent-transcripts/<id>/<id>.jsonl`, and its first record is a
  * turn carrying a string `role`. The header carries no id, so the chat
  * directory and the file name bind it. No Cursor transcript existed on the
- * host when this was written (2026-10-13); the shape is the synchronizer's.
+ * host when this was written (2026-10-13); the shape is the deleted synchronizer's.
  */
 async function verifyCursor(sessionId: string, realpath: string, scan: HeaderScan, root: string): Promise<HeaderVerdict> {
   const [slug, transcripts, id, file, ...rest] = path.relative(root, realpath).split(path.sep);
@@ -254,9 +266,8 @@ async function verifyCursor(sessionId: string, realpath: string, scan: HeaderSca
 }
 
 /**
- * Cursor's history is read from its `store.db`, never from `jsonl_path`, so it
- * has no reader spec; its recorded chat file is still removed on delete. The
- * synchronizer records only the operator's `~/.cursor/projects`, so members
+ * Cursor's history is no longer read at all, but deleting an old row must still
+ * remove its recorded chat file. The deleted synchronizer recorded only the operator's `~/.cursor/projects`, so members
  * have no Cursor tree here. opencode needs none: its `jsonl_path` is always null.
  */
 const REMOVAL_ONLY_SPECS: Readonly<Record<string, TranscriptSpec>> = Object.freeze({

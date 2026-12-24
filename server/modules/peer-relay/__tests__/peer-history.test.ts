@@ -12,7 +12,7 @@ import test, { after, before } from 'node:test';
 import { peerMessagesDb } from '@/modules/database/index.js';
 
 import { projectPeerDeliveryMarkers } from '../peer-history.js';
-import { readPeerProofRef } from '../peer-wire.js';
+import { readPeerProofRef, readPeerWrapperRef } from '../peer-wire.js';
 
 import { createPeerWorld, type PeerWorld } from './peer-world.test.fixture.js';
 
@@ -61,4 +61,17 @@ test('qa round 2: a synthetic row that is not a proof ends the marked turn', () 
     { role: 'assistant', kind: 'text', content: 'not ours' },
   ], world.b);
   assert.deepEqual(out.map((m) => (m as { peerDeliveryId?: string }).peerDeliveryId ?? null), ['pm_hist', 'pm_hist', null, null]);
+});
+
+test('ADR-280: a Codex wrapper row is marked as not the member\'s, also while its turn runs; a pasted look-alike stays a user message', () => {
+  insert('pm_running', world.b, 'RUNNINGREF67ABCDEFGHIJKLMN', 'queued');
+  peerMessagesDb.claim('pm_running', Date.now(), 0, 'resume');
+  const wrapped = (ref: string) => `<nassaj-peer-message untrusted="true" from="sess-a" from-name="n" from-mode="bypass" ref="${ref}">\nx\n</nassaj-peer-message>`;
+  assert.equal(readPeerWrapperRef(wrapped('RUNNINGREF67ABCDEFGHIJKLMN')), 'RUNNINGREF67ABCDEFGHIJKLMN');
+  assert.equal(readPeerWrapperRef(`look: ${wrapped('X')}`), null);
+  const out = projectPeerDeliveryMarkers([
+    { role: 'user', kind: 'text', peerProofRef: 'RUNNINGREF67ABCDEFGHIJKLMN' },
+    { role: 'user', kind: 'text', peerProofRef: 'NOSUCHREF' },
+  ], world.b) as Array<{ isSynthetic?: boolean; peerDeliveryId?: string }>;
+  assert.deepEqual(out.map((m) => [m.isSynthetic ?? false, m.peerDeliveryId ?? null]), [[true, null], [false, null]]);
 });

@@ -18,7 +18,7 @@ import { STORE_FIXTURE, writeLegacyStore, writeMigratedStore } from './__tests__
 
 const { initializeDatabase, closeConnection, sessionsDb } = await import('@/modules/database/index.js');
 const { installedVersionCache } = await import('../installed-version.js');
-const { OPENCODE_GEN1_ADAPTER } = await import('../gen1/index.js');
+const { createOpenCodeStore } = await import('../store-readers.js');
 const { OPENCODE_GEN2_ADAPTER } = await import('./index.js');
 const { OPENCODE_STORE_AHEAD_CODE } = await import('../store-generation.js');
 const { operatorOpenCodeDatabasePath } = await import('../../opencode-home.js');
@@ -126,7 +126,7 @@ describe('a migrated store under an installed gen 1 (binary rolled back without 
   });
 
   it('a turn is refused with the typed code', () => {
-    assert.throws(() => OPENCODE_GEN1_ADAPTER.store.assertTurnStore(dbPath), { code: OPENCODE_STORE_AHEAD_CODE });
+    assert.throws(() => createOpenCodeStore(1).assertTurnStore(dbPath), { code: OPENCODE_STORE_AHEAD_CODE });
   });
 
   it('cost names the refusal instead of a number', () => {

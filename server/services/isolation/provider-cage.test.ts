@@ -71,7 +71,7 @@ function assertContainsSeq(arr: string[], sub: string[]): void {
 // ---------------------------------------------------------------------------
 
 describe('cageEnabled — flag gate and exemptions', () => {
-  const WRAPPED = ['claude', 'agy', 'opencode', 'cursor', 'hermes'];
+  const WRAPPED = ['claude', 'agy', 'opencode', 'hermes'];
 
   it('returns false for every provider when the flag is off', () => {
     setCage(false);
@@ -130,7 +130,7 @@ describe('cageEnabled — flag gate and exemptions', () => {
 // ---------------------------------------------------------------------------
 
 describe('cageEnabled — per-mode chat/agent distinction (SL-6)', () => {
-  const ALWAYS_CAGED = ['claude', 'agy', 'opencode', 'cursor', 'hermes'];
+  const ALWAYS_CAGED = ['claude', 'agy', 'opencode', 'hermes'];
 
   it('cages the vendors that ship an agent CLI ONLY in agent mode', () => {
     setCage(true);
@@ -429,6 +429,28 @@ describe('buildCagedLaunch — writePaths & maskFiles argv shape (T-898)', () =>
     const usersIdx = indexOfSubsequence(out.args, ['--tmpfs', usersRoot]);
     assert.ok(writeIdx !== -1 && usersIdx !== -1);
     assert.ok(writeIdx < usersIdx, 'writePaths must precede the usersRoot tmpfs');
+  });
+
+  it('hides win over the cwd and every writePath, and the folders above a hidden place are pinned (B-2186)', () => {
+    const [home, wide] = ['/home/dev', '/mnt/caches'];
+    const hidden = [`${home}/.config/gcloud`, `${wide}/deep/er/secret`];
+    const out = launch({ cwd: home, writePaths: [store, wide], hidePaths: hidden, maskFiles: [cred] });
+    const at = (...sequence: string[]) => {
+      const index = indexOfSubsequence(out.args, sequence);
+      assert.notEqual(index, -1, sequence.join(' '));
+      return index;
+    };
+    const pins = [`${home}/.claude`, `${home}/.config`, `${wide}/deep`, `${wide}/deep/er`].map((dir) => at('--bind', dir, dir));
+    const writable = [home, store, wide].map((dir) => at('--bind', dir, dir));
+    const hides = [...hidden, usersRoot].map((dir) => at('--tmpfs', dir));
+    assert.ok(Math.max(...writable) < Math.min(...pins), 'a pin must not be covered by a writable folder');
+    assert.ok(Math.max(...pins) < Math.min(...hides), 'a pin must not bring a hidden place back');
+    assert.ok(pins[2] < pins[3], 'the outer folder first');
+  });
+
+  it('pins nothing when no hidden place lies below a writable folder', () => {
+    const out = launch({ hidePaths: ['/home/dev/.ssh', '/home/dev/Project/demo-2/x'], maskFiles: [cred] });
+    assert.equal(out.args.filter((arg) => arg === '--bind').length, 2, 'the cwd and the own member folder only');
   });
 
   it('ignores empty entries and adds no /dev/null bind when maskFiles is omitted', () => {

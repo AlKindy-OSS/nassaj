@@ -1,12 +1,12 @@
 /**
  * ADR-229, stage S0 (acceptance first): project stats ignore the hidden
- * conversations of the removed Kimi, Qwen Code and Hermes harnesses.
+ * conversations of the removed Kimi, Qwen Code, Hermes and Cursor harnesses.
  *
  * `GET /api/projects/:id/stats` reads two values from the project's session
  * rows (project-stats.routes.ts readProjectAgents / readProjectActivityThrough).
  * A hidden conversation must not feed either: its agents must not appear in the
  * roster and its activity must not move the "activity through" day. The
- * cursor and agy (antigravity) conversations keep feeding both.
+ * agy (antigravity) and codex conversations keep feeding both.
  *
  * Fails today: the hidden rows are still read.
  *
@@ -49,8 +49,8 @@ const { closeConnection, initializeDatabase, participantsDb, projectsDb, session
 const { AppError } = await import('@/shared/utils.js');
 const projectStatsRouter = (await import('../project-stats.routes.js')).default;
 
-const HIDDEN = ['kimi', 'qwen', 'hermes'] as const;
-const VISIBLE = ['cursor', 'antigravity'] as const;
+const HIDDEN = ['kimi', 'qwen', 'hermes', 'cursor'] as const;
+const VISIBLE = ['antigravity', 'codex'] as const;
 const VISIBLE_DAY = '2026-11-01';
 const HIDDEN_DAY = '2026-11-10';
 

@@ -18,6 +18,8 @@ import { describe, mock, test } from 'node:test';
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 import { chatImageStoreDatabaseLinkStubs } from '../../../../tests/helpers/chat-image-store-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
+
 const OPEN_PATH = '/home/dev/workspace/nassaj';
 const PRIVATE_PATH = '/home/dev/Project/SampleOne';
 const ORPHAN_SID = '00000001-0000-4000-8000-000000000001';
@@ -25,6 +27,8 @@ const HIDDEN_SID = '00000003-0000-4000-8000-000000000003';
 const MEMBER = 1;
 const OUTSIDER = 2;
 
+const projectAt = (p: string) => ({ project_id: p === PRIVATE_PATH ? 'p-private' : 'p-open' });
+await mockProjectFolders(projectAt);
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
@@ -37,8 +41,8 @@ mock.module('@/modules/database/index.js', {
       } as Record<string, unknown>)[id] ?? null,
     },
     projectsDb: {
-      getProjectPath: (p: string) => (p === PRIVATE_PATH ? { project_id: 'p-private' } : null),
-      isProjectVisibleToUser: (_projectId: string, userId: number | null) => userId === MEMBER,
+      getProjectPath: projectAt,
+      isProjectVisibleToUser: (projectId: string, userId: number | null) => projectId === 'p-open' || userId === MEMBER,
       getVisibleProjectPaths: () => [],
       isProjectWritableByUser: (_projectId: string, userId: number) => userId === MEMBER,
     },
@@ -92,21 +96,18 @@ function connect(userId: number, options: { alive?: boolean; verdict?: Verdict; 
     getSessionProvider: () => 'claude',
     abortClaudeSDKSession: async () => Boolean(options.inMemoryAbort),
     isClaudeSDKSessionActive: () => false,
-    isCursorSessionActive: () => false,
     isCodexSessionActive: () => false,
     isAntigravitySessionActive: () => false,
     isOpenCodeSessionActive: () => false,
     reconnectSessionWriter: () => { calls.reconnect += 1; return true; },
     attachClaudeSDKSession: () => 0,
     getPendingApprovalsForSession: () => [],
-    abortCursorSession: () => false,
     abortCodexSession: () => false,
     abortAntigravitySession: () => false,
     abortOpenCodeSession: () => false,
     abortGlmSession: () => false,
     isGlmSessionActive: () => false,
     getActiveClaudeSDKSessions: () => [],
-    getActiveCursorSessions: () => [],
     getActiveCodexSessions: () => [],
     getActiveAntigravitySessions: () => [],
     getActiveOpenCodeSessions: () => [],

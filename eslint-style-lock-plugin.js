@@ -1,5 +1,5 @@
 /**
- * STYLE_LOCK — ESLint plugin.
+ * STYLE_LOCK — ESLint plugin. The rules it enforces are in docs/STYLE_LOCK.md.
  *
  * §1 `no-sub-13px`: bans text-xs (12px) and arbitrary Tailwind classes
  * text-[10px], text-[11px], text-[12px], plus CSS font-size: 10/11/12px.

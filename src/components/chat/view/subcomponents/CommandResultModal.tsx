@@ -26,8 +26,13 @@ import { Badge, Button, Dialog, DialogContent, DialogTitle, Input } from '../../
 import { engineProviderLabel } from '../../../../../shared/engineProviders';
 import { LOCAL_ENGINE, isLocalModelId } from '../../../../../shared/localEngine';
 import type { LLMProvider, ProviderModelsCacheInfo, ProviderModelsDefinition } from '../../../../types/app';
+import { getProviderCapabilities } from '../../constants/providerCapabilities';
+import type { ProviderModelStatus } from '../../hooks/providerModelOffers';
+import { foldLevels, levelsOf } from '../../utils/modelLevels';
+
 import { resolveEffectiveEngine } from './engineGuard';
 import { isLocalBody } from './localOverlayRows';
+import ModelListNotice from './ModelListNotice';
 import type {
   CommandModalPayload,
   CostCommandData,
@@ -42,7 +47,10 @@ type CommandResultModalProps = {
   providerModelCatalog: Partial<Record<LLMProvider, ProviderModelsDefinition>>;
   providerModelCacheCatalog: Partial<Record<LLMProvider, ProviderModelsCacheInfo>>;
   providerModelsRefreshing: boolean;
-  providerModelsFallbackProviders: LLMProvider[];
+  /** The lists a member may pick from (B-2133). Without it, `providerModelCatalog`. */
+  offeredModelCatalog?: Partial<Record<LLMProvider, ProviderModelsDefinition>>;
+  providerModelStatus?: Partial<Record<LLMProvider, ProviderModelStatus>>;
+  onRetryProviderModels?: (provider: LLMProvider) => Promise<void>;
   onHardRefreshProviderModels: () => void;
   currentSessionId: string | null;
   onSelectProviderModel: (
@@ -96,7 +104,6 @@ const formatUpdatedAt = (value?: string) => {
 
 const PROVIDER_LABELS: Record<string, string> = {
   claude: 'Claude',
-  cursor: 'Cursor',
   codex: 'Codex',
   antigravity: 'Antigravity',
   opencode: 'OpenCode',
@@ -273,7 +280,9 @@ function ModelsContent({
   providerModelCatalog,
   providerModelCacheCatalog,
   providerModelsRefreshing,
-  providerModelsFallbackProviders,
+  offeredModelCatalog = providerModelCatalog,
+  providerModelStatus = {},
+  onRetryProviderModels = async () => {},
   onHardRefreshProviderModels,
   currentSessionId,
   onSelectProviderModel,
@@ -284,7 +293,9 @@ function ModelsContent({
   providerModelCatalog: Partial<Record<LLMProvider, ProviderModelsDefinition>>;
   providerModelCacheCatalog: Partial<Record<LLMProvider, ProviderModelsCacheInfo>>;
   providerModelsRefreshing: boolean;
-  providerModelsFallbackProviders: LLMProvider[];
+  offeredModelCatalog?: CommandResultModalProps['offeredModelCatalog'];
+  providerModelStatus?: CommandResultModalProps['providerModelStatus'];
+  onRetryProviderModels?: CommandResultModalProps['onRetryProviderModels'];
   onHardRefreshProviderModels: () => void;
   currentSessionId: string | null;
   onSelectProviderModel: CommandResultModalProps['onSelectProviderModel'];
@@ -317,12 +328,11 @@ function ModelsContent({
   // While locked, the list must come from the ENGINE's catalog — the body's
   // catalog is exactly what must not be offered.
   const catalogProvider = (effectiveEngine ?? currentProvider) as LLMProvider;
-  const isUsingFallbackCatalog = providerModelsFallbackProviders.includes(catalogProvider);
-  const liveDefinition = providerModelCatalog[catalogProvider];
+  const offeredDefinition = offeredModelCatalog[catalogProvider];
   const currentCache = providerModelCacheCatalog[catalogProvider] ?? data?.cache;
   const availableOptions = useMemo<ModelOption[]>(() => {
-    if (liveDefinition?.OPTIONS && liveDefinition.OPTIONS.length > 0) {
-      return liveDefinition.OPTIONS;
+    if (offeredDefinition?.OPTIONS && offeredDefinition.OPTIONS.length > 0) {
+      return offeredDefinition.OPTIONS;
     }
 
     // The server payload enumerates the BODY's models; on a locked panel that is
@@ -338,20 +348,31 @@ function ModelsContent({
 
     const availableModels = Array.isArray(data?.availableModels) ? data.availableModels : [];
     return availableModels.map((model) => ({ value: model, label: model }));
-  }, [data, liveDefinition, isEngineLocked]);
-  const defaultModel = liveDefinition?.DEFAULT || data?.defaultModel || currentModel;
+  }, [data, offeredDefinition, isEngineLocked]);
+  const defaultModel = offeredDefinition?.DEFAULT || data?.defaultModel || currentModel;
 
+  // T-2274: each model once, on the level in use; the composer's own button changes the level.
+  const listedOptions = useMemo(
+    () => (getProviderCapabilities(catalogProvider).effort.fromModel
+      ? foldLevels(availableOptions.map((option) => ({ ...option, label: option.label ?? option.value })), currentModel)
+      : availableOptions),
+    [availableOptions, catalogProvider, currentModel],
+  );
   const filteredOptions = useMemo(() => {
     const normalized = query.trim().toLowerCase();
     if (!normalized) {
-      return availableOptions;
+      return listedOptions;
     }
 
-    return availableOptions.filter((option) => {
+    const variants = getProviderCapabilities(catalogProvider).effort.fromModel
+      ? availableOptions.map((option) => ({ ...option, label: option.label ?? option.value }))
+      : [];
+    return listedOptions.filter((option) => {
       const haystack = `${option.value} ${option.label || ''} ${option.description || ''}`.toLowerCase();
-      return haystack.includes(normalized);
+      return haystack.includes(normalized) || levelsOf(variants, option.value)
+        .some(({ level, model }) => level.includes(normalized) || model.includes(normalized));
     });
-  }, [availableOptions, query]);
+  }, [listedOptions, availableOptions, catalogProvider, query]);
 
   const activeOption = availableOptions.find((option) => option.value === currentModel);
   const hasConcreteSessionId = typeof currentSessionId === 'string' && currentSessionId.trim().length > 0;
@@ -412,17 +433,14 @@ function ModelsContent({
           </span>
         </div>
       )}
-      {isUsingFallbackCatalog && (
-        <div
-          role="status"
-          className="flex items-start gap-2 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] leading-4 text-warning"
-        >
-          <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>
-            {t('commandResult.models.fallbackCatalog', { provider: providerLabel })}
-          </span>
-        </div>
-      )}
+      <ModelListNotice
+        provider={catalogProvider}
+        name={engineLabel ?? providerLabel}
+        status={providerModelStatus[catalogProvider]}
+        offered={offeredDefinition}
+        onRetry={() => onRetryProviderModels(catalogProvider)}
+        className="rounded-2xl border border-warning/40 bg-warning/10 px-3 py-2"
+      />
       <div className="rounded-2xl border border-border/70 bg-muted/20 p-2.5">
         <div className="grid gap-2.5 lg:grid-cols-[minmax(0,1.55fr)_minmax(12rem,0.7fr)_minmax(15rem,0.9fr)] lg:items-start">
           <div className="min-w-0">
@@ -431,7 +449,7 @@ function ModelsContent({
                 {providerLabel}
               </Badge>
               <Badge variant="secondary" className="rounded-lg px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-foreground">
-                {t('commandResult.models.countBadge', { count: availableOptions.length })}
+                {t('commandResult.models.countBadge', { count: listedOptions.length })}
               </Badge>
             </div>
 
@@ -764,7 +782,9 @@ export default function CommandResultModal({
   providerModelCatalog,
   providerModelCacheCatalog,
   providerModelsRefreshing,
-  providerModelsFallbackProviders,
+  offeredModelCatalog,
+  providerModelStatus,
+  onRetryProviderModels,
   onHardRefreshProviderModels,
   currentSessionId,
   onSelectProviderModel,
@@ -863,7 +883,9 @@ export default function CommandResultModal({
               providerModelCatalog={providerModelCatalog}
               providerModelCacheCatalog={providerModelCacheCatalog}
               providerModelsRefreshing={providerModelsRefreshing}
-              providerModelsFallbackProviders={providerModelsFallbackProviders}
+              offeredModelCatalog={offeredModelCatalog}
+              providerModelStatus={providerModelStatus}
+              onRetryProviderModels={onRetryProviderModels}
               onHardRefreshProviderModels={onHardRefreshProviderModels}
               currentSessionId={currentSessionId}
               onSelectProviderModel={onSelectProviderModel}

@@ -299,6 +299,8 @@ async function save(body, root = project) {
     ...common(),
     projectsDb: { isProjectWritableByUser: () => true, getProjectPathById: async () => root },
     validatePathInProject,
+    // ADR-282: judged by the path the file has in the project, not in the overlay.
+    refuseTargetWrite: (_req, _res, targets) => { judgedTargets.push(...targets); return false; },
     classifySecretPath,
     // REAL share-store save: it refuses an overlay root (under `.git`), so a
     // docs/*.md overlay save must take the guarded plain write instead.
@@ -312,7 +314,10 @@ async function save(body, root = project) {
   return sent[0];
 }
 
+let judgedTargets = [];
+
 function reset() {
+  judgedTargets = [];
   auditRows = [];
   accessCalls = [];
   denyAccess = false;
@@ -411,6 +416,7 @@ test('PUT /file saves into the overlay, asks for write access, and refuses witho
   assert.equal(ok.payload.path, path.join('docs', 'foo.md'), 'qa L-4: root-relative, not absolute');
   assert.equal(fs.readFileSync(path.join(overlay, 'docs', 'foo.md'), 'utf8'), 'edited');
   assert.equal(fs.existsSync(path.join(project, 'docs', 'foo.md')), false, 'the root is untouched');
+  assert.deepEqual(judgedTargets, [path.join(project, 'docs', 'foo.md')], 'ADR-282: judged as the project file it stands for');
   assert.deepEqual(accessCalls, [{ sessionId: 'sess-overlay', userId: 7, mode: 'write' }]);
 
   denyAccess = true;

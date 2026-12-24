@@ -29,7 +29,7 @@
  * the server key. Errors log only the provider/user and an error message.
  *
  * @typedef {'kimi'|'deepseek'|'glm'|'qwen'} VendorProvider
- * @typedef {'vendor'|'connector'|'speech'|'local-model'|'admin-billing'} SecretNamespace
+ * @typedef {'vendor'|'connector'|'speech'|'local-model'|'admin-billing'|'credential'} SecretNamespace
  */
 
 import crypto from 'node:crypto';
@@ -53,6 +53,7 @@ import {
   providerSecretsKeyGeneratedAt,
   resetProviderSecretsKeyCacheForTests,
 } from './provider-secrets-key-manager.js';
+import { EXTRA_CREDENTIAL_ID } from './credential-handle-key.js';
 import { signalSecretsChanged } from './secret-change-signal.js';
 import { assertNotRealHomeUnderTest } from './test-home-guard.js';
 
@@ -437,8 +438,11 @@ export function isVendorSecretProvider(provider) {
  * only by the month-to-date spend service. It is member-scoped by construction
  * (see {@link assertAdminBillingScope}) and is never part of any spawn env: an
  * Admin key can manage the whole organization, not just bill a turn.
+ *
+ * 'credential' (ADR-273 §2.3) holds a member's EXTRA API keys, one record per
+ * registry credential id. Member-scoped only; read by credential-extras.js.
  */
-export const SECRET_NAMESPACES = Object.freeze(['vendor', 'connector', 'speech', 'local-model', 'admin-billing']);
+export const SECRET_NAMESPACES = Object.freeze(['vendor', 'connector', 'speech', 'local-model', 'admin-billing', 'credential']);
 
 /** Namespaces that have no operator-wide slot at all. */
 const MEMBER_ONLY_NAMESPACES = Object.freeze(['admin-billing']);
@@ -459,6 +463,10 @@ const SECRET_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
  * @returns {void}
  */
 function assertNamespaceScope(scope, namespace) {
+  if (namespace === 'credential') {
+    assertMemberScope(scope);
+    return;
+  }
   if (MEMBER_ONLY_NAMESPACES.includes(namespace)) {
     assertAdminBillingScope(scope);
     return;
@@ -559,6 +567,20 @@ export function deleteNamespacedSecret(scope, namespace, id) {
   const storageKey = storageKeyFor(namespace, id);
   const removed = mutateKeysFile(scope, dropEntry(storageKey));
   return { namespace, id, removed };
+}
+
+/**
+ * Every readable extra API key of one member (namespace 'credential', ADR-273 S11),
+ * for the redaction set only. Never returned to a client or logged.
+ * @param {string|number} userId a MEMBER id
+ * @returns {string[]}
+ */
+export function listExtraCredentialSecrets(userId) {
+  assertMemberScope(userId);
+  return Object.entries(readKeysFile(userId))
+    .filter(([key]) => key.startsWith('credential:'))
+    .map(([, record]) => decrypt(record))
+    .filter((value) => value !== null);
 }
 
 /**
@@ -1002,6 +1024,17 @@ export function normalizeVendorLedger(raw) {
 }
 
 /**
+ * ADR-273 §2.3: an entry that records an extra Codex key in its OWN credential home
+ * (`target` = the registry credential id). The ADR-200 fan-out, sweep, migration and
+ * company views own the primary harness files only, so they skip it.
+ * @param {{ harness: string, target?: string|null }} entry
+ * @returns {boolean}
+ */
+export function isCredentialHomeLedgerEntry(entry) {
+  return typeof entry.target === 'string' && EXTRA_CREDENTIAL_ID.test(entry.target);
+}
+
+/**
  * One member's ledger for a vendor with its read state; a decrypted payload
  * that is not a valid ledger is `unreadable`, never `absent`.
  * @param {string|number} userId
@@ -1051,7 +1084,7 @@ export function dropVendorLedgerHarness(userId, vendorId, harness) {
   const read = readVendorLedgerState(userId, vendorId);
   if (read.state === 'unreadable') return 'unreadable';
   if (read.state === 'absent') return 'none';
-  const kept = read.ledger.entries.filter((entry) => entry.harness !== harness);
+  const kept = read.ledger.entries.filter((entry) => entry.harness !== harness || isCredentialHomeLedgerEntry(entry));
   if (kept.length === read.ledger.entries.length) return 'none';
   const body = kept.length === 0
     ? dropEntry(storageKey)

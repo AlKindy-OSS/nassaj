@@ -21,7 +21,7 @@ export type LLMProvider = SessionBucketProvider;
  * `shared/retiredProviders.ts`'s `RETIRED_PROVIDER_IDS` (a literal type
  * cannot derive from a runtime `Set`).
  */
-export type ActiveBodyProvider = Exclude<KnownBodyProvider, 'gemini' | 'cursor'>;
+export type ActiveBodyProvider = Exclude<KnownBodyProvider, 'gemini'>;
 
 /**
  * Harness bodies removed from Nassaj (ADR-229): their code is gone and their past
@@ -30,11 +30,11 @@ export type ActiveBodyProvider = Exclude<KnownBodyProvider, 'gemini' | 'cursor'>
  * engine and a Moonshot key slot, `qwen` still a Coding Plan key slot and the
  * `qwen-plan/*` model family inside OpenCode.
  */
-export type RemovedHarnessProvider = 'kimi' | 'qwen' | 'hermes';
+export type RemovedHarnessProvider = 'kimi' | 'qwen' | 'hermes' | 'cursor';
 
 /**
  * Every body the client still names on a body surface (settings tiles, MCP,
- * skills, billing): the active ones plus retired-but-readable `cursor`.
+ * skills, billing).
  */
 export type KnownBodyProvider = Exclude<LLMProvider, RemovedHarnessProvider>;
 
@@ -186,6 +186,8 @@ export interface Project extends Partial<SessionBuckets<ProjectSession>> {
   isOwner?: boolean;
   /** Server-authoritative access decision for this viewer. */
   canAccess?: boolean;
+  /** ADR-282: false when this viewer was not added to the project, so they only read it. Absent = unknown. */
+  canWrite?: boolean;
   sessionMeta?: ProjectSessionMeta;
   [key: string]: unknown;
 }

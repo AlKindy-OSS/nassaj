@@ -1,9 +1,12 @@
 import fs, { type BigIntStats } from 'node:fs';
-import { lstat, realpath, type FileHandle } from 'node:fs/promises';
+import { lstat, readdir, realpath, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 
 import { sessionsDb } from '@/modules/database/index.js';
+
+import { platformSupports } from '../../../platform/capabilities.js';
+import { assertPathChecked, PathCheckError } from '../../../platform/path-checked-open.js';
 
 import { isStrictlyUnder, realRoots, recordedTreeRoots } from './contained-file.js';
 import { headerVerdicts } from './header-verdict-cache.js';
@@ -83,13 +86,13 @@ function refuse(row: RecordedTranscriptRow, purpose: TranscriptPurpose, reason: 
 
 /** Realpath of the containing root of the recorded tree, or null. */
 async function containingRoot(recorded: string, candidate: string, spec: TranscriptSpec): Promise<string | null> {
-  const roots = await realRoots(await recordedTreeRoots(recorded, await spec.sharedRoots(), spec.underHome));
+  const roots = await realRoots(await recordedTreeRoots(recorded, await spec.sharedRoots(), spec.underHome, spec.credentialRoots));
   return roots.find((root) => isStrictlyUnder(candidate, root)) ?? null;
 }
 
 async function pinTranscript(real: string): Promise<PinnedHandle | PinnedRefusal> {
   try {
-    return await openPinned(real, 'file', { singleLink: true });
+    return await openPinned(real, 'file', { singleLink: true, pathCheckedFallback: true });
   } catch (error) {
     return error instanceof PinnedOpenError ? error.reason : 'io_error';
   }
@@ -360,11 +363,14 @@ function validChildSegments(relative: string): string[] | null {
 export class SessionArtifactDir {
   private readonly children = new Set<FileHandle>();
 
-  constructor(readonly dir: FileHandle, readonly realpath: string) {}
+  /** `dir` is null where the platform cannot open a directory; its path is then checked on each use. */
+  constructor(readonly dir: FileHandle | null, readonly realpath: string) {}
 
   /** Entry names, read through the pinned descriptor (bounded). */
-  list(): Promise<string[]> {
-    return listPinnedDirectory(this.dir, ARTIFACT_LIST_MAX);
+  async list(): Promise<string[]> {
+    if (this.dir) return listPinnedDirectory(this.dir, ARTIFACT_LIST_MAX);
+    assertPathChecked(this.realpath, 'directory');
+    return (await readdir(this.realpath)).slice(0, ARTIFACT_LIST_MAX);
   }
 
   /** Pinned single-link regular file at `relative` (≤2 segments), or the refusal reason. */
@@ -373,7 +379,8 @@ export class SessionArtifactDir {
     if (!segments) return { reason: 'not_absolute' };
     try {
       const child = await openPinned(path.join(this.realpath, ...segments), 'file', {
-        singleLink: true, via: path.join(PROC_FD_DIR, String(this.dir.fd), ...segments),
+        singleLink: true, pathCheckedFallback: true,
+        ...(this.dir ? { via: path.join(PROC_FD_DIR, String(this.dir.fd), ...segments) } : {}),
       });
       this.children.add(child.handle);
       return child;
@@ -392,7 +399,7 @@ export class SessionArtifactDir {
   async close(): Promise<void> {
     await Promise.allSettled([...this.children].map((child) => child.close()));
     this.children.clear();
-    await this.dir.close().catch(() => undefined);
+    await this.dir?.close().catch(() => undefined);
   }
 }
 
@@ -417,9 +424,14 @@ export async function openSessionArtifactDir(
  */
 export async function openArtifactDirAt(expected: string): Promise<SessionArtifactDir | { reason: PinnedRefusal }> {
   try {
+    if (!platformSupports('pinned-file-read')) {
+      assertPathChecked(expected, 'directory');
+      return new SessionArtifactDir(null, expected);
+    }
     const { handle } = await openPinned(expected, 'directory');
     return new SessionArtifactDir(handle, expected);
   } catch (error) {
+    if (error instanceof PathCheckError) return { reason: error.reason as PinnedRefusal };
     return { reason: error instanceof PinnedOpenError ? error.reason : 'io_error' };
   }
 }
@@ -453,7 +465,8 @@ export async function releaseHistoryTranscript(source: HistoryTranscript | null)
 }
 
 type SharedCodexLink = {
-  ownerRoot: string; home: string; jsonlPath: string; sessionId: string; cwd: string; projectPath: string;
+  /** The Codex home that holds the record; the caller has checked that Nassaj manages it. */
+  recordHome: string; home: string; jsonlPath: string; sessionId: string; cwd: string; projectPath: string;
 };
 
 function requireSharedTranscript(condition: unknown): asserts condition {
@@ -472,8 +485,8 @@ function checkSharedHeader(fd: number, input: SharedCodexLink) {
 
 /** ADR-272: expose one authorized, pinned transcript in the caller's disposable private turn home. */
 export function linkSharedCodexTranscript(input: SharedCodexLink) {
-  const { ownerRoot, home, jsonlPath, sessionId } = input;
-  const rel = path.relative(ownerRoot, jsonlPath);
+  const { recordHome, home, jsonlPath, sessionId } = input;
+  const rel = path.relative(recordHome, jsonlPath);
   requireSharedTranscript(/^sessions\/\d{4}\/\d{2}\/\d{2}\/rollout-[\dT:-]+-[a-f0-9-]+\.jsonl$/.test(rel)
     && rel.endsWith('-' + sessionId + '.jsonl'));
   const dir = fs.lstatSync(home);

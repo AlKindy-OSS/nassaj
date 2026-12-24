@@ -36,8 +36,8 @@ function addSession(root: string, sessionId: string, ownerId: number, mode: stri
 }
 
 /** Builds the world under a fresh root on disk (never a project cwd). */
-export async function createPeerWorld(): Promise<PeerWorld> {
-  const root = fs.mkdtempSync('/var/tmp/peer-relay-world-');
+export async function createPeerWorld(tempDir = '/var/tmp'): Promise<PeerWorld> {
+  const root = fs.mkdtempSync(path.join(tempDir, 'peer-relay-world-'));
   const previous = process.env.DATABASE_PATH;
   closeConnection();
   process.env.DATABASE_PATH = path.join(root, 'db.sqlite');

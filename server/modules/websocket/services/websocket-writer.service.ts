@@ -5,6 +5,7 @@ import {
 } from '@/modules/websocket/services/session-outcome.service.js';
 // eslint-disable-next-line boundaries/no-unknown -- ADR-210: display masking is a leaf service shared by every viewer egress.
 import { isSameUser, prepareDisplayFrames } from '@/services/display-secret-mask.js';
+import { TurnCredentialReports, type TurnCredentialReport } from '@/services/isolation/turn-credential-report.js';
 import type { RealtimeClientConnection } from '@/shared/types.js';
 import { abortIfProjectAccessLost, abortIfWriterRevoked, stampWriterEpoch } from '@/shared/user-revocation-epoch.js';
 
@@ -382,6 +383,8 @@ export class WebSocketWriter {
   private readonly revocableRuns: Map<string, { provider: string; token: object }>;
   /** >0 while a run fence mutes this writer's primary socket (I7). */
   private primarySuppression: number;
+  /** ADR-273 §3.3: the credential each of this member's turns ran on, for their final frames. */
+  private readonly credentialReports = new TurnCredentialReports();
 
   constructor(ws: RealtimeClientConnection, userId: string | number | null = null) {
     this.ws = ws;
@@ -409,14 +412,15 @@ export class WebSocketWriter {
     const fanOutSessionId = isSenderOnlyRefusal(data) ? null : payloadSessionId;
     if (!display) {
       const serialized = JSON.stringify(data);
-      this.deliver(serialized, serialized, fanOutSessionId);
+      this.deliver(this.ownerFrame(data, payloadSessionId, serialized), serialized, fanOutSessionId);
     } else {
       for (const frame of display.before) {
         const serialized = JSON.stringify(frame);
         this.deliver(serialized, serialized, fanOutSessionId);
       }
       const viewer = JSON.stringify(display.viewer);
-      this.deliver(display.owner === display.viewer ? viewer : JSON.stringify(display.owner), viewer, fanOutSessionId);
+      const owner = display.owner === display.viewer ? viewer : JSON.stringify(display.owner);
+      this.deliver(this.ownerFrame(display.owner, payloadSessionId, owner), viewer, fanOutSessionId);
     }
 
     /**
@@ -435,6 +439,17 @@ export class WebSocketWriter {
     ) {
       applyOutcomePayload(payloadSessionId, data as Parameters<typeof applyOutcomePayload>[1]);
     }
+  }
+
+  /** Remembers the credential this member's turn runs on (session-credential-pin.js). */
+  noteTurnCredential(sessionId: string, report: TurnCredentialReport): void {
+    this.credentialReports.note(sessionId, report);
+  }
+
+  /** A turn's final frame names its credential to the writer alone: another viewer has their own. */
+  private ownerFrame(data: unknown, sessionId: string | null, serialized: string): string {
+    const fields = this.credentialReports.fieldsFor(data, sessionId, this.userId);
+    return fields ? JSON.stringify({ ...(data as object), ...fields }) : serialized;
   }
 
   /**
@@ -571,5 +586,10 @@ export class WebSocketWriter {
    */
   isPrimarySocketAlive(): boolean {
     return this.ws?.readyState === WS_OPEN_STATE;
+  }
+
+  /** True while another live socket shows `sessionId` (a pending prompt still has a reader). */
+  hasLiveMirror(sessionId: string): boolean {
+    return countLiveMirrors(sessionId) > 0;
   }
 }

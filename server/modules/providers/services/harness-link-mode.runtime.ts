@@ -15,6 +15,8 @@ import {
   readVendorLedgerState,
   setLinkModeRecord,
 } from '@/services/isolation/provider-secrets-store.js';
+import { neverHadCredential } from '@/services/isolation/credential-first-choice.js';
+import { multiCredentialsEnabled } from '@/services/isolation/multi-credentials-flag.js';
 
 import type { LinkHarness } from './harness-credential-inventory.js';
 import type { AdoptedProjection } from './harness-link-mode.policy.js';
@@ -160,6 +162,10 @@ function countGrantees(ownerId: string | number | null | undefined, harness: Lin
 
 export const harnessLinkModeService = createHarnessLinkModeService({
   isEnabled: linkModeScopeDeps.isEnabled,
+  firstKeyChoosesMode: (userId, harness) => {
+    const memberId = toAuditUserId(userId);
+    return memberId !== undefined && multiCredentialsEnabled() && neverHadCredential(memberId, harness);
+  },
   readInventory: linkModeScopeDeps.readInventory,
   readRecordState: linkModeScopeDeps.readRecordState,
   writeRecord: (userId, harness, record) => setLinkModeRecord(userId, harness, record),

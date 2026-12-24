@@ -4,12 +4,15 @@
  * the sanctioned internal-service principal pattern of scheduled messages
  * (B-1390): the RUN USER's persisted principal with
  * `authenticationKind: 'internal_service'` and a purpose-bound credential id
- * `peer-message:<id>`. No permission layer is bypassed. The run user
- * (`peerRunUserId`, computed once by the dispatcher) is the target's spawn owner,
- * for another member's row too (T-2212); the turn runs on that member's own
- * identity, Claude tree and quota, never the sender's.
+ * `peer-message:<id>`. No permission layer is bypassed. The run user (peer-payer.ts,
+ * computed once by the dispatcher) is the member whose account the sending run was on
+ * (T-2276): the turn runs on his own identity, Claude tree and quota, as if he typed
+ * there. Where only its creator can continue a conversation, it is that creator.
  *
- * The delivery descriptor rides under a Symbol key the Claude runner reads; a
+ * The message type, the hard stop and the unsupported path are the target harness's own
+ * (relay-adapters.ts); a session of any other harness is refused.
+ *
+ * The delivery descriptor rides under a Symbol key the harness's runner reads; a
  * path that does not consume it (a hosted supervision cell) is refused before
  * dispatch, because there the wrapper would arrive as ordinary text.
  */
@@ -17,10 +20,11 @@
 import type { PeerMessageRow } from '@/modules/database/index.js';
 import { availabilityRefusal } from '@/modules/harness-availability/index.js';
 
-import { HARNESS_DISABLED_CODE } from '../../../shared/harness-availability.contract.js';
+import { HARNESS_DISABLED_CODE, HARNESS_NOT_READY_ON_WINDOWS_CODE } from '../../../shared/harness-availability.contract.js';
 
 import type { PeerTurnOutcome } from './peer-dispatcher.js';
 import { PEER_DELIVERY_TURN, type PeerDeliveryTurn } from './peer-run.js';
+import type { RelayAdapter } from './relay-adapters.js';
 
 type ActiveUser = { id: number; role: string; authorization_generation: number; status?: string; is_active?: unknown };
 type TurnWriter = { send(payload: unknown): void };
@@ -36,10 +40,8 @@ export type PeerTurnRunnerDependencies<W extends TurnWriter> = {
     userId: number, principal: unknown) => Promise<void>;
   acquireWriterLease: (kind: string) => Promise<WriterLease>;
   runOutsideWriterContext: <T>(fn: () => Promise<T>) => Promise<T>;
-  /** True when a claude chat turn would take a path that ignores the descriptor. */
-  isUnsupportedPath: () => boolean;
-  /** Hard stop of the target's running turn (the wall-clock cap, qa م-6). */
-  abortSession: (sessionId: string) => Promise<unknown> | unknown;
+  /** Per harness: its message type, its unsupported path, and the hard stop of the wall-clock cap (qa م-6). */
+  adapters: Readonly<Record<string, Pick<RelayAdapter, 'commandType' | 'isUnsupportedPath' | 'abort'>>>;
   /** Wall-clock cap of one delivery turn in ms (NASSAJ_PEER_RELAY_TURN_MAX_MS, default 15 min). */
   maxTurnMs?: number;
 };
@@ -52,11 +54,11 @@ const DEFAULT_MAX_TURN_MS = 15 * 60 * 1000;
  * and never rerouted to another member's tree.
  */
 const PERMANENT_CODES = new Set([
-  'peer_delivery_unavailable', 'mode_mismatch_at_delivery', 'CREDENTIAL_NOT_LINKED', 'session_workspace_forbidden',
+  'peer_delivery_unavailable', 'CREDENTIAL_NOT_LINKED', 'session_workspace_forbidden',
   'shared_writing_unsupported', 'shared_write_transcript_conflict', 'shared_write_transcript_unavailable',
-  'shared_writing_forbidden',
-  // ADR-258 C3: the owner turned the target's harness off.
-  HARNESS_DISABLED_CODE,
+  'shared_writing_forbidden', 'codex_permission_mode_unsupported',
+  // ADR-258 C3: the target's harness is off, by the owner or on Windows.
+  HARNESS_DISABLED_CODE, HARNESS_NOT_READY_ON_WINDOWS_CODE,
 ]);
 
 /** The wall-clock cap from the environment (provisional default 15 min). */
@@ -120,7 +122,7 @@ async function underLease<W extends TurnWriter>(deps: PeerTurnRunnerDependencies
 
 /**
  * Creates the `runTurn` the dispatcher calls (`permissionMode` is the gate's single read,
- * qa ح-2; `runUserId` is the dispatcher's single `peerRunUserId`).
+ * qa ح-2; `runUserId` is the dispatcher's single choice of account).
  */
 export function createPeerTurnRunner<W extends TurnWriter>(deps: PeerTurnRunnerDependencies<W>) {
   const maxTurnMs = deps.maxTurnMs ?? peerTurnMaxMs();
@@ -129,27 +131,30 @@ export function createPeerTurnRunner<W extends TurnWriter>(deps: PeerTurnRunnerD
     if (runUserId === null || !Number.isSafeInteger(runUserId) || runUserId <= 0) {
       return notStarted('target_owner_unresolved', true);
     }
-    if (deps.isUnsupportedPath()) return notStarted('unsupported_dispatch_path', true);
     const session = deps.getSession(row.to_session_id);
-    if (!session?.project_path || session.provider !== 'claude') return notStarted('session_unavailable', true);
+    const adapter = session?.provider && Object.hasOwn(deps.adapters, session.provider) ? deps.adapters[session.provider] : undefined;
+    if (!session?.project_path || !session.provider || !adapter) return notStarted('session_unavailable', true);
+    if (adapter.isUnsupportedPath()) return notStarted('unsupported_dispatch_path', true);
     // ADR-258 C3: checked before the lease, so a closed update gate can never mask it.
     const availability = availabilityRefusal(session.provider);
     if (availability) return notStarted(availability.code, !availability.retryable);
     const principal = principalFor(deps.getUser(runUserId), row);
-    if (!principal) return notStarted('target_owner_inactive', true);
+    if (!principal) return notStarted(runUserId === row.to_user_id ? 'target_owner_inactive' : 'sender_inactive', true);
     const writer = deps.createWriter(runUserId, row.to_session_id);
     let terminal: TerminalFrame | null = null;
     const forward = writer.send.bind(writer);
     writer.send = (payload: unknown) => {
       if (isTerminal(payload)) terminal = payload;
+      // The target is busy: the row waits. Its viewers are watching another turn, not an error.
+      if (!turn.consumed && isTerminal(payload) && payload.code === 'session_busy') return;
       stampDelivery(payload, row.id);
       forward(payload);
     };
     let capped = false;
-    const cap = setTimeout(() => { capped = true; void deps.abortSession(row.to_session_id); }, maxTurnMs);
+    const cap = setTimeout(() => { capped = true; void adapter.abort(row.to_session_id); }, maxTurnMs);
     cap.unref?.();
     const data = deliveryData(row, turn, session.project_path, permissionMode);
-    const refused = await underLease(deps, () => deps.dispatchProviderCommand('claude-command', data, writer,
+    const refused = await underLease(deps, () => deps.dispatchProviderCommand(adapter.commandType, data, writer,
       runUserId, principal)).finally(() => clearTimeout(cap));
     if (refused) return notStarted('update_maintenance_active');
     const code = capped ? 'wall_clock_cap' : readCode(terminal);

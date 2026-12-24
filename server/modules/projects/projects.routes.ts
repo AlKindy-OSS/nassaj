@@ -28,6 +28,7 @@ import {
 import {
   deleteOrArchiveProject, restoreArchivedProject, type TranscriptRemovalSummary,
 } from '@/modules/projects/services/project-delete.service.js';
+import { projectIdWriteRefusal } from '@/modules/projects/services/project-path-write.service.js';
 import { updateProjectLink } from '@/modules/projects/services/project-link.service.js';
 import { applyLegacyStarredProjectIds, setProjectStar, toggleProjectStar } from '@/modules/projects/services/project-star.service.js';
 import {
@@ -205,7 +206,7 @@ function notifyProjectSessionMetadata(projectPath: string): void {
  * disk.
  *
  * The mandate is membership-based instead (projectsDb.isProjectWritableByUser:
- * creator, explicit project_members row, or active session participant), the same
+ * creator or explicit project_members row, ADR-282), the same
  * predicate that already guards file writes inside a project (B-138), OR the
  * administrative management right (`canManageProject`: creator, project 'owner'
  * member, or the platform owner). Including the management right grants no new
@@ -213,8 +214,9 @@ function notifyProjectSessionMetadata(projectPath: string): void {
  * membership route — while keeping administrative access to projects whose
  * `created_by` predates the column.
  *
- * Answers 404, never 403, so a private project the caller cannot see is not
- * disclosed by probing a mutation (the B-PRIV non-disclosure guarantee).
+ * Someone who sees the project is told they must be added (403, ADR-282 section 10);
+ * for a project the caller cannot see the answer stays 404, so probing a mutation
+ * discloses nothing (the B-PRIV non-disclosure guarantee).
  */
 function assertProjectWritable(req: express.Request, projectId: string): void {
   const userId = readAuthenticatedUserId(req);
@@ -223,10 +225,8 @@ function assertProjectWritable(req: express.Request, projectId: string): void {
     canManageProject(projectId, userId, isPlatformOwner(req));
 
   if (!authorized) {
-    throw new AppError('Project not found', {
-      code: 'PROJECT_NOT_FOUND',
-      statusCode: 404,
-    });
+    const { status, body } = projectIdWriteRefusal(projectId, userId);
+    throw new AppError(body.error, { code: body.code ?? 'PROJECT_NOT_FOUND', statusCode: status });
   }
 }
 
@@ -475,7 +475,7 @@ router.post(
     const projectIds = Array.isArray((req.body as { projectIds?: unknown })?.projectIds)
       ? ((req.body as { projectIds: unknown[] }).projectIds as unknown[]).map((x) => String(x))
       : [];
-    const { updated } = applyLegacyStarredProjectIds(projectIds);
+    const { updated } = applyLegacyStarredProjectIds(projectIds, readAuthenticatedUserId(req));
     res.json({ success: true, updated });
   }),
 );

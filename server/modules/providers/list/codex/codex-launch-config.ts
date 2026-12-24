@@ -17,9 +17,11 @@ export type CodexLaunchConfigInput = {
 };
 
 /**
- * ADR-134 v1 denies MCP and external delegation as surfaces: these parent-controlled
- * overrides replace any entries in the user's config before the CLI starts. ADR-174:
- * no product-derived path may widen the sandbox into governance. The local overrides
+ * ADR-134 v1 denies MCP and external delegation as surfaces, and `mcp_servers: {}` was written
+ * for that. It does not enforce it: Codex MERGES an override into the config, so an empty table
+ * removes nothing and the member's own servers, and a trusted project's, still load (measured
+ * on codex-cli 0.177.4 and 0.179.0; B-2117). ADR-280 §9 adds nassaj's relay server beside them,
+ * in the thread params only (composeCodexRelayThreadConfig). ADR-174: no product-derived path may widen the sandbox into governance. The local overrides
  * (generated provider, context window, vendor features off) come last.
  */
 export function composeCodexLaunchConfig(input: CodexLaunchConfigInput): Record<string, unknown> {
@@ -33,4 +35,65 @@ export function composeCodexLaunchConfig(input: CodexLaunchConfigInput): Record<
       : {}),
     ...(localConfig ?? {}),
   };
+}
+
+/** The name of nassaj's relay server in a Codex run. */
+export const CODEX_RELAY_SERVER = 'nassaj_relay';
+
+/** What a run needs to reach the relay (peer-relay `attachRelayToRun`). */
+export type CodexRelayAccess = { readonly url: string; readonly token: string; readonly toolNames: readonly string[]; readonly memberToolNames?: readonly string[] };
+
+/** A server name as Codex shows it to the model and to hooks. */
+const shownServerName = (name: string) => name.replace(/[^A-Za-z0-9_]/gu, '_');
+
+/**
+ * The relay's server name beside the member's and project's servers (`configured`). Codex would
+ * merge a server of the same name into ours and shows `-` as `_`, so ours takes the next name
+ * that reads like none of theirs, and theirs is left as it is.
+ */
+export function codexRelayServerName(configured: readonly string[]): string {
+  const shown = new Set(configured.map(shownServerName));
+  let name = CODEX_RELAY_SERVER;
+  for (let n = 2; shown.has(name); n++) name = `${CODEX_RELAY_SERVER}_${n}`;
+  return name;
+}
+
+/**
+ * ADR-134 amendment A2 (ADR-280 §9): the `config` of `thread/start` / `thread/resume` that adds
+ * exactly one MCP server with exactly the relay's own tools (`relay.toolNames`: sessions, and
+ * reminders since ADR-281). Never put it on argv or in the environment: it holds the run's token.
+ * `name` is codexRelayServerName's. Not `required`: a relay fault never fails the turn.
+ */
+export function composeCodexRelayThreadConfig(relay: CodexRelayAccess, name: string): Record<string, unknown> {
+  return { mcp_servers: { [name]: {
+    url: relay.url,
+    http_headers: { Authorization: `Bearer ${relay.token}` },
+    enabled_tools: [...relay.toolNames, ...(relay.memberToolNames ?? [])],
+    // Codex's own prompt is off: under approval policy `never` it refuses the call instead of asking.
+    // The member tools exist only beside Nassaj's policy hook, which decides them; the relay then runs
+    // a call only if that hook allowed it (codex-member-tools.ts).
+    default_tools_approval_mode: 'approve',
+    startup_timeout_sec: 5,
+    tool_timeout_sec: 30,
+    required: false,
+  } } };
+}
+
+/**
+ * The permission mode a run really has, from its sandbox and approval values (ADR-280 §5).
+ * `on-request` with full access asks only for some commands, but it can ask: `default`.
+ */
+export function codexEffectivePermissionMode(sandboxMode: string, approvalPolicy: string): string {
+  if (approvalPolicy !== 'never') return 'default';
+  if (sandboxMode === 'danger-full-access') return 'bypassPermissions';
+  return sandboxMode === 'workspace-write' ? 'acceptEdits' : 'default';
+}
+
+/**
+ * What Codex itself is launched with for a relayed message (ADR-280 §5). A Codex chat takes three
+ * modes; another recorded one (`plan`, `dontAsk`, `auto`, from the member's Claude settings) is
+ * held by Claude's rules over the asking launch.
+ */
+export function codexDeliveryLaunchMode(mode: string): string {
+  return mode === 'acceptEdits' || mode === 'bypassPermissions' ? mode : 'default';
 }

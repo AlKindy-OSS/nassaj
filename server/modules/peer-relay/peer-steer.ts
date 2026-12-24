@@ -3,7 +3,7 @@
  * turn through the T-1903 steer path, instead of waiting for that turn to end. Since
  * T-2212 the row may come from any member who can write the target's project; into a
  * run another member started it needs that starter's steer consent (ADR-235), as a
- * human steer does.
+ * human steer does. Since T-2276 it joins only a run on its payer's own account.
  *
  * ONE synchronous admission on the run entry: the steer controller's close sets
  * its closed flag before anything else, and `enqueue` refuses once it is set, so
@@ -74,13 +74,16 @@ function senderMaySteer(starterUserId: number | null, senderUserId: number): boo
 }
 
 /**
- * The run takes this row now: a relay-mode run whose relay hook is registered, whose
- * final mode is in the row's category, with an armed, open input, whose starter is
- * the row's sender or consented to other members' steers.
+ * The run takes this row now, whatever mode either session runs in (ADR-280 D1): a
+ * relay-mode run whose relay hook is registered, with an armed, open input, whose
+ * starter is the row's sender or consented to other members' steers. `onlyStarter`: the
+ * member the row runs as; joining anyone else's turn would spend that member's account
+ * (T-2276). Null when the row runs as the session's owner whoever sent it.
  */
-export function runAcceptsRow(target: PeerSteerTarget, row: PeerMessageRow): boolean {
+export function runAcceptsRow(target: PeerSteerTarget, row: PeerMessageRow, onlyStarter: number | null): boolean {
   const { peerRun, steer } = target;
-  return peerRun.relayMode === 'relay' && peerRun.hookArmed && peerRun.modeCategory === row.from_mode
+  if (onlyStarter !== null && steer.starterUserId !== onlyStarter) return false;
+  return peerRun.relayMode === 'relay' && peerRun.hookArmed
     && steer.injectionArmed() && !steer.isClosed() && senderMaySteer(steer.starterUserId, row.from_user_id);
 }
 
@@ -123,7 +126,7 @@ function guardRun(target: PeerSteerTarget, admission: { baselineUsd: number; run
   return { results, stop: () => stop, baseline: () => baselineUsd };
 }
 
-export type PeerSteerAdmission = { row: PeerMessageRow; wrapped: string; baselineUsd: number; maxTurnMs: number };
+export type PeerSteerAdmission = { row: PeerMessageRow; onlyStarter: number | null; wrapped: string; baselineUsd: number; maxTurnMs: number };
 
 /**
  * Admits one row into the live run, synchronously; null when the run no longer
@@ -133,8 +136,8 @@ export type PeerSteerAdmission = { row: PeerMessageRow; wrapped: string; baselin
  * only when the run's message loop is over.
  */
 export function admitPeerSteer(target: PeerSteerTarget, admission: PeerSteerAdmission): Promise<PeerSteerSettlement> | null {
-  const { row, wrapped, baselineUsd, maxTurnMs } = admission;
-  if (!runAcceptsRow(target, row)) return null;
+  const { row, onlyStarter, wrapped, baselineUsd, maxTurnMs } = admission;
+  if (!runAcceptsRow(target, row, onlyStarter)) return null;
   const runTotalUsd = target.steer.usage().totalCostUsd;
   let onSettled: (status: string) => void = () => undefined;
   const status = new Promise<string>((resolve) => { onSettled = resolve; });

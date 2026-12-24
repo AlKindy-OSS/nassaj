@@ -15,6 +15,7 @@ import {
 } from '@/shared/utils.js';
 
 import { stripRuntimeInstructionsPrefix } from '../../../../../shared/documentSharingInstructions.js';
+import { stripHookContext } from '../../../../../shared/hookContext.js';
 import {
   isPlaceholderSessionTitle,
   isReplaceableStoredTitle,
@@ -29,7 +30,7 @@ import {
 } from './opencode-home.js';
 import { collectOpenCodeSessionSecrets } from './opencode-redaction-secrets.js';
 import { type OpenCodeStoreHandle, type OpenCodeStoreOpening, openCodeRelationColumns, openOpenCodeStore } from './opencode-store.js';
-import { unwrapOpenCodeRunArgument } from './opencode-sessions.provider.js';
+import { unwrapOpenCodeRunArgument } from './opencode-run-argument.js';
 
 type OpenCodeSessionRow = {
   id: string;
@@ -354,7 +355,7 @@ export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer
         // B-1756: OpenCode's own continue prompt after a compaction is not a question.
         if (part?.synthetic === true) continue;
         const stored = readOptionalString(part?.text);
-        const text = stored === undefined ? undefined : unwrapOpenCodeRunArgument(stored);
+        const text = stored === undefined ? undefined : stripHookContext(unwrapOpenCodeRunArgument(stored));
         const body = text === undefined ? undefined : stripRuntimeInstructionsPrefix(text);
         if (index === 0) injectedPrefix = body !== text;
         const title = promptTitleText(redact(body));

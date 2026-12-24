@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import { Tooltip } from '../../../../shared/view/ui';
 // T-1822: استبدال useClaudeUsage بالمخزن المشترك لتجنّب مضاعفة الطلبات.
-import { useClaudeUsageShared as useClaudeUsage } from '../../../quick-settings-panel/hooks/useClaudeUsageShared';
+import { useChatClaudeUsage as useClaudeUsage, useChatCredentialId } from '../../../credential-switch/chatCredentialUsage';
 import { useAuth } from '../../../auth/context/AuthContext';
 import {
   clampUtilization,
@@ -157,7 +157,7 @@ export default function HeaderUsageIndicator({ sessionProvider }: HeaderUsageInd
     quota.surface === 'provider-windows' ||
     (quota.surface === 'claude-windows' && Boolean(activeModel));
   const wantsCycle = quota.surface === 'cycle' || quota.surface === 'provider-windows';
-  const providerQuota = useProviderQuota(effectiveProvider, activeModel, wantsWindows);
+  const providerQuota = useProviderQuota(effectiveProvider, activeModel, wantsWindows, useChatCredentialId(effectiveProvider));
   const quotaWindows = providerQuota.windows;
   // سطح الدورة الخالص لا ينتظر مصدراً غير موجود. أمّا provider-windows فلا
   // يسقط إلى الدورة حتى يُحسم الطلب: none/error، أو success بلا نافذة صالحة
@@ -217,6 +217,8 @@ export default function HeaderUsageIndicator({ sessionProvider }: HeaderUsageInd
   // انتهت قبل أن يُحدَّث الجلب. الخطأ يُظهر الشارة المخصّصة لا شارة الدورة.
   // idle/loading يبقيان صامتَين بواسطة `shouldSuppressOnProviderWindowsLoading`.
   if (!claudeWindowsAllowed) {
+    // An API key has no quota, and the renewal date is the subscription's.
+    if (providerQuota.status === 'api-key') return null;
     // ── نوافذ المزوّد (نسبة مستهلكة + أفق التصفير) ──────────────────────────
     const creditDisplay = resolveCreditDisplay(
       providerQuota.status === 'success' ? providerQuota.data?.extraUsageCredits : undefined,

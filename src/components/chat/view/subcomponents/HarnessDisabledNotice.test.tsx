@@ -44,4 +44,9 @@ describe('HarnessDisabledNotice', () => {
     expect(notice.textContent).toContain('harnessDisabled.notice[Codex]');
     expect(notice.textContent).toContain('harnessDisabled.next');
   });
+
+  it('blames Windows, not the owner, for a harness that is not ready there', () => {
+    render(<HarnessDisabledNotice providerName="Codex" notReadyOnWindows />);
+    expect(screen.getByRole('status').textContent).toContain('harnessDisabled.windowsNotice[Codex]');
+  });
 });

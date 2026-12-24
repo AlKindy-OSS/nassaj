@@ -39,7 +39,7 @@ export type HarnessCredentialInventory = {
 type OwnEnv = NodeJS.ProcessEnv;
 
 function ownEnv(userId: string | number | null | undefined, harness: LinkHarness): OwnEnv {
-  return resolveProviderEnv(userId, harness, process.env, 'chat', { honorGrants: false });
+  return resolveProviderEnv(userId, harness, process.env);
 }
 
 function readJsonRecord(filePath: string): Record<string, unknown> {

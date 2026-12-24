@@ -16,7 +16,9 @@ type MemberRole = 'owner' | 'member';
 type Member = { userId: number; displayName: string | null; avatar: string | null; role: MemberRole; isCreator: boolean };
 type Candidate = { id: number; displayName: string; avatar: string | null };
 type Viewer = { isMember: boolean; adminAccess: boolean; canManageMembers: boolean; canManageOwnerRole: boolean };
-type MembersPayload = { projectId: string; members: Member[]; viewer: Viewer };
+/** Someone who had started chats here before ADR-282 without being added; sent to platform owners only. */
+type UnaddedLauncher = { userId: number; displayName: string; avatar: string | null; removedEarlier: boolean };
+type MembersPayload = { projectId: string; members: Member[]; viewer: Viewer; unaddedLaunchers: UnaddedLauncher[] };
 
 type RequestFence = { generation: number; identity: string; projectId: string; controller: AbortController };
 const conflictCode = (body: unknown): string | null => body && typeof body === 'object' && 'code' in body && typeof body.code === 'string' ? body.code : null;
@@ -41,7 +43,17 @@ function parseMembersPayload(value: unknown, projectId: string): MembersPayload 
       || (member.role !== 'owner' && member.role !== 'member') || typeof member.isCreator !== 'boolean') return null;
     members.push(member as Member);
   }
-  return { projectId, members, viewer: viewer as Viewer };
+  const unaddedLaunchers = parseUnaddedLaunchers(row.unaddedLaunchers);
+  return unaddedLaunchers && { projectId, members, viewer: viewer as Viewer, unaddedLaunchers };
+}
+
+/** Absent for everyone but a platform owner, and on older servers. */
+function parseUnaddedLaunchers(value: unknown): UnaddedLauncher[] | null {
+  if (value === undefined) return [];
+  const valid = Array.isArray(value) && value.every((item: Partial<UnaddedLauncher> | null) => item !== null && typeof item === 'object'
+    && Number.isSafeInteger(item.userId) && item.userId! > 0 && typeof item.displayName === 'string'
+    && (item.avatar === null || typeof item.avatar === 'string') && typeof item.removedEarlier === 'boolean');
+  return valid ? value as UnaddedLauncher[] : null;
 }
 
 function parseCandidates(value: unknown, projectId: string): Candidate[] | null {
@@ -97,6 +109,24 @@ function MemberRow({ member, viewer, currentUserId, busy, t, onRole, onRemove }:
       </>}
     </div>
   </li>;
+}
+
+function UnaddedLaunchers({ people, busy, t, onAdd }: {
+  people: UnaddedLauncher[]; busy: boolean; t: TFunction; onAdd: (userId: number) => void;
+}) {
+  const headingId = useId();
+  return <section aria-labelledby={headingId} className="mt-3 border-t border-border pt-3">
+    <h3 id={headingId} className="text-xs font-medium text-muted-foreground">{t('participants.memberDialog.unadded', { defaultValue: 'Started chats here, not added' })}</h3>
+    <p className="mt-1 text-xs text-muted-foreground">{t('participants.memberDialog.unaddedHint', { defaultValue: 'They can no longer write here. Add whoever should.' })}</p>
+    <ul className="mt-1 divide-y divide-border">{people.map(person => <li key={person.userId} className="flex min-h-9 items-center gap-2 py-1">
+      <MemberAvatar userId={person.userId} displayName={person.displayName} avatar={person.avatar} />
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-medium text-foreground"><bdi className="block truncate">{person.displayName}</bdi></p>
+        {person.removedEarlier && <p className="text-xs text-muted-foreground">{t('participants.memberDialog.removedEarlier', { defaultValue: 'Removed from this project earlier' })}</p>}
+      </div>
+      <Button type="button" size="sm" variant="outline" disabled={busy} aria-label={t('participants.memberDialog.addPerson', { defaultValue: 'Add {{name}}', name: person.displayName }) as string} onClick={() => onAdd(person.userId)}>{t('participants.memberDialog.add', { defaultValue: 'Add' })}</Button>
+    </li>)}</ul>
+  </section>;
 }
 
 function AddMemberSearch({ projectId, viewer, existingIds, mutationBusy, generation, t, onAdd }: {
@@ -229,6 +259,7 @@ function MembersManager({ projectId, t, currentUserId }: { projectId: string; t:
   onOpenChangeRef.current = onOpenChange;
   const [members, setMembers] = useState<Member[]>([]);
   const [viewer, setViewer] = useState<Viewer | null>(null);
+  const [unaddedLaunchers, setUnaddedLaunchers] = useState<UnaddedLauncher[]>([]);
   const [status, setStatus] = useState<'loading' | 'error' | 'ready'>('loading');
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
   const [actionError, setActionError] = useState('');
@@ -264,7 +295,7 @@ function MembersManager({ projectId, t, currentUserId }: { projectId: string; t:
       if (!response.ok) throw new Error('load_failed');
       const body = await response.json(); if (!valid(fence)) return;
       const parsed = parseMembersPayload(body, projectId); if (!parsed) throw new Error('invalid_members');
-      setMembers(parsed.members); setViewer(parsed.viewer); setStatus('ready'); setGeneration(value => value + 1);
+      setMembers(parsed.members); setViewer(parsed.viewer); setUnaddedLaunchers(parsed.unaddedLaunchers); setStatus('ready'); setGeneration(value => value + 1);
     } catch (error) { if (valid(fence) && (error as Error).name !== 'AbortError') setStatus('error'); }
   }, [begin, projectId, valid]);
 
@@ -324,6 +355,7 @@ function MembersManager({ projectId, t, currentUserId }: { projectId: string; t:
         {status === 'error' && <div className="space-y-2 py-2"><p role="alert" className="text-sm text-danger">{t('participants.memberDialog.loadError', { defaultValue: 'Could not load members' })}</p><Button type="button" variant="outline" size="sm" onClick={() => void load()}>{t('participants.memberDialog.retry', { defaultValue: 'Retry' })}</Button></div>}
         {status === 'ready' && members.length === 0 && <p className="py-2 text-sm text-foreground">{t('participants.memberDialog.none', { defaultValue: 'No members yet' })}</p>}
         {status === 'ready' && members.length > 0 && viewer && <ul className="divide-y divide-border">{members.map(member => <MemberRow key={member.userId} member={member} viewer={viewer} currentUserId={currentUserId} busy={busyUserId === member.userId} t={t} onRole={role => void mutate('add', member.userId, role)} onRemove={() => void mutate('remove', member.userId)} />)}</ul>}
+        {status === 'ready' && unaddedLaunchers.length > 0 && <UnaddedLaunchers people={unaddedLaunchers} busy={busyUserId !== null} t={t} onAdd={userId => void mutate('add', userId)} />}
       </div>
       <div aria-live="polite" className="sr-only">{busyUserId !== null ? t('participants.memberDialog.saving', { defaultValue: 'Saving membership change' }) : actionError}</div>
     </div>

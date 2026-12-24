@@ -74,7 +74,7 @@ const { materializeGeminiGovernance } = await import(
   '@/services/isolation/gemini-governance-material.js'
 );
 const { createApiSuccessResponse } = await import('@/shared/utils.js');
-const { providerGovernanceService } = await import('./provider-governance.service.js');
+const { providerGovernanceService, resolveGovernanceLinkPlan } = await import('./provider-governance.service.js');
 
 /** The legacy {status, enforced, mechanism} triple the T-900 badge consumes. The
  *  ADR-093 channel list is ADDITIVE, so every pre-existing expectation below still
@@ -643,8 +643,6 @@ describe('ADR-093 — READ-ONLY still holds for every new channel', () => {
 // whom. The plan is the single rule the read surface and the write route share,
 // so it is pinned here on its own, independent of any request.
 // ---------------------------------------------------------------------------
-
-const { resolveGovernanceLinkPlan } = await import('./provider-governance.service.js');
 
 describe('ADR-093 §4.1 — which engines have a link action at all', () => {
 

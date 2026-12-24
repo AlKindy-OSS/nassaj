@@ -40,7 +40,7 @@ describe('outbox: CREDENTIAL_NOT_LINKED', () => {
     recordOutboxEntry({ id: 'm1', sessionId: null, projectId: 'p', text: 'hello' });
     consumeOutboxIngressVerdict(refusal({
       code: 'CREDENTIAL_NOT_LINKED', provider: 'claude', reason: 'grantor_not_linked',
-      grantorUsername: 'ibrahim', actions: ['link_own', 'request_share'], settingsAnchor: 'agents/claude',
+      grantorUsername: 'idris', actions: ['link_own', 'request_share'], settingsAnchor: 'agents/claude',
     }));
     const [entry] = getOutboxSnapshot();
     expect(entry).toMatchObject({
@@ -48,7 +48,7 @@ describe('outbox: CREDENTIAL_NOT_LINKED', () => {
       reasonCode: 'CREDENTIAL_NOT_LINKED',
       reasonDetail: null,
       credential: {
-        provider: 'claude', reason: 'grantor_not_linked', grantorUsername: 'ibrahim', settingsAgent: 'claude',
+        provider: 'claude', reason: 'grantor_not_linked', grantorUsername: 'idris', settingsAgent: 'claude',
       },
     });
   });

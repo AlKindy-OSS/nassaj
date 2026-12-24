@@ -261,8 +261,9 @@ test('B-2038: the App Server turn check is informational, names missing methods,
     'failed: schema generation failed (nope)');
   const { CODEX_APP_SERVER_RUN_METHODS } = await import('../modules/providers/list/codex/codex-app-server-rpc.js');
   assert.deepEqual([...CODEX_TURN_RPC_METHODS].sort(),
-    CODEX_APP_SERVER_RUN_METHODS.filter(method => method !== 'configRequirements/read').sort(),
-    'every method the transport must send is checked (configRequirements/read only explains a refusal)');
+    CODEX_APP_SERVER_RUN_METHODS.filter(method => !['configRequirements/read', 'config/read'].includes(method)).sort(),
+    'every method the transport must send is checked (configRequirements/read only explains a refusal; '
+      + 'without config/read a turn runs without the session relay)');
 });
 
 test('cache key = tree + SDK source + resolver + probe plan', async () => {

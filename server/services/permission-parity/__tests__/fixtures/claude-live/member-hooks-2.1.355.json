@@ -1,0 +1,47 @@
+{
+  "measured": "Claude Code 2.1.355, claude -p, scripted model on loopback, scratch HOME, 2026-12-22 (ADR-275 S13)",
+  "order": {
+    "text_turn": ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"],
+    "tool_turn": ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolBatch", "PreToolUse", "PostToolUseFailure", "PostToolBatch", "Stop", "SessionEnd"],
+    "prompt_blocked": ["SessionStart", "UserPromptSubmit", "SessionEnd"],
+    "api_error": ["SessionStart", "UserPromptSubmit", "StopFailure", "SessionEnd"],
+    "post_tool_continue_false": ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "SessionEnd"]
+  },
+  "input": {
+    "common": ["session_id", "transcript_path", "cwd", "hook_event_name"],
+    "without_permission_mode": ["SessionStart", "SessionEnd", "StopFailure", "SubagentStart"],
+    "SessionStart": { "source": "startup for a new chat, resume for --resume and --continue; the matcher tests it" },
+    "UserPromptSubmit": ["prompt"],
+    "PostToolUseFailure": ["tool_name", "tool_input", "tool_use_id", "error", "is_interrupt", "duration_ms"],
+    "Stop": { "stop_hook_active": "true after any continuation of the same turn", "last_assistant_message": "text", "background_tasks": [], "session_crons": [] },
+    "StopFailure": { "error": "unknown", "last_assistant_message": "API Error: 400 no" },
+    "SessionEnd": { "reason": "other" },
+    "also_sent_by_claude": ["prompt_id", "effort", "model", "context_window"]
+  },
+  "output_to_model": {
+    "SessionStart plain stdout": "SessionStart:startup hook success: <text>",
+    "SessionStart additionalContext": "SessionStart hook additional context: <text>",
+    "SessionStart exit 1, exit 2, decision block, continue false, systemMessage": "nothing; the turn goes on",
+    "UserPromptSubmit plain stdout": "UserPromptSubmit hook success: <text>",
+    "UserPromptSubmit additionalContext": "UserPromptSubmit hook additional context: <text>",
+    "PostToolUse plain stdout": "nothing",
+    "Stop plain stdout": "nothing"
+  },
+  "blocking": {
+    "UserPromptSubmit": "exit 2, decision block or continue false: nothing is sent to the model",
+    "Stop exit 2 or decision block": "the turn goes on with 'Stop hook feedback:\\n<reason>'; without a reason 'Blocked by hook'",
+    "Stop additionalContext": "the turn goes on with 'Stop hook additional context: <text>'",
+    "Stop continue false": "the turn ends, also over a block",
+    "Stop cap": "8 continuations; the ninth block in a row is overridden with a warning to the user",
+    "Stop systemMessage": "shown to the user as 'Stop says: <text>'",
+    "PostToolUse exit 2 or decision block": "the reason reaches the model and the turn goes on",
+    "PostToolUse continue false, PostToolBatch exit 2 or decision block": "the turn ends at once, with no Stop hook",
+    "SessionEnd, StopFailure": "cannot block; SessionEnd exit 2 is only reported"
+  },
+  "timeouts_seconds": { "UserPromptSubmit": 30, "SessionEnd": 1.5, "PostToolUse": 600, "Stop": 600, "SessionStart": "over 65; 600 assumed", "PreToolUse": "600 assumed", "a hook's own timeout": "replaces the default, SessionEnd included" },
+  "subagents": {
+    "SessionStart and UserPromptSubmit": "do not reach a subagent",
+    "SubagentStart additionalContext": "reaches the subagent; exit 2 does not stop it",
+    "SubagentStop decision block": "the subagent goes on with 'Stop hook feedback:\\n<reason>'"
+  }
+}

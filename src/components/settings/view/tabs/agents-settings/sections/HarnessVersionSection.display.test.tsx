@@ -71,6 +71,19 @@ describe('HarnessVersionSection display', () => {
     expect(screen.getByRole('button', { name: 'إعادة التحقق' })).toBeTruthy();
   });
 
+  it('names a new generation instead of a failed check, and offers no update to it', async () => {
+    await renderSection({ ...baseWire, latestVersion: null, upToDate: null, updatable: false, reason: 'new-generation' }, 'owner');
+    expect(screen.getByText('صدر جيل جديد من هذه الأداة، ولا يُثبَّت تلقائياً.')).toBeTruthy();
+    expect(screen.queryByText('تعذّر التحقق من أحدث إصدار.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'تحديث' })).toBeNull();
+  });
+
+  it('keeps the update button of the older generation, whose own updater still brings patches', async () => {
+    await renderSection({ ...baseWire, latestVersion: null, upToDate: null, reason: 'new-generation' }, 'owner');
+    expect(screen.getByText('صدر جيل جديد من هذه الأداة، ولا يُثبَّت تلقائياً.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'تحديث' })).toBeTruthy();
+  });
+
   it('says it runs the latest version when up to date', async () => {
     await renderSection({ ...baseWire, latestVersion: '1.2.0', upToDate: true });
     expect(screen.getByText('تعمل بأحدث إصدار.')).toBeTruthy();

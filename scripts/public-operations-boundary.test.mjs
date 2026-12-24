@@ -418,11 +418,16 @@ test('the gate scans only paths the public export ships', () => {
   for (const shipped of [
     'src/app.tsx', 'server/index.js', 'shared/util.ts', 'scripts/build.mjs',
     'scripts/operator-gate/export-allow.mjs', 'scripts/operator-gate/export-allow-paths.mjs',
-    'docs/team-wiki/guide.md', 'README.md', 'package.json', 'index.html', 'share.html',
+    'docs/team-wiki/guide.md', 'README.md', 'README.ar.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'install.sh',
+    'docs/STYLE_LOCK.md', '.github/PULL_REQUEST_TEMPLATE.md', '.github/ISSUE_TEMPLATE/bug_report.md', 'package.json', 'index.html', 'share.html',
     'src/components/code-editor/utils/office/testing/officeFixtures.ts',
+    // T-2255: the Windows edition is AGPL source like the rest of the application.
+    'desktop/main.cjs', 'desktop/screen/texts.js', 'desktop/package-lock.json',
   ]) assert.equal(isPublicExportPath(shipped), true, shipped);
   // Never-exported operator paths are excluded, so a marker there cannot fail here.
   for (const excluded of [
+    // T-2255: builds and runs an unsigned test package in OUR private repository.
+    '.github/workflows/windows-desktop.yml',
     'scripts/operator-gate/leak-rules.mjs', 'scripts/release.mjs',
     'scripts/lib/public-release-provenance.mjs',
     'scripts/lib/release-frozen-build.mjs',
@@ -439,6 +444,8 @@ test('the gate scans only paths the public export ships', () => {
     'src/components/code-editor/utils/office/testing/fixtures/arabic-rtl.xlsx',
     'scripts/proofs/codex-steer-b1/evidence-summary.json',
     'scripts/proofs/codex-steer-b1/rpc.mjs',
+    // T-2266: upstream leftovers.
+    'README.de.md', 'docker/README.md', 'redirect-package/index.js', '.npmignore', '.release-it.json',
   ]) assert.equal(isPublicExportPath(excluded), false, excluded);
 });
 

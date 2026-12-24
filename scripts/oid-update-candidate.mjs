@@ -12,6 +12,7 @@ import { runOidTripleNativeProbe } from './oid-control-capsule.mjs';
 import { assertNoNonterminalOidTransaction } from './oid-control-journal.mjs';
 import { withPreviewMutationLock, withPreviewEventMutationLock } from './local-preview-ledger.mjs';
 import { gitControlPath } from './git-control-root.mjs';
+import { exchangePaths } from './lib/atomic-exchange-capability.mjs';
 import { readLocalBuildProfile, assertLocalBuildCapacity, createOfflineBuildEnvironment } from './lib/local-build-profile.mjs';
 import { dependencyEnvironment, installAndBuildCandidate, buildInstalledCandidateArtifact } from './lib/candidate-build-steps.mjs';
 import { inspectCandidateInstallPolicy } from './lib/candidate-install-policy.mjs';
@@ -89,7 +90,7 @@ function persistGeneration(root, kind, identity, source, expectedTree) {
         const provenance = JSON.parse(fs.readFileSync(path.join(destination, 'BUILD_PROVENANCE.json')));
         if (provenance.artifact !== kind || provenance.buildId !== identity || provenance.dirty !== false
             || !/^[a-f0-9]{40}$/.test(provenance.commit || '') || provenance.baseCommit !== provenance.commit) fail('local_update_candidate_store_conflict');
-        run('/usr/bin/mv', ['--exchange', '--no-copy', '-T', source, destination]);
+        if (exchangePaths(source, destination, { mv: '/usr/bin/mv' }).status !== 0) fail('local_update_candidate_mv_failed');
         if (hashDependencyTreeV2(source).sha256 !== previous.sha256
             || hashDependencyTreeV2(destination).sha256 !== expectedTree.sha256) fail('local_update_candidate_store_raced');
     } else {

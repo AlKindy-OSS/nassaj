@@ -1,0 +1,30 @@
+name: Feature request
+description: Suggest an improvement to Nassaj
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: You can write in English or Arabic. يمكنك الكتابة بالعربية أو الإنجليزية.
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: Describe the need or the problem, not only the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like Nassaj to do?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What do you do today instead?
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contribution
+      options:
+        - label: I would like to work on this myself

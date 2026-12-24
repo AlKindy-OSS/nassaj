@@ -26,12 +26,9 @@ export const HARNESS_INSTALL_INFO: Readonly<Record<InstallableHarnessId, Harness
     command: 'curl -fsSL https://chatgpt.com/codex/install.sh | sh',
     note: 'Official standalone installer → ~/.local/bin/codex. An npm -g copy is not detected.',
   }),
-  // B-2078: the bare installer now installs OpenCode 2, which nassaj does not run yet.
-  // `--version` pins the reviewed gen-1 release, the same one the Settings install
-  // fetches (OPENCODE_COMPAT_ASSET.version; a server parity test keeps them equal).
   opencode: Object.freeze({
     label: 'OpenCode CLI is not installed',
-    command: 'curl -fsSL https://opencode.ai/install | bash -s -- --version 1.18.32',
+    command: 'curl -fsSL https://opencode.ai/install | bash',
     note: 'Official installer → ~/.opencode/bin/opencode. An npm -g copy is not detected.',
   }),
   // ADR-215 stage A. Measured 2026-10-20: the vendor's `agy install` appends a

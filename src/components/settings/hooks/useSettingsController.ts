@@ -5,7 +5,9 @@ import { loadConnectors } from '../../../stores/connectorsStore';
 import { authenticatedFetch } from '../../../utils/api';
 import { isNotificationSoundEnabled, setNotificationSoundEnabled } from '../../../utils/notificationSound';
 import { identityRequestSignal } from '../../auth/accountIdentityBarrier';
+import { onTurnEnded } from '../../credential-switch/credentialTurns';
 import { useProviderAuthStatus } from '../../provider-auth/hooks/useProviderAuthStatus';
+import { announceProviderAccountChanged } from '../../provider-auth/providerAccountEvents';
 import type { ActiveBodyProvider } from '../../../types/app';
 import { DEFAULT_CODE_EDITOR_SETTINGS } from '../constants/constants';
 import type {
@@ -299,6 +301,7 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
         console.warn(`Login process exited with code ${exitCode}; refreshing auth status before setting save status.`);
       }
 
+      if (authStatus.authenticated) announceProviderAccountChanged(loginProvider, { bypassCache: true });
       setSaveStatus(authStatus.authenticated ? 'success' : 'error');
     })();
   }, [checkProviderAuthStatus, loginProvider]);
@@ -370,6 +373,11 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     void loadConnectors();
     return () => { state.open = false; };
   }, [initialTab, isOpen, loadSettings, refreshProviderAuthStatuses]);
+
+  // A main key is saved on the Vendors page; the account it links is shown on the Agents one.
+  useEffect(() => (isOpen
+    ? onTurnEnded((end) => { if (end.mainAccount) void refreshProviderAuthStatuses(); })
+    : undefined), [isOpen, refreshProviderAuthStatuses]);
 
   useEffect(() => {
     localStorage.setItem('codeEditorTheme', codeEditorSettings.theme);

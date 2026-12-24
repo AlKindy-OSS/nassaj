@@ -22,9 +22,8 @@
  * memory, and a leaked one is leaked RAM (2026-07-29..31: build artefacts in
  * /tmp pinned 2.7GB for 45 hours). These files live on disk inside the MEMBER's
  * own isolated tree instead (see {@link mcpConfigDir}), which the provider cage
- * re-binds for that member and only that member, while
- * `~/.local/share/nassaj-dev`, the one path under a data home the cage blanks,
- * is untouched.
+ * re-binds for that member and only that member, while the database folder,
+ * which the cage blanks (provider-cage-database.js), is untouched.
  *
  * LIFECYCLE. One file per run, unlinked in the run's `finally` on every exit
  * path. A `kill -9` leaves it behind, so every write first sweeps the directory

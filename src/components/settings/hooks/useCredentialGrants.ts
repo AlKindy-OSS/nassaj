@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { filterDisabledProviders } from '../../../../shared/disabledProviders';
 import { api } from '../../../utils/api';
+import { announceProviderAccountChanged } from '../../provider-auth/providerAccountEvents';
 
 /**
  * Providers a member may delegate their credential for (T-1675). Mirrors the
@@ -14,7 +15,6 @@ export type GrantProvider =
   | 'codex'
   | 'agy'
   | 'opencode'
-  | 'cursor'
   | 'kimi'
   | 'deepseek'
   | 'glm';
@@ -31,7 +31,6 @@ const GRANT_PROVIDERS: GrantProvider[] = filterDisabledProviders([
   'codex',
   'agy',
   'opencode',
-  'cursor',
   'kimi',
   'deepseek',
   'glm',
@@ -182,8 +181,11 @@ export function useCredentialGrants(enabled: boolean) {
   );
 
   const selectGrant = useCallback(
-    (provider: GrantProvider, ownerUserId: number | null) =>
-      applyWrite(() => api.credentialGrants.use(provider, ownerUserId), 'Failed to switch credential'),
+    async (provider: GrantProvider, ownerUserId: number | null) => {
+      const isSwitched = await applyWrite(() => api.credentialGrants.use(provider, ownerUserId), 'Failed to switch credential');
+      if (isSwitched) announceProviderAccountChanged(provider);
+      return isSwitched;
+    },
     [applyWrite],
   );
 

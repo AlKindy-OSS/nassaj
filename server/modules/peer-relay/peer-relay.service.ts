@@ -1,17 +1,17 @@
 /**
  * ADR-219 — the relay's intake: a relayed SendMessage becomes a durable
- * `peer_messages` row (queued or refused), and ListAgents becomes the caller
- * user's own sessions. Identity, mode and hop come from the sender's run entry
- * and the server's tables, never from the tool input. Any member who can write the
+ * `peer_messages` row (queued or refused), and ListAgents becomes the sessions
+ * the caller can see (peer-session-list.ts). Identity, mode and hop come from the sender's run entry
+ * and the server's tables, never from the tool input. Any member added to the
  * target's project is queued like its owner (T-2212); there is no hold.
  *
- * External seams (project write predicate, dispatcher kick, UI fan-out) are
+ * External seams (session read predicate, dispatcher kick, UI fan-out) are
  * injected at the composition root; unconfigured they fail closed.
  */
 
 import { randomUUID } from 'node:crypto';
 
-import { auditLogDb, sessionsDb, type AuditAction, type PeerMessageRow } from '@/modules/database/index.js';
+import { auditLogDb, closedSessionsDb, sessionsDb, type AuditAction, type PeerMessageRow } from '@/modules/database/index.js';
 // eslint-disable-next-line boundaries/dependencies -- ADR-219: the relay's own tables, imported as leaves so a test that mocks the database barrel (for claude-sdk.js) does not have to know them.
 import { peerMessagesDb } from '@/modules/database/repositories/peer-messages.db.js';
 // eslint-disable-next-line boundaries/dependencies -- ADR-241 L6: the purge event as a leaf (tests mock the barrel).
@@ -22,33 +22,47 @@ import { IS_PLATFORM } from '../../constants/config.js';
 
 import { buildPeerMessageFrame, toPeerMessageView, type PeerMessageView } from './peer-events.js';
 import type { PeerHookDependencies } from './peer-hook.js';
+import { deliveryAccount, payerOf } from './peer-payer.js';
 import {
-  decideIntake, modeCategory, PEER_LOOP_GUARD, PEER_TARGET_QUEUE_MAX, type IntakeRefusalCause, type PeerModeCategory,
+  decideIntake, nextHop, PEER_AUTO_REPLY_AGENT, PEER_LOOP_GUARD, PEER_PARKED_TTL_MS, PEER_REPLY_WINDOW_MS,
+  PEER_TARGET_QUEUE_HARD_MAX, PEER_TARGET_QUEUE_MAX, peerReceiveBlocker, type IntakeRefusalCause, type TargetOwnerBlocker,
 } from './peer-policy.js';
-import type { ListedSession } from './peer-recipient.js';
 import { readActiveMembers } from './peer-spawn-policy.js';
 import { notePeerSteerResult } from './peer-steer.js';
+import {
+  describePeerSessions, findPeerSessions, membersBehind, peerTargetHold, starterLabel, type PeerTargetHold,
+} from './peer-session-list.js';
 import { peerSenders, toPeerTurnResult, type PeerDeliveryTurn, type PeerRunState } from './peer-run.js';
-import { escapePeerWrapperTags, isAttributeId, newPeerRefToken, preparePeerBody, sha256Hex } from './peer-wire.js';
+import type { TargetOwnerResolver } from './relay-adapters.js';
+import {
+  isAttributeId, newPeerRefToken, preparePeerBody, quotedSessionLabel, sessionLabel, sha256Hex, type PeerReplyBlocker,
+} from './peer-wire.js';
 
 const HOUR_MS = 60 * 60 * 1000;
-const LIST_LIMIT = 20;
 const SUMMARY_MAX = 200;
 
 export type PeerRelayDependencies = {
-  /** ADR-089 write predicate (chat-websocket isSessionWritableByUser): the one T-2212 admission rule. */
-  canWriteSession: (sessionId: string, userId: number) => boolean;
+  /** Read access (chat-websocket isSessionVisibleToUser): which sessions a sender is told about at all. Never decides a send. */
+  canReadSession: (sessionId: string, userId: number) => boolean;
+  /**
+   * The member was added to the session's project and may write there (chat-websocket
+   * isSharedSessionWriter). THE rule of who may send (T-2276, owner 2026-12-23), asked at send
+   * and at delivery for every path and harness: with any other account, or a steer, he may not either.
+   */
+  isProjectMember: (sessionId: string, userId: number) => boolean;
+  /** The member a delivery to the session runs for, and what stands against it (ADR-280 §5). */
+  targetOwner: TargetOwnerResolver;
   /** Wakes the dispatcher after a row was queued. */
   kickDispatcher: () => void;
   /** Delivers a serialized frame to a session's gated mirrors. */
   notifySession: (sessionId: string, serialized: string) => void;
   activeMemberCount: () => number;
-  /** The session's recorded effective mode for its owner (null = unknown). */
-  sessionPermissionMode: (sessionId: string, ownerUserId: number | null) => string | null;
-  /** Why delivery cannot run on this node (kill switch, ignoring dispatch path), or null. */
-  deliveryUnavailable: () => string | null;
+  /** Why delivery cannot run on this node (kill switch), or to `provider`'s sessions (ignoring dispatch path), or null. */
+  deliveryUnavailable: (provider?: string) => string | null;
   /** IS_PLATFORM (P2 §2): another member's send is refused there (`cross_user`). */
   platformMode: () => boolean;
+  /** Whether a session is running a turn now; null when its harness cannot tell (list display only). */
+  sessionRunning: (sessionId: string, provider: string) => boolean | null;
   now: () => number;
 };
 
@@ -73,18 +87,23 @@ export function recordSessionMode(sessionId: string | null, ownerUserId: unknown
   try {
     peerMessagesDb.setSessionMode(sessionId, ownerUserId as number, permissionMode, deps.now());
   } catch {
-    /* a missing table on an old node: the relay then fails closed (mode_unknown) */
+    /* a missing table on an old node: a delivery then runs in the asking mode */
   }
 }
 
 const defaults: PeerRelayDependencies = {
-  canWriteSession: () => false,
+  canReadSession: () => false,
+  isProjectMember: () => false,
+  targetOwner: (sessionId) => {
+    const userId = peerMessagesDb.strictSpawnOwner(sessionId);
+    return { userId, blocker: userId === null ? 'owner_unknown' : null, unreadable: false };
+  },
   kickDispatcher: () => undefined,
   notifySession: () => undefined,
   activeMemberCount: () => readActiveMembers(),
-  sessionPermissionMode: readSessionMode,
   deliveryUnavailable: () => null,
   platformMode: () => IS_PLATFORM,
+  sessionRunning: () => null,
   now: Date.now,
 };
 
@@ -95,14 +114,19 @@ export function configurePeerRelay(overrides: Partial<PeerRelayDependencies>): v
   deps = { ...deps, ...overrides };
 }
 
-/** Test seam: back to the fail-closed defaults plus `overrides`. */
+/** Test seam: back to the fail-closed defaults plus `overrides`; every writer is a project member unless a test says who is. */
 export function resetPeerRelayForTests(overrides: Partial<PeerRelayDependencies> = {}): void {
-  deps = { ...defaults, ...overrides };
+  deps = { ...defaults, isProjectMember: overrides.canReadSession ?? defaults.isProjectMember, ...overrides };
 }
 
 /** The relay's configured seams (read by the park module). */
 export function peerRelayDeps(): Readonly<PeerRelayDependencies> {
   return deps;
+}
+
+/** Everyone behind this row was added to its target's project, asked again at delivery (older rows too). */
+export function sendersInProject(row: Pick<PeerMessageRow, 'from_user_id' | 'run_user_id' | 'to_session_id'>): boolean {
+  return membersBehind([row.from_user_id], row.run_user_id).every((userId) => deps.isProjectMember(row.to_session_id, userId));
 }
 
 /** Active member count for the spawn-time relay mode (never throws; errors → relay). */
@@ -119,43 +143,58 @@ export type PeerSendRequest = {
   summary: string | null;
   hop: number;
   notifyWhenIdle: boolean;
+  /** Server only (peer-auto-reply.ts): the row id of an automatic reply, which marks the row as one. */
+  automaticId?: string;
 };
 
 export type PeerSendOutcome = { status: 'queued' | 'refused'; id: string | null; text: string };
 
 const refusal = (text: string, id: string | null = null): PeerSendOutcome => ({ status: 'refused', id, text });
 
-type TargetFacts = { targetUserId: number | null; targetMode: PeerModeCategory | null; projectPath: string | null };
+/** One text for an unknown id and a session the sender may not see: existence is never disclosed. */
+const noSuchSession = (run: PeerSendRequest['run']): string => (
+  `refused: no nassaj session you can see has that id; use ${run.tools.list}`);
 
-/** The category of a recorded mode; null when the session has no recorded spawn. */
-function recordedCategory(mode: string | null): PeerModeCategory | null {
-  return mode === null ? null : modeCategory(mode);
-}
+/** `payerUserId`: the member whose account the message runs on where another member's can (T-2276). */
+type TargetFacts = { title: string | null; payerUserId: number | null; targetUserId: number | null; projectPath: string | null; ownerBlocker: TargetOwnerBlocker | null };
 
-/** Server facts about the target session, or a refusal text. */
-function readTarget(req: PeerSendRequest): TargetFacts | string {
+/**
+ * Server facts about the target session, or a refusal text. Nothing about a session is
+ * told to a sender who may not see it.
+ */
+function readTarget(req: PeerSendRequest, writers: readonly number[], canWrite: boolean): TargetFacts | string {
   if (!isAttributeId(req.targetSessionId)) return 'the address is not a nassaj session id';
   if (req.targetSessionId === req.senderSessionId) return 'a session cannot relay a message to itself';
   const row = sessionsDb.getSessionById(req.targetSessionId);
-  if (!row || row.provider !== 'claude') return 'no such nassaj Claude session';
-  const targetUserId = peerMessagesDb.strictSpawnOwner(req.targetSessionId);
+  if (!row || !canWrite) return noSuchSession(req.run);
+  const blocker = peerReceiveBlocker(row.provider);
+  if (blocker) return `refused: ${blocker} yet; the message was not sent`;
+  const unavailable = deps.deliveryUnavailable(row.provider);
+  if (unavailable) return `relay unavailable: ${unavailable}`;
+  const owner = deps.targetOwner(req.targetSessionId, row.provider, writers);
   return {
-    targetUserId,
-    targetMode: recordedCategory(deps.sessionPermissionMode(req.targetSessionId, targetUserId)),
+    title: row.custom_name ?? null,
+    payerUserId: payerOf(req.run, req.targetSessionId),
+    targetUserId: owner.userId,
+    ownerBlocker: owner.blocker,
     projectPath: row.project_path ?? null,
   };
 }
 
-type RefusalCause = IntakeRefusalCause | 'loop_guard' | 'target_queue_full';
+/** `not_visible` has no text of its own: it reads as an unknown id (noSuchSession). */
+type RefusalCause = Exclude<IntakeRefusalCause, 'not_visible'> | 'loop_guard' | 'target_queue_full';
 
 /** L6: one explicit reason per cause (the model reads it as the SendMessage result). */
 const REFUSAL_TEXT: Record<RefusalCause, string> = {
-  unwritable: 'you cannot write to the target session\'s project',
   owner_unknown: 'the target session has no single owner whose account nassaj could run the delivery on',
+  owner_inferred: 'nassaj only assumes who started that session (it was found in that member\'s folder), so only that member can '
+    + 'message it, alone and from a session of their own; once that member opens it in nassaj and writes there, '
+    + 'it receives messages like any other',
+  not_in_owner_store: 'that conversation is not in the store its member\'s account opens (it is probably in the server\'s old '
+    + 'shared one), so nassaj cannot continue it and writing there does not help; ask your user to start a new session instead',
   cross_user: 'this server runs in platform mode, where a message to another member\'s session cannot be relayed',
-  mode_unknown: 'the target session\'s permission mode is not known yet (it has not run in nassaj since this update)',
-  mode_mismatch: 'the target session runs in a different permission mode than this one; both must be in the same '
-    + 'mode category',
+  sender_not_in_project: 'only members added to that session\'s project can send messages there, on any account, and your user (or a '
+    + 'member who steered this turn) is not one; they can ask to be added to the project, then send it again',
   loop_guard: `this session already sent ${PEER_LOOP_GUARD.perOrderedPair} messages to that session in the last `
     + `${PEER_LOOP_GUARD.windowMs / 60_000} minutes (relay loop guard); wait, or ask your user before sending more`,
   target_queue_full: `${PEER_TARGET_QUEUE_MAX} messages are already waiting for the target session; `
@@ -167,12 +206,14 @@ type RowVerdict = { state: 'queued' } | { state: 'refused'; cause: RefusalCause 
 /** The new row for `req` from `sender` (identity from the run, never the tool input). */
 function newRow(req: PeerSendRequest, sender: number, facts: TargetFacts, verdict: RowVerdict) {
   const { body, bytes, truncated } = preparePeerBody(req.message);
-  const id = `pm_${randomUUID()}`;
+  const id = req.automaticId ?? `pm_${randomUUID()}`;
+  // The mark of an automatic reply is the server's: a caller's agent id can never be it.
+  const callerAgentId = req.senderAgentId === PEER_AUTO_REPLY_AGENT ? null : req.senderAgentId;
   const row = {
     id, ref_token: newPeerRefToken(), chain_id: req.run.chainId ?? `pc_${randomUUID()}`,
-    from_user_id: sender, from_session_id: req.senderSessionId, from_agent_id: req.senderAgentId,
+    from_user_id: sender, from_session_id: req.senderSessionId, from_agent_id: req.automaticId ? PEER_AUTO_REPLY_AGENT : callerAgentId,
     from_mode: req.run.modeCategory, to_user_id: facts.targetUserId, to_session_id: req.targetSessionId,
-    project_id: null, body, body_sha256: sha256Hex(body), body_bytes: bytes,
+    run_user_id: facts.payerUserId, project_id: null, body, body_sha256: sha256Hex(body), body_bytes: bytes,
     summary: req.summary ? [...req.summary].slice(0, SUMMARY_MAX).join('') : null, hop: req.hop,
     parent_id: req.run.parentId, notify_when_idle: req.notifyWhenIdle ? 1 : 0,
     state: verdict.state, cause: verdict.state === 'refused' ? verdict.cause : null, now: deps.now(),
@@ -189,9 +230,16 @@ function preIntakeRefusal(): string | null {
   return unavailable ? `relay unavailable: ${unavailable}` : null;
 }
 
+/** The session a send reached, so a title that matched another member's session is noticed. */
+function targetLabel(sessionId: string, facts: TargetFacts, sender: number): string {
+  const starter = facts.targetUserId === null ? null : peerMessagesDb.memberName(facts.targetUserId);
+  return `nassaj:${sessionId} ${quotedSessionLabel(facts.title ?? 'untitled')}, `
+    + `started by ${starterLabel(starter, facts.targetUserId === sender)}`;
+}
+
 /** A refused verdict: a row (for the sender's view) only under the per-session refusal cap. */
 function refuseVerdict(req: PeerSendRequest, sender: number, facts: TargetFacts, cause: RefusalCause): PeerSendOutcome {
-  const text = `refused: ${REFUSAL_TEXT[cause]}`;
+  const text = `refused: ${REFUSAL_TEXT[cause]} (target: ${targetLabel(req.targetSessionId, facts, sender)})`;
   if (peerMessagesDb.countRefusedFromSessionSince(req.senderSessionId, deps.now() - HOUR_MS) >= REFUSED_ROWS_PER_HOUR) {
     return refusal(text);
   }
@@ -209,12 +257,15 @@ function loopGuardTripped(req: PeerSendRequest, sinceMs: number): boolean {
 /**
  * An admitted send: queued within the loop guard and the per-target cap, both counted
  * and inserted in one statement (qa P3); a refused insert is then told which limit held.
+ * Held rows never take the place of a reply, which is what the session waits for (ADR-280).
  */
 function queueIntake(req: PeerSendRequest, sender: number, facts: TargetFacts): PeerSendOutcome {
   const { row: draft, truncated } = newRow(req, sender, facts, { state: 'queued' });
   const pairSinceMs = deps.now() - PEER_LOOP_GUARD.windowMs;
+  const target = targetLabel(req.targetSessionId, facts, sender);
+  const isReply = peerMessagesDb.isReply({ ...draft, created_at: draft.now }, PEER_REPLY_WINDOW_MS);
   if (!peerMessagesDb.insertWithinLimits(draft, { maxWaiting: PEER_TARGET_QUEUE_MAX,
-    pairMax: PEER_LOOP_GUARD.perOrderedPair, pairSinceMs })) {
+    pastHeld: isReply ? PEER_TARGET_QUEUE_HARD_MAX : null, pairMax: PEER_LOOP_GUARD.perOrderedPair, pairSinceMs })) {
     if (!loopGuardTripped(req, pairSinceMs)) return refuseVerdict(req, sender, facts, 'target_queue_full');
     auditPeer('peer_relay_loop_guard', sender, { fromSessionId: req.senderSessionId, toSessionId: req.targetSessionId });
     return refuseVerdict(req, sender, facts, 'loop_guard');
@@ -222,7 +273,7 @@ function queueIntake(req: PeerSendRequest, sender: number, facts: TargetFacts): 
   const row = peerMessagesDb.get(draft.id) as PeerMessageRow;
   publishPeerMessage(row);
   deps.kickDispatcher();
-  return { status: 'queued', id: row.id, text: queuedText(row, truncated) };
+  return { status: 'queued', id: row.id, text: queuedText(row, target, truncated) };
 }
 
 /**
@@ -239,51 +290,74 @@ export function enqueuePeerMessage(req: PeerSendRequest): PeerSendOutcome {
     const { sender } = senders;
     const early = preIntakeRefusal();
     if (early) return refusal(early);
-    const facts = readTarget(req);
+    const senderCanSeeTarget = senders.writers.every((userId) => deps.canReadSession(req.targetSessionId, userId));
+    const facts = readTarget(req, senders.writers, senderCanSeeTarget);
     if (typeof facts === 'string') return refusal(facts);
-    const verdict = decideIntake({ senderUserId: sender, senderMode: req.run.modeCategory,
-      targetUserId: facts.targetUserId, targetMode: facts.targetMode, platform: deps.platformMode(),
-      senderCanWriteTarget: senders.writers.every((userId) => deps.canWriteSession(req.targetSessionId, userId)) });
-    if (verdict.kind === 'refuse') return refuseVerdict(req, sender, facts, verdict.cause);
-    return queueIntake(req, sender, facts);
+    const inProject = membersBehind(senders.writers, facts.payerUserId).every((userId) => deps.isProjectMember(req.targetSessionId, userId));
+    const verdict = decideIntake({ senderUserId: sender, targetUserId: facts.targetUserId, ownerBlocker: facts.ownerBlocker, sendersInProject: inProject,
+      platform: deps.platformMode(), senderCanSeeTarget });
+    if (verdict.kind === 'queue') return queueIntake(req, sender, facts);
+    return verdict.cause === 'not_visible' ? refusal(noSuchSession(req.run)) : refuseVerdict(req, sender, facts, verdict.cause);
   } catch (error) {
     auditPeer('peer_relay_intake_failed', null, { error: error instanceof Error ? error.message : String(error) });
     return refusal('relay unavailable: the message could not be recorded');
   }
 }
 
-/** The hook's success text (Alternative 3: the deny reason states success). */
-export function queuedText(row: Pick<PeerMessageRow, 'id' | 'to_session_id'>, truncated = false): string {
-  return `SUCCESS (not an error): nassaj queued this message for session nassaj:${row.to_session_id} `
-    + `(relay id ${row.id}). It is delivered when that session is idle. Do not send it again.`
+const HELD_TEXT = 'so the message is held, not delivered: it is delivered only after';
+const HELD_END = `It expires if that does not happen within ${PEER_PARKED_TTL_MS / HOUR_MS} hours; tell your user it is waiting. `;
+
+type DeliveryState = NonNullable<PeerTargetHold> | 'idle' | 'stopped_reply';
+
+/** What the dispatcher will do with a row just queued: a reply wakes a stopped session (ADR-280 D2). */
+function deliveryOf(row: PeerMessageRow): DeliveryState {
+  const hold = peerTargetHold(row.to_session_id, closedSessionsDb.isClosed(row.to_session_id));
+  const wakes = hold === 'stopped' && peerMessagesDb.sessionParkedAt(row.to_session_id) !== null
+    && peerMessagesDb.isReply(row, PEER_REPLY_WINDOW_MS);
+  return wakes ? 'stopped_reply' : hold ?? 'idle';
+}
+
+const DELIVERY_TEXT: Record<DeliveryState, string> = {
+  idle: 'It is delivered when that session is idle. ',
+  closed: `That session is closed, ${HELD_TEXT} someone reopens the session and a member writes there. ${HELD_END}`,
+  stopped: 'A member stopped that session and this is not a reply to a message it sent, '
+    + `${HELD_TEXT} a member writes there. ${HELD_END}`,
+  stopped_reply: 'A member stopped that session, but this is a reply to a message it sent, so it wakes that session, '
+    + 'no sooner than about a minute after the stop. ',
+};
+
+/**
+ * Why the woken session could not send the row's sender anything back, or null: the member the
+ * delivery runs as needs the same permission as every other sender: being added to that project.
+ */
+export function replyBlocker(row: PeerMessageRow): PeerReplyBlocker | null {
+  if (nextHop(row.hop) === null) return 'length_limit';
+  const asker = sessionsDb.getSessionById(row.from_session_id);
+  if (asker && (peerReceiveBlocker(asker.provider) || deps.deliveryUnavailable(asker.provider))) return 'cannot_receive';
+  const { userId: runUserId } = deliveryAccount(row);
+  if (runUserId === null || !deps.isProjectMember(row.from_session_id, runUserId)) return 'not_writable';
+  return !asker || deps.targetOwner(row.from_session_id, asker.provider, [runUserId]).blocker ? 'cannot_receive' : null;
+}
+
+const NO_REPLY_TEXT: Record<PeerReplyBlocker, string> = {
+  length_limit: 'through the relay: this chain of messages has reached its length limit',
+  not_writable: 'through the relay: the member that session runs for cannot write to your session',
+  cannot_receive: 'through the relay: your own session cannot receive messages from that one',
+};
+
+/** Said when the sender's account cannot be used there: the cost falls on another member. */
+function ownerPaysText(row: PeerMessageRow): string {
+  const ownerPays = row.run_user_id !== null && deliveryAccount(row).userId !== row.run_user_id;
+  return ownerPays ? 'Only its owner can continue that conversation, so the message runs on the account of that session\'s owner, not yours. ' : '';
+}
+
+/** The hook's success text (Alternative 3: the deny reason states success), with the real delivery state. */
+function queuedText(row: PeerMessageRow, target: string, truncated: boolean): string {
+  const blocker = replyBlocker(row);
+  return `SUCCESS (not an error): nassaj queued this message for session ${target} `
+    + `(relay id ${row.id}). ${DELIVERY_TEXT[deliveryOf(row)]}${ownerPaysText(row)}Do not send it again.`
+    + (blocker ? ` No reply can come back ${NO_REPLY_TEXT[blocker]}, so do not wait for one.` : '')
     + (truncated ? ' Note: the message was longer than 8 KB and was cut to 8 KB.' : '');
-}
-
-/** A session title as ListAgents shows it: one line, no controls, wrapper tags escaped, ≤ 80 chars. */
-function listTitle(title: string): string {
-  const plain = title.normalize('NFKC').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim();
-  return escapePeerWrapperTags([...plain].slice(0, 80).join(''));
-}
-
-/** The caller user's own Claude sessions for ListAgents (never cwd, pid or socket paths). */
-export function listOwnSessions(userId: number | null, excludeSessionId: string | null): ListedSession[] {
-  if (userId === null) return [];
-  try {
-    return peerMessagesDb.listOwnedClaudeSessions(userId, LIST_LIMIT + 1)
-      .filter((s) => s.sessionId !== excludeSessionId)
-      .slice(0, LIST_LIMIT)
-      .map((s) => ({ sessionId: s.sessionId, title: s.title }));
-  } catch {
-    return [];
-  }
-}
-
-/** The ListAgents answer the hook returns. */
-export function formatSessionList(sessions: readonly ListedSession[]): string {
-  if (sessions.length === 0) return 'SUCCESS (not an error): no other nassaj sessions of yours are available for messages.';
-  const lines = sessions.map((s) => `- nassaj:${s.sessionId}${s.title ? ` — ${listTitle(s.title)}` : ''}`);
-  return 'SUCCESS (not an error): your nassaj sessions (address one with SendMessage to "nassaj:<id>"):\n'
-    + lines.join('\n');
 }
 
 /**
@@ -304,7 +378,7 @@ export function publishPeerMessage(row: PeerMessageRow): void {
 export function senderName(sessionId: string): string {
   try {
     const name = sessionsDb.getSessionById(sessionId)?.custom_name;
-    const title = typeof name === 'string' ? listTitle(name) : '';
+    const title = typeof name === 'string' ? sessionLabel(name) : '';
     return title || 'session';
   } catch {
     return 'session';
@@ -401,8 +475,8 @@ export function createPeerHookDependencies(isKnownAgent: (sessionId: string, val
   return {
     isKnownAgent,
     agentOriginHop: readAgentOriginHop,
-    listOwnSessions,
-    formatSessionList,
+    findSessions: (run, excludeSessionId, matches) => findPeerSessions(run, excludeSessionId, matches, deps),
+    describeSessions: (request) => describePeerSessions(request, deps),
     enqueue: enqueuePeerMessage,
     audit: auditPeer,
   };

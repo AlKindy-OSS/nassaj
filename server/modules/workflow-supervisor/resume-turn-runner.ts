@@ -129,6 +129,7 @@ function spawnResumeTurn(params: ResumeTurnParams, claudeBinary: string): Promis
     // Track it explicitly for the child's whole life.
     const releaseLaunch = beginHarnessLaunch('claude');
     try {
+      // T-2273: before this disabled launch is turned on, it must call prepareClaudeRedaction() first.
       child = spawn(claudeBinary, args, {
         cwd: params.projectPath,
         env: params.env,

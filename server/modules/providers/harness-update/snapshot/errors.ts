@@ -13,8 +13,8 @@ const STATUS_BY_CODE = {
   SNAPSHOT_LAYOUT_MISMATCH: 409,
   SNAPSHOT_UNSAFE_ENTRY: 409,
   MANIFEST_INVALID: 500,
+  /** A process was seen holding a store (details `{storeHolders: [{pid, comm}]}` when named). */
   STORE_IN_USE: 423,
-  STORE_ACCESS_UNPROVABLE: 423,
   INSUFFICIENT_STORAGE: 507,
   SNAPSHOT_COUNT_CAP: 507,
   CONFIRMATION_REQUIRED: 409,
@@ -42,14 +42,17 @@ const STATUS_BY_CODE = {
   CROSSING_UNAVAILABLE: 409,
   /** ADR-268 rollback: a member store was migrated, so the binary alone may not go back. */
   CROSSING_ROLLBACK_NEEDS_DATA: 409,
-  /** ADR-268 §6: on OpenCode 2 only a reviewed release moves the pin, never `opencode upgrade`. */
-  OPENCODE_GEN2_UPDATE_PINNED: 409,
   /** B-2083: on OpenCode 2 the way back to gen 1 is the crossing rollback, not the gen-1 asset. */
   RESTORE_COMPATIBLE_CROSSED: 409,
+  /** ADR-275 I3: the snapshot was taken on another OpenCode generation than the installed one. */
+  ROLLBACK_GENERATION_CHANGED: 409,
 } as const;
 
 /** Machine-readable error code raised by the snapshot libraries. */
 export type SnapshotErrorCode = keyof typeof STATUS_BY_CODE;
+
+/** Every code above: the action routes answer each one with its code on the wire. */
+export const SNAPSHOT_ERROR_CODES = Object.keys(STATUS_BY_CODE) as SnapshotErrorCode[];
 
 /** Builds an AppError with the fixed HTTP status of `code` and a generic message. */
 export function snapshotError(code: SnapshotErrorCode, details?: unknown): AppError {

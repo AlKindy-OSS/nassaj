@@ -74,7 +74,9 @@ const TOKEN_BODY = 'ZZTOPSECRETMATERIALZZ-DO-NOT-LEAK';
 const ORDINARY_KEY = 'sk-or-v1-an-ordinary-api-key';
 
 const openCodeAuthPath = path.join(sandbox, 'xdg', 'opencode', 'auth.json');
-const openCodeWriter = new OpenCodeCredentialsWriter();
+const openCodeWriter = new OpenCodeCredentialsWriter(async () => ({
+      credentials: (await import('@/modules/providers/list/opencode/opencode-auth-file.js')).OPENCODE_AUTH_FILE_CREDENTIALS, binary: null,
+    }));
 
 after(() => {
   closeConnection();

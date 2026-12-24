@@ -32,6 +32,7 @@ import {
   pollingDelay,
   readStoredUpdateAttempt,
   safeStatusPath,
+  type AutomaticReturn,
   type StoredUpdateAttempt,
   type UpdateJobState,
 } from './updateJobClient';
@@ -42,8 +43,12 @@ const MAX_ATTEMPT_AGE_MS = 24 * 60 * 60 * 1000;
 /** Bounded re-check budget for a 'pending' state or a transient read error. */
 const MAX_ATTEMPTS = 5;
 
+/** How often an unfinished attempt is checked for an automatic return (ADR-283). */
+const RETURN_CHECK_MS = 30_000;
+
 export interface UpdateCompletionNotice {
   targetVersion: string;
+  automaticReturn?: AutomaticReturn;
 }
 
 /**
@@ -81,6 +86,50 @@ export function classifyCompletionVerdict(state: UpdateJobState): CompletionVerd
 }
 
 /**
+ * After an automatic return the running version never reaches the target, and it
+ * does not change at all, so a fresh unfinished attempt is re-read on a timer.
+ * Only a return is announced; anything else is left for the update dialog.
+ * Without such an attempt no request is made.
+ */
+function useAutomaticReturnWatch(
+  currentVersion: string | null,
+  announce: (notice: UpdateCompletionNotice) => void,
+) {
+  useEffect(() => {
+    if (!currentVersion) return;
+    let cancelled = false;
+    let settledKey: string | null = null;
+
+    const check = async () => {
+      const stored = readStoredUpdateAttempt();
+      if (!stored || stored.targetVersion === currentVersion || stored.idempotencyKey === settledKey) return;
+      if (Date.now() - stored.createdAt > MAX_ATTEMPT_AGE_MS) return;
+      const statusPath = safeStatusPath(stored.statusUrl);
+      if (!statusPath) return;
+      const response: Response = await authenticatedFetch(statusPath);
+      if (!response.ok) return;
+      const snapshot = normalizeUpdateJob(await response.json(), statusPath);
+      if (cancelled || readStoredUpdateAttempt()?.idempotencyKey !== stored.idempotencyKey) return;
+      if (snapshot.automaticReturn) {
+        announce({ targetVersion: stored.targetVersion, automaticReturn: snapshot.automaticReturn });
+        clearStoredUpdateAttempt();
+      } else if (isTerminalUpdateState(snapshot.state)) {
+        settledKey = stored.idempotencyKey;
+      }
+    };
+    // A request that fails while the server restarts is simply tried again next tick.
+    const tick = () => void check().catch(() => undefined);
+
+    tick();
+    const timer = setInterval(tick, RETURN_CHECK_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [currentVersion, announce]);
+}
+
+/**
  * Fires (once) when `currentVersion` catches up to a stored update attempt's
  * target AND that attempt's own job status confirms `activated`, re-checking
  * with a bounded backoff while the job is still finishing or a read fails
@@ -92,6 +141,7 @@ export function useUpdateCompletionNotice(currentVersion: string | null): {
   dismiss: () => void;
 } {
   const [notice, setNotice] = useState<UpdateCompletionNotice | null>(null);
+  useAutomaticReturnWatch(currentVersion, setNotice);
 
   useEffect(() => {
     const stored = readStoredUpdateAttempt();

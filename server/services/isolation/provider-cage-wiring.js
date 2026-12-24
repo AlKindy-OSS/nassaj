@@ -60,6 +60,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { cageDatabaseOverlay } from './provider-cage-database.js';
 import { buildCagedLaunch, cageEnabled } from './provider-cage.js';
 
 /**
@@ -90,7 +91,9 @@ export function cageUsersRoot({ homedir = os.homedir, existsSync = fs.existsSync
  *   - .aws              AWS credentials/config
  *   - .config/gcloud    GCP application-default credentials
  *   - .cloudcli         stale auth.db (password hashes + api_keys + user_credentials)
- *   - .local/share/nassaj-dev  the LIVE app db.sqlite (password hashes + api_keys)
+ *   - .local/share/nassaj-dev  an app db.sqlite (password hashes + api_keys). The
+ *                       database this server is configured with is hidden wherever it
+ *                       is, by provider-cage-database.js (B-2161)
  *   - .nassaj-provider-secrets the shared encrypted provider keystore (dir form)
  *   - .local/share/<MCP_CONFIG_DIR_NAME>  the connector-secret config files
  *                       (B-531). Each holds an MCP server's credential in
@@ -256,8 +259,6 @@ export function cageOperatorSecretMasks({
  * other provider's credential is always masked.
  *
  * Deliberately absent:
- *  - cursor: not installed on any fleet node; no credential path to verify.
- *    Revisit when a node has it (T-897 spike note).
  *  - glm: no glm credential FILE of its own — the glm key is written as a JSON
  *    entry INSIDE opencode's auth.json (carrier model, GL-1), already covered by
  *    the `opencode` entry, so any other provider's cage masks it via that path.
@@ -304,7 +305,7 @@ function launchingProviderWriteStores(launching) {
     case 'opencode':
       return [];
     default:
-      // cursor + any future provider: no known shared store to re-bind.
+      // any future provider: no known shared store to re-bind.
       return [];
   }
 }
@@ -428,7 +429,10 @@ export function cageMountPlan({ provider, userId }, deps = {}) {
  *   - cwd:       only passed when it exists (launchers validate cwd anyway;
  *                this keeps a failed validation from becoming a bwrap error);
  *   - writePaths/maskFiles: the per-launch cageMountPlan (credential masks +
- *                shared-store write re-binds), every entry existsSync-filtered.
+ *                shared-store write re-binds), every entry existsSync-filtered;
+ *   - hideLast:  the configured database's own folder (provider-cage-database.js,
+ *                which reads the real disk and refuses the launch by throwing
+ *                CageDatabaseRefusal when the database cannot be hidden).
  *
  * @param {{ userId?: string|number|null, provider: string,
  *           mode?: string, cmd: string,
@@ -453,10 +457,13 @@ export function resolveCagedLaunch({ userId, provider, mode, cmd, args = [], cwd
   const usersRoot = cageUsersRoot(deps);
   const hidePaths = cageSecretHidePaths(deps);
   const { writePaths, maskFiles } = cageMountPlan({ provider, userId }, deps);
+  const database = cageDatabaseOverlay({
+    cmd, cwd: cwd ?? undefined, stores: [usersRoot, ...writePaths], hiddenDirs: hidePaths,
+  });
   // Provider-keyed credential masks (entitlement-aware) + unconditional
   // non-provider operator secret masks, deduped: two logical paths can resolve
   // to one real file (both /dev/null-bound harmlessly, but a Set keeps argv tidy).
-  const allMaskFiles = [...new Set([...maskFiles, ...cageOperatorSecretMasks(deps)])];
+  const allMaskFiles = [...new Set([...maskFiles, ...cageOperatorSecretMasks(deps), ...database.maskFiles])];
 
   const uid = userId === null || userId === undefined ? '' : String(userId).trim();
   const ownDirExists =
@@ -469,11 +476,14 @@ export function resolveCagedLaunch({ userId, provider, mode, cmd, args = [], cwd
       mode,
       cmd,
       args,
-      cwd: cwd && existsSync(cwd) ? cwd : undefined,
+      // By real path: bwrap cannot bind onto a link, and the folders above a
+      // hidden place are only found below the real one.
+      cwd: cwd && existsSync(cwd) ? toRealMountPath(path.resolve(cwd), deps.realpathSync ?? fs.realpathSync) : undefined,
       usersRoot,
       hidePaths,
       writePaths,
       maskFiles: allMaskFiles,
+      hideLast: database.hideLast,
     },
     deps.resolveBwrapPath ? { resolveBwrapPath: deps.resolveBwrapPath } : undefined,
   );

@@ -155,7 +155,6 @@ function renderPicker(onSelectClaudeEngineProvider = vi.fn()) {
     textareaRef: { current: null },
     claudeModel: 'none-selected',
     setClaudeModel: noop,
-    cursorModel: '',
     setCursorModel: noop,
     codexModel: '',
     setCodexModel: noop,

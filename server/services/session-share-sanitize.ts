@@ -8,10 +8,9 @@
  * no backtracking regex over unbounded runs.
  */
 import {
-  DOCUMENT_SHARING_INSTRUCTIONS, QUICK_REPLY_TAG, stripRuntimeInstructionsPrefix,
+  DOCUMENT_SHARING_INSTRUCTIONS, stripRuntimeInstructionsPrefix,
 } from '../../shared/documentSharingInstructions.js';
-import { DESIGN_SKILL_TAG } from '../../shared/designSkillGuidance.js';
-import { PUBLIC_PAGE_TAG } from '../../shared/publicPageGuidance.js';
+import { NASSAJ_INJECTED_PROMPT_TAGS } from '../../shared/injectedPromptTags.js';
 
 import { redactForShare } from './secret-patterns.js';
 
@@ -27,7 +26,7 @@ const STRIPPED_TAGS = new Set([
   'system-reminder', 'command-name', 'command-message', 'command-args', 'command-contents',
   'local-command-stdout', 'local-command-stderr', 'local-command-caveat', 'user-prompt-submit-hook',
   'bash-input', 'bash-stdout', 'bash-stderr', 'task-notification', 'subagent_notification',
-  'nassaj_document_sharing', PUBLIC_PAGE_TAG, DESIGN_SKILL_TAG, QUICK_REPLY_TAG, 'coordination', 'environment_context',
+  ...NASSAJ_INJECTED_PROMPT_TAGS, 'environment_context',
   'recommended_plugins', 'instructions', 'user_instructions', 'permissions', 'plugins_instructions',
   'multi_agent_role', 'multi_agent_mode', 'turn_aborted', 'system_message', 'additional_metadata',
 ]);

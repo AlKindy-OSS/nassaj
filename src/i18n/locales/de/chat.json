@@ -100,7 +100,6 @@
     "error": "Fehler",
     "tool": "Werkzeug",
     "claude": "Claude",
-    "cursor": "Cursor",
     "codex": "Codex",
     "antigravity": "Antigravity",
     "opencode": "OpenCode",
@@ -643,11 +642,13 @@
     "abortFailed": "Stoppen fehlgeschlagen — Verbindung unterbrochen. Ein erneuter Versuch kann helfen."
   },
   "serverError": {
+    "project_write_required": "Nicht gesendet: Nur hinzugefügte Personen können in diesem Projekt schreiben. Bitte ein Mitglied oder den Plattforminhaber, dich hinzuzufügen",
     "project_dir_missing": "Projektordner nicht auf Festplatte gefunden",
     "cli_not_installed": "CLI nicht installiert — bitte das erforderliche CLI-Werkzeug installieren",
     "spawn_failed": "Prozess konnte nicht gestartet werden — Serverprotokoll auf Details prüfen",
     "session_create_failed": "Neue Sitzung konnte nicht gestartet werden — bitte erneut versuchen",
-    "unknown": "Ein unerwarteter Serverfehler ist aufgetreten"
+    "unknown": "Ein unerwarteter Serverfehler ist aufgetreten",
+    "credential_rejected": "Der Anbieter hat das Konto dieser Unterhaltung abgelehnt. Wählen Sie ein anderes Konto oder korrigieren Sie es in den Einstellungen."
   },
   "refreshChat": {
     "refreshing": "Wird aktualisiert…"
@@ -767,6 +768,112 @@
   },
   "harnessDisabled": {
     "notice": "Der Eigentümer hat {{provider}} auf diesem Server ausgeschaltet. Diese Unterhaltung bleibt lesbar, aber es können keine neuen Nachrichten gesendet werden.",
+    "windowsNotice": "In Nassaj für Windows ist {{provider}} noch nicht verfügbar, weil Nassaj dort deine vertraulichen Daten nicht vor diesem Anbieter verbergen kann. Diese Unterhaltung bleibt lesbar, aber es können keine neuen Nachrichten gesendet werden.",
     "next": "Um weiterzumachen, starte eine neue Unterhaltung mit einem anderen Agenten."
+  },
+  "projectReadOnly": {
+    "notice": "Du kannst dieses Projekt lesen, aber nur hinzugefügte Personen können darin schreiben.",
+    "next": "Bitte ein Mitglied des Projekts oder den Plattforminhaber, dich hinzuzufügen."
+  },
+  "credentialChoice": {
+    "title": "Verwendetes Konto",
+    "label": "Konto",
+    "pickerTitle": "Konto und Modell",
+    "manage": "Konten verwalten",
+    "choose": "Konto auswählen",
+    "chooseOther": "Anderes Konto auswählen",
+    "applied": "Ihre nächste Nachricht läuft über {{name}}.",
+    "from": "Von {{owner}}",
+    "modelUses": "Läuft über {{name}}",
+    "modelNone": "Verwendet keines Ihrer Konten",
+    "sendBlocked": "Wählen Sie zuerst ein Konto aus und senden Sie dann. Ihre Nachricht bleibt erhalten.",
+    "activeAria": "Konto: {{name}}",
+    "pay": {
+      "own": "Ihr Konto",
+      "shared": "Konto von {{owner}} · die Nutzung geht auf dessen Kosten"
+    },
+    "group": {
+      "own": "Ihre Konten",
+      "shared": "Mit Ihnen geteilt"
+    },
+    "kind": {
+      "subscription": "Abonnement",
+      "api_key": "API-Schlüssel"
+    },
+    "source": {
+      "request": "Für diese neue Unterhaltung ausgewählt",
+      "session": "Für diese Unterhaltung festgelegt",
+      "default": "Ihr Standard für neue Unterhaltungen",
+      "own_primary": "Wird verwendet, solange Sie kein anderes wählen",
+      "lost": "Nicht mehr verfügbar"
+    },
+    "reason": {
+      "delivery_unavailable": "Dieser Server kann es derzeit nicht verwenden.",
+      "grantor_not_linked": "Der Besitzer muss es neu verknüpfen.",
+      "own_not_linked": "Nicht verknüpft.",
+      "grant_unavailable": "Der Besitzer hat die Freigabe beendet.",
+      "selected_credential_unavailable": "Gelöscht oder ohne Schlüssel.",
+      "own_settings_credential": "Ihre eigenen Claude-Einstellungen haben Vorrang.",
+      "other": "Derzeit nicht verwendbar."
+    },
+    "error": {
+      "generic": "Das Konto wurde nicht geändert.",
+      "notFound": "Dieses Konto ist nicht mehr verfügbar. Die Liste ist jetzt aktuell."
+    },
+    "newChat": {
+      "body": "Diese Unterhaltung bleibt bei {{current}}. Um {{name}} zu verwenden, starten Sie eine neue Unterhaltung.",
+      "start": "Neue Unterhaltung mit {{name}}",
+      "stay": "Hier bleiben"
+    },
+    "notice": {
+      "lost": "{{lost}} ist nicht mehr verfügbar, daher läuft Ihre nächste Nachricht über {{name}}.",
+      "next": "Auch Ihre nächste Nachricht läuft darüber.",
+      "ranOn": {
+        "grant_unavailable": "Die letzte Antwort lief über {{name}}, weil der Besitzer von {{lost}} die Freigabe beendet hat.",
+        "grantor_not_linked": "Die letzte Antwort lief über {{name}}, weil {{lost}} neu verknüpft werden muss.",
+        "own_settings_credential": "Die letzte Antwort lief über {{name}}, weil Ihre eigenen Claude-Einstellungen Vorrang vor {{lost}} haben.",
+        "choice_changed": "Die letzte Antwort lief über {{name}}, weil das gewählte Konto geändert wurde, während die Nachricht wartete.",
+        "other": "Die letzte Antwort lief über {{name}}, weil {{lost}} nicht verfügbar war."
+      },
+      "choose": "{{lost}} ist nicht mehr verfügbar. Wählen Sie ein anderes Konto, um Ihre Nachricht zu senden; Ihr Text bleibt erhalten.",
+      "noneUsable": "Für diese Unterhaltung ist kein Konto verfügbar. Verknüpfen Sie Ihr Konto oder fügen Sie in den Einstellungen einen Schlüssel hinzu; Ihr Text bleibt erhalten.",
+      "dismiss": "Ausblenden",
+      "unusable": "{{name}} kann gerade nicht verwendet werden. Wählen Sie ein anderes Konto, um Ihre Nachricht zu senden; Ihr Text bleibt erhalten.",
+      "rejected": {
+        "api_key": "Der Anbieter hat {{name}} abgelehnt: Der Schlüssel ist falsch oder funktioniert nicht mehr. Korrigieren Sie ihn in den Einstellungen oder wählen Sie ein anderes Konto.",
+        "subscription": "Der Anbieter hat {{name}} abgelehnt: Die Anmeldung ist nicht mehr gültig. Verknüpfen Sie es in den Einstellungen neu oder wählen Sie ein anderes Konto."
+      },
+      "providerWords": "Antwort des Anbieters"
+    },
+    "refused": {
+      "pinMismatch": "Diese Unterhaltung läuft über ein anderes Konto als das, mit dem die Nachricht gesendet wurde.",
+      "named": "Diese Unterhaltung läuft über {{name}}, Ihre Nachricht lief über {{other}}.",
+      "needsNewChat": "Diese Unterhaltung bleibt bei dem Konto, mit dem sie begonnen hat.",
+      "unavailable": "Das gewählte Konto kann nicht verwendet werden.",
+      "undeliverable": "Diese Nachricht kann nicht über das gewählte Konto laufen.",
+      "thenSend": "Wählen Sie ein anderes Konto und senden Sie sie dann.",
+      "sendHere": "Mit dem Konto dieser Unterhaltung senden",
+      "sendOn": "Über {{name}} senden",
+      "sendNewChat": "In einer neuen Unterhaltung senden",
+      "sendNewChatOn": "In einer neuen Unterhaltung über {{name}} senden",
+      "changed": "Das Konto dieser Unterhaltung wurde zu {{name}} geändert, Ihre Nachricht lief über {{other}}.",
+      "mustChoose": "Ihr Standardkonto kann gerade nicht verwendet werden.",
+      "shareEnded": "Der Besitzer von {{name}} hat die Freigabe beendet.",
+      "addOne": "Verknüpfen Sie Ihr Konto oder fügen Sie in den Einstellungen einen Schlüssel hinzu und senden Sie sie dann."
+    },
+    "noKeyUsage": "Diese Unterhaltung läuft über einen API-Schlüssel, für den es keine Abo-Limits gibt.",
+    "formerShare": {
+      "api_key": "der von {{owner}} geteilte Schlüssel",
+      "subscription": "das von {{owner}} geteilte Abonnement",
+      "other": "das von {{owner}} geteilte Konto"
+    }
+  },
+  "peerRelay": {
+    "cause": {
+      "sender_not_in_project": "Nicht zugestellt: Der Absender wurde dem Projekt der Zielsitzung nicht hinzugefügt. Er kann darum bitten und die Nachricht dann erneut senden.",
+      "sender_inactive": "Nicht zugestellt: Das nassaj-Konto des Absenders ist nicht aktiv.",
+      "CREDENTIAL_NOT_LINKED": "Nicht zugestellt: Eine Nachricht läuft über das Konto ihres Absenders, und der Absender hat für diesen Agenten kein Konto verknüpft.",
+      "shared_writing_unsupported": "Nicht zugestellt: Diese Unterhaltung kann derzeit nicht über das Konto eines anderen Mitglieds fortgesetzt werden."
+    }
   }
 }

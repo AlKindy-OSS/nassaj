@@ -97,7 +97,7 @@ mock.module(url('./modules/providers/list/opencode/opencode-redaction-secrets.js
   },
 });
 mock.module(url('./services/notification-orchestrator.js'), {
-  namedExports: { notifyRunFailed: () => undefined, notifyRunStopped: () => undefined },
+  namedExports: { notifyRunFailed: () => undefined, notifyRunStopped: () => undefined, notifyPermissionRequired: () => undefined },
 });
 mock.module(url('./shared/utils.js'), {
   namedExports: {
@@ -105,6 +105,10 @@ mock.module(url('./shared/utils.js'), {
     stampCoordinatorId: (payload: object) => payload,
     resolveOpenCodeBinaryPath: () => '/fake/opencode',
   },
+});
+// ADR-280: the session relay is not under test here (its own suite: opencode-cli.peer-relay.acceptance.test.ts).
+mock.module(url('./modules/peer-relay/index.js'), {
+  namedExports: { attachRelayToRun: async () => null, readPeerDeliveryTurn: () => null, recordSessionMode: () => undefined },
 });
 mock.module(url('./shared/cwd-check.js'), {
   namedExports: { checkCwdExists: async () => ({ ok: true }), buildCwdMissingPayload: () => ({}) },
@@ -119,7 +123,7 @@ mock.module(url('./services/isolation/resolve-provider-env.js'), {
   namedExports: { resolveProviderEnv: () => ({ PATH: '/usr/bin', XDG_CONFIG_HOME: '/nonexistent-qwen-plan', XDG_DATA_HOME: '/nonexistent-qwen-plan-data', ...inheritedEnv }) },
 });
 mock.module(url('./services/provider-run-presence.js'), {
-  namedExports: { beginProviderRun: () => ({ end: () => undefined, rekey: () => undefined, setPid: () => undefined }) },
+  namedExports: { beginProviderRun: () => ({ end: () => undefined, rekey: () => undefined, setPid: () => undefined, clearPid: () => undefined }) },
 });
 mock.module(url('./modules/providers/harness-update/spawn-admission.js'), {
   namedExports: { refuseSpawnIfHarnessUpdating: () => false },
@@ -127,7 +131,7 @@ mock.module(url('./modules/providers/harness-update/spawn-admission.js'), {
 // B-2080: the OpenCode version gate's probe; a gen-1 answer keeps the real run-command
 // (and its command-board/database imports) out of this unit's module graph.
 mock.module(url('./modules/providers/harness-update/run-command.js'), {
-  namedExports: { defaultRunVersion: async () => '1.19.6' },
+  namedExports: { defaultRunVersion: async () => 'opencode v2.6.4' },
 });
 mock.module(url('./services/isolation/vendor-binary-integrity.js'), {
   namedExports: { verifyVendorBinaryDigest: () => { digestChecks += 1; } },
@@ -148,6 +152,7 @@ mock.module(url('./modules/providers/list/opencode/opencode-home.js'), {
   namedExports: {
     resolveOpenCodeDatabasePathForUser: () => '/nonexistent/opencode.db',
     isOpenCodeSessionOnlyOnGrantTree: () => false,
+    openCodeDataHomeMayHold: () => true,
   },
 });
 mock.module(url('./services/isolation/local-model-config.js'), {
@@ -184,9 +189,9 @@ mock.module(url('./modules/providers/list/opencode/opencode-run-permissions.js')
   namedExports: { ...realPermissions, resolveOpenCodePermissionParity: fakeOpenCodePermissionParity },
 });
 mock.module(url('./modules/providers/list/opencode/opencode-parity-runtime.js'), { namedExports: fakeOpenCodeParityRuntime });
-// Gen-1 launches never use the gen-2 engine or its database dependencies.
+// The suite injects one fake child, without a separate server.
 mock.module(url('./modules/providers/list/opencode/adapter/gen2/index.js'), {
-  namedExports: { OPENCODE_GEN2_ADAPTER: { generation: 2 } },
+  namedExports: { OPENCODE_GEN2_ADAPTER: (await import('./modules/providers/list/opencode/adapter/__tests__/single-child.js')).fixtureAdapter },
 });
 const { spawnOpenCode } = await import('./opencode-cli.js');
 after(() => mock.restoreAll());

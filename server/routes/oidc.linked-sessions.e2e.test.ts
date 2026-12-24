@@ -191,9 +191,9 @@ test('N5: a member SSO sign-in binds the device session to the IdP sid, login hi
 test('N3: an owner node login_hint rides on /login; none when unset (no last-user cookie)', async () => {
   const plain = new URL((await startLogin()).authorizationUrl);
   assert.equal(plain.searchParams.get('login_hint'), null);
-  updateSsoLinkedSettings({ ownerLoginHint: 'ibrahim@example.org' }, { userId: owner.id });
+  updateSsoLinkedSettings({ ownerLoginHint: 'owner@example.org' }, { userId: owner.id });
   const hinted = new URL((await startLogin()).authorizationUrl);
-  assert.equal(hinted.searchParams.get('login_hint'), 'ibrahim@example.org');
+  assert.equal(hinted.searchParams.get('login_hint'), 'owner@example.org');
   assert.equal(hinted.searchParams.get('prompt'), null, 'auto sign-in is a plain authorize: no click');
 });
 

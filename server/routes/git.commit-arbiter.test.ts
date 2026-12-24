@@ -21,6 +21,10 @@ fs.writeFileSync(path.join(repository, 'outside.txt'), 'old outside\n');
 git('add', 'server/selected-a.txt', 'src/selected-b.txt', 'outside.txt');
 git('commit', '-m', 'chore: route fixture baseline');
 
+// ADR-282: the write gate looks for projects around and inside the files; this database has none.
+const { initializeDatabase } = await import('@/modules/database/init-db.js');
+await initializeDatabase();
+
 mock.module('@/modules/database/index.js', {
   namedExports: {
     projectsDb: {
@@ -35,7 +39,6 @@ mock.module('@/modules/database/index.js', {
   },
 });
 mock.module('@/claude-sdk.js', { namedExports: { queryClaudeSDK: async () => undefined } });
-mock.module('@/cursor-cli.js', { namedExports: { spawnCursor: async () => undefined } });
 
 const gitRouter = (await import('./git.js')).default;
 const app = express();

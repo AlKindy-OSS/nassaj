@@ -7,7 +7,7 @@ import type { ProviderSkillSource } from '@/shared/types.js';
  * These remote providers have no local skill directory of their own, so the
  * shared skill discovery returns no sources. Extending the shared `SkillsProvider`
  * (rather than implementing the interface from scratch) keeps the new providers
- * aligned with the Cursor inheritance pattern while honestly reporting an empty
+ * aligned with the shared inheritance pattern while honestly reporting an empty
  * skill set.
  */
 export class VendorSkillsProvider extends SkillsProvider {

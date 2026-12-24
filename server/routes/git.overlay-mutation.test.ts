@@ -16,6 +16,11 @@ const project = 'sample';
 const sessionId = 'session-files';
 let principalId = 7;
 let current = true;
+let role = 'user';
+
+// ADR-282: the write gate looks for projects around and inside the files; this database has none.
+const { initializeDatabase } = await import('@/modules/database/init-db.js');
+await initializeDatabase();
 
 mock.module('@/modules/database/index.js', { namedExports: {
   projectsDb: {
@@ -25,13 +30,12 @@ mock.module('@/modules/database/index.js', { namedExports: {
   githubTokensDb: {}, userDb: {},
 } });
 mock.module('@/claude-sdk.js', { namedExports: { queryClaudeSDK: async () => undefined } });
-mock.module('@/cursor-cli.js', { namedExports: { spawnCursor: async () => undefined } });
 mock.module('@/services/isolation/credential-gate.js', {
   namedExports: { admitCredentialTurn: () => null, credentialNotLinkedPayload: () => null },
 });
 const router = (await import('./git.js')).default;
 const app = express().use(express.json()).use((req, _res, next) => {
-  Object.assign(req, { user: { id: principalId }, assertCurrentIdentity: () => current });
+  Object.assign(req, { user: { id: principalId, role }, assertCurrentIdentity: () => current });
   next();
 }).use('/api/git', router);
 const server = app.listen(0, '127.0.0.1');
@@ -193,4 +197,26 @@ test('discard restores a staged deletion in the working tree and the index (B-20
   assert.equal(await post('discard', { file }), 200);
   assert.equal(fs.readFileSync(path.join(root, file), 'utf8'), 'committed');
   assert.equal(git('status', '--porcelain', '--', file).toString(), '');
+});
+
+test('a member cannot delete an untracked secrets file or its folder; an admin can (B-2125)', async () => {
+  for (const [base, route, extra] of [[root, 'delete-untracked', {}],
+    [cwd, 'delete-untracked-session-overlay', scope]] as const) {
+    fs.mkdirSync(path.join(base, 'conf', 'deep'), { recursive: true });
+    fs.writeFileSync(path.join(base, 'conf', 'deep', '.env'), 'KEY=plain');
+    fs.writeFileSync(path.join(base, '.env.local'), 'KEY=plain');
+    fs.writeFileSync(path.join(base, 'copy.txt'), 'SQLite format 3\0 a renamed database');
+    role = 'user';
+    // Secret by name: the path guard already refuses it for every role.
+    assert.notEqual(await post(route, { ...extra, file: '.env.local' }), 200);
+    assert.equal(fs.existsSync(path.join(base, '.env.local')), true);
+    for (const file of ['conf/', 'copy.txt']) {
+      role = 'user';
+      assert.equal(await post(route, { ...extra, file }), 403, `${route} ${file}`);
+      assert.equal(fs.existsSync(path.join(base, file)), true);
+      role = 'admin';
+      assert.equal(await post(route, { ...extra, file }), 200, `${route} ${file} as admin`);
+    }
+  }
+  role = 'user';
 });

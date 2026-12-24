@@ -24,6 +24,7 @@ function runCase({
   activationMarker = null, postRestartStatus = null, baseAttempts = null, activationCeilingS = null,
   intervalS = 0, curlDelayS = 0, pm2FlakyReads = 0, passwdHome = false,
   managed = false, managedClaim = true, managedReady = true, managedProof = true, managedArgs = [], managedBusy = false, managedDuplicate = false, managedId = 7, managedNamespace = 'default', managedDriftAfterClaim = false,
+  updateJournal = null,
 }) {
   const root = mkdtempSync('/var/tmp/sr-b790-');
   try {
@@ -87,6 +88,18 @@ exec "${process.execPath}" "$@"
       writeFileSync(join(liveScripts, 'local-preview-server-activation.mjs'), 'process.exit(0);\n');
       symlinkSync(join(dirname(scriptsDir), 'node_modules'), join(root, 'node_modules'), 'dir');
     }
+    if (updateJournal !== null) {
+      // The live layout of a git node: the script runs from the generation the update just activated.
+      const liveScripts = join(root, 'dist-server', 'scripts');
+      mkdirSync(liveScripts, { recursive: true });
+      scriptUnderTest = join(liveScripts, 'safe-restart.sh');
+      copyFileSync(script, scriptUnderTest);
+      symlinkSync(join(dirname(scriptsDir), 'node_modules'), join(root, 'node_modules'), 'dir');
+      execFileSync('git', ['init', '-q', root]);
+      const control = join(root, '.git', 'nassaj-source-update');
+      mkdirSync(control);
+      writeFileSync(join(control, 'journal.json'), typeof updateJournal === 'string' ? updateJournal : JSON.stringify(updateJournal));
+    }
     if (managed) {
       const managedScripts = join(root, 'release', 'scripts'); mkdirSync(managedScripts, { recursive: true });
       scriptUnderTest = join(managedScripts, 'safe-restart.sh'); copyFileSync(script, scriptUnderTest);
@@ -109,7 +122,7 @@ exec "${process.execPath}" "$@"
       : interpreter === 'missing'
         ? join(root, 'missing-node')
         : runtimeNode;
-    const pmCwd = managed ? (cwdMatches ? root : workflows) : cwdMatches ? (recovery ? root : dirname(scriptsDir)) : root;
+    const pmCwd = managed ? (cwdMatches ? root : workflows) : cwdMatches ? (recovery || updateJournal !== null ? root : dirname(scriptsDir)) : workflows;
     const pm2Entry={name:'nassaj-dev',pm_id:managedId,pid:process.pid,pm2_env:{namespace:managedNamespace,
       status:recovery?'errored':'online',pm_cwd:pmCwd,exec_interpreter:savedInterpreter,treekill:false,kill_timeout:86400000,env:{PATH:bin}}};
     const pm2Rows=[pm2Entry,...(managedDuplicate?[{...pm2Entry,pm_id:managedId+1}]:[])];
@@ -274,3 +287,38 @@ assert('managed readonly drain never claims execution',managedDry.code===0 && ma
 const managedBusy=runCase({nativeOk:true,healthCode:'200',managed:true,managedBusy:true});
 assert('managed live workflow remains typed exit75 without mutation',managedBusy.code===75 && managedBusy.mutations==='' && !managedBusy.managedCalls.includes('claim') && !managedBusy.nativeCommand.includes('new Database'));
 console.log(`safe-restart managed drain regression: ${passed} assertions passed`);
+
+/*
+ * ADR-283 (B-2134): this check opens the module of the release an update just put on disk.
+ * Refusing there left the old process to declare MANUAL; restarting lets the new bootstrap,
+ * which needs no native module, put the previous release back.
+ */
+const handoff = { schema: 'nassaj-source-update-maintenance/v1', state: 'UPDATING', phase: 'RESTARTING_HANDOFF',
+  transactionId: 'update-1' };
+// MANUAL is what the old process writes when a live session refuses the restart (B-2197).
+const refusedOnce = runCase({ nativeOk: false, healthCode: '200', updateJournal: { ...handoff, state: 'MANUAL' } });
+assert('ADR-283 a handoff refused once and declared MANUAL still has a supported restart',
+  refusedOnce.code === 0 && /restart nassaj-dev/.test(refusedOnce.mutations));
+const brokenUpdate = runCase({ nativeOk: false, healthCode: '200', updateJournal: handoff });
+assert('ADR-283 a pending handoff restarts despite its broken native module',
+  brokenUpdate.code === 0 && /restart nassaj-dev/.test(brokenUpdate.mutations));
+assert('ADR-283 the broken module is still named', brokenUpdate.stderr.includes('B-790') && brokenUpdate.stderr.includes('ADR-283'));
+for (const [label, updateJournal] of Object.entries({
+  'an open gate': { ...handoff, state: 'OPEN', phase: 'ACTIVE_VERIFIED' },
+  'an update still building': { ...handoff, phase: 'PREPARED' },
+  'a claimed release': { ...handoff, phase: 'BOOTSTRAP_CLAIMED' },
+  'a manual gate past the handoff': { ...handoff, state: 'MANUAL', phase: 'BOOTSTRAP_CLAIMED' },
+  'a gate already recovering': { ...handoff, state: 'RECOVERING' },
+  'an OID pair': { ...handoff, identity: { kind: 'oid-pair' } },
+  'a release artifact': { ...handoff, identity: { artifact: { releaseId: 'r1' } } },
+  'another journal schema': { ...handoff, schema: 'other/v1' },
+  'an unreadable journal': '{',
+})) {
+  const refused = runCase({ nativeOk: false, healthCode: '200', updateJournal });
+  assert(`ADR-283 ${label} keeps the refusal`, refused.code === 7 && refused.mutations === '');
+}
+const wrongProcess = runCase({ nativeOk: false, healthCode: '200', updateJournal: handoff, cwdMatches: false });
+assert('ADR-283 a wrong PM2 registration still refuses during a handoff', wrongProcess.code === 7 && wrongProcess.mutations === '');
+const noInterpreter = runCase({ nativeOk: true, healthCode: '200', updateJournal: handoff, interpreter: 'missing', runtimeExists: false });
+assert('ADR-283 a missing interpreter still refuses during a handoff', noInterpreter.code === 7 && noInterpreter.mutations === '');
+console.log(`safe-restart ADR-283 handoff: ${passed} assertions passed`);

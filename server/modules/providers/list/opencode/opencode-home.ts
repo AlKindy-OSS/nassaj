@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { userDb } from '@/modules/database/index.js';
+import { resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
 import { userConfigDir } from '@/services/isolation/provision-user-dirs.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
 import { resolvedKnob } from '@/services/isolation/resolved-knob.js';
@@ -45,16 +46,23 @@ export function operatorOpenCodeDataHome(): string {
   return path.join(xdgDataHome, OPENCODE_DATA_SUBDIR);
 }
 
+const openCodeChoice = (userId: string | number | null, sessionId?: string) =>
+  resolveCredentialChoice({ user: userId, unit: 'opencode', sessionId });
+
 /**
  * Resolves one user's effective opencode data dir through the central resolver:
  * ~/.nassaj-users/<userId>/.local/share/opencode (or a grant home). A caller with
  * no member is refused (ADR-152 A1 §3.4), never given the operator dir.
+ * `honorGrants: false` reads the member's OWN dir; otherwise the dir of the
+ * member's current OpenCode choice (ADR-273: primary tree, own or shared), or of
+ * the choice that conversation `sessionId` keeps.
  */
 export function resolveOpenCodeDataHomeForUser(
   userId: string | number | null,
-  options: { honorGrants?: boolean } = {},
+  options: { honorGrants?: boolean; sessionId?: string } = {},
 ): string {
-  const env = resolveProviderEnv(userId, 'opencode', process.env, 'chat', options);
+  const credential = options.honorGrants === false ? null : openCodeChoice(userId, options.sessionId);
+  const env = resolveProviderEnv(userId, 'opencode', process.env, 'chat', { credential });
   return path.join(resolvedKnob(env, 'XDG_DATA_HOME'), OPENCODE_DATA_SUBDIR);
 }
 
@@ -93,7 +101,7 @@ export function resolveOpenCodeDataHomes(): string[] {
  */
 export function resolveOpenCodeDatabasePathForUser(
   userId: string | number | null,
-  options: { honorGrants?: boolean } = {},
+  options: { honorGrants?: boolean; sessionId?: string } = {},
 ): string {
   return path.join(resolveOpenCodeDataHomeForUser(userId, options), OPENCODE_DB_FILENAME);
 }
@@ -248,6 +256,31 @@ export function isOpenCodeSessionOnlyOnGrantTree(
   if (path.resolve(own) === path.resolve(granted)) return false;
   return openCodeSessionPresence(path.join(own, OPENCODE_DB_FILENAME), sessionId) === false
     && openCodeSessionPresence(path.join(granted, OPENCODE_DB_FILENAME), sessionId) === true;
+}
+
+/** ADR-280 §5: whether a member's own OpenCode turns can open a conversation, and where it is. */
+export type OpenCodeAccountStore =
+  | { state: 'held'; dbPath: string; /** False while they run on another member's account (a grant). */ ownAccount: boolean }
+  | { state: 'absent' }
+  /** The store could not be read now: not proof of absence. */
+  | { state: 'unreadable' };
+
+/**
+ * Looks for `sessionId` only in the stores a turn of `userId` can run on; never in the old shared one.
+ * The account is this conversation's (ADR-273: its pin, else the member's choice), as at its launch.
+ */
+export function openCodeAccountStore(sessionId: string, userId: number): OpenCodeAccountStore {
+  const used = resolveOpenCodeDatabasePathForUser(userId, { sessionId });
+  const own = resolveOpenCodeDatabasePathForUser(userId, { honorGrants: false });
+  const presence = [...new Set([used, own])].map((dbPath) => ({ dbPath, held: openCodeSessionPresence(dbPath, sessionId) }));
+  const found = presence.find(({ held }) => held === true);
+  if (found) return { state: 'held', dbPath: found.dbPath, ownAccount: !openCodeChoice(userId, sessionId)?.grantedBy };
+  return { state: presence.some(({ held }) => held === null) ? 'unreadable' : 'absent' };
+}
+
+/** False only when the store in `dataHome` (an `XDG_DATA_HOME`) positively lacks the conversation. */
+export function openCodeDataHomeMayHold(dataHome: string, sessionId: string): boolean {
+  return openCodeSessionPresence(path.join(dataHome, OPENCODE_DATA_SUBDIR, OPENCODE_DB_FILENAME), sessionId) !== false;
 }
 
 /**

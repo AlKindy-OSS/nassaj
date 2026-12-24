@@ -97,7 +97,8 @@ export function computeSeedPlan(db) {
       const isCreator = project.created_by === user.id;
       const isMember = existing.has(user.id) || seed.has(user.id);
       if (ALL_PROJECTS_ROLES.has(user.role) || isCreator || isMember) enforced.add(user.id);
-      if (isCreator || existing.has(user.id) || launched.has(user.id)) currentWrite.add(user.id);
+      // ADR-282: having started a chat grants no write.
+      if (isCreator || existing.has(user.id)) currentWrite.add(user.id);
     }
     const loseRead = [...activeIds].filter((id) => !enforced.has(id));
     const gainWrite = [...enforced].filter((id) => !currentWrite.has(id));

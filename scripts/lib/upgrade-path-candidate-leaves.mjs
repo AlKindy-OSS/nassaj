@@ -51,11 +51,11 @@ export const LEAVES_LIMITS = Object.freeze({
 const BODY_LIMIT = 256 * 1024;
 /** Two node_modules copies, two builds and the update's own staging fit in about 3 GB. */
 export const LEAVES_MIN_FREE_BYTES = 5 * 1024 ** 3;
-const FAILED_JOB_STATES = new Set(['failed', 'rolled_back', 'manual_recovery_required', 'cancelled', 'superseded', 'expired']);
+export const FAILED_JOB_STATES = new Set(['failed', 'rolled_back', 'manual_recovery_required', 'cancelled', 'superseded', 'expired']);
 const WAITING_ACTIVATION = new Set(['waiting_sessions', 'waiting_terminals', 'waiting_scheduled']);
 const ACTIVATION_STATES = new Set(['restart_queued', 'activating', 'runtime_verifying', 'rollback_pending']);
 
-const realSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+export const realSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A minimal JSON HTTP client against the sandbox node (bounded size and time). */
 export function httpClient(base, fetchImpl = fetch) {
@@ -91,7 +91,7 @@ export async function waitForHealth({ http, accept, deadlineMs, sleep = realSlee
 }
 
 /** Log in as the throwaway owner and return a bearer token. */
-async function login(http, owner) {
+export async function login(http, owner) {
     const reply = await http.request('/api/auth/login', { method: 'POST', body: owner });
     if (reply.status !== 200 || typeof reply.json?.token !== 'string') {
         throw new LeavesError('candidate_leaves_login_failed', `HTTP ${reply.status}`);
@@ -100,7 +100,7 @@ async function login(http, owner) {
 }
 
 /** Discover the target exactly as the button does; it must be the synthetic next release. */
-async function discoverTarget(http, token, next) {
+export async function discoverTarget(http, token, next) {
     const reply = await http.request('/api/system/release/latest', { token });
     const version = reply.json?.version;
     if (reply.status !== 200 || version !== next.version) {
@@ -111,7 +111,7 @@ async function discoverTarget(http, token, next) {
 }
 
 /** Press the button: the request the update modal's consent panel sends. */
-async function startButtonUpdate(http, token, version) {
+export async function startButtonUpdate(http, token, version) {
     const reply = await http.request('/api/system/update/jobs', { method: 'POST', token,
         headers: { 'idempotency-key': randomUUID() },
         body: { expectedVersion: version, activateWhenIdle: true, deferUntilIdle: true, consent: { version } } });
@@ -122,7 +122,8 @@ async function startButtonUpdate(http, token, version) {
     return reply.json.jobId;
 }
 
-const fail = (code, detail, extra = {}) => ({ ok: false, code, detail: detail ? String(detail).slice(0, 600) : null, ...extra });
+/** A failed leg result with a bounded code and detail. */
+export const fail = (code, detail, extra = {}) => ({ ok: false, code, detail: detail ? String(detail).slice(0, 600) : null, ...extra });
 
 /** One timeline entry: what changed, and when (s since the button press). */
 function describe(job) {
@@ -185,7 +186,7 @@ export async function followUpdateJob({ observe, limits = LEAVES_LIMITS, sleep =
 }
 
 /** The observer of one job: re-login once on 401 (the token outlives the restart by design). */
-function jobObserver(http, jobId, session) {
+export function jobObserver(http, jobId, session) {
     return async () => {
         try {
             let reply = await http.request(`/api/system/update/jobs/${encodeURIComponent(jobId)}`, { token: session.token });
@@ -247,7 +248,7 @@ async function bootCandidate({ layout, env, ecosystem, http, ctx }) {
 }
 
 /** Drive the button path and verify the node left the candidate. */
-async function driveUpdate({ http, owner, ctx, layout, env, processName, fromPid, timings }) {
+export async function driveUpdate({ http, owner, ctx, layout, env, processName, fromPid, timings }) {
     const session = { owner, token: await login(http, owner) };
     const version = await discoverTarget(http, session.token, ctx.next);
     const pressed = Date.now();
@@ -287,12 +288,14 @@ function hostTools(sandbox) {
 }
 
 /**
- * Run the leg. `ctx`: sandbox, bare, cloneNode, candidateRoot, candidateCommit,
- * candidateVersion, next {version, commit}, releaseSource; optional
- * leavesLimits and pickPort. Never throws: every failure is a leg result.
- * @returns {Promise<object>} {ok, code?, detail?, timeline?, timings, ...}
+ * Install one release as a running sandbox node, run `drive(node)` against it and
+ * always tear it down. `ctx`: sandbox, bare, cloneNode, releaseSource, and the
+ * INSTALLED release as candidateRoot, candidateCommit, candidateVersion; optional
+ * installedRoots (every tree `npm ci` may copy), pickPort and minFreeBytes.
+ * Never throws: every failure is a leg result.
+ * @returns {Promise<object>} the result of `drive` plus `timings`
  */
-export async function runCandidateLeavesLeg(ctx) {
+export async function onSandboxNode(ctx, drive) {
     const started = Date.now();
     const timings = {};
     let layout = null;
@@ -300,20 +303,21 @@ export async function runCandidateLeavesLeg(ctx) {
     let uninstallGuard = null;
     let result;
     try {
-        assertLeavesDiskSpace(ctx.sandbox);
+        assertLeavesDiskSpace(ctx.sandbox, ctx.minFreeBytes);
         layout = leavesLayout(ctx.sandbox);
         uninstallGuard = installLeavesSignalGuard(layout, () => env);
-        process.stderr.write(`[candidate-leaves] if this gate is killed, stop its sandbox with: ${recoveryCommand(layout)}\n`);
-        writeLeavesShims(layout, { candidateRoot: ctx.candidateRoot, ...hostTools(ctx.sandbox) });
+        process.stderr.write(`[${ctx.label ?? LEAVES_LEG}] if this gate is killed, stop its sandbox with: ${recoveryCommand(layout)}\n`);
+        writeLeavesShims(layout, { candidateRoot: ctx.candidateRoot, installedRoots: ctx.installedRoots, ...hostTools(ctx.sandbox) });
         const port = await sandboxPort(ctx.pickPort || freePort);
         const owner = throwawayOwner();
         const prepared = prepareLeavesNode(layout, { ...ctx, port });
         timings.prepareMs = Date.now() - started;
         env = leavesEnvironment(layout, { owner, port });
-        const http = httpClient(`http://127.0.0.1:${port}`);
+        const base = `http://127.0.0.1:${port}`;
+        const http = httpClient(base);
         const health = await bootCandidate({ layout, env, ecosystem: prepared.ecosystem, http, ctx });
         assertSandboxRestartEnvironment(health.pid, port);
-        result = { ...await driveUpdate({ http, owner, ctx, layout, env,
+        result = { ...await drive({ http, base, owner, ctx, layout, env,
             processName: prepared.processName, fromPid: health.pid, timings }), fromPid: health.pid };
         if (result.ok) assertRestartLogSandboxed(layout);
     } catch (error) {
@@ -331,5 +335,15 @@ export async function runCandidateLeavesLeg(ctx) {
     }
     uninstallGuard?.();
     timings.totalMs = Date.now() - started;
-    return { ...result, from: ctx.candidateVersion, to: ctx.next?.version, timings };
+    return { ...result, timings };
+}
+
+/**
+ * Run the leg. `ctx`: as onSandboxNode, with the candidate as the installed
+ * release, plus next {version, commit} and optional leavesLimits.
+ * @returns {Promise<object>} {ok, code?, detail?, timeline?, timings, ...}
+ */
+export async function runCandidateLeavesLeg(ctx) {
+    const result = await onSandboxNode(ctx, driveUpdate);
+    return { ...result, from: ctx.candidateVersion, to: ctx.next?.version };
 }

@@ -9,6 +9,9 @@
  *  - plugin → `{ type: 'hello', id, nonce, pluginDigest, protocol }`; the server writes the
  *    prompt to stdin only after it accepted this hello (`{ id, ok: true }`), so a turn whose
  *    plugin did not load sends nothing to the model;
+ *    The reply may carry `relay: { server, url, token }` (ADR-280): the `config` hook adds it as one
+ *    MCP server in memory, so its token is in no file, argument or environment. A server the member
+ *    already has under that name is left alone;
  *  - `tool.execute.before` → `{ type: 'pre', id, sessionID, callID, tool, args, hash, agent? }` →
  *    `{ id, decision, reason }`. Allow: the args are deep-frozen and `output.args` locked, so
  *    a later plugin cannot change what runs. Anything else throws `nassaj:<code>: <reason>`;
@@ -53,6 +56,8 @@ function withheldText(code, exit) {
 }
 /** How long the plugin waits for the server's challenge and its hello answer. */
 const HELLO_WAIT_MS = 120_000;
+/** How long OpenCode waits for the session relay; it is on loopback. */
+const RELAY_TIMEOUT_MS = 5_000;
 
 const refuse = (code, reason) => { throw new Error(`nassaj:${code}: ${reason}`); };
 
@@ -92,8 +97,24 @@ function ownDigest() {
   return createHash('sha256').update(readFileSync(fileURLToPath(import.meta.url))).digest('hex');
 }
 
+/**
+ * Windows (T-2255): the pipe named in the environment, see server/platform/policy-channel.js. The server closes it
+ * unless the nonce comes first. Both values leave the environment here, before any tool.
+ */
+function openPipe() {
+  const { NASSAJ_POLICY_PIPE: name, NASSAJ_POLICY_NONCE: nonce } = process.env;
+  delete process.env.NASSAJ_POLICY_PIPE;
+  delete process.env.NASSAJ_POLICY_NONCE;
+  if (!name || !nonce) return null;
+  const socket = net.connect(name);
+  socket.setEncoding('utf8');
+  socket.once('connect', () => socket.write(`${JSON.stringify({ type: 'hello', nonce })}\n`));
+  return socket;
+}
+
 /** The fd 3 socket, or null. Bun (opencode) needs net.connect; Node needs the Socket ctor. */
 function openSocket() {
+  if (process.platform === 'win32') return openPipe();
   try {
     if (!fstatSync(CHANNEL_FD).isSocket()) return null;
     return process.versions.bun
@@ -156,7 +177,7 @@ const withTimeout = (promise, ms) => new Promise((resolve) => {
   promise.then((value) => { clearTimeout(timer); resolve(value); }, () => { clearTimeout(timer); resolve(null); });
 });
 
-/** Opens the channel and completes the hello; null means deny-all. */
+/** Opens the channel and completes the hello: `{ channel, relay }`; null means deny-all. */
 async function connect() {
   const socket = openSocket();
   if (!socket) return null;
@@ -165,7 +186,7 @@ async function connect() {
   if (!nonce) return null;
   const reply = await withTimeout(channel.request({ type: 'hello', nonce, pluginDigest: ownDigest(), protocol: PROTOCOL }),
     HELLO_WAIT_MS);
-  return reply?.ok === true ? channel : null;
+  return reply?.ok === true ? { channel, relay: reply.relay ?? null } : null;
 }
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
@@ -340,13 +361,24 @@ function createAgents(client) {
   };
 }
 
+/** ADR-280: adds the session relay to OpenCode's merged configuration, in memory only. */
+function relayConfigHook(relay) {
+  return async (config) => {
+    if (!relay || !config || config.mcp?.[relay.server]) return;
+    config.mcp = { ...config.mcp, [relay.server]: { type: 'remote', url: relay.url, enabled: true, oauth: false,
+      headers: { Authorization: `Bearer ${relay.token}` }, timeout: RELAY_TIMEOUT_MS } };
+  };
+}
+
 /** The OpenCode plugin. */
 export const NassajClaudeParity = async (ctx) => {
-  const channel = await connect();
+  const connected = await connect();
+  const channel = connected?.channel ?? null;
   const live = () => channel && !channel.closed;
   const cache = createCache();
   const agents = createAgents(ctx?.client);
   return {
+    config: relayConfigHook(connected?.relay),
     event: async ({ event }) => agents.event(event),
     'chat.params': async (input) => agents.name(input?.sessionID, input?.agent),
     'tool.execute.before': async (input, output) => {

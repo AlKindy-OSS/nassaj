@@ -47,7 +47,8 @@ import {
   startRecovery,
   startRestoreCompatible,
 } from './rollback.service.js';
-import { uncheckedDetailsOf } from './snapshot/open-handles.js';
+import { SNAPSHOT_ERROR_CODES } from './snapshot/errors.js';
+import { storeHoldersOf } from './snapshot/open-handles.js';
 
 const router = express.Router();
 
@@ -81,18 +82,16 @@ const snapshotListLimiter = createRateLimiter({
 
 /**
  * Codes answered with a harness-specific body `{ code, message, … }` (spec
- * §9: every 409 carries `code`). Messages are generic server strings; only
- * `required` (server-built acks), `activeJobId` and, for
- * STORE_ACCESS_UNPROVABLE, `uncheckedProcesses` (pid + comm + reason, capped)
- * and `uncheckedProcessCount` are added.
+ * §9: every 409 carries `code`; the global error handler nests it, where the
+ * client does not look). Every snapshot refusal is one, so a new code cannot be
+ * forgotten here. Messages are generic server strings; only `required`
+ * (server-built acks), `activeJobId` and, for STORE_IN_USE, `storeHolders`
+ * (pid + comm, capped) are added.
  */
 const HARNESS_ACTION_CODES: ReadonlySet<string> = new Set([
+  ...SNAPSHOT_ERROR_CODES,
   'INVALID_BATCH_REQUEST', 'BATCH_RETRY_UNAVAILABLE',
-  'HARNESS_UPDATE_IN_PROGRESS', 'HARNESS_RECOVERY_FAILED', 'HARNESS_MANUAL_ONLY', 'CONFIRMATION_REQUIRED',
-  'SNAPSHOT_TAMPERED', 'ORIGIN_NAME_CONFLICT', 'SNAPSHOT_LAYOUT_MISMATCH', 'SNAPSHOT_UNSAFE_ENTRY',
-  'STORE_IN_USE', 'STORE_ACCESS_UNPROVABLE', 'INSUFFICIENT_STORAGE', 'SNAPSHOT_COUNT_CAP',
-  'NOT_RESTORE_COMPATIBLE', 'SNAPSHOT_NOT_FOUND', 'NO_RECOVERY_PENDING', 'RECOVERY_UNVERIFIED',
-  'INVALID_ROLLBACK_SCOPE', 'INVALID_RECOVERY_ACTION', 'PREFLIGHT_CHANGED', 'MANIFEST_INVALID',
+  'HARNESS_UPDATE_IN_PROGRESS', 'HARNESS_RECOVERY_FAILED', 'HARNESS_MANUAL_ONLY',
   'HARNESS_NOT_UPDATABLE', 'UNKNOWN_HARNESS',
   // T-2062 install refusals.
   'HARNESS_NOT_INSTALLABLE', 'PLATFORM_MODE_UNSUPPORTED', 'HARNESS_ALREADY_INSTALLED',
@@ -108,7 +107,8 @@ function sendActionError(res: Response, err: unknown): boolean {
   if (err.code === 'HARNESS_UPDATE_IN_PROGRESS' || err.code === 'HARNESS_INSTALL_SLOT_BUSY') {
     body.activeJobId = typeof details.activeJobId === 'string' ? details.activeJobId : '';
   }
-  if (err.code === 'STORE_ACCESS_UNPROVABLE') Object.assign(body, uncheckedDetailsOf(err.details) ?? {});
+  const storeHolders = storeHoldersOf(err.details);
+  if (storeHolders.length > 0) body.storeHolders = storeHolders;
   res.status(err.statusCode).json(body);
   return true;
 }

@@ -13,6 +13,8 @@ import { beforeEach, mock, test } from 'node:test';
 
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
+
 const PATH = '/workspace/team';
 const WRITER = 1;
 const READER = 2;
@@ -24,6 +26,7 @@ let policyValue: string | null = null;
 let starterConsents = true;
 const audits: Array<Record<string, unknown>> = [];
 
+await mockProjectFolders(() => ({ project_id: 'p1' }));
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
@@ -136,7 +139,6 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
       codexSideQueryCalls.push(call);
       return state.sideQueryImpl(call);
     },
-    spawnCursor: async () => {},
     queryCodex: async () => {},
     spawnAntigravity: async () => {},
     spawnOpenCode: async () => {},
@@ -144,7 +146,6 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     spawnGlm: async () => {},
     getSessionProvider: (sid: string) => SESSION_PROVIDER[sid] ?? null,
     abortClaudeSDKSession: async () => false,
-    abortCursorSession: () => false,
     abortCodexSession: () => false,
     abortAntigravitySession: () => false,
     abortOpenCodeSession: () => false,
@@ -152,7 +153,6 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     abortGlmSession: () => false,
     resolveToolApproval: () => {},
     isClaudeSDKSessionActive: () => false,
-    isCursorSessionActive: () => false,
     isCodexSessionActive: () => false,
     isAntigravitySessionActive: () => false,
     isOpenCodeSessionActive: () => false,
@@ -163,7 +163,6 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     attachClaudeSDKSession: () => 0,
     getPendingApprovalsForSession: () => [],
     getActiveClaudeSDKSessions: () => [],
-    getActiveCursorSessions: () => [],
     getActiveCodexSessions: () => [],
     getActiveAntigravitySessions: () => [],
     getActiveOpenCodeSessions: () => [],

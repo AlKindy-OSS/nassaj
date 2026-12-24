@@ -3,6 +3,7 @@ import {
   lstat, mkdir, mkdtemp, readFile, rename, rm, stat, unlink, writeFile,
 } from 'node:fs/promises';
 
+import { isUnsafeWindowsPath } from '@/platform/windows-paths.js';
 import type { IProviderSkills } from '@/shared/interfaces.js';
 import type {
   LLMProvider,
@@ -160,7 +161,7 @@ type PendingSkillInstall = {
  * segments, and a stray `SKILL.md` supporting file are all rejected before any
  * write happens.
  */
-const resolveSkillSupportingFilePath = (
+export const resolveSkillSupportingFilePath = (
   skillDirectoryPath: string,
   relativePath: string,
   entryIndex: number,
@@ -171,6 +172,8 @@ const resolveSkillSupportingFilePath = (
     !normalizedRelativePath
     || path.isAbsolute(normalizedRelativePath)
     || pathSegments.some((segment) => !segment || segment === '.' || segment === '..')
+    // Windows writes `SKILL.md.` and `SKILL.md::$DATA` to SKILL.md itself.
+    || isUnsafeWindowsPath(normalizedRelativePath)
     || normalizedRelativePath.toLowerCase() === 'skill.md'
     // The install marker is written by this class alone; an uploaded file may
     // never masquerade as it (B-175/2) so its meaning stays unforgeable.

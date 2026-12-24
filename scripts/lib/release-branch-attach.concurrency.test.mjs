@@ -58,17 +58,17 @@ function startChild(t, mode, node, env = process.env) {
     });
 }
 
-/** A PATH whose pm2 reports this repository as run by the current account (doctor's run-context check). */
-function stubPm2(t) {
+/** A PATH whose pm2 reports the `--project` node as run by the current account (doctor's run-context check, ADR-283 §3.8). */
+function stubPm2(t, runs) {
     const bin = fs.mkdtempSync(path.join('/var/tmp', 'nassaj-attach-bin-'));
     t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
-    const jlist = JSON.stringify([{ name: 'nassaj-dev', pm2_env: { pm_cwd: ROOT, USER: os.userInfo().username } }]);
+    const jlist = JSON.stringify([{ name: 'nassaj-dev', pm2_env: { pm_cwd: runs, USER: os.userInfo().username } }]);
     fs.writeFileSync(path.join(bin, 'pm2'), `#!/bin/sh\n[ "$1" = jlist ] && echo '${jlist}'\n`, { mode: 0o755 });
     return bin;
 }
 
 function runDoctor(t, args, env) {
-    const bin = stubPm2(t);
+    const bin = stubPm2(t, args[args.indexOf('--project') + 1]);
     return new Promise((resolve) => {
         const child = spawn(process.execPath, [DOCTOR, ...args], {
             env: { ...env, PATH: `${bin}:${env.PATH || process.env.PATH}` }, stdio: ['ignore', 'pipe', 'pipe'],

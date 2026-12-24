@@ -144,7 +144,7 @@ export function useShellRuntime({
   });
 
   const {
-    isConnected, isConnecting, isReconnecting, closedForUpdate, connectToShell, disconnectFromShell,
+    isConnected, isConnecting, isReconnecting, closedForUpdate, secretsNotHidden, connectToShell, disconnectFromShell,
   } = useShellConnection({
     wsRef,
     terminalRef,
@@ -203,6 +203,7 @@ export function useShellRuntime({
     isConnecting,
     isReconnecting,
     closedForUpdate,
+    secretsNotHidden,
     authUrl,
     authUrlVersion,
     connectToShell,

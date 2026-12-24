@@ -169,3 +169,32 @@ test('B-2032: a corrupt stored retention value is flagged, and other limits stil
   const healthy = await call('GET', '/api/system/storage-policy');
   assert.equal(healthy.body.retentionDaysInvalid, false);
 });
+
+test('owner sets an independent closed session period and can turn it off again', async () => {
+  const url = '/api/system/storage-policy';
+  const key = 'closed_session_retention_days';
+  const before = (await call('GET', url)).body;
+  assert.equal(before.closedRetentionDays, null);
+  assert.equal(before.closedRetentionDaysInvalid, false);
+  for (const user of [ADMIN, MEMBER]) {
+    assert.equal((await call('PUT', url, { user, body: { closedRetentionDays: 7 } })).status, 403);
+  }
+  for (const closedRetentionDays of [0, 366, 1.5, '7', true, [7], 'off']) {
+    const result = await call('PUT', url, { body: { closedRetentionDays, retentionDays: 20 } });
+    assert.equal(result.status, 400);
+  }
+  assert.equal(configValue(key), undefined);
+  for (const closedRetentionDays of [1, 365, null]) {
+    const result = await call('PUT', url, { body: { closedRetentionDays } });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.closedRetentionDays, closedRetentionDays);
+    assert.equal(result.body.retentionDays, before.retentionDays);
+    assert.equal(configValue(key), String(closedRetentionDays ?? 'off'));
+    assert.equal((await call('GET', url)).body.closedRetentionDays, closedRetentionDays);
+  }
+  getConnection().prepare('UPDATE app_config SET value = ? WHERE key = ?').run('oops', key);
+  const corrupt = (await call('GET', url)).body;
+  assert.equal(corrupt.closedRetentionDays, null);
+  assert.equal(corrupt.closedRetentionDaysInvalid, true);
+  assert.equal((await call('PUT', url, { body: { closedRetentionDays: null } })).body.closedRetentionDaysInvalid, false);
+});

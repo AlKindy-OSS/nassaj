@@ -460,14 +460,10 @@ test('OpenCode: missing database or missing row answer 404 without a path or id 
 
 // ------------------------------------------------------------------ other providers
 
-test('Cursor keeps its unsupported answer; providers without a usage reader answer transcript_unavailable', async () => {
+test('providers without a usage reader answer transcript_unavailable', async () => {
   const { deps } = depsFor([
-    { session_id: 'cursor-0a1b', provider: 'cursor', project_path: PROJECT_PATH, jsonl_path: null },
     { session_id: 'agy_1789388813511_sccibe98', provider: 'antigravity', project_path: PROJECT_PATH, jsonl_path: null },
   ]);
-  const cursor = await ask(deps, 'cursor-0a1b', 'cursor');
-  assert.equal(cursor.status, 200);
-  assert.equal(cursor.body.unsupported, true);
   assert.deepEqual(await ask(deps, 'agy_1789388813511_sccibe98', 'antigravity'), {
     status: 404, body: { error: 'Session file not found', reason: 'transcript_unavailable' },
   });

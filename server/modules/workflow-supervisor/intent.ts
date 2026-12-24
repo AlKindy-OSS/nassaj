@@ -26,6 +26,8 @@ export type LaunchIntent = {
   model?: string | null;
   /** Optional reasoning-effort override. */
   effort?: string | null;
+  /** ADR-273 M5: the credential stored at creation; null for a legacy task. */
+  credentialId?: string | null;
   /** ISO timestamp the intent was written. */
   requestedAt: string;
 };
@@ -78,6 +80,8 @@ export type DurableTask = {
   originMessageId: string;
   /** The fully-serialized spec (never a raw command). */
   spec: DurableTaskSpec;
+  /** ADR-273 M5: the credential decided at creation (strict charset); absent on legacy tasks. */
+  credentialId?: string;
   /** ISO timestamp the task was requested. */
   requestedAt: string;
 };
@@ -142,6 +146,7 @@ const DURABLE_TASK_KEYS = new Set([
   'conversationId',
   'originMessageId',
   'spec',
+  'credentialId',
   'requestedAt',
 ]);
 
@@ -268,6 +273,12 @@ function validateDurableTask(o: Record<string, unknown>): IntentValidation {
     return { ok: false, reason: 'originMessageId missing or invalid charset' };
   }
 
+  // ADR-273 M5: optional; when present the same strict charset as the ids above.
+  if (o.credentialId !== undefined && (typeof o.credentialId !== 'string' || !WF_LAUNCH_ID_RE.test(o.credentialId))) {
+    return { ok: false, reason: 'credentialId invalid charset' };
+  }
+  const credentialId = typeof o.credentialId === 'string' ? o.credentialId : null;
+
   if (!o.spec || typeof o.spec !== 'object') {
     return { ok: false, reason: 'spec missing or not an object' };
   }
@@ -330,6 +341,7 @@ function validateDurableTask(o: Record<string, unknown>): IntentValidation {
     conversationId: o.conversationId,
     originMessageId: o.originMessageId,
     spec: { scriptOrPrompt: spec.scriptOrPrompt, model, effort, handoffPolicy, leafOnly: true },
+    ...(credentialId ? { credentialId } : {}),
     requestedAt,
   };
 
@@ -344,6 +356,7 @@ function validateDurableTask(o: Record<string, unknown>): IntentValidation {
       conversationId: task.conversationId,
       model,
       effort,
+      credentialId,
       requestedAt,
     },
     task,

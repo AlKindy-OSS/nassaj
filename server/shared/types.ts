@@ -70,6 +70,15 @@ export type AuthenticatedWebSocketRequest = IncomingMessage & {
 
 // ---------------------------
 //----------------- PROVIDER MESSAGE MODEL ------------
+/** How one provider catalog read is made. */
+export type ProviderCatalogReadOptions = {
+  /**
+   * The member asked for this read (B-2133): make one real attempt even while their breaker is
+   * open. Its outcome counts as usual, so a failure leaves the breaker open for ordinary reads.
+   */
+  explicitRefresh?: boolean;
+};
+
 /**
  * Providers supported by the unified server runtime.
  *
@@ -513,7 +522,6 @@ export type NormalizedMessage = {
   subagentTools?: unknown;
   toolUseResult?: unknown;
   sequence?: number;
-  rowid?: number;
   [key: string]: unknown;
 };
 
@@ -900,6 +908,13 @@ export type ProviderAuthStatus = {
    * then null). `null`/absent = the caller's own credential.
    */
   grantedBy?: { userId: number; username: string } | null;
+  /**
+   * T-2260, multiple accounts only: `authenticated` and `method` describe the account a new chat
+   * runs on (`credential`), which may be an extra key or a shared one. `ownAccount` is the
+   * member's own FIRST account, the one the provider settings link and unlink.
+   */
+  credential?: { id: string; label: string; kind: 'subscription' | 'api_key' | null; ownerUsername: string | null };
+  ownAccount?: { linked: boolean; kind: 'subscription' | 'api_key' | null };
 };
 
 /**
@@ -1284,7 +1299,7 @@ export type ProviderExtraUsageCredits =
  */
 export type ProviderQuotaWindows = {
   /** Effective credential for this reading, distinct from the upstream endpoint. */
-  credentialSource?: { kind: 'own' } | { kind: 'grant'; ownerUserId: number };
+  credentialSource?: { kind: 'own'; credentialId?: string } | { kind: 'grant'; ownerUserId: number; credentialId?: string };
   provider: string;
   /** Plan label as the provider names it (`plus`, `lite`, `pro`…), or null. */
   plan: string | null;

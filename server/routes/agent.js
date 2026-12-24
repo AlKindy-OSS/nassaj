@@ -26,7 +26,6 @@ import {
 import { queryClaudeSDK, abortClaudeSDKSession, isClaudeSDKSessionActive } from '../claude-sdk.js';
 import { parseAuthenticatedBody } from '../middleware/global-body-limits.js';
 import { createRateLimiter } from '../middleware/rate-limit.js';
-import { spawnCursor } from '../cursor-cli.js';
 import { queryCodex } from '../openai-codex.js';
 import { spawnOpenCode } from '../opencode-cli.js';
 import { providerModelsService } from '../modules/providers/services/provider-models.service.js';
@@ -40,6 +39,7 @@ import {
 import { normalizeProjectPath, validateWorkspacePath } from '../shared/utils.js';
 import { runPermissionExecutionAdapter } from '../modules/execution-permissions/adapter.js';
 import { sendAdmissionFailureResponse } from '../modules/execution-permissions/admission-failure.js';
+import { CODEX_POLICY_MODE } from '../services/permission-parity/codex-policy-mode.js';
 import {
   appendBoundedDiagnostic,
   classifyGitCloneFailure,
@@ -48,6 +48,7 @@ import {
 } from '../modules/projects/services/git-transport-security.service.js';
 import {
   isProjectPathWritableByUser,
+  projectWriteRefusal,
   isSessionVisibleToUser,
   isSessionWritableByUser,
 } from '../modules/websocket/services/chat-websocket.service.js';
@@ -60,8 +61,11 @@ import {
 import { isSessionId } from '../shared/session-id.js';
 import { ResponseCollector } from './agent-response-collector.js';
 import { isForbiddenProjectRoot } from '../shared/secret-path-guard.js';
-import { admitCredentialTurn, credentialNotLinkedPayload } from '../services/isolation/credential-gate.js';
+import { admitCredentialTurn } from '../services/isolation/credential-gate.js';
+import { CREDENTIAL_HANDLE, credentialTurnRefusalOf } from '../services/isolation/credential-handle-key.js';
+import { storedCredentialRequest } from '../services/isolation/multi-credentials-flag.js';
 import { auditRunRedactionWarning } from '../services/model-redaction/session-warning.js';
+import { HARNESS_NOT_READY_ON_WINDOWS_CODE, HARNESS_NOT_READY_ON_WINDOWS_MESSAGE } from '../../shared/harness-availability.contract.js';
 import { resolveRequestedHarness } from '../modules/harness-availability/index.js';
 import { GIT_CLONE_ARGS, hardenGitArgs } from '../../shared/git-safety.js';
 
@@ -994,6 +998,9 @@ export async function applyCloneRetentionPolicy(
  *                          - Source for auto-generated branch names (if createBranch=true and no branchName)
  *                          - Fallback for PR title if no commits are made
  *
+ * @param {string} credentialId - (Optional) The credential the run uses (ADR-273). A continued session keeps
+ *                        its own: another id is refused with 409 CREDENTIAL_PIN_MISMATCH.
+ *
  * @param {string} provider - (Optional) AI provider to use. Options: 'claude' | 'codex' | 'opencode' | 'glm'
  *                           Default: the node default harness (ADR-258 D7) when this API can run it,
  *                           else the first enabled harness it can run. A harness the owner turned
@@ -1008,10 +1015,6 @@ export async function applyCloneRetentionPolicy(
  * @param {string} model - (Optional) Model identifier for providers.
  *
  *                        Claude models: 'sonnet' (default), 'opus', 'haiku', 'opusplan', 'sonnet[1m]'
- *                        Cursor models: 'gpt-5' (default), 'gpt-5.2', 'gpt-5.2-high', 'sonnet-4.5', 'opus-4.5',
- *                                       'composer-1', 'auto', 'gpt-5.1', 'gpt-5.1-high',
- *                                       'gpt-5.1-codex', 'gpt-5.1-codex-high', 'gpt-5.1-codex-max',
- *                                       'gpt-5.1-codex-max-high', 'opus-4.1', 'grok', and thinking variants
  *                        Codex models: 'gpt-5.2' (default), 'gpt-5.1-codex-max', 'o3', 'o4-mini'
  *
  * @param {boolean} cleanup - (Optional) Auto-cleanup project directory after completion.
@@ -1246,10 +1249,56 @@ router.post(
 // `validateExternalApiKey` — the latter's IS_PLATFORM branch authenticates
 // without a credential, so a gate behind it would not gate that path at all.
 // The order is pinned by server/services/external-api-gate.test.ts.
+/** The gate's input for a REST agent run (glm runs on the OpenCode carrier's `glm` entry). */
+function agentCredentialTurn(actor, provider, model, sessionId, credentialId) {
+  const rawModel = typeof model === 'string' && model.trim() ? model.trim() : null;
+  const gateModel = provider === 'glm'
+    ? (rawModel ? (rawModel.startsWith('glm/') ? rawModel : `glm/${rawModel}`) : null)
+    : rawModel;
+  return {
+    actor,
+    provider: provider === 'glm' ? 'opencode' : provider,
+    mode: 'agent',
+    model: gateModel,
+    sessionId: typeof sessionId === 'string' ? sessionId : null,
+    // ADR-273 §3.3: ignored while NASSAJ_MULTI_CREDENTIALS is off.
+    requestedCredentialId: storedCredentialRequest(credentialId),
+  };
+}
+
+/** The 409 body of a typed credential refusal, or null for any other error. */
+function credentialRefusalBody(error) {
+  const refusal = credentialTurnRefusalOf(error);
+  return refusal && { error: refusal.message, code: refusal.code, credential: refusal.credential };
+}
+
 /**
- * ADR-152 A1 §3.5: the credential gate for a REST agent run. Returns the 409
- * body when the caller has no linked credential (own or granted), else null.
- * glm runs on the OpenCode carrier, so its credential is OpenCode's `glm` entry.
+ * ADR-152 A1 §3.5: the credential gate for a REST agent run. ADR-273 P1-L2: the
+ * admission is what the launcher consumes. `refusal` is the 409 body when the
+ * caller has no linked credential (own or granted), else null.
+ * @param {unknown} actor
+ * @param {string} provider
+ * @param {unknown} model
+ * @param {unknown} sessionId
+ * @param {unknown} [credentialId] the credential the caller asked for
+ * @returns {{ refusal: { error: string, code: string, credential: Record<string, unknown> } | null, admission: unknown }}
+ */
+export function admitAgentRunCredential(actor, provider, model, sessionId, credentialId) {
+  const turn = agentCredentialTurn(actor, provider, model, sessionId, credentialId);
+  try {
+    const admission = admitCredentialTurn(turn);
+    // T-1801 M5: a headless run audits its redaction warnings too (never throws).
+    auditRunRedactionWarning({ userId: actor, provider, sessionId: turn.sessionId });
+    return { refusal: null, admission };
+  } catch (error) {
+    const refusal = credentialRefusalBody(error);
+    if (!refusal) throw error;
+    return { refusal, admission: null };
+  }
+}
+
+/**
+ * The 409 body when the caller has no linked credential, else null.
  * @param {unknown} actor
  * @param {string} provider
  * @param {unknown} model
@@ -1257,26 +1306,19 @@ router.post(
  * @returns {{ error: string, code: string, credential: Record<string, unknown> } | null}
  */
 export function refuseUnlinkedAgentRun(actor, provider, model, sessionId) {
-  const rawModel = typeof model === 'string' && model.trim() ? model.trim() : null;
-  const gateModel = provider === 'glm'
-    ? (rawModel ? (rawModel.startsWith('glm/') ? rawModel : `glm/${rawModel}`) : null)
-    : rawModel;
-  try {
-    admitCredentialTurn({
-      actor,
-      provider: provider === 'glm' ? 'opencode' : provider,
-      mode: 'agent',
-      model: gateModel,
-      sessionId: typeof sessionId === 'string' ? sessionId : null,
-    });
-    // T-1801 M5: a headless run audits its redaction warnings too (never throws).
-    auditRunRedactionWarning({ userId: actor, provider, sessionId: typeof sessionId === 'string' ? sessionId : null });
-    return null;
-  } catch (error) {
-    const payload = credentialNotLinkedPayload(error);
-    if (!payload) throw error;
-    return { error: error.message, code: 'CREDENTIAL_NOT_LINKED', credential: payload };
-  }
+  return admitAgentRunCredential(actor, provider, model, sessionId).refusal;
+}
+
+/**
+ * ADR-273 P1-L2: re-admits the run at its start point (after the clone and model
+ * lookups) against its entry admission; the launcher options carry the result.
+ * A refusal (the loss rule, a moved pin) throws; nothing is started.
+ * @returns {Record<symbol, unknown>} the options fragment every launcher spreads
+ */
+function readmitAgentRunCredential(actor, provider, model, sessionId, credentialId, admitted) {
+  if (!admitted) return {};
+  const admission = admitCredentialTurn({ ...agentCredentialTurn(actor, provider, model, sessionId, credentialId), admitted });
+  return admission ? { [CREDENTIAL_HANDLE]: admission } : {};
 }
 
 /** ADR-173 H5 409 bodies: the reason tells the caller which case refused him. */
@@ -1315,11 +1357,26 @@ export function refuseAgentSessionResume(sessionId, userId) {
   return null;
 }
 
+/**
+ * ADR-282: the project gate of an API-key run, a clone target and the registration that makes the
+ * caller its creator. Sends the refusal and returns true when the caller may not start work there.
+ */
+function refuseRunFolder(req, res, folder) {
+  const userId = req.user?.id ?? null;
+  if (isProjectPathWritableByUser(folder, userId)) return false;
+  const refusal = projectWriteRefusal(folder, userId);
+  res.status(refusal.code ? 403 : 404).json(refusal);
+  return true;
+}
+
 /** The harnesses this REST surface can run (glm rides the OpenCode carrier). */
 const AGENT_API_PROVIDERS = Object.freeze(['claude', 'codex', 'opencode', 'glm']);
 
 /** ADR-258 C4: the 409/503 answer of an availability refusal (nothing was started). */
 function sendAvailabilityRefusal(res, refusal) {
+  if (refusal.code === HARNESS_NOT_READY_ON_WINDOWS_CODE) {
+    return res.status(409).json({ error: HARNESS_NOT_READY_ON_WINDOWS_MESSAGE, code: refusal.code, notStarted: true });
+  }
   const disabled = refusal.code === 'harness_disabled';
   return res.status(disabled ? 409 : 503).json({
     error: disabled ? 'This harness is turned off on this node.' : 'Harness availability cannot be read right now.',
@@ -1380,8 +1437,11 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
   // ADR-152 A1 §3.5 (AT1): a member with no credential and no usable grant is
   // refused before any clone, registration or writer — nothing starts.
   let credentialRefusal;
+  let admittedCredential;
   try {
-    credentialRefusal = refuseUnlinkedAgentRun(req.user?.id, provider, model, sessionId);
+    ({ refusal: credentialRefusal, admission: admittedCredential } = admitAgentRunCredential(
+      req.user?.id, provider, model, sessionId, req.body.credentialId,
+    ));
   } catch (error) {
     console.error('[agent] credential gate failed', { code: error?.code ?? null });
     return res.status(error?.statusCode ?? 500).json({
@@ -1406,10 +1466,8 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
     if (isForbiddenProjectRoot(workspaceValidation.resolvedPath || projectPath)) {
       return res.status(400).json({ error: 'Project root is not allowed', code: 'PROJECT_ROOT_FORBIDDEN' });
     }
-    // B-1411: shared launch gate (visibility with the flag off, write membership with it on).
-    if (!isProjectPathWritableByUser(projectPath, req.user?.id ?? null)) {
-      return res.status(404).json({ error: 'Project not found' });
-    }
+    // Shared launch gate: only people added to the project run in its folder, or around it.
+    if (refuseRunFolder(req, res, projectPath)) return;
     if (isProjectMembershipEnforced()) {
       workspaceFence = captureWorkspaceTopologyFence(projectPath, req.user?.id ?? null, {
         sessionId: typeof sessionId === 'string' ? sessionId : null,
@@ -1513,6 +1571,8 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
         if (!workspaceFence) return res.status(404).json({ error: 'Project not found' });
       }
       assertAgentAccessCurrent(req, workspaceFence, true);
+      // ADR-282: never clone into, or around, a project the caller was not added to.
+      if (refuseRunFolder(req, res, targetPath)) return;
 
       const cloneResult = await cloneGitHubRepoWithReceipt(githubUrl.trim(), tokenToUse, targetPath);
       finalProjectPath = cloneResult.projectPath;
@@ -1559,6 +1619,9 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
     if (isForbiddenProjectRoot(finalProjectPath)) {
       return res.status(400).json({ error: 'Project root is not allowed', code: 'PROJECT_ROOT_FORBIDDEN' });
     }
+
+    // ADR-282: the folder is judged again right before the caller becomes its creator.
+    if (refuseRunFolder(req, res, finalProjectPath)) return;
 
     // Register project path in DB (or reuse existing registration).
     // Attribute the creator so the private-project authorization layer (B-PRIV)
@@ -1670,12 +1733,22 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
         assertAgentAccessCurrent(req, workspaceFence, true);
         providerModels = (await providerModelsService.getProviderModels(
           provider,
-          {},
+          { credential: admittedCredential },
           req.user?.id ?? null,
           req.user,
         )).models;
         assertAgentAccessCurrent(req, workspaceFence, false);
       }
+    } catch (error) {
+      try { permissionExecution.notStarted(); } catch { /* durable generation block is authoritative */ }
+      throw error;
+    }
+
+    let credentialOption;
+    try {
+      credentialOption = readmitAgentRunCredential(
+        req.user?.id, provider, model, sessionId, req.body.credentialId, admittedCredential,
+      );
     } catch (error) {
       try { permissionExecution.notStarted(); } catch { /* durable generation block is authoritative */ }
       throw error;
@@ -1689,6 +1762,7 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
       await queryClaudeSDK(message.trim(), {
         projectPath: finalProjectPath,
         cwd: finalProjectPath,
+        ...credentialOption,
         sessionId: sessionId || null,
         model: model,
         // Structured effort field (low|medium|high|xhigh|max|ultracode|auto).
@@ -1699,22 +1773,13 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
         permissionExecution,
       }, writer);
 
-    } else if (provider === 'cursor') {
-      console.log('🖱️ Starting Cursor CLI session');
-
-      await runPermissionExecutionAdapter(permissionExecution, () => spawnCursor(message.trim(), {
-        projectPath: finalProjectPath,
-        cwd: finalProjectPath,
-        sessionId: sessionId || null,
-        model: model || undefined,
-        skipPermissions: true // Bypass permissions for Cursor
-      }, writer));
     } else if (provider === 'codex') {
       console.log('🤖 Starting Codex SDK session');
 
       await queryCodex(message.trim(), {
         projectPath: finalProjectPath,
         cwd: finalProjectPath,
+        ...credentialOption,
         sessionId: sessionId || null,
         model: model || providerModels.DEFAULT,
         // T-884: run autonomously (no approval prompts) but capped to the
@@ -1722,6 +1787,8 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
         // keeps this headless path at workspace-write even if the
         // CODEX_ALLOW_FULL_ACCESS escape hatch is ever enabled for another path.
         permissionMode: 'acceptEdits',
+        // The rules follow the Claude and OpenCode branches: bypass, where deny/ask rules still apply (T-2261).
+        [CODEX_POLICY_MODE]: 'bypassPermissions',
         permissionExecution,
       }, writer);
     } else if (provider === 'opencode') {
@@ -1732,6 +1799,7 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
       await runPermissionExecutionAdapter(permissionExecution, () => spawnOpenCode(message.trim(), {
         projectPath: finalProjectPath,
         cwd: finalProjectPath,
+        ...credentialOption,
         sessionId: sessionId || null,
         model: model || providerModels.DEFAULT,
         permissionMode: 'bypassPermissions',
@@ -1753,6 +1821,7 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
       await runPermissionExecutionAdapter(permissionExecution, () => spawnOpenCode(message.trim(), {
         projectPath: finalProjectPath,
         cwd: finalProjectPath,
+        ...credentialOption,
         sessionId: sessionId || null,
         carrier: true,
         ...(carrierModel ? { model: carrierModel } : {}),
@@ -2001,7 +2070,8 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
         sessionId: writer.getSessionId(),
         messages: assistantMessages,
         tokens: tokenSummary,
-        projectPath: finalProjectPath
+        projectPath: finalProjectPath,
+        ...writer.turnCredential,
       };
 
       // Add branch/PR info if created
@@ -2075,6 +2145,9 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
         }
       }
     }
+
+    const refusedCredential = credentialRefusalBody(error);
+    if (refusedCredential && !res.headersSent) return res.status(409).json(refusedCredential);
 
     if (stream) {
       // For streaming, send error event and stop

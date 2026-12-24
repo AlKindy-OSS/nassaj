@@ -63,7 +63,6 @@ const AGENT_KEYS: Record<string, string[]> = {
     'participants.harnessLine',
     'outbox.reason.effect_scope_fenced_provider',
     'commandResult.models.allProviders',
-    'commandResult.models.fallbackCatalog',
     'commandResult.models.refreshAll',
     'commandResult.status.rows.provider',
     'commandResult.cost.provider',

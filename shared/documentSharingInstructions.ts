@@ -21,7 +21,10 @@ export const DOCUMENT_SHARING_INSTRUCTIONS = [
   'For the complete contract read docs/document-sharing.md in Nassaj, when available.',
 ].join('\n');
 
-const SHARING_BLOCK = `<nassaj_document_sharing>\n${DOCUMENT_SHARING_INSTRUCTIONS}\n</nassaj_document_sharing>`;
+/** Wrapper tag of the frozen sharing block, the first block of every prefix Nassaj emits. */
+export const DOCUMENT_SHARING_TAG = 'nassaj_document_sharing';
+
+const SHARING_BLOCK = `<${DOCUMENT_SHARING_TAG}>\n${DOCUMENT_SHARING_INSTRUCTIONS}\n</${DOCUMENT_SHARING_TAG}>`;
 
 /** Wrapper tag of the quick-reply block; the share sanitizer strips it by name (T-2027). */
 export const QUICK_REPLY_TAG = 'nassaj_quick_replies';

@@ -70,7 +70,9 @@ function warningLines(view: ModelRedactionView, t: Translate) {
   if (view.status.provisioned && !view.status.macOk) lines.push(t('modelRedaction.warnings.integrity'));
   if (!view.switchMacOk) lines.push(t('modelRedaction.warnings.switchMac'));
   const state = hookState(view);
-  if (state !== 'ok') lines.push(t(`modelRedaction.warnings.claudeHook.${state}`));
+  // T-2273: once enforced, a problem found means that Claude is not started, not that it runs unprotected.
+  const refuses = view.enabled && Boolean(view.claudeStart?.armedAt) && Boolean(view.claudeHook?.problems.length);
+  if (state !== 'ok') lines.push(t(`modelRedaction.warnings.claudeHook.${refuses ? 'armed' : state}`));
   if (view.events?.readable === false) lines.push(t('modelRedaction.warnings.eventsUnreadable'));
   return [...lines, ...degradedLines(view, t)];
 }
@@ -113,7 +115,49 @@ function Facts({ view }: { view: ModelRedactionView }) {
   );
 }
 
-/** The Claude hook check (M6): state, time and problem codes as they are. */
+/** Which cause and fix explains a problem code (server claude-hook-drift.js, claude-redaction-gate.js). */
+const CAUSES: Array<[RegExp, string]> = [
+  [/^(redact|guard)_entry_/, 'entries'], [/^bundle_/, 'bundle'], [/^binary_missing:node$/, 'node'], [/^binary_missing:/, 'tools'],
+  [/^hooks_disabled$/, 'hooks_disabled'], [/^settings_env$/, 'settings_env'],[/^foreign_output_hook$/, 'foreign_hook'], [/^check_failed:/, 'check'],
+  [/^host_set_stale$/, 'stale_list'], [/^host_set_/, 'secret_list'], [/^self_test:deadline$/, 'busy'], [/^self_test:/, 'self_test'],
+];
+const causeOf = (code: string) => CAUSES.find(([pattern]) => pattern.test(code))?.[1] ?? 'other';
+
+/** T-2273: every cause found once, with how to fix it and the codes behind it for support. */
+function ClaudeProblems({ problems }: { problems: string[] }) {
+  const { t } = useTranslation('settings');
+  if (problems.length === 0) return null;
+  return (
+    <ul className="list-disc space-y-2 ps-5 text-[13px] leading-relaxed text-foreground" aria-label={t('modelRedaction.claudeHook.problems')}>
+      {[...new Set(problems.map(causeOf))].map((cause) => (
+        <li key={cause}>
+          <p>{t(`modelRedaction.claudeHook.causes.${cause}.cause`)}</p>
+          <p className={NOTE_CLASS}>{t(`modelRedaction.claudeHook.causes.${cause}.fix`)}</p>
+          <p className={`${NOTE_CLASS} flex flex-wrap gap-x-3`}>
+            {problems.filter((code) => causeOf(code) === cause)
+              .map((code) => <bdi key={code} dir="ltr" className="break-all font-mono">{code}</bdi>)}
+          </p>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** T-2273: since when Claude is not started without the check, or not yet. */
+function ClaudeStart({ view }: { view: ModelRedactionView }) {
+  const { t, i18n } = useTranslation('settings');
+  if (!view.enabled || !view.claudeStart) return null;
+  const { armedAt } = view.claudeStart;
+  return (
+    <p className={NOTE_CLASS}>
+      {armedAt
+        ? t('modelRedaction.claudeStart.armed', { when: new Date(armedAt).toLocaleString(i18n.language) })
+        : t('modelRedaction.claudeStart.notYet')}
+    </p>
+  );
+}
+
+/** The Claude hook check (M6): state, time, and each problem with its cause and fix. */
 function ClaudeHook({ view }: { view: ModelRedactionView }) {
   const { t, i18n } = useTranslation('settings');
   const state = hookState(view);
@@ -130,11 +174,8 @@ function ClaudeHook({ view }: { view: ModelRedactionView }) {
           {t('modelRedaction.claudeHook.checkedAt', { when: new Date(checkedAt).toLocaleString(i18n.language) })}
         </p>
       )}
-      {problems.length > 0 && (
-        <ul className={`${NOTE_CLASS} list-disc space-y-0.5 ps-5`} aria-label={t('modelRedaction.claudeHook.problems')}>
-          {problems.map((code) => <li key={code}><bdi dir="ltr" className="font-mono">{code}</bdi></li>)}
-        </ul>
-      )}
+      <ClaudeStart view={view} />
+      <ClaudeProblems problems={problems} />
     </div>
   );
 }

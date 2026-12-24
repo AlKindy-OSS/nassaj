@@ -210,7 +210,7 @@ export const measureCodexCandidate = async ({
   }
 };
 
-const EXPECTED_BODIES = Object.freeze(['claude', 'codex', 'cursor', 'antigravity',
+const EXPECTED_BODIES = Object.freeze(['claude', 'codex', 'antigravity',
   'opencode', 'deepseek', 'glm', 'sakana', 'dsh']);
 
 const artifactPayload = ({ schemaVersion, reference, candidates, unavailableBodies }) =>

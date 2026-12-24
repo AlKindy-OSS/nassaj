@@ -27,8 +27,9 @@ import { fileURLToPath } from 'node:url';
 import {
   codexMultiAgentConfig, codexTurnDeveloperInstructions, composeCodexLaunchConfig,
 } from '../../modules/providers/index.js';
+import { isCodexMachineCliMissing, resolveCodexMachineRuntime } from '../../shared/codex-executable.js';
 
-import { ensureCodexHomeHookTrust } from './codex-hook-trust.js';
+import { codexGuardCommand } from './codex-hook-trust.js';
 import {
   netnsAvailable, packetRecorderAvailable, recordInNetns, strayAttempts,
 } from './netns-recorder.fixture-helper.js';
@@ -49,6 +50,19 @@ const RESTART = "bash -c 'pm2() { touch ran.txt; }; pm2 restart nassaj-dev'";
 function findCodex(): string | null {
   const pinned = process.env.NASSAJ_TEST_CODEX_BIN;
   if (pinned) return fs.existsSync(pinned) ? fs.realpathSync(pinned) : null;
+  // T-1872: npm prepends the SDK's private CLI to PATH, but releases exclude its binaries.
+  // The test HOME is disposable. Point only the launcher at the account's machine install.
+  const previous = process.env.CODEX_PATH;
+  try {
+    if (!previous?.trim()) process.env.CODEX_PATH = path.join(os.userInfo().homedir, '.local', 'bin', 'codex');
+    return resolveCodexMachineRuntime().executablePath;
+  } catch (error) {
+    if (!isCodexMachineCliMissing(error)) throw error;
+  } finally {
+    if (previous === undefined) delete process.env.CODEX_PATH;
+    else process.env.CODEX_PATH = previous;
+  }
+  // Keep the existing proof on hosts with only a PATH install. Never turn a failing CLI into a skip.
   for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
     const candidate = path.join(dir, 'codex');
     if (dir && fs.existsSync(candidate)) return fs.realpathSync(candidate);
@@ -198,17 +212,14 @@ test('B-1790: in a normal Codex chat, the service guard blocks a forbidden serve
   assert.deepEqual(result, { gate: true, liveRoot: true, ran: false }, 'both guards ran; the gate blocked the restart');
 });
 
-test('the trust lookup of a member home with a login contacts nothing', { skip: GATE_SKIP }, async () => {
+test('the trust lookup of a member home with a login contacts nothing', { skip: GATE_SKIP }, () => {
   const sb = makeMemberHome();
   fs.writeFileSync(path.join(sb.codexHome, 'auth.json'), JSON.stringify({ OPENAI_API_KEY: 'sk-DUMMY-B1790-LOOKUP' }), { mode: 0o600 });
   const lookup = trustInNetns(sb, 'lookup-login');
   assert.deepEqual(strayAttempts(lookup.attempts, ECHO), [], 'no attempt from the lookup run');
-  // Already trusted: a second launch neither runs the CLI nor rewrites the file.
+  // Already trusted: the next server process asks the CLI once more and rewrites nothing.
   const before = fs.statSync(path.join(sb.codexHome, 'config.toml')).mtimeMs;
-  await ensureCodexHomeHookTrust({
-    codexBin: CODEX_BIN as string, codexHome: sb.codexHome, cwd: sb.cwd, coreRoot: sb.core,
-    spawnImpl: () => { throw new Error('no CLI run expected'); },
-  });
+  trustInNetns(sb, 'lookup-again');
   assert.equal(fs.statSync(path.join(sb.codexHome, 'config.toml')).mtimeMs, before);
 });
 
@@ -242,4 +253,68 @@ test('qa round 2 H: on a node whose core is still exec-form, the launch keeps th
   assert.equal((config.match(/trusted_hash/gu) ?? []).length, 2, 'the gate and the live-root guard are trusted');
   const result = chat(sb, 'exec-trusted', RESTART);
   assert.deepEqual(result, { gate: true, liveRoot: true, ran: false }, 'the v2.3.3.4 gate fires and blocks the restart');
+});
+
+/** The dist that is to follow today's: the same guards, with the wrapper that also refuses an unreadable answer. */
+const STRICT_DIST_TEXT = (() => {
+  const dist = JSON.parse(DIST_TEXT) as { hooks: { PreToolUse?: Array<{ hooks: Array<{ command: string }> }> } };
+  for (const hook of (dist.hooks.PreToolUse ?? []).flatMap((group) => group.hooks)) {
+    const engine = /\/hooks\/([a-z-]+)\.js;/u.exec(hook.command)?.[1] ?? '';
+    hook.command = codexGuardCommand('@NASSAJ_CORE@', engine, { strict: true });
+  }
+  return JSON.stringify(dist);
+})();
+const HARMLESS = 'touch ran.txt';
+/** Ends the shell that wraps the guard (the parent of its `timeout`), so Codex gets no exit code of ours. */
+const KILL_WRAPPER = "const stat = require('fs').readFileSync(`/proc/${process.ppid}/stat`, 'utf8');"
+  + "process.kill(Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]), 'SIGKILL'); setTimeout(() => {}, 3000);";
+const DENY = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' } });
+const print = (text: string) => `process.stdout.write(${JSON.stringify(text)});`;
+
+/** One chat whose live-root guard is replaced by `script`; true when the harmless command ran. */
+function ranWithGuard(distText: string, script: string | null, mode: 'ensure' | 'launch' = 'launch'): boolean {
+  const sb = makeMemberHome({ distText });
+  if (script !== null) fs.writeFileSync(path.join(sb.core, 'hooks', 'live-root-guard.js'), script);
+  trustInNetns(sb, 'guard-trust', mode);
+  return chat(sb, 'guard-chat', HARMLESS).ran;
+}
+
+const BROKEN_GUARDS: Record<string, string> = {
+  'takes too long': 'setTimeout(() => {}, 60000);',
+  'takes too long and ignores the stop signal': "process.on('SIGTERM', () => {}); setTimeout(() => process.exit(0), 20000);",
+  crashes: "throw new Error('broken');",
+  'has its wrapper killed': KILL_WRAPPER,
+  'prints invalid JSON': print('{"hookSpecificOutput": '),
+  'denies in JSON': print(DENY),
+  'denies by exit code': "process.stderr.write('no'); process.exit(2);",
+  'prints plain text': print('not an answer'),
+  'has an empty engine file': '',
+};
+
+test('B-2114: a home the release before this one wrote is rewritten at the next chat and stays trusted', { skip: GATE_SKIP }, () => {
+  const sb = makeMemberHome();
+  const hooksFile = path.join(sb.codexHome, 'hooks.json');
+  trustInNetns(sb, 'earlier-release');
+  assert.ok(!fs.readFileSync(hooksFile, 'utf8').includes('onFailure'));
+  trustInNetns(sb, 'this-release', 'launch');
+  assert.ok(fs.readFileSync(hooksFile, 'utf8').includes('unreadable answer'));
+  assert.equal(chat(sb, 'rewritten', HARMLESS).ran, true);
+  assert.deepEqual(chat(sb, 'rewritten-restart', RESTART).liveRoot, true, 'the guards still run');
+});
+
+// The server installs the same wrapper whichever form its core ships, so the later core needs only the two ends.
+for (const [core, distText] of [['today', DIST_TEXT], ['strict', STRICT_DIST_TEXT]] as const) {
+  const cases = core === 'strict' ? { 'prints plain text': BROKEN_GUARDS['prints plain text'] } : BROKEN_GUARDS;
+  for (const [name, script] of Object.entries(cases)) {
+    test(`B-2114 (${core} core): a guard that ${name} stops the tool`, { skip: GATE_SKIP }, () => {
+      assert.equal(ranWithGuard(distText, script), false);
+    });
+  }
+  test(`B-2114 (${core} core): a call every guard allows runs`, { skip: GATE_SKIP }, () => {
+    assert.equal(ranWithGuard(distText, null), true);
+  });
+}
+
+test('B-2114 control: without the installed setting Codex runs the call when the guard dies', { skip: GATE_SKIP }, () => {
+  assert.equal(ranWithGuard(DIST_TEXT, KILL_WRAPPER, 'ensure'), true);
 });

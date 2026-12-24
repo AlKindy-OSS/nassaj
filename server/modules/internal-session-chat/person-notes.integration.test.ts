@@ -60,7 +60,7 @@ const projectIdOf = (sessionId: string) => (getConnection().prepare(`SELECT proj
 /** Session `chat-x` owned by OWNER; OWNER, MEMBER, AYAT, GHOST are project members; OUTSIDER is not. */
 function seed() {
   const db = getConnection();
-  for (const [id, username] of [[OWNER, 'nawras'], [MEMBER, 'member'], [OUTSIDER, 'salem'], [AYAT, 'ayat'],
+  for (const [id, username] of [[OWNER, 'nader'], [MEMBER, 'member'], [OUTSIDER, 'salem'], [AYAT, 'ayat'],
     [GHOST, 'ghost']] as const) {
     db.prepare("INSERT INTO users(id,username,password_hash) VALUES(?,?,'test-hash')").run(id, username);
   }
@@ -99,7 +99,7 @@ test('classifier: the owner\'s acceptance table (a, f, g, h, i)', async () => wi
   assert.equal(kind('@AYAT hi').kind, 'note', 'N4: same lower() fold as usernameMatchSql');
   assert.equal(kind('راجع ما كتبته @ayat').kind, 'prompt', '(f) mid-text mention stays a prompt');
   assert.equal(kind('@nobody نص').kind, 'prompt', '(g) no such account');
-  assert.equal(kind('@nawras note to self').kind, 'prompt', 'own name');
+  assert.equal(kind('@nader note to self').kind, 'prompt', 'own name');
   assert.equal(kind('@ghost hi').kind, 'prompt', 'inactive account');
   assert.equal(kind('/review @ayat').kind, 'prompt', 'commands are never notes');
   assert.deepEqual(kind('@salem هل رأيت؟'), { kind: 'refused', code: 'addressee_cannot_read', names: ['salem'] }, '(i)');
@@ -114,20 +114,20 @@ test('POST stores a note, notifies the addressee, broadcasts it, and creates no 
   withDatabase(async () => {
     seed();
     assert.equal(isPersonNotesReady(), true);
-    const nawras = await serverFor(OWNER), ayat = await serverFor(AYAT);
+    const nader = await serverFor(OWNER), ayat = await serverFor(AYAT);
     try {
-      const response = await nawras.post('/api/sessions/chat-x/notes', { body: '@ayat الصور كثيرة', clientMsgId: 'n-1' });
+      const response = await nader.post('/api/sessions/chat-x/notes', { body: '@ayat الصور كثيرة', clientMsgId: 'n-1' });
       assert.equal(response.status, 201);
       const { note, notified } = await response.json() as any;
       assert.equal(notified, 1);
       assert.equal(note.sessionId, 'chat-x');
-      assert.deepEqual(note.author, { userId: OWNER, username: 'nawras' });
+      assert.deepEqual(note.author, { userId: OWNER, username: 'nader' });
       assert.deepEqual(note.addressees, [{ userId: AYAT, username: 'ayat' }]);
       assert.equal(n('SELECT count(*) n FROM message_coordination_ingress'), 0, 'no ingress row, no turn');
       assert.deepEqual(frames.map(f => [f.sessionId, f.frame.type]), [['chat-x', 'session.note.created']]);
       assert.equal((frames[0].frame.note as any).id, note.id);
 
-      const again = await nawras.post('/api/sessions/chat-x/notes', { body: '@ayat الصور كثيرة', clientMsgId: 'n-1' });
+      const again = await nader.post('/api/sessions/chat-x/notes', { body: '@ayat الصور كثيرة', clientMsgId: 'n-1' });
       assert.equal(again.status, 200, 'same clientMsgId is idempotent');
       assert.equal(((await again.json()) as any).duplicate, true);
       assert.equal(n('SELECT count(*) n FROM session_chat_notes'), 1);
@@ -140,57 +140,57 @@ test('POST stores a note, notifies the addressee, broadcasts it, and creates no 
       assert.equal(row.noteId, note.id);
       assert.equal(row.sessionId, 'chat-x');
       assert.equal(((await (await ayat.get('/api/notifications/unread-count')).json()) as any).unreadCount, 1);
-    } finally { await nawras.close(); await ayat.close(); }
+    } finally { await nader.close(); await ayat.close(); }
   }));
 
 test('POST refuses text that is not a note, and a non-reader addressee; nothing stored', async () => withDatabase(async () => {
   seed();
   process.env.PROJECT_MEMBERSHIP_ENFORCE = '1';
-  const nawras = await serverFor(OWNER);
+  const nader = await serverFor(OWNER);
   try {
-    const prompt = await nawras.post('/api/sessions/chat-x/notes', { body: 'راجع ما كتبته @ayat', clientMsgId: 'p-1' });
+    const prompt = await nader.post('/api/sessions/chat-x/notes', { body: 'راجع ما كتبته @ayat', clientMsgId: 'p-1' });
     assert.equal(prompt.status, 422);
     assert.deepEqual(await prompt.json(), { error: 'not_a_note' });
-    const refused = await nawras.post('/api/sessions/chat-x/notes', { body: '@salem hi', clientMsgId: 'p-2' });
+    const refused = await nader.post('/api/sessions/chat-x/notes', { body: '@salem hi', clientMsgId: 'p-2' });
     assert.equal(refused.status, 422);
     const body = await refused.json() as any;
     assert.equal(body.error, 'addressee_cannot_read');
     assert.deepEqual(body.names, ['salem']);
-    assert.equal((await nawras.post('/api/sessions/chat-x/notes', { body: '', clientMsgId: 'p-3' })).status, 400);
+    assert.equal((await nader.post('/api/sessions/chat-x/notes', { body: '', clientMsgId: 'p-3' })).status, 400);
     assert.equal(n('SELECT count(*) n FROM session_chat_notes'), 0);
-  } finally { await nawras.close(); }
+  } finally { await nader.close(); }
 }));
 
 test('read and write gates: a non-member gets 404 for both; flag off is 404 (k, §7)', async () => withDatabase(async () => {
   seed();
   process.env.PROJECT_MEMBERSHIP_ENFORCE = '1';
-  const nawras = await serverFor(OWNER), salem = await serverFor(OUTSIDER);
+  const nader = await serverFor(OWNER), salem = await serverFor(OUTSIDER);
   try {
-    assert.equal((await nawras.post('/api/sessions/chat-x/notes', { body: '@ayat hi', clientMsgId: 'k-1' })).status, 201);
+    assert.equal((await nader.post('/api/sessions/chat-x/notes', { body: '@ayat hi', clientMsgId: 'k-1' })).status, 201);
     assert.equal((await salem.get('/api/sessions/chat-x/notes')).status, 404);
     assert.equal((await salem.post('/api/sessions/chat-x/notes', { body: '@ayat hi', clientMsgId: 'k-2' })).status, 404);
-    assert.equal((await nawras.get('/api/sessions/nope/notes')).status, 404);
+    assert.equal((await nader.get('/api/sessions/nope/notes')).status, 404);
     process.env.NASSAJ_CHAT_PERSON_NOTES_ENABLED = '0';
     assert.equal(isPersonNotesReady(), false);
-    assert.equal((await nawras.get('/api/sessions/chat-x/notes')).status, 404);
-  } finally { await nawras.close(); await salem.close(); }
+    assert.equal((await nader.get('/api/sessions/chat-x/notes')).status, 404);
+  } finally { await nader.close(); await salem.close(); }
 }));
 
 test('GET pages with after/before/limit in ascending order', async () => withDatabase(async () => {
   seed();
-  const nawras = await serverFor(OWNER);
+  const nader = await serverFor(OWNER);
   try {
     for (let index = 1; index <= 5; index += 1) {
-      assert.equal((await nawras.post('/api/sessions/chat-x/notes', { body: `@ayat ${index}`, clientMsgId: `g-${index}` })).status, 201);
+      assert.equal((await nader.post('/api/sessions/chat-x/notes', { body: `@ayat ${index}`, clientMsgId: `g-${index}` })).status, 201);
     }
-    const latest = await (await nawras.get('/api/sessions/chat-x/notes?limit=2')).json() as any;
+    const latest = await (await nader.get('/api/sessions/chat-x/notes?limit=2')).json() as any;
     assert.deepEqual(latest.items.map((item: any) => item.body), ['@ayat 4', '@ayat 5']);
     assert.equal(latest.hasMore, true);
-    const after = await (await nawras.get(`/api/sessions/chat-x/notes?after=${latest.items[0].id}`)).json() as any;
+    const after = await (await nader.get(`/api/sessions/chat-x/notes?after=${latest.items[0].id}`)).json() as any;
     assert.deepEqual(after.items.map((item: any) => item.body), ['@ayat 5']);
     assert.equal(after.hasMore, false);
-    assert.equal((await nawras.get('/api/sessions/chat-x/notes?limit=0')).status, 400);
-  } finally { await nawras.close(); }
+    assert.equal((await nader.get('/api/sessions/chat-x/notes?limit=0')).status, 400);
+  } finally { await nader.close(); }
 }));
 
 test('H1: without the third notification shape a note is stored and shown, with no badge', async () => withDatabase(async () => {
@@ -202,25 +202,25 @@ test('H1: without the third notification shape a note is stored and shown, with 
     ALTER TABLE n2 RENAME TO session_internal_notifications;`);
   db.pragma('foreign_keys = ON');
   resetChatMentionsSchemaProbe();
-  const nawras = await serverFor(OWNER);
+  const nader = await serverFor(OWNER);
   try {
-    const response = await nawras.post('/api/sessions/chat-x/notes', { body: '@ayat hi', clientMsgId: 'h-1' });
+    const response = await nader.post('/api/sessions/chat-x/notes', { body: '@ayat hi', clientMsgId: 'h-1' });
     assert.equal(response.status, 201);
     assert.equal(((await response.json()) as any).notified, 0);
     assert.equal(n('SELECT count(*) n FROM session_chat_notes'), 1);
-  } finally { await nawras.close(); }
+  } finally { await nader.close(); }
 }));
 
 test('deleting the session removes notes and their notifications (k)', async () => withDatabase(async () => {
   seed();
-  const nawras = await serverFor(OWNER);
+  const nader = await serverFor(OWNER);
   try {
-    assert.equal((await nawras.post('/api/sessions/chat-x/notes', { body: '@ayat hi', clientMsgId: 'd-1' })).status, 201);
+    assert.equal((await nader.post('/api/sessions/chat-x/notes', { body: '@ayat hi', clientMsgId: 'd-1' })).status, 201);
     assert.equal(n("SELECT count(*) n FROM session_internal_notifications WHERE kind='chat_note'"), 1);
     getConnection().prepare("DELETE FROM sessions WHERE session_id='chat-x'").run();
     assert.equal(n('SELECT count(*) n FROM session_chat_notes'), 0);
     assert.equal(n("SELECT count(*) n FROM session_internal_notifications WHERE kind='chat_note'"), 0);
-  } finally { await nawras.close(); }
+  } finally { await nader.close(); }
 }));
 
 test('guard port: refuses a note in every schema state, so the text never reaches a provider (H1)', async () =>
@@ -255,10 +255,10 @@ test('guard port: refuses a note in every schema state, so the text never reache
 
 test('qa M2: a page resolves every addressee in one users query, with the lower() fold', async () => withDatabase(async () => {
   seed();
-  const nawras = await serverFor(OWNER);
+  const nader = await serverFor(OWNER);
   try {
     for (const [index, body] of ['@ayat 1', '@MEMBER 2', '@Ayat, @member 3', '@ayat 4'].entries()) {
-      assert.equal((await nawras.post('/api/sessions/chat-x/notes', { body, clientMsgId: `m2-${index}` })).status, 201);
+      assert.equal((await nader.post('/api/sessions/chat-x/notes', { body, clientMsgId: `m2-${index}` })).status, 201);
     }
     const db = getConnection();
     const original = db.prepare.bind(db);
@@ -269,10 +269,10 @@ test('qa M2: a page resolves every addressee in one users query, with the lower(
     };
     let list: any;
     try {
-      list = await (await nawras.get('/api/sessions/chat-x/notes')).json();
+      list = await (await nader.get('/api/sessions/chat-x/notes')).json();
     } finally { (db as any).prepare = original; }
     assert.equal(userQueries, 1, 'no N+1');
     assert.deepEqual(list.items.map((item: any) => item.addressees.map((a: any) => a.username)),
       [['ayat'], ['member'], ['ayat', 'member'], ['ayat']]);
-  } finally { await nawras.close(); }
+  } finally { await nader.close(); }
 }));

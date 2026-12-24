@@ -45,7 +45,7 @@ function reset() {
 test('registers immediately when the session id is known at spawn', () => {
   reset();
   beginProviderRun({
-    provider: 'cursor',
+    provider: 'opencode',
     writer,
     sessionId: 'sess-1',
     projectPath: '/w',
@@ -55,7 +55,7 @@ test('registers immediately when the session id is known at spawn', () => {
   assert.equal(registrations.length, 1);
   assert.partialDeepStrictEqual(registrations[0], {
     sessionId: 'sess-1',
-    provider: 'cursor',
+    provider: 'opencode',
     pid: 4242,
     projectPath: '/w',
   });
@@ -136,4 +136,16 @@ test('a runTag is forwarded so the monitor can resolve a hidden pid from /proc',
 
   assert.equal(registrations[0].runTag, 'codex-tag');
   assert.equal(registrations[0].pid, null, 'no pid known yet — the tag is what resolves it');
+});
+
+test('clearPid keeps the run registered with no pid, once, and a later child gives it a new one', () => {
+  reset();
+  const run = beginProviderRun({ provider: 'opencode', writer, sessionId: 's', pid: 11 });
+  run.clearPid();
+  run.clearPid();
+  assert.equal(registrations.length, 2);
+  assert.partialDeepStrictEqual(registrations[1], { sessionId: 's', pid: null, pidGone: true });
+  run.setPid(12);
+  assert.equal(registrations[2].pid, 12);
+  assert.deepEqual(unregistrations, []);
 });

@@ -9,7 +9,7 @@
  *   2. With the switch on, the turn runs on `codex app-server` with nassaj-core's
  *      guards installed and trusted; the model asks for a tmpfs write and the
  *      tmpfs guard denies it (the file is never created).
- *   3. With the switch off, the same turn on `codex exec` gives the user the same
+ *   3. With the switch off and nothing Claude would stop (bypass, no rule), the same turn on `codex exec` gives the user the same
  *      conversation and cost frames.
  *   4. The same hooks untrusted refuse an App Server run before any model request.
  *   5. (stage 4) A member's steer sent while the real Codex works reaches the model in
@@ -111,6 +111,9 @@ before(async () => {
   database = await import('@/modules/database/index.js');
   // eslint-disable-next-line boundaries/no-unknown -- the real run path under test.
   ({ queryCodex } = await import('@/openai-codex.js'));
+  // The member's own Claude rules decide here, not this host's managed ones.
+  const { setCodexRunPolicyForTests } = await import('../codex-run-policy.js');
+  setCodexRunPolicyForTests((_input, real) => real({ managedSettingsDir: path.join(sandbox, 'managed') }));
   await database.initializeDatabase();
   memberId = (database.userDb.createUser('b2038_real', 'hash', 'user') as { id: number }).id;
   database.userDb.setRole(memberId, 'owner');
@@ -138,14 +141,14 @@ after(async () => {
 
 const UUIDISH = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu;
 /**
- * The chat as the user receives it, ids and clocks blanked. The one intended difference is
- * dropped: an App Server turn is announced steerable (B-2038 stage 4), an exec turn is not.
+ * The chat as the user receives it, ids and clocks blanked. Check SDK-specific frames separately.
+ * Exclude the steering control: an App Server turn is announced steerable (B-2038 stage 4), an exec turn is not.
  */
 const userView = (sent: string[]) => sent.filter(raw => !raw.includes('"type":"steer-turn-state"')).map(raw => JSON.parse(raw, (key, value) => (
   ['id', 'uuid', 'timestamp', 'receivedAt', 'createdAt', 'startedAt', 'completedAt', 'durationMs', 'toolId'].includes(key) ? undefined
     : typeof value === 'string' ? value.replace(UUIDISH, '<id>').replace(/Chunk ID: \w+|Wall time: [\d.]+ seconds/gu, '<var>') : value)));
 
-async function chat(transport: 'app-server' | 'sdk') {
+async function chat(transport: 'app-server' | 'sdk', permissionMode = 'bypassPermissions') {
   const { writeCodexTransport } = await import('../codex-transport.service.js');
   assert.equal(writeCodexTransport({ transport }, { userId: memberId }).ok, true);
   model.turn(n => (n === 0 ? [call(`truncate -s 0 ${SHM_TARGET}`, `t${transport.length}`)] : [msg('DONE')]));
@@ -156,7 +159,7 @@ async function chat(transport: 'app-server' | 'sdk') {
   const log = console.log;
   console.log = (...args: unknown[]) => { logs.push(args); log(...args); };
   try {
-    await queryCodex('hello', { cwd, permissionMode: 'bypassPermissions' }, ws);
+    await queryCodex('hello', { cwd, permissionMode }, ws);
   } finally {
     console.log = log;
   }
@@ -189,7 +192,40 @@ describe('B-2038 real Codex CLI through queryCodex', { skip: SKIP }, () => {
     const sdk = await chat('sdk');
     assert.deepEqual(sdk.choice, { transport: 'sdk', reason: 'owner_setting' });
     assert.equal(fs.existsSync(SHM_TARGET), false);
-    assert.deepEqual(userView(appServer.sent), userView(sdk.sent));
+    assert.match(sdk.requests[1] ?? '', /tmpfs guard/u, 'the SDK denial reached the model');
+    const frames = userView(sdk.sent);
+    // ADR-275 and B-2153: exec cannot verify the web search policy or redact tool output.
+    assert.deepEqual(frames.slice(2, 4), [
+      {
+        kind: 'status', provider: 'codex', sessionId: '<id>', canInterrupt: true,
+        text: 'البحث في الويب مطفأ في Codex لتعذّر التحقق من قواعد Claude فيه.'
+          + " / Web search is off in Codex because Claude's rules could not be checked for it.",
+      },
+      {
+        kind: 'notice', provider: 'codex', sessionId: '<id>', noticeCode: 'redaction_hook_drift',
+        noticeLevel: 'warning', noticeReason: 'codex_transport',
+        content: 'Tool output may reach Codex without secret redaction.',
+      },
+    ]);
+    // B-2219: CLI 0.179.0 reports the blocked attempt only on exec. App Server
+    // emits a blocked hook without a tool item. Neither executed the command.
+    assert.deepEqual(frames[4], {
+      kind: 'tool_use', provider: 'codex', sessionId: '<id>', coordinatorId: memberId,
+      toolName: 'tool_call', toolInput: { type: 'tool_call', tool: 'exec_command' },
+    });
+    const common = [...frames.slice(0, 2), ...frames.slice(5)];
+    assert.ok(common.every(frame => frame.kind !== 'tool_use' && frame.kind !== 'tool_result'));
+    assert.ok(common.some(frame => frame.kind === 'status' && frame.text === 'token_budget'));
+    assert.deepEqual(userView(appServer.sent), common);
+  });
+
+  it('ADR-275 S6: switch off and a mode in which Claude asks: the chat is refused with a reason, before any model request', async () => {
+    const before = model.requests.length;
+    const { sent } = await chat('sdk', 'default');
+    assert.equal(model.requests.length, before);
+    const error = sent.map(raw => JSON.parse(raw)).find(frame => frame.kind === 'error');
+    assert.equal(error?.code, 'codex_policy_transport');
+    assert.match(error?.content, /The owner can turn it on in Settings/u);
   });
 
   it('steer: a member\'s note sent while Codex works reaches the model in the same turn, once, and shows delivered', async () => {
@@ -278,6 +314,7 @@ describe('B-2038 real Codex CLI through queryCodex', { skip: SKIP }, () => {
     assert.ok(expected.length >= 7, 'the member home trusted every guard');
     const before = model.requests.length;
     const thread = createCodexAppServerThread({
+      policy: null,
       identity: acquireCodexLaunchIdentity(),
       env: { PATH: '/usr/bin:/bin', HOME: home, CODEX_HOME: untrustedHome, NASSAJ_TMPFS_GUARD_ENFORCE: '1' },
       config: { mcp_servers: {} },

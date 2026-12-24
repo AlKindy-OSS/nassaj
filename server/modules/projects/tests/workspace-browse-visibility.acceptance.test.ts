@@ -39,6 +39,7 @@ import {
   filterBrowsableWorkspaceDirs,
   isWorkspaceDirBrowsable,
 } from '@/modules/projects/services/workspace-browse-visibility.service.js';
+import { inadmissiblePathError, isFolderOpenForProject } from '@/modules/projects/services/project-management.service.js';
 import { coerceUserId } from '@/modules/projects/index.js';
 import { isSecretPath } from '@/shared/secret-path-guard.js';
 import { validateWorkspacePath } from '@/shared/utils.js';
@@ -141,7 +142,9 @@ before(async () => {
   browseHandler = loadHandler("app.get('/api/browse-filesystem'", {
     ...shared, fsPromises: fs.promises, getFileTree, filterBrowsableWorkspaceDirs,
   });
-  createFolderHandler = loadHandler("app.post('/api/create-folder'", { ...shared, pathHasGitDirSegment });
+  createFolderHandler = loadHandler("app.post('/api/create-folder'", {
+    ...shared, pathHasGitDirSegment, isFolderOpenForProject, inadmissiblePathError,
+  });
 });
 
 after(() => {
@@ -245,9 +248,12 @@ test('create-folder, members mode: a new folder under an unregistered or own fol
   assert.deepEqual(await createFolder(M, fresh), { status: 409, body: { error: 'Folder already exists' } });
 });
 
-test('create-folder: the owner, and a member in all mode, may create inside Y', async () => {
+test('create-folder: the owner may create inside Y; in all mode a person not added to Y may not (ADR-282)', async () => {
   __setProjectVisibilityModeForTests('members');
   assert.equal((await createFolder(O, path.join(root, 'proj-y', 'by-owner'))).status, 200);
   __setProjectVisibilityModeForTests('all');
-  assert.equal((await createFolder(M, path.join(root, 'proj-y', 'by-member'))).status, 200);
+  const refused = await createFolder(M, path.join(root, 'proj-y', 'by-member'));
+  assert.equal(refused.status, 403);
+  assert.equal((refused.body as { code?: string }).code, 'PROJECT_WRITE_REQUIRED');
+  assert.ok(!fs.existsSync(path.join(root, 'proj-y', 'by-member')));
 });

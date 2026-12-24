@@ -49,7 +49,7 @@ test('mapSpawnError ENOENT without a path hint (binary missing) returns cli_not_
 });
 
 test('mapSpawnError with context=binary returns cli_not_installed', () => {
-  const err = makeNodeError('ENOENT', 'spawn ENOENT', '/usr/local/bin/cursor-agent');
+  const err = makeNodeError('ENOENT', 'spawn ENOENT', '/usr/local/bin/opencode');
   const result = mapSpawnError(err, 'binary');
   assert.equal(result.code, 'cli_not_installed');
 });

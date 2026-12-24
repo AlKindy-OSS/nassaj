@@ -26,6 +26,7 @@ export interface DeleteFailure {
 export const HARD_DELETE_ERROR_CODES = [
   'HARD_DELETE_REQUIRES_TRANSCRIPT',
   'DELETION_UNAVAILABLE',
+  'DELETION_UNSUPPORTED',
   'DELETE_CONFIRM_MISMATCH',
   'SESSION_BUSY',
   'OPENCODE_DELETE_RETRY',
@@ -37,6 +38,7 @@ const RETRY_CODES = new Set(['TRANSCRIPT_REMOVAL_RETRY', 'OPENCODE_DELETE_RETRY'
 const FALLBACKS: Record<(typeof HARD_DELETE_ERROR_CODES)[number], string> = {
   HARD_DELETE_REQUIRES_TRANSCRIPT: 'A permanent delete must also remove the conversation file. Nothing was deleted.',
   DELETION_UNAVAILABLE: 'Permanent delete is temporarily unavailable. Archiving still works.',
+  DELETION_UNSUPPORTED: 'Permanent delete is not available on Windows yet. Nothing was deleted, and archiving still works.',
   DELETE_CONFIRM_MISMATCH: 'The text you typed did not match. Nothing was deleted.',
   SESSION_BUSY: 'This conversation is still running. Stop it first, then delete it.',
   OPENCODE_DELETE_RETRY: 'The OpenCode conversation could not be removed right now. Nothing was deleted. Try again?',

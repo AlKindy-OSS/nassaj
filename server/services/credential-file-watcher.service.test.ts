@@ -293,3 +293,22 @@ describe('credential file watcher', () => {
     assert.equal(lines.length, 0);
   });
 });
+
+describe('ADR-273: extra Codex homes', () => {
+  it('watches the auth.json of each extra Codex key, naming the credential', async () => {
+    const usersRoot = fs.mkdtempSync(path.join(sandbox, 'extra-'));
+    const id = `c${'b'.repeat(20)}`;
+    const file = path.join(usersRoot, '7', '.nassaj-credentials', id, 'codex', 'auth.json');
+    writeJson(file, { auth_mode: 'apikey', OPENAI_API_KEY: SECRET });
+    writeJson(path.join(usersRoot, '7', '.nassaj-credentials', 'not-an-id', 'codex', 'auth.json'), { OPENAI_API_KEY: SECRET });
+    const { watcher, lines } = harness(usersRoot);
+    await watcher.start();
+    replaceJson(file, { auth_mode: 'apikey' });
+    await until(() => lines.length > 0);
+    await watcher.stop();
+    assert.equal(lines.length, 1);
+    const { provider, userId, credentialId, degraded } = lines[0].record;
+    assert.deepEqual([provider, userId, credentialId, degraded], ['codex', '7', id, true]);
+    assert.equal(lines[0].raw.includes(SECRET), false);
+  });
+});

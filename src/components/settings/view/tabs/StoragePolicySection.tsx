@@ -160,17 +160,17 @@ function CountList({ title, hint, entries }: CountListProps) {
 const harnessEntries = (counts: CountsByProvider | undefined): Array<[string, string, number]> =>
   nonZero(counts).map(([id, count]) => [id, HARNESS_LABEL[id] ?? id, count]);
 
-type SweepPreviewProps = { t: TFunction; preview: NonNullable<RetentionSweepStatus['preview']>; days: number };
+type SweepPreviewProps = { t: TFunction; preview: NonNullable<RetentionSweepStatus['preview']>; days: number; closedDays?: number | null };
 
 /** What a run would delete now, by tool, and what it keeps and why (counts only). */
-function SweepPreview({ t, preview, days }: SweepPreviewProps) {
+function SweepPreview({ t, preview, days, closedDays }: SweepPreviewProps) {
   const kept: Array<[string, string, number]> = KEPT_REASONS
     .map((reason): [string, string, number] => [reason, t(`retentionSweep.kept.${reason}`), preview.skipped?.[reason] ?? 0])
     .filter(([, , count]) => count > 0);
   return (
     <div className="space-y-3">
       <p className="text-[13px] leading-relaxed text-foreground">
-        {t('retentionSweep.preview', { count: preview.total, days })}
+        {t(closedDays ? 'retentionSweep.closedPreview' : 'retentionSweep.preview', { count: preview.total, days, closedDays })}
       </p>
       <CountList title={t('retentionSweep.byProvider')} entries={harnessEntries(preview.byProvider)} />
       <CountList title={t('retentionSweep.keptTitle')} entries={kept} />
@@ -238,7 +238,7 @@ function RetentionSweepPanel({ t, language, status, busy, notice, onConfirm, onD
           {t(`retentionSweep.hold.${holdReason}`, holdReason === 'cap_exceeded' ? { cap: status.cap } : undefined)}
         </p>
       )}
-      {preview && retentionDays !== null && <SweepPreview t={t} preview={preview} days={retentionDays} />}
+      {preview && retentionDays !== null && <SweepPreview t={t} preview={preview} days={retentionDays} closedDays={status.closedRetentionDays} />}
       {lastRun && (
         <p className="text-[13px] leading-relaxed text-muted-foreground">{lastRunLine(t, lastRun, language)}</p>
       )}
@@ -284,17 +284,17 @@ function sweepErrorMessage(t: TFunction, err: unknown): string {
  * when the status has no preview to confirm. The server re-checks both at `cutoff`.
  */
 async function askForGo(t: TFunction, language: string | undefined, status: RetentionSweepStatus) {
-  const { preview, retentionDays: days, cutoff } = status;
+  const { preview, retentionDays: days, closedRetentionDays: closedDays, cutoff } = status;
   if (!preview || typeof days !== 'number' || !cutoff) return null;
   const count = preview.total;
   const typed = await typedConfirmDialog({
     title: t('retentionSweep.confirmTitle'),
-    message: t('retentionSweep.confirmMessage', { count, days }),
-    phrase: phraseForLanguage(retentionRunPhrases(count, days), language),
+    message: t(closedDays ? 'retentionSweep.closedConfirm' : 'retentionSweep.confirmMessage', { count, days, closedDays }),
+    phrase: phraseForLanguage(retentionRunPhrases(count, days, closedDays), language),
     counts: { sessions: count, teamMessages: 0, peerMessages: 0, scheduled: 0 },
     confirmLabel: t('hardDelete.confirm', { ns: 'common' }),
   });
-  return typed === null ? null : { count, olderThanDays: days, cutoff, confirm: typed };
+  return typed === null ? null : { count, olderThanDays: days, cutoff, confirm: typed, ...(closedDays ? { closedRetentionDays: closedDays } : {}) };
 }
 
 /** The sweep's state and its two owner actions; reloads after every request. */
@@ -352,6 +352,50 @@ function useRetentionSweep(t: TFunction, language: string | undefined, setError:
   return { sweep, loadFailed, busy, notice, reload, confirm, disarm };
 }
 
+/** A separate duration applies to closed sessions until they reopen. */
+function ClosedRetentionRow({ policy, disabled, save }: {
+  policy: StoragePolicy;
+  disabled: boolean;
+  save: (patch: Partial<StoragePolicy>) => Promise<StoragePolicy | null>;
+}) {
+  const { t } = useTranslation('settings');
+  const { closedRetentionDays: days, closedRetentionDaysInvalid: corrupt } = policy;
+  const enabled = days != null || Boolean(corrupt);
+  const [draft, setDraft] = useState(corrupt ? '' : String(days ?? 7));
+  useEffect(() => setDraft(corrupt ? '' : String(days ?? 7)), [days, corrupt]);
+  const value = Number(draft);
+  const invalid = enabled && (!Number.isInteger(value) || value < 1 || value > RETENTION_MAX_DAYS);
+  const update = async (next: number | null) => {
+    if (!await save({ closedRetentionDays: next })) setDraft(corrupt ? '' : String(days ?? 7));
+  };
+
+  return (
+    <div className="space-y-1 py-2.5">
+      <div className="flex items-center gap-1 text-[13px] text-foreground sm:gap-2 sm:text-sm">
+        <label className="flex min-h-11 items-center gap-2 font-medium">
+          <input type="checkbox" checked={enabled} disabled={disabled}
+            aria-describedby="closed-retention-hint" className="size-4 shrink-0 accent-primary"
+            onChange={() => void update(enabled ? null : value)} />
+          {t('storagePolicy.closedLabel')}
+        </label>
+        <input type="number" inputMode="numeric" min={1} max={RETENTION_MAX_DAYS} step={1}
+          value={draft} disabled={disabled || !enabled} className={cn(SELECT_CLASS, 'ms-auto w-16 shrink-0 px-1 sm:w-20 sm:px-2 disabled:opacity-60')}
+          aria-label={t('storagePolicy.closedDays')} aria-invalid={invalid}
+          aria-describedby={invalid ? 'closed-retention-error' : 'closed-retention-hint'}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={() => { if (!invalid && value !== days) void update(value); }}
+          onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
+        <span>{t('storagePolicy.daysUnit')}</span>
+      </div>
+      <p id="closed-retention-hint" className="text-[13px] leading-relaxed text-muted-foreground">
+        {t(enabled ? 'storagePolicy.closedHint' : 'storagePolicy.closedOff')}
+      </p>
+      {invalid && <p role="alert" id="closed-retention-error" className="text-sm text-danger">{t('storagePolicy.closedInvalid')}</p>}
+    </div>
+  );
+}
+
+/** Owner controls for retention and upload limits. */
 export default function StoragePolicySection() {
   const { t, i18n } = useTranslation('settings');
   const [policy, setPolicy] = useState<StoragePolicy | null>(null);
@@ -384,17 +428,20 @@ export default function StoragePolicySection() {
     void reloadSweep();
   }, [load, reloadSweep]);
 
-  const save = async (patch: Partial<Record<keyof StoragePolicy, number>>) => {
+  const save = async (patch: Partial<StoragePolicy>) => {
     setSaving(true);
     try {
       const next = await saveStoragePolicy(patch);
       if (patch.retentionDays !== undefined && patch.retentionDays !== next.retentionDays) {
         throw new Error('Retention mismatch');
       }
+      if (patch.closedRetentionDays !== undefined && patch.closedRetentionDays !== next.closedRetentionDays) {
+        throw new Error('Closed retention mismatch');
+      }
       setPolicy(next);
       setError(next.retentionDaysInvalid ? t('storagePolicy.retentionInvalid') : null);
       // A new period changes what the sweep would delete and may ask for a new go.
-      if (patch.retentionDays !== undefined) await reloadSweep();
+      if (patch.retentionDays !== undefined || patch.closedRetentionDays !== undefined) await reloadSweep();
       return next;
     } catch (err) {
       // سبب الفشل يغيّر ما يفعله المستخدم: صلاحية ناقصة ≠ عطل خادم.
@@ -491,6 +538,9 @@ export default function StoragePolicySection() {
                 className={cn(SELECT_CLASS, 'sm:w-56')}
               />
             </SettingsRow>
+
+            {policy && <ClosedRetentionRow
+              policy={policy} disabled={inputsDisabled} save={save} />}
 
             <SettingsRow
               stacked

@@ -8,7 +8,8 @@ import {
   claudeFileBinder, codexThreadBinder, isTranscriptHandle, openBoundFile, openRecordedTranscript,
   openSessionArtifactDir, SessionArtifactDir, TranscriptRefusedError, type SessionTranscriptHandle,
 } from '@/modules/providers/shared/session-transcript.js';
-import { credentialPrincipalId } from '@/services/isolation/credential-principal.js';
+import { credentialOwnerId, resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
+import { codexCredentialHome, extraLivesInOwnHome, isExtraCredentialId, isExtraHandle, listCodexCredentialHomes } from '@/services/isolation/credential-extras.js';
 import { userConfigDir } from '@/services/isolation/provision-user-dirs.js';
 import { AppError } from '@/shared/utils.js';
 import { parseFrontMatter } from '@/shared/frontmatter.js';
@@ -17,6 +18,7 @@ import type { ProjectSkillProjection, SessionSkillProjection, SkillCoverage, Ski
 
 import { assertSessionAccessible } from './sessions.service.js';
 import { record, safeNativeId, skillHash, summarizeSkills } from './skill-observation-parser.js';
+import { codexCredentialIdForSessionFile } from '../list/codex/codex-home.js';
 import { isStrictlyUnder } from '../shared/contained-file.js';
 import { listPinnedDirectory, openPinned } from '../shared/pinned-fd.js';
 import { scanHeaderRecords } from '../shared/transcript-header-scan.js';
@@ -41,15 +43,28 @@ function authorize(sessionId: string, provider: string, principal: number | null
   if (row.provider !== provider || principal === null) throw noAccess();
   const owner = participantsDb.getOwnersBySessionIds([sessionId])[0]?.userId;
   const resolvedOwner = Number.isInteger(owner) ? owner : null;
-  const home = resolvedOwner === null ? '' : readOnlyHome(resolvedOwner, provider);
+  const home = resolvedOwner === null ? '' : readOnlyHome(resolvedOwner, provider, row.jsonl_path);
   return { row, owner: resolvedOwner, principal, home,
     scope: JSON.stringify([resolvedOwner, row.provider, row.jsonl_path, row.project_path, home]) };
 }
 
-function readOnlyHome(owner: number, provider: string): string {
+/** The home of an extra Codex key the member owns or runs on now, else null. Built from ids, never from a stored path. */
+function extraCodexHomeOf(owner: number, credentialId: string | null): string | null {
+  const own = listCodexCredentialHomes(owner).find((entry) => entry.credentialId === credentialId);
+  if (own) return own.home;
+  const choice = resolveCredentialChoice({ user: owner, unit: 'codex' });
+  return isExtraHandle(choice) && choice?.credentialId === credentialId ? codexCredentialHome(choice.ownerId, choice.credentialId) : null;
+}
+
+function readOnlyHome(owner: number, provider: string, file: string | null | undefined): string {
   if (provider !== 'claude' && provider !== 'codex') return '';
+  // ADR-273 M4: a chat recorded in the home of an extra Codex key is read there, when that key
+  // is the session owner's own or the one shared with them that they run on.
+  const credentialId = extraLivesInOwnHome(provider) ? codexCredentialIdForSessionFile(file ?? '') : null;
+  const extraHome = isExtraCredentialId(credentialId) ? extraCodexHomeOf(owner, credentialId) : null;
+  if (extraHome) return extraHome;
   // T-1675: a session owner running on a granted credential reads the grantor's tree.
-  return userConfigDir(credentialPrincipalId(owner, provider), `.${provider}`);
+  return userConfigDir(credentialOwnerId(owner, provider), `.${provider}`);
 }
 
 function emptyCoverage(supported: boolean, reason: SkillCoverage['reasons'][number] = 'cold_cache'): SkillCoverage {
@@ -149,7 +164,7 @@ async function createState(principal: number, provider: 'claude' | 'codex', sess
   owner: number, file: string | null, workspace: string | null, scope: string): Promise<SkillScanState | null> {
   if (!file) return null;
   // Do not call resolveProviderEnv: it provisions directories and applies policy on read.
-  const home = readOnlyHome(owner, provider);
+  const home = readOnlyHome(owner, provider, file);
   try {
     const binding = await bindRootTranscript(provider, sessionId, file, home);
     if (!binding) return null;

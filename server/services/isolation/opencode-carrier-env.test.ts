@@ -172,7 +172,7 @@ describe('GL-4 — opencode chat/legacy is byte-for-byte pre-GL-4 (anthropic tar
     // also carries the built-in updater kill switch. It is a binary-governance
     // flag, not a GL-4 sanitize, so it is added to the expectation explicitly.
     const expected: NodeJS.ProcessEnv = {
-      ...dirtyEnv(), ...xdgOverrides(uid), OPENCODE_DISABLE_AUTOUPDATE: '1',
+      ...dirtyEnv(), ...xdgOverrides(uid), OPENCODE_DISABLE_AUTOUPDATE: '1', AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
     };
     delete expected.ANTHROPIC_API_KEY;
     delete expected.ANTHROPIC_AUTH_TOKEN;
@@ -214,7 +214,7 @@ describe('GL-4 — seam contracts unchanged for anonymous / shared opencode', ()
   // credentials are subtracted from the baseline in both cases below.
   // The updater kill switch (0d7a0bb93) applies to every credential mode as well.
   const baselineAfterHostStrip = (): NodeJS.ProcessEnv => {
-    const base: NodeJS.ProcessEnv = { ...dirtyEnv(), OPENCODE_DISABLE_AUTOUPDATE: '1' };
+    const base: NodeJS.ProcessEnv = { ...dirtyEnv(), OPENCODE_DISABLE_AUTOUPDATE: '1', AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
     delete base.ANTHROPIC_API_KEY;
     delete base.ANTHROPIC_AUTH_TOKEN;
     return base;

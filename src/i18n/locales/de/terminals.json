@@ -40,6 +40,7 @@
     "invalidTitle": "Ungültiger Terminalname.",
     "invalidCwd": "Ungültiges Arbeitsverzeichnis.",
     "invalidInitialCommand": "Ungültiger Startbefehl.",
+    "sandboxRefused": "Das Terminal wurde nicht geöffnet, weil die Sandbox die Datenbank des Servers nicht verbergen konnte. Wenn dieser Ordner die Datenbank enthält, öffne einen anderen. Bitte andernfalls den Administrator, den Datenbankordner zu prüfen und den Server neu zu starten.",
     "createFailed": "Das Terminal konnte nicht erstellt werden. Bitte erneut versuchen.",
     "renameFailed": "Das Terminal konnte nicht umbenannt werden. Bitte erneut versuchen.",
     "deleteFailed": "Das Terminal konnte nicht gelöscht werden. Bitte erneut versuchen.",

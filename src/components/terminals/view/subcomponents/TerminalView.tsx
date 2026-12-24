@@ -3,6 +3,7 @@ import { AlertTriangle, RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { useTerminalConnection } from '../../hooks/useTerminalConnection';
+import SecretsNotHiddenNotice from '../../../shell/view/subcomponents/SecretsNotHiddenNotice';
 import type { TerminalSummary } from '../../types/types';
 
 type TerminalViewProps = {
@@ -52,6 +53,8 @@ export default function TerminalView({ terminal, isActive, onRequestListRefresh 
 
   return (
     <div className="flex h-full w-full flex-col bg-gray-900">
+      {terminal.secretsNotHidden && <SecretsNotHiddenNotice />}
+
       {truncated && (
         <div className="flex-shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1 text-center text-[11px] text-amber-300">
           {t('status.truncated')}

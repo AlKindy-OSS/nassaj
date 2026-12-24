@@ -96,6 +96,19 @@ export function isCrossMemberPath(filePath: string | null | undefined): boolean 
   return members.length > 1;
 }
 
+/**
+ * True when `filePath` lies strictly under `root`, a directory of a member tree, both as spelled
+ * and physically: a link anywhere below `~/.nassaj-users` disqualifies it.
+ */
+export function isStrictlyInsideMemberDir(filePath: string, root: string): boolean {
+  const usersRoot = path.join(os.homedir(), '.nassaj-users');
+  const lexical = path.resolve(filePath);
+  const [real, realUsersRoot] = [realSpelling(lexical), realSpelling(usersRoot)];
+  if (!strictlyUnder(root, usersRoot) || !real || !realUsersRoot) return false;
+  const realRoot = path.join(realUsersRoot, path.relative(usersRoot, root));
+  return (strictlyUnder(lexical, root) || strictlyUnder(lexical, realRoot)) && strictlyUnder(real, realRoot);
+}
+
 /** Tree key of member `<id>`. */
 export function memberTreeKey(memberId: string | number): string {
   return `${MEMBER_PREFIX}${String(memberId)}`;

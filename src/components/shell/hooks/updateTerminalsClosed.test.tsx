@@ -78,7 +78,7 @@ const UPDATE_FRAME = {
 const UPDATE_CLOSE = { code: 4404, reason: 'update_terminals_closed' };
 const BEYOND_ANY_BACKOFF_MS = 60_000;
 
-function ShellHarness({ sink }: { sink: { closedForUpdate: boolean } }) {
+function ShellHarness({ sink }: { sink: { closedForUpdate: boolean; secretsNotHidden?: boolean } }) {
   const wsRef = useRef<WebSocket | null>(null);
   const terminalRef = useRef({ write: () => {} }) as unknown as MutableRefObject<never>;
   const connection = useShellConnection({
@@ -98,6 +98,7 @@ function ShellHarness({ sink }: { sink: { closedForUpdate: boolean } }) {
     setAuthUrl: () => {},
   });
   sink.closedForUpdate = connection.closedForUpdate;
+  sink.secretsNotHidden = connection.secretsNotHidden;
   return null;
 }
 
@@ -190,5 +191,17 @@ describe('Shell tab closed for an update', () => {
       socket.onclose?.({ code: 4404, reason: 'project_not_visible' });
     });
     expect(sink.closedForUpdate).toBe(false);
+  });
+});
+
+describe('Shell tab on a server that runs on Windows (T-2255)', () => {
+  it('warns that secrets are not hidden only after the server says so', () => {
+    const sink = { closedForUpdate: false, secretsNotHidden: false };
+    render(<ShellHarness sink={sink} />);
+    const socket = FakeWebSocket.instances.at(-1)!;
+    act(() => { socket.onopen?.(); });
+    expect(sink.secretsNotHidden).toBe(false);
+    act(() => { socket.emit({ type: 'secrets_not_hidden' }); });
+    expect(sink.secretsNotHidden).toBe(true);
   });
 });

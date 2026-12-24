@@ -83,10 +83,12 @@ function expectedTrust() {
 async function modelReadsAfter(output: string) {
   const before = fake.trace().length;
   const thread = createCodexAppServerThread({
+    policy: null,
     identity: fake.identity,
     env: { PATH: '/usr/bin:/bin', HOME: fake.dir, CODEX_HOME: codexHome, FAKE_CODEX_DIR: fake.dir,
       FAKE_CODEX_SCRIPT: fake.writeScript([{ tool: { name: 'Bash', input: { command: 'cat fixture.env' }, id: 'call_r1', output } }]) },
     config: { mcp_servers: {} },
+    relay: { url: 'http://127.0.0.1:9/mcp', token: 'nprt_fixture', toolNames: ['list_sessions', 'send_message'] },
     threadOptions: { workingDirectory: fake.dir, sandboxMode: 'workspace-write', approvalPolicy: 'on-request' },
     resumeThreadId: null,
     codexHome,
@@ -97,6 +99,8 @@ async function modelReadsAfter(output: string) {
   for await (const event of (await thread.runStreamed('go')).events) events.push(event);
   const reads = fake.trace().slice(before).filter(row => row.event === 'model-input');
   assert.equal(reads.length, 1, 'one tool result reached the model');
+  const start = fake.trace().slice(before).find(row => row.method === 'thread/start');
+  assert.deepEqual(Object.keys(start?.params.config.mcp_servers), ['nassaj_relay'], 'ADR-134 A2: the same hooks run with the relay');
   assert.equal(events.at(-1)?.type, 'turn.completed');
   return reads[0] as { text: string; postHooks: Array<{ tag: string; status: number; decision: string | null }> };
 }

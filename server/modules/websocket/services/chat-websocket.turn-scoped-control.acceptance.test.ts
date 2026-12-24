@@ -27,6 +27,7 @@ import test, { mock } from 'node:test';
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 import { chatImageStoreDatabaseLinkStubs } from '../../../../tests/helpers/chat-image-store-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
 import { authorizeTestProviderExecution, createPermissionTestWorkspaceModule } from './chat-websocket.permission-test-helper.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -39,6 +40,7 @@ const SESSIONS = new Map<string, { session_id: string; provider: string; project
 
 // The real exports (the runner's per-case DATABASE_PATH) back every unstubbed name.
 const realDatabase = await import('@/modules/database/index.js');
+await mockProjectFolders(() => ({ project_id: 'shared-project' }));
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...realDatabase,
@@ -141,9 +143,9 @@ function stopRun(provider: string, sessionId: string, key?: string | null): bool
 }
 
 // The bridges main ships (kimi/deepseek/qwen were retired as bodies; dsh joined, ADR-224).
-const SYNC_BRIDGES = ['cursor', 'codex', 'antigravity', 'opencode', 'glm', 'dsh'] as const;
+const SYNC_BRIDGES = ['codex', 'antigravity', 'opencode', 'glm', 'dsh'] as const;
 const BRIDGE_DEPENDENCY: Record<(typeof SYNC_BRIDGES)[number], string> = {
-  cursor: 'abortCursorSession', codex: 'abortCodexSession', antigravity: 'abortAntigravitySession',
+  codex: 'abortCodexSession', antigravity: 'abortAntigravitySession',
   opencode: 'abortOpenCodeSession', glm: 'abortGlmSession', dsh: 'abortDshSession',
 };
 
@@ -157,7 +159,7 @@ function dependencies(): Record<string, unknown> {
     admitCredentialTurn: (input: { actor: unknown }) => ({ principalId: input.actor, grantedBy: null }),
     queryClaudeSDK: launch('claude'),
     queryCodex: launch('codex'),
-    spawnCursor: launch('cursor'), spawnAntigravity: launch('antigravity'),
+    spawnAntigravity: launch('antigravity'),
     spawnGlm: launch('glm'), spawnOpenCode: launch('opencode'),
     getSessionProvider: (id: string) => SESSIONS.get(id)?.provider ?? null,
     getActiveClaudeSDKSessions: () => [],
@@ -449,9 +451,9 @@ test('claude empty id with a pending send id targets that turn on this connectio
   assert.deepEqual(bridgeCalls, [{ provider: 'claude', sessionId: turn.sessionId, key: 'pending-send' }]);
 });
 
-test('legacy client per bridge: all seven providers stop exactly as before, no receipt', { timeout: 5000 }, async () => {
-  // glm chat launches are globally disabled (T-864) and the cursor/dsh launcher
-  // contracts differ, so each run is seeded in the provider's own map
+test('legacy client per bridge: all six providers stop exactly as before, no receipt', { timeout: 5000 }, async () => {
+  // glm chat launches are globally disabled (T-864) and the dsh launcher
+  // contract differs, so each run is seeded in the provider's own map
   // (like a run that predates this connection); the stop path is the real one.
   for (const provider of ['claude', ...SYNC_BRIDGES]) {
     reset();
@@ -469,7 +471,7 @@ test('legacy client per bridge: all seven providers stop exactly as before, no r
   }
 });
 
-test('new client per bridge: all seven providers stop through the bridge table with a receipt', { timeout: 5000 }, async () => {
+test('new client per bridge: all six providers stop through the bridge table with a receipt', { timeout: 5000 }, async () => {
   for (const provider of ['claude', ...SYNC_BRIDGES]) {
     reset();
     const sessionId = `${provider}-new-client`;
@@ -499,20 +501,27 @@ test('approval: duplicate press replays to the sender only; a second answer is a
   assert.equal(a.receipts().length, 3, 'a legacy approval (no commandId) gets no receipt');
 });
 
-test('review item 2: an empty-id dsh stop passes its key and a stale verdict kills nothing', { timeout: 5000 },
-  async () => {
-    reset();
-    const seen: unknown[] = [];
-    const a = connect(MEMBER_A, {
-      abortDshSession: (sessionId: string, _ws: unknown, key: unknown) => {
-        seen.push([sessionId, key]);
-        return { aborted: false, staleTarget: true };
-      },
+for (const provider of ['dsh', 'codex'] as const) {
+  test(`review item 2: an empty-id ${provider} stop passes its key and a stale verdict kills nothing`, { timeout: 5000 },
+    async () => {
+      reset();
+      const seen: unknown[] = [];
+      let answer: unknown = { aborted: false, staleTarget: true };
+      const a = connect(MEMBER_A, {
+        [BRIDGE_DEPENDENCY[provider]]: (sessionId: string, ws: unknown, key: unknown) => {
+          seen.push([sessionId, Boolean(ws), key]);
+          return answer;
+        },
+      });
+      const stop = { type: 'abort-session', sessionId: '', provider, targetTurnKey: 'turn-a' };
+      await a.send({ ...stop, commandId: 'd-1' });
+      assert.deepEqual(seen, [['', true, 'turn-a']]);
+      assert.equal(a.receipts().at(-1)?.status, 'stale_target');
+      answer = true;
+      await a.send({ ...stop, commandId: 'd-2' });
+      assert.equal(a.receipts().at(-1)?.status, 'stopped');
     });
-    await a.send({ type: 'abort-session', sessionId: '', provider: 'dsh', commandId: 'd-1', targetTurnKey: 'turn-a' });
-    assert.deepEqual(seen, [['', 'turn-a']]);
-    assert.equal(a.receipts().at(-1)?.status, 'stale_target');
-  });
+}
 
 /** Opens one real ADR-226 question and returns its requestId and settlement promise. */
 function openParityQuestion(provider: 'dsh' | 'opencode', ownerUserId: number) {

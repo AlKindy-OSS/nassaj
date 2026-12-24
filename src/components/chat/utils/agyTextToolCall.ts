@@ -2,7 +2,7 @@
  * B-1665: the Antigravity (agy) model sometimes writes its `send_message` tool
  * call as literal reply text:
  *
- *   send_message(Recipient="ibrahim", RecipientName="parent", message="…")
+ *   send_message(Recipient="idris", RecipientName="parent", message="…")
  *
  * No adapter turns that into a tool row yet (follow-up: emit a tool_use row in
  * the antigravity provider adapter), so the reply showed raw call syntax. This

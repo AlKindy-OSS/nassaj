@@ -24,8 +24,7 @@
  */
 
 import { isMemberActor } from '@/services/isolation/credential-actor.js';
-import { credentialPrincipalId } from '@/services/isolation/credential-principal.js';
-import { resolveSlotKey } from '@/services/isolation/provider-slot-key.js';
+import { resolveChosenSlotKey } from '@/services/isolation/chosen-slot-key.js';
 import type { VendorKey } from '@/modules/providers/services/cost/model-vendor.js';
 
 /** نفس نافذة كاش الحصّة: الرقم لا يتحرّك بما يهمّ أسرع من ذلك. */
@@ -111,7 +110,7 @@ async function fetchJson(
  */
 function memberVendorKey(userId: string | number | null, slot: 'kimi'): string | null {
   if (!isMemberActor(userId)) return null;
-  return resolveSlotKey(credentialPrincipalId(userId, slot), slot)?.key ?? null;
+  return resolveChosenSlotKey(userId, slot)?.key ?? null;
 }
 
 /**

@@ -21,7 +21,6 @@ const HARNESS_DISPLAY_NAME: Readonly<Record<string, string>> = Object.freeze({
   claude: 'Claude Code',
   codex: 'Codex',
   opencode: 'OpenCode',
-  cursor: 'Cursor',
   antigravity: 'Antigravity',
 });
 

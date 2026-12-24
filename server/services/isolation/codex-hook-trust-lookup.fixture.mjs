@@ -12,6 +12,6 @@ import { ensureCodexHomeHookTrust, readCodexHookTrust } from './codex-hook-trust
 
 const spec = JSON.parse(process.argv[2]);
 const input = { codexBin: spec.codexBin, codexHome: spec.codexHome, cwd: spec.cwd, ...('coreRoot' in spec ? { coreRoot: spec.coreRoot } : {}) };
-if (spec.mode === 'launch') materializeCodexHomeHooks(spec.codexHome, { home: spec.home, coreRoot: spec.coreRoot });
+if (spec.mode === 'launch') input.requireBlocking = !materializeCodexHomeHooks(spec.codexHome, { home: spec.home, coreRoot: spec.coreRoot }).reason;
 const entries = spec.mode !== 'read' ? await ensureCodexHomeHookTrust(input) : await readCodexHookTrust(input);
 process.stdout.write(`${JSON.stringify({ entries })}\n`);

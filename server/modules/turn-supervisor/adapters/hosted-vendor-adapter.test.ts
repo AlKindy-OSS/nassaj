@@ -226,3 +226,22 @@ test('undispatched registry scope is abandoned without terminal proof', () => {
   assert.equal(registry.abandonUndispatchedExecution('run', 1), true);
   assert.equal(registry.closeExecution('run', 1), null);
 });
+
+test('ADR-273: the turn\'s credential reaches the adapter at probe and at invoke, never from the invoke request', async () => {
+  const seen: unknown[] = [];
+  const registry = new TurnAdapterRegistry([createHostedVendorAdapter({
+    resolveCredential: (_provider, _userId, credential) => { seen.push(credential ?? null); return 'secret-key'; },
+    fetchImpl: async () => Response.json(successPayload),
+  })]);
+  const credential = { credentialId: 'p7-glm', unit: 'glm' } as never;
+  const run = async (probeWith?: never) => {
+    const probe = await registry.probe({ provider: 'glm', userId: 7, credential: probeWith });
+    await registry.invoke({
+      capability: probe.capability!, model: 'glm-5', prompt: 'x', persist: false, writer: createCaptureOnlyWriter(),
+      credential: { credentialId: 'forged' },
+    } as never);
+  };
+  await run(credential);
+  await run();
+  assert.deepEqual(seen, [credential, credential, null, null]);
+});

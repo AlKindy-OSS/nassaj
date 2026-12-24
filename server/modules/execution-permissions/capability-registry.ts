@@ -59,7 +59,7 @@ const artifactPayload = {
 };
 
 const expectedBodies = new Set([
-  'claude', 'codex', 'cursor', 'antigravity', 'opencode',
+  'claude', 'codex', 'antigravity', 'opencode',
   'deepseek', 'glm', 'sakana', 'dsh',
 ]);
 const classifiedBodies = [

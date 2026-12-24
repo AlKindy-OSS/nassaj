@@ -38,6 +38,7 @@ assert.equal(os.homedir(), sandboxHome);
 const { initializeDatabase, closeConnection, userDb, credentialGrantsDb } = await import('@/modules/database/index.js');
 const { KNOWN_PROVIDERS } = await import('@/services/isolation/known-providers.js');
 const { resolveProviderEnv } = await import('@/services/isolation/resolve-provider-env.js');
+const { resolveCredentialChoice } = await import('@/services/isolation/credential-choice.js');
 const {
   resolveCredentialPrincipal, listDelegatedOwners, registerGrantorPresenceProbe, GRANTABLE_PROVIDERS, GRANTABLE_UNITS,
 } = await import('@/services/isolation/credential-principal.js');
@@ -68,8 +69,12 @@ after(() => {
   fs.rmSync(sandbox, { recursive: true, force: true });
 });
 
+/** ADR-273: a spawn passes its admitted handle, the member's current choice for the unit. */
+const spawnEnv = (user: unknown, provider: string, base: NodeJS.ProcessEnv = {}, mode: 'chat' | 'agent' = 'chat') =>
+  resolveProviderEnv(user as never, provider as never, base, mode,
+    { credential: resolveCredentialChoice({ user, unit: provider }) });
 const claudeDirOf = (id: number) => userConfigDir(id, '.claude');
-const claudeHome = (id: number) => resolveProviderEnv(id, 'claude', {}).CLAUDE_CONFIG_DIR;
+const claudeHome = (id: number) => spawnEnv(id, 'claude', {}).CLAUDE_CONFIG_DIR;
 
 describe('resolveCredentialPrincipal + resolveProviderEnv', () => {
   it('base state: no grant ⇒ own tree', () => {
@@ -83,12 +88,12 @@ describe('resolveCredentialPrincipal + resolveProviderEnv', () => {
     assert.equal(resolveCredentialPrincipal(grantee.id, 'claude').grantedBy, owner.id);
     // The owner is untouched, and so is every other provider of the grantee.
     assert.equal(claudeHome(owner.id), claudeDirOf(owner.id));
-    assert.equal(resolveProviderEnv(grantee.id, 'codex', {}).CODEX_HOME, userConfigDir(grantee.id, '.codex'));
+    assert.equal(spawnEnv(grantee.id, 'codex', {}).CODEX_HOME, userConfigDir(grantee.id, '.codex'));
   });
 
-  it('honorGrants:false (terminals, home enumeration) ignores the grant', () => {
+  it('no handle (terminals, home enumeration, ADR-273 rule OWN) ignores the grant', () => {
     assert.equal(
-      resolveProviderEnv(grantee.id, 'claude', {}, 'chat', { honorGrants: false }).CLAUDE_CONFIG_DIR,
+      resolveProviderEnv(grantee.id, 'claude', {}).CLAUDE_CONFIG_DIR,
       claudeDirOf(grantee.id),
     );
   });
@@ -133,9 +138,9 @@ describe('resolveCredentialPrincipal + resolveProviderEnv', () => {
   it('a deleted owner takes the grant with them (FK cascade, no cache)', () => {
     const doomed = userDb.createUser('doomed-d', 'hash', 'user');
     credentialGrantsDb.grant(doomed.id, third.id, 'codex');
-    assert.equal(resolveProviderEnv(third.id, 'codex', {}).CODEX_HOME, userConfigDir(doomed.id, '.codex'));
+    assert.equal(spawnEnv(third.id, 'codex', {}).CODEX_HOME, userConfigDir(doomed.id, '.codex'));
     userDb.deleteUser(doomed.id);
-    assert.equal(resolveProviderEnv(third.id, 'codex', {}).CODEX_HOME, userConfigDir(third.id, '.codex'));
+    assert.equal(spawnEnv(third.id, 'codex', {}).CODEX_HOME, userConfigDir(third.id, '.codex'));
   });
 
   it('revoking ends it for the grantee', () => {
@@ -145,14 +150,14 @@ describe('resolveCredentialPrincipal + resolveProviderEnv', () => {
 
   it('HOME-steered provider: a grant home links ONLY the granted dir to the owner', () => {
     // Give both trees a full shape and the owner an agy credential dir.
-    resolveProviderEnv(owner.id, 'agy', {});
-    resolveProviderEnv(grantee.id, 'agy', {});
+    spawnEnv(owner.id, 'agy', {});
+    spawnEnv(grantee.id, 'agy', {});
     fs.mkdirSync(path.join(userConfigDir(owner.id, '.gemini')), { recursive: true });
     fs.mkdirSync(path.join(userConfigDir(owner.id, '.hermes')), { recursive: true });
     fs.mkdirSync(path.join(userConfigDir(grantee.id, '.hermes')), { recursive: true });
 
     credentialGrantsDb.grant(owner.id, grantee.id, 'gemini');
-    const home = resolveProviderEnv(grantee.id, 'agy', {}).HOME!;
+    const home = spawnEnv(grantee.id, 'agy', {}).HOME!;
     assert.notEqual(home, userConfigDir(owner.id, ''), 'never the owner root');
     assert.equal(home, userConfigDir(grantee.id, path.join('.grants', String(owner.id))));
     // The granted dir goes to the owner…
@@ -171,11 +176,11 @@ describe('resolveCredentialPrincipal + resolveProviderEnv', () => {
     assert.ok(!fs.existsSync(path.join(home, '.grants')), 'the grant dir is not mirrored into itself');
     assert.equal(resolveCredentialPrincipal(grantee.id, 'agy').grantedBy, owner.id);
     // The owner's own spawn is unaffected.
-    assert.equal(resolveProviderEnv(owner.id, 'agy', {}).HOME, userConfigDir(owner.id, ''));
+    assert.equal(spawnEnv(owner.id, 'agy', {}).HOME, userConfigDir(owner.id, ''));
 
     // Revocation: the link flips back to the grantee's own dir on the next spawn.
     credentialGrantsDb.revoke(owner.id, grantee.id, 'gemini');
-    assert.equal(resolveProviderEnv(grantee.id, 'agy', {}).HOME, userConfigDir(grantee.id, ''));
+    assert.equal(spawnEnv(grantee.id, 'agy', {}).HOME, userConfigDir(grantee.id, ''));
     // With no grants left, that own-credential spawn also swept the grant home.
     assert.ok(!fs.existsSync(home), 'orphaned grant home is swept');
   });
@@ -184,8 +189,8 @@ describe('resolveCredentialPrincipal + resolveProviderEnv', () => {
     // hermes left OWNER_LINKED_PATHS with its body, while the operator's and the
     // owner's ~/.hermes credentials stay on disk. A grant home built before that
     // still points `.hermes` at the OWNER's tree; the next rebuild must take it back.
-    resolveProviderEnv(owner.id, 'agy', {});
-    resolveProviderEnv(grantee.id, 'agy', {});
+    spawnEnv(owner.id, 'agy', {});
+    spawnEnv(grantee.id, 'agy', {});
     const ownerHermes = userConfigDir(owner.id, '.hermes');
     const granteeHermes = userConfigDir(grantee.id, '.hermes');
     fs.mkdirSync(ownerHermes, { recursive: true });
@@ -197,29 +202,29 @@ describe('resolveCredentialPrincipal + resolveProviderEnv', () => {
     fs.symlinkSync(ownerHermes, staleLink);
 
     credentialGrantsDb.grant(owner.id, grantee.id, 'gemini');
-    assert.equal(resolveProviderEnv(grantee.id, 'agy', {}).HOME, grantHome);
+    assert.equal(spawnEnv(grantee.id, 'agy', {}).HOME, grantHome);
     assert.equal(fs.readlinkSync(staleLink), granteeHermes, 'the owner link flips back to the grantee');
 
     // A grantee with no hermes dir of their own keeps no link at all.
     fs.rmSync(staleLink);
     fs.symlinkSync(ownerHermes, staleLink);
     fs.rmSync(granteeHermes, { recursive: true });
-    resolveProviderEnv(grantee.id, 'agy', {});
+    spawnEnv(grantee.id, 'agy', {});
     assert.equal(fs.lstatSync(staleLink, { throwIfNoEntry: false }), undefined, 'the stale owner link is removed');
 
     // And hermes itself can no longer be granted or run on anyone's credential.
     assert.throws(
-      () => resolveProviderEnv(grantee.id, 'hermes' as never, {}),
+      () => spawnEnv(grantee.id, 'hermes' as never, {}),
       (error: unknown) => (error as { code?: string })?.code === 'PROVIDER_ISOLATION_UNAVAILABLE',
     );
     credentialGrantsDb.revoke(owner.id, grantee.id, 'gemini');
-    resolveProviderEnv(grantee.id, 'agy', {});
+    spawnEnv(grantee.id, 'agy', {});
   });
 
   it('opencode: only the data home follows the owner; config/cache/state stay own', () => {
     fs.mkdirSync(userConfigDir(owner.id, '.local/share/opencode'), { recursive: true });
     credentialGrantsDb.grant(owner.id, grantee.id, 'opencode');
-    const env = resolveProviderEnv(grantee.id, 'opencode', {});
+    const env = spawnEnv(grantee.id, 'opencode', {});
     const dataHome = env.XDG_DATA_HOME!;
     assert.equal(fs.readlinkSync(path.join(dataHome, 'opencode')), userConfigDir(owner.id, '.local/share/opencode'));
     assert.equal(env.XDG_CONFIG_HOME, userConfigDir(grantee.id, '.config'));
@@ -232,9 +237,9 @@ describe('resolveCredentialPrincipal + resolveProviderEnv', () => {
     _resetProviderSecretsServerKeyCache();
     setProviderKey(owner.id, 'kimi', 'sk-owner-kimi');
     credentialGrantsDb.grant(owner.id, grantee.id, 'kimi');
-    assert.equal(resolveProviderEnv(grantee.id, 'kimi', { PATH: '/usr/bin' }).KIMI_API_KEY, 'sk-owner-kimi');
+    assert.equal(spawnEnv(grantee.id, 'kimi', { PATH: '/usr/bin' }).KIMI_API_KEY, 'sk-owner-kimi');
     credentialGrantsDb.revoke(owner.id, grantee.id, 'kimi');
-    assert.equal(resolveProviderEnv(grantee.id, 'kimi', { PATH: '/usr/bin' }).KIMI_API_KEY, undefined);
+    assert.equal(spawnEnv(grantee.id, 'kimi', { PATH: '/usr/bin' }).KIMI_API_KEY, undefined);
   });
 
   it('every known provider except qwen and dsh is grantable (T-1906, T-2086); self-grant is refused', () => {
@@ -260,7 +265,7 @@ describe('resolveCredentialPrincipal + resolveProviderEnv', () => {
       assert.deepEqual(resolveCredentialPrincipal(grantee.id, 'qwen'), { principalId: grantee.id, grantedBy: null });
       assert.equal(providerSecretsService.getQwenProfile(grantee.id), null, 'grantee reads their own (empty) slot');
       assert.equal(providerSecretsService.getQwenProfile(owner.id)?.key, ['sk', 'sp-owner-secret-0123456789'].join('-'));
-      const env = resolveProviderEnv(grantee.id, 'qwen', {});
+      const env = spawnEnv(grantee.id, 'qwen', {});
       assert.equal(env.HOME, userConfigDir(grantee.id), 'no grant home for qwen');
       assert.ok(!JSON.stringify(env).includes(['sk', 'sp-owner-secret'].join('-')), 'owner key never reaches the env');
       assert.ok(!listDelegatedOwners(grantee.id).includes(String(owner.id)));
@@ -305,21 +310,21 @@ describe('routes /api/credential-grants — self-scoped wire contract', () => {
 
   it('AT3: revoking or declining ends the grantee\'s warm process on the grantor at once', async () => {
     const killed: string[] = [];
-    let r = await call('PUT', '/cursor/grantees', asOwner, { userIds: [grantee.id] });
+    let r = await call('PUT', '/opencode/grantees', asOwner, { userIds: [grantee.id] });
     assert.equal(r.status, 200);
-    registerWarmCredentialProcess({ userId: grantee.id, unit: 'cursor', principalId: owner.id,
+    registerWarmCredentialProcess({ userId: grantee.id, unit: 'opencode', credentialId: `p${owner.id}-opencode`,
       terminate: (reason) => killed.push(`revoke:${reason}`) });
-    r = await call('DELETE', `/cursor/grantees/${grantee.id}`, asOwner);
+    r = await call('DELETE', `/opencode/grantees/${grantee.id}`, asOwner);
     assert.equal(r.status, 200);
     assert.deepEqual(killed, [`revoke:${WARM_PRINCIPAL_CHANGED}`]);
 
-    r = await call('PUT', '/cursor/grantees', asOwner, { userIds: [grantee.id] });
-    registerWarmCredentialProcess({ userId: grantee.id, unit: 'cursor', principalId: owner.id,
+    r = await call('PUT', '/opencode/grantees', asOwner, { userIds: [grantee.id] });
+    registerWarmCredentialProcess({ userId: grantee.id, unit: 'opencode', credentialId: `p${owner.id}-opencode`,
       terminate: (reason) => killed.push(`decline:${reason}`) });
-    r = await call('PUT', '/cursor/use', asGrantee, { ownerUserId: null });
+    r = await call('PUT', '/opencode/use', asGrantee, { ownerUserId: null });
     assert.equal(r.status, 200);
     assert.deepEqual(killed.at(-1), `decline:${WARM_PRINCIPAL_CHANGED}`);
-    r = await call('PUT', '/cursor/grantees', asOwner, { userIds: [] });
+    r = await call('PUT', '/opencode/grantees', asOwner, { userIds: [] });
   });
 
   it('GET lists grantable providers and the other active members', async () => {
@@ -341,22 +346,22 @@ describe('routes /api/credential-grants — self-scoped wire contract', () => {
     assert.equal(received.ownerUserId, owner.id);
     assert.equal(received.ownerUsername, 'owner-a');
     assert.equal(received.inUse, true);
-    assert.equal(resolveProviderEnv(grantee.id, 'codex', {}).CODEX_HOME, userConfigDir(owner.id, '.codex'));
+    assert.equal(spawnEnv(grantee.id, 'codex', {}).CODEX_HOME, userConfigDir(owner.id, '.codex'));
 
     // Grantee switches back to their own credential.
     r = await call('PUT', '/codex/use', asGrantee, { ownerUserId: null });
     assert.equal(r.json.data.received.find((g: { provider: string }) => g.provider === 'codex').declined, true);
-    assert.equal(resolveProviderEnv(grantee.id, 'codex', {}).CODEX_HOME, userConfigDir(grantee.id, '.codex'));
+    assert.equal(spawnEnv(grantee.id, 'codex', {}).CODEX_HOME, userConfigDir(grantee.id, '.codex'));
     // ...and the owner sees the answer.
     r = await call('GET', '/', asOwner);
     assert.equal(r.json.data.given.find((g: { userId: number }) => g.userId === grantee.id).declined, true);
 
     // Grantee picks it up again, then the owner shrinks the set.
     await call('PUT', '/codex/use', asGrantee, { ownerUserId: owner.id });
-    assert.equal(resolveProviderEnv(grantee.id, 'codex', {}).CODEX_HOME, userConfigDir(owner.id, '.codex'));
+    assert.equal(spawnEnv(grantee.id, 'codex', {}).CODEX_HOME, userConfigDir(owner.id, '.codex'));
     r = await call('PUT', '/codex/grantees', asOwner, { userIds: [third.id] });
     assert.deepEqual(r.json.data.given.map((g: { userId: number }) => g.userId), [third.id]);
-    assert.equal(resolveProviderEnv(grantee.id, 'codex', {}).CODEX_HOME, userConfigDir(grantee.id, '.codex'));
+    assert.equal(spawnEnv(grantee.id, 'codex', {}).CODEX_HOME, userConfigDir(grantee.id, '.codex'));
     r = await call('DELETE', `/codex/grantees/${third.id}`, asOwner);
     assert.deepEqual(r.json.data.given, []);
   });
@@ -372,7 +377,7 @@ describe('routes /api/credential-grants — self-scoped wire contract', () => {
     // inUse comes from resolveCredentialPrincipal(caller, 'gemini'): it only holds
     // because isGrantableKey accepts the unit key as well as the provider key.
     assert.equal(received.inUse, true);
-    assert.equal(resolveProviderEnv(grantee.id, 'agy', {}).HOME,
+    assert.equal(spawnEnv(grantee.id, 'agy', {}).HOME,
       userConfigDir(grantee.id, path.join('.grants', String(owner.id))));
 
     r = await call('DELETE', `/gemini/grantees/${grantee.id}`, asOwner);

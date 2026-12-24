@@ -11,73 +11,22 @@ import { fileURLToPath } from 'node:url';
 
 import { assertNoNonterminalOidTransaction, writeOidControlJournal } from './oid-control-journal.mjs';
 
+import { exchangePaths } from './lib/atomic-exchange-capability.mjs';
 import { bundleOidControlCapsule } from './lib/oid-control-bundle.mjs';
 import { verifyOidCapsuleModuleClosure } from './server-build-atomic.mjs';
 const productionCapsule = bundleOidControlCapsule(path.resolve(import.meta.dirname, '..'), verifyOidCapsuleModuleClosure).bytes;
 const BUILD = 'b'.repeat(64);
 const PREVIOUS = 'c'.repeat(64);
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
-const helperRoots = [];
-
-after(() => {
-    for (const root of helperRoots) rmSync(root, { recursive: true, force: true });
-});
-
-function nativeMvSupportsExchange() {
-    const result = spawnSync('/usr/bin/mv', ['--help'], { encoding: 'utf8' });
-    return result.status === 0 && result.stdout.includes('--exchange') && result.stdout.includes('--no-copy');
-}
-
-function buildRenameExchangeHelper() {
-    if (process.platform !== 'linux') throw new Error('rename_exchange_test_helper_requires_linux');
-    const root = mkdtempSync(path.join(process.env.TMPDIR || '/var/tmp', 'oid-capsule-exchange-'));
-    helperRoots.push(root);
-    const output = path.join(root, 'rename-exchange');
-    const source = fileURLToPath(new URL('./test-fixtures/rename-exchange.c', import.meta.url));
-    const compiled = spawnSync('/usr/bin/cc', ['-O2', '-Wall', '-Wextra', '-Werror', '-o', output, source], {
-        encoding: 'utf8',
-    });
-    if (compiled.status !== 0) {
-        throw new Error(`rename_exchange_test_helper_compile_failed:${compiled.stderr.trim()}`);
-    }
-    return output;
-}
-
-let compiledExchangeHelper = null;
-function exchangeProgram({ forceHelper = false } = {}) {
-    if (!forceHelper && nativeMvSupportsExchange()) return '/usr/bin/mv';
-    compiledExchangeHelper ||= buildRenameExchangeHelper();
-    return compiledExchangeHelper;
-}
-
-function exchangeForTest(left, right, options) {
-    return spawnSync(exchangeProgram(options), ['--exchange', '--no-copy', '-T', left, right], {
-        encoding: 'utf8',
-    });
-}
-
-function capsuleWithExchangeProgram(program) {
+/** The production capsule on a host whose mv lacks --exchange: only the pinned mv path is replaced. */
+function capsuleWithoutMvExchange() {
     const source = productionCapsule.toString('utf8');
-    // esbuild may rename the imported `spawn` binding when it bundles the capsule
-    // (e.g. `spawn2` after caac8feae added child_process imports), so anchor on the
-    // pinned /usr/bin/mv literal and preserve whatever identifier is emitted rather
-    // than matching a fixed `spawn(`. Assert exactly one hit so a future capsule
-    // that moves or duplicates this call fails loudly instead of silently skipping.
-    const pattern = /(spawn\d*)\((["'])\/usr\/bin\/mv\2,/g;
-    const hits = source.match(pattern) ?? [];
-    assert.equal(hits.length, 1,
-        `test transport must replace exactly one pinned /usr/bin/mv spawn, found ${hits.length}`);
-    const replaced = source.replace(pattern, `$1($2${program}$2,`);
-    assert.notEqual(replaced, source, 'test transport must replace the pinned production mv command');
-    return Buffer.from(replaced);
+    const pinned = /mv: "\/usr\/bin\/mv"/g;
+    assert.equal(source.match(pinned)?.length, 3, 'every capsule exchange pins /usr/bin/mv');
+    return Buffer.from(source.replace(pinned, 'mv: "/usr/bin/false"'));
 }
 
-function capsuleForTestHost() {
-    if (nativeMvSupportsExchange()) return productionCapsule;
-    return capsuleWithExchangeProgram(exchangeProgram());
-}
-
-const capsule = capsuleForTestHost();
+const capsule = productionCapsule;
 
 const argvSafe = Buffer.from(`#!/usr/bin/env bash
 printf '%s\\0' "$@" >> "$NASSAJ_CAPSULE_REPO_ROOT/safe-argv"
@@ -424,7 +373,7 @@ test('prepared and rollback_prepared crash seams with candidate live determinist
         const value = fixture();
         const oldNonce = '8'.repeat(64);
         const journal = path.join(value.root, '.git', `nassaj-oid-control-transaction-7-${oldNonce}.json`);
-        const exchanged = exchangeForTest(value.candidate, value.live);
+        const exchanged = exchangePaths(value.candidate, value.live);
         assert.equal(exchanged.status, 0, exchanged.stderr);
         writeOidControlJournal(journal, {
             schema: 'nassaj-oid-control-transaction/v1', state, sequence: 7,
@@ -518,35 +467,14 @@ test('capsule source has no mutable-root or self-location fallback', () => {
     const source = productionCapsule.toString('utf8');
     assert.doesNotMatch(source, /import\.meta|BASH_SOURCE|fileURLToPath/);
     assert.doesNotMatch(source, /from ['"]\.\.?\//);
-    // esbuild may rename the imported `spawn` binding (e.g. `spawn2`); assert the
-    // pinned mv command shape without pinning the emitted identifier.
-    assert.match(source, /spawn\d*\(['"]\/usr\/bin\/mv['"], \[['"]--exchange['"], ['"]--no-copy['"], ['"]-T['"]/);
+    assert.match(source, /args: \["--exchange", "--no-copy", "-T", left, right\]/);
+    assert.match(source, /renameat2 exchange failed/);
     assert.match(source, /lastIndexOf\(['"]\)['"]\)/);
     assert.match(source, /fields\[19\]/);
     assert.doesNotMatch(source, /split\(' '\)\[21\]/);
 });
 
-test('Linux renameat2 fixture preserves a real directory exchange on hosts without modern GNU mv', () => {
-    const root = mkdtempSync(path.join(process.env.TMPDIR || '/var/tmp', 'oid-capsule-exchange-proof-'));
-    try {
-        const left = path.join(root, 'left');
-        const right = path.join(root, 'right');
-        mkdirSync(left); mkdirSync(right);
-        writeFileSync(path.join(left, 'identity'), 'left');
-        writeFileSync(path.join(right, 'identity'), 'right');
-        const before = { left: statSync(left).ino, right: statSync(right).ino };
-        const exchanged = exchangeForTest(left, right, { forceHelper: true });
-        assert.equal(exchanged.status, 0, exchanged.stderr);
-        assert.equal(statSync(left).ino, before.right);
-        assert.equal(statSync(right).ino, before.left);
-        assert.equal(readFileSync(path.join(left, 'identity'), 'utf8'), 'right');
-        assert.equal(readFileSync(path.join(right, 'identity'), 'utf8'), 'left');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
-
-test('capsule rollback uses the Linux renameat2 test transport when GNU mv lacks exchange', async () => {
+test('capsule activates and rolls back through Perl renameat2 when GNU mv lacks exchange', async () => {
     const value = fixture();
     try {
         const safe = Buffer.from(`#!/usr/bin/env bash
@@ -556,7 +484,7 @@ count=$((count + 1)); printf '%s' "$count" > "$counter"
 [ "$count" -lt 2 ] && exit 0
 exit 6
 `);
-        const fallbackCapsule = capsuleWithExchangeProgram(exchangeProgram({ forceHelper: true }));
+        const fallbackCapsule = capsuleWithoutMvExchange();
         const result = await runCapsule(value, safe, {}, {}, fallbackCapsule);
         assert.equal(result.code, 0, result.stderr);
         const journal = JSON.parse(readFileSync(journalFile(value)));

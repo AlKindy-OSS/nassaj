@@ -31,6 +31,8 @@ export type ClaudeSelectionLostReason = 'grant_unavailable' | 'grantor_not_linke
 
 export type ClaudeCredentialOptions = {
   options: ClaudeCredentialOption[];
+  /** Previous owner for the guarded legacy confirmation, never an ADR-273 credential. */
+  confirmableOwnerId?: number;
   selectionLost: { ownerUserId: number; reason: ClaudeSelectionLostReason } | null;
 };
 
@@ -74,6 +76,12 @@ function readLostReason(value: unknown): ClaudeSelectionLostReason {
   return value === 'grantor_not_linked' || value === 'own_settings_credential' ? value : 'grant_unavailable';
 }
 
+/** A temporary quota outage says nothing about whether the subscription is linked. */
+export function ownIsLinked(options: ClaudeCredentialOption[]): boolean {
+  const own = options.find((option) => option.source.kind === 'own');
+  return own?.code === null || own?.code === 'CLAUDE_USAGE_UNAVAILABLE';
+}
+
 /** The options payload in a safe form; malformed rows are dropped, never guessed. */
 export function parseClaudeCredentialOptions(payload: unknown): ClaudeCredentialOptions {
   const bag = asBag(payload) ?? {};
@@ -82,8 +90,14 @@ export function parseClaudeCredentialOptions(payload: unknown): ClaudeCredential
     : [];
   const lostBag = asBag(bag.selectionLost);
   const lostOwner = lostBag ? asUserId(lostBag.ownerUserId) : null;
+  // Inspect the original row count and id before parsing can hide extra keys or named credentials.
+  const only = Array.isArray(bag.options) && bag.options.length === 1 ? asBag(bag.options[0]) : null;
+  const canConfirm = only && !('credentialId' in only) && asBag(bag.selected)?.kind === 'own'
+    && options[0]?.active && options[0].code === only.code && ownIsLinked(options)
+    && lostBag?.reason === 'grant_unavailable';
   return {
     options,
+    ...(canConfirm && lostOwner !== null ? { confirmableOwnerId: lostOwner } : {}),
     selectionLost: lostBag && lostOwner !== null
       ? {
           ownerUserId: lostOwner,

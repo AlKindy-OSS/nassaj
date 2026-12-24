@@ -127,8 +127,8 @@ test('an overlay outside the session project grants nothing', async () => {
   const other = path.join(base, 'other');
   await mkdir(other, { recursive: true });
   const image = await imageIn(overlay, 'foreign.png');
-  sessions.set('cursor-foreign', { provider: 'cursor', projectRoot: other, overlayCwd: overlay });
-  assert.equal((await fetchImage('cursor-foreign', image)).status, 403);
+  sessions.set('opencode-foreign', { provider: 'opencode', projectRoot: other, overlayCwd: overlay });
+  assert.equal((await fetchImage('opencode-foreign', image)).status, 403);
 });
 
 test('a Claude session keeps the transcript-only overlay rule', () => {
@@ -142,11 +142,10 @@ test('a Claude session keeps the transcript-only overlay rule', () => {
 /** Each tool-capable non-Claude spawn site and the env expression it must hand the child. */
 const SPAWN_SITES = [
   ['../openai-codex.js', 'withAssistantImageDir(spawnEnv, workingDirectory)'],
-  ['../cursor-cli.js', "withAssistantImageDir(resolveProviderEnv(assertModelRunActor(ws?.userId), 'cursor'"],
-  ['../agy-cli.js', "withAssistantImageDir(resolveProviderEnv(assertModelRunActor(userId), 'agy', process.env), cleanCwd)"],
+  ['../agy-cli.js', "withAssistantImageDir(resolveProviderEnv(assertModelRunActor(userId), 'agy', process.env, 'chat',"],
   ['../modules/providers/list/antigravity/agy-acp-runner.js',
-    "withAssistantImageDir(resolveProviderEnv(member, 'agy', process.env), cwd)"],
-  ['../opencode-cli.js', "'opencode'), workingDir);"],
+    "withAssistantImageDir(resolveProviderEnv(member, 'agy', process.env, 'chat', { credential: handle }), cwd)"],
+  ['../opencode-cli.js', "'opencode', options.sessionId) }), workingDir);"],
 ];
 
 for (const [file, wiring] of SPAWN_SITES) {

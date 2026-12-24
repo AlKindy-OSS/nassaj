@@ -11,7 +11,7 @@
  *     (no existence oracle, never 403).
  *   - The 6th running terminal → 409 terminal_limit_reached; deleting one
  *     reopens the slot.
- *   - A nonexistent cwd and a KNOWN private project invisible to the caller
+ *   - A nonexistent cwd and a registered project the caller cannot write in
  *     → the IDENTICAL 400 invalid_cwd body (fail-indistinguishable).
  *   - Validation: invalid_title / invalid_initial_command with the
  *     {"error","code"} envelope; DELETE → 204 and kills the PTY.
@@ -25,7 +25,7 @@ import fs from 'node:fs';
 import { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import test, { mock } from 'node:test';
+import test, { after, mock } from 'node:test';
 
 import express from 'express';
 
@@ -77,6 +77,7 @@ mock.module('@/services/isolation/resolve-provider-env.js', {
 
 mock.module('@/services/isolation/provider-cage-wiring.js', {
   namedExports: {
+    buildCagedSdkSpawn: () => { throw new Error('unexpected SDK spawn in a terminal'); },
     resolveCagedLaunch: (spec: { cmd: string; args?: string[] }) => ({
       cmd: spec.cmd,
       args: spec.args ?? [],
@@ -84,17 +85,23 @@ mock.module('@/services/isolation/provider-cage-wiring.js', {
   },
 });
 
-const registeredProjects = new Map<string, { project_id: string }>();
-let visibleResult = true;
+let writableResult = true;
 let sessionAccessAllowed = true;
 let sessionAccessCalls = 0;
 const databaseExports = await import('@/modules/database/index.js');
+// The launch gate looks for the project holding the folder (ADR-282): give it an empty database.
+const databaseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'term-db-'));
+process.env.DATABASE_PATH = path.join(databaseDir, 'auth.db');
+await databaseExports.initializeDatabase();
+after(() => {
+  databaseExports.closeConnection();
+  fs.rmSync(databaseDir, { recursive: true, force: true });
+});
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...databaseExports,
     projectsDb: {
-      getProjectPath: (projectPath: string) => registeredProjects.get(projectPath) ?? null,
-      isProjectVisibleToUser: () => visibleResult,
+      isProjectWritableByUser: () => writableResult,
       getVisibleProjectPaths: () => [],
     },
     userDb: {
@@ -160,8 +167,7 @@ async function buildServer() {
 function resetAll(): void {
   registry.resetStandaloneTerminalsForTest();
   spawnCalls.length = 0;
-  registeredProjects.clear();
-  visibleResult = true;
+  writableResult = true;
   sessionAccessAllowed = true;
   sessionAccessCalls = 0;
   currentUserId = 1;
@@ -282,8 +288,8 @@ test('nonexistent cwd and invisible private-project cwd return the IDENTICAL 400
     });
     assert.equal(missing.status, 400);
 
-    registeredProjects.set(privateDir, { project_id: 'proj-x' });
-    visibleResult = false;
+    databaseExports.projectsDb.createProjectPath(privateDir, 'proj-x');
+    writableResult = false;
     const invisible = await srv.request('POST', '/api/terminals', { cwd: privateDir });
     assert.equal(invisible.status, 400);
 
@@ -291,8 +297,8 @@ test('nonexistent cwd and invisible private-project cwd return the IDENTICAL 400
     assert.deepEqual(missing.json, { error: 'Invalid working directory', code: 'invalid_cwd' });
     assert.equal(spawnCalls.length, 0, 'nothing spawned on refusal');
 
-    // The same directory, visible ⇒ 201 (the gate, not the path, refused it).
-    visibleResult = true;
+    // The same directory, writable ⇒ 201 (the gate, not the path, refused it).
+    writableResult = true;
     const visible = await srv.request('POST', '/api/terminals', { cwd: privateDir });
     assert.equal(visible.status, 201);
   } finally {

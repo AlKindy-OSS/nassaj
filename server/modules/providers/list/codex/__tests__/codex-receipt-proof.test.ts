@@ -692,6 +692,31 @@ test('B-2038 I-10: a steer accepted at the turn end runs in the server\'s follow
     'an aborted follow-up stays invalid');
 });
 
+test('ADR-275 S13c: a reply a Stop hook sent back is not the turn\'s last one; the receipt holds', () => {
+  const steerText = '<nassaj-steer from="bob" role="member">\nlate note\n</nassaj-steer>';
+  const steerHashes = new Set([codexReceiptPayloadHash(steerText)!]);
+  const started = (turn: string) => ({ type: 'event_msg', payload: { type: 'task_started', turn_id: turn } });
+  const hookPrompt = (turn: string, provenance: object = { type: 'harness', hook: true }) => ({ type: 'response_item', payload: {
+    type: 'message', id: `hook-${turn}`, role: 'user', content: [{ type: 'input_text', text: '<hook_prompt>go on</hook_prompt>' }],
+    internal_chat_message_metadata_passthrough: { turn_id: turn, content_item_metadata: [{ provenance }] },
+  } });
+  const steer = { type: 'response_item', payload: { type: 'message', id: 'steer-2', role: 'user', content: [{ type: 'input_text', text: steerText }],
+    internal_chat_message_metadata_passthrough: { turn_id: 'turn-two', content_item_kinds: ['user.text'] } } };
+  const sentBack = (turn: string) => {
+    const [final, done] = ending(turn);
+    return [{ ...final, payload: { ...final.payload, id: `early-${turn}` } }, hookPrompt(turn), final, done];
+  };
+  const prove = (rows: unknown[]) => codexUserProofFromJsonl(encode(rows), 'receipt-session', 'resume', hash, steerHashes);
+  const run = [started('turn-one'), human(), ...sentBack('turn-one')];
+
+  assert.equal(prove(run)?.userMessageId, 'native-user');
+  assert.equal(prove([...run, started('turn-two'), steer, ...sentBack('turn-two')])?.userMessageId, 'native-user', 'in a follow-up turn too');
+  assert.equal(prove([hookPrompt('turn-one'), human(), ...ending()]), null, 'never before the user');
+  assert.equal(prove([...run, { ...hookPrompt('turn-one'), payload: { ...hookPrompt('turn-one').payload, id: 'late' } }]), null, 'never after the turn ended');
+  assert.equal(prove([human(), ending()[0], hookPrompt('turn-one')]), null, 'the reply after it is still owed');
+  assert.equal(prove([human(), hookPrompt('turn-one', { type: 'user' }), ...ending()]), null, 'only what Codex marks as a hook\'s');
+});
+
 test('B-2038 I-10: inside a follow-up turn no other turn id may appear', () => {
   const steerText = '<nassaj-steer from="bob" role="member">\nlate note\n</nassaj-steer>';
   const started = (turn: string) => ({ type: 'event_msg', payload: { type: 'task_started', turn_id: turn } });

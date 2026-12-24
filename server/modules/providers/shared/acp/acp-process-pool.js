@@ -156,14 +156,6 @@ function rekeyEntry(ctx, entry, nextKey) {
   if (!entry.dead) ctx.entries.set(nextKey, entry);
 }
 
-function killMemberEntries(ctx, userId, { cwdPrefix = null, reason = 'member_revoked' } = {}) {
-  const base = cwdPrefix ? cwdPrefix.replace(/\/+$/, '') : null;
-  const inScope = (e) => !base || e.cwd === base || String(e.cwd).startsWith(`${base}/`);
-  const victims = [...ctx.entries.values()].filter((e) => e.userId === userId && inScope(e));
-  victims.forEach((e) => killEntry(ctx, e, reason));
-  return victims.length;
-}
-
 /** ADR-233: kills every entry `shouldKill` answers true for (fail closed on a throw). */
 function killEntriesWhere(ctx, shouldKill, { reason = 'access_revoked' } = {}) {
   const victims = [...ctx.entries.values()].filter((e) => {
@@ -175,6 +167,11 @@ function killEntriesWhere(ctx, shouldKill, { reason = 'access_revoked' } = {}) {
   });
   victims.forEach((e) => killEntry(ctx, e, reason));
   return victims.length;
+}
+
+/** Kills the member's entries whose working folder is `inScope` (default: all; fail closed on a throw). */
+function killMemberEntries(ctx, userId, { inScope = () => true, reason = 'member_revoked' } = {}) {
+  return killEntriesWhere(ctx, (e) => e.userId === userId && inScope(e.cwd), { reason });
 }
 
 /** Kills idle entries now; retires busy ones (killed at release). */

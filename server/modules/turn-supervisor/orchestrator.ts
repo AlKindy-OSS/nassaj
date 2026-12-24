@@ -6,6 +6,7 @@ import { createFencedCaptureOnlyWriter } from './adapters/capture-only-writer.js
 import type {
   TurnProvider,
   TurnAdapterInvoke,
+  TurnAdapterProbeRequest,
   TurnAdapterResult,
   TurnCapabilityToken,
 } from './adapters/types.js';
@@ -28,6 +29,8 @@ export type OrchestratorInput = {
   readonly coordinationLevel: CoordinationLevel;
   readonly prompt: string;
   readonly userId: number;
+  /** The credential the turn's entry point admitted (ADR-273 §3.1). */
+  readonly credential?: TurnAdapterProbeRequest['credential'];
   readonly turn: TurnRecord;
   readonly run: RunRecord;
   readonly writerEpoch: number;
@@ -48,7 +51,7 @@ export type OrchestratorOutput = {
 };
 
 type Registry = {
-  probe(input: { provider: string; userId: string | number }): Promise<{
+  probe(input: TurnAdapterProbeRequest): Promise<{
     available: boolean;
     capability?: TurnCapabilityToken;
   }>;
@@ -283,7 +286,9 @@ export class TurnOrchestrator {
   ): Promise<TurnAdapterResult> {
     const accepts = () => this.deps.writerFence.accepts(input.run.runId, input.writerEpoch);
     if (!accepts()) throw new TurnOrchestratorError('STALE_WRITER');
-    const probe = await this.deps.registry.probe({ provider: target.provider, userId: input.userId });
+    const probe = await this.deps.registry.probe({
+      provider: target.provider, userId: input.userId, credential: input.credential,
+    });
     if (!probe.available || !probe.capability) throw new TurnOrchestratorError('PROVIDER_UNAVAILABLE');
     const writer = createFencedCaptureOnlyWriter(accepts);
     const result = await this.deps.registry.invoke({

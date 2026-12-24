@@ -29,10 +29,12 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 
+import { declaredCapabilitiesOf } from '../../../../shared/harness-capabilities.contract';
 import { authenticatedFetch } from '../../../utils/api';
+import { getProviderCapabilities } from '../constants/providerCapabilities';
 
 import { isDshCloudModel } from './dshTurnModel';
-import { consumePendingModelStamp } from './pendingModelStamp';
+import { consumeCreatedClaudeModel, consumePendingModelStamp } from './pendingModelStamp';
 
 interface ActiveModelApiResponse {
   success: boolean;
@@ -155,7 +157,6 @@ export function useSessionActiveModel(
     }
 
     if (provider === 'dsh') {
-      if (!prevSidRef.current) consumePendingModelStamp();
       prevSidRef.current = sid;
       setIsLoading(false);
       setChanged(false);
@@ -173,9 +174,18 @@ export function useSessionActiveModel(
     // `session_created`. Only applies on a null→id transition (`prevSidRef`
     // was empty) — switching between two ALREADY-open sessions always falls
     // through to the normal fetch below, and opening an existing session
-    // directly never finds a stamp here (nothing wrote one this tab).
+    // directly finds a stamp only while a first send of this tab still waits
+    // for its chat (or was refused before it had one).
+    //
+    // T-2274: for Antigravity that stamp must not reach the saved chat opened
+    // meanwhile: the level button derives the id it SAVES from what is shown.
+    // A new agy chat always appears first under the server's temporary
+    // `agy_<ms>_<random>` id (agy-cli.js generateNassajSessionId), so only
+    // such an id reads the stamp; a saved chat leaves it and asks the server.
     if (!prevSidRef.current) {
-      const stamped = consumePendingModelStamp();
+      const stamped = getProviderCapabilities(provider).effort.fromModel
+        ? sid.startsWith('agy_') && consumePendingModelStamp('antigravity')
+        : declaredCapabilitiesOf(provider)?.pendingModelStamp === 'confirmed_session' && consumeCreatedClaudeModel(sid);
       if (stamped) {
         prevSidRef.current = sid;
         setDisplayModel(stamped);

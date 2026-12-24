@@ -65,6 +65,7 @@ function setDeps(over: Partial<InstallDeps>, realVerify = false): void {
     resolveBinary: (id) => notInstalled(id)(),
     audit: (action, metadata) => { audits.push({ action, metadata }); },
     cleanEnv: () => ({ KEEP: '1' }),
+    newestOpenCodeAsset: async () => ({ ...OPENCODE_COMPAT_ASSET, version: '2.91.7' }),
     fetchImpl: scriptFetch(SCRIPT),
     verifyInstalled: async () => '9.9.9',
     ...over,
@@ -100,11 +101,8 @@ test('display-command parity: every script source URL is the command the UI show
   assert.ok(Object.isFrozen(HARNESS_INSTALL_SOURCES) && Object.isFrozen(HARNESS_INSTALL_INFO));
 });
 
-test('B-2078: the manual OpenCode command installs the pinned gen-1 release, not OpenCode 2', () => {
-  const shown = HARNESS_INSTALL_INFO.opencode.command;
-  assert.ok(shown.startsWith('curl -fsSL https://opencode.ai/install | bash -s -- '), shown);
-  assert.ok(shown.endsWith(` --version ${OPENCODE_COMPAT_ASSET.version}`), `${shown} names the asset pin`);
-  assert.match(OPENCODE_COMPAT_ASSET.version, /^1\./u);
+test('manual OpenCode installation follows the official latest installer', () => {
+  assert.equal(HARNESS_INSTALL_INFO.opencode.command, 'curl -fsSL https://opencode.ai/install | bash');
 });
 
 test('C5/ADR-215 §3.5: allow-list env drops vendor keys and pins HOME, TMPDIR and PATH', () => {
@@ -262,10 +260,11 @@ test('codex: the timeout SIGKILLs the whole process group (real runner)', async 
   }
 });
 
-test('C1: opencode installs the pinned asset at ~/.opencode/bin/opencode (0755 dirs)', async () => {
+test('C1: opencode installs the latest asset at ~/.opencode/bin/opencode (0755 dirs)', async () => {
   let dest = '';
   setDeps({
     installCompatAsset: async (opts) => {
+      assert.equal(opts.spec?.version, '2.91.7');
       dest = opts.destPath;
       fs.writeFileSync(opts.destPath, 'bin', { mode: 0o755 });
     },
@@ -282,7 +281,7 @@ test('C1: opencode digest mismatch fails and leaves the destination untouched', 
   const spec = { ...OPENCODE_COMPAT_ASSET, size: body.length };
   setDeps({
     installCompatAsset,
-    compatAsset: spec,
+    newestOpenCodeAsset: async () => spec,
     fetchImpl: (async () => respond(200, body.toString(), { 'content-length': String(body.length) })) as typeof fetch,
   });
   const job = startHarnessInstall('opencode', { userId: 1 });
@@ -314,7 +313,7 @@ test('C3/C8: refusals happen before any job, download or lease', () => {
   setDeps({ isPlatform: () => true });
   assert.throws(() => startHarnessInstall('codex', { userId: 1 }), { code: 'PLATFORM_MODE_UNSUPPORTED', statusCode: 403 });
   setDeps({});
-  assert.throws(() => startHarnessInstall('cursor', { userId: 1 }), { code: 'HARNESS_NOT_INSTALLABLE' });
+  assert.throws(() => startHarnessInstall('glm', { userId: 1 }), { code: 'HARNESS_NOT_INSTALLABLE' });
   acquireHarnessLease('codex', 'other-job');
   assert.throws(() => startHarnessInstall('codex', { userId: 1 }),
     (e: { code?: string; details?: { activeJobId?: string } }) =>
@@ -347,6 +346,24 @@ test('C8: boot removes only old own install staging dirs', () => {
     fs.utimesSync(path.join(parent, 'other-dir'), old, old);
     assert.equal(removeOrphanInstallDirs(parent), 1);
     assert.deepEqual(fs.readdirSync(parent).sort(), ['nassaj-harness-install-new', 'other-dir']);
+  } finally {
+    fs.rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test('C8: boot removes what a crashed OpenCode update left, same age and owner rules', () => {
+  const parent = fs.mkdtempSync(path.join('/var/tmp', 'update-orphans-'));
+  try {
+    const job = (n: number) => `nassaj-harness-${String(n).repeat(8)}-1111-4111-8111-111111111111`;
+    const old = new Date(Date.now() - 60 * 60 * 1000);
+    for (const name of [job(1), 'nassaj-opencode2-selftest-AbC123', 'nassaj-harness-notes']) {
+      fs.mkdirSync(path.join(parent, name));
+      fs.utimesSync(path.join(parent, name), old, old);
+    }
+    fs.mkdirSync(path.join(parent, job(2)));
+    fs.symlinkSync('/etc', path.join(parent, 'nassaj-opencode2-selftest-link'));
+    assert.equal(removeOrphanInstallDirs(parent, 30 * 60 * 1000), 2);
+    assert.deepEqual(fs.readdirSync(parent).sort(), [job(2), 'nassaj-harness-notes', 'nassaj-opencode2-selftest-link']);
   } finally {
     fs.rmSync(parent, { recursive: true, force: true });
   }

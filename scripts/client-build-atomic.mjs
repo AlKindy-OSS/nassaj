@@ -27,7 +27,7 @@ import { previewControlPaths, recordPreviewLedgerEvent, recordPublishBaseGuardDe
 import { releaseBuiltAt } from './lib/release-generation/source-date.mjs';
 import { readMutableWatcherInhibit } from './client-isolated-publish.mjs';
 import { gitControlPath } from './git-control-root.mjs';
-import { supportsAtomicExchange } from './lib/atomic-exchange-capability.mjs';
+import { ATOMIC_EXCHANGE_REQUIREMENT, exchangePaths, supportsAtomicExchange } from './lib/atomic-exchange-capability.mjs';
 import {
     VITE_HEAP_LIMIT_MB, VITE_MEASURED_PEAK_HEAP_MB, VITE_NON_HEAP_OVERHEAD_MB,
 } from './lib/vite-build-memory.mjs';
@@ -326,7 +326,7 @@ export function assertGenerationCurrent(file, expected) {
 
 export function assertExchangeSupport(liveDir = LIVE_DIR, generationsDir = GENERATIONS_DIR) {
     if (!supportsAtomicExchange()) {
-        throw new Error('GNU mv with --exchange and --no-copy is required.');
+        throw new Error(ATOMIC_EXCHANGE_REQUIREMENT);
     }
     if (!existsSync(liveDir) || !statSync(liveDir).isDirectory()) throw new Error(`Live directory is absent: ${liveDir}`);
     mkdirSync(generationsDir, { recursive: true });
@@ -336,7 +336,7 @@ export function assertExchangeSupport(liveDir = LIVE_DIR, generationsDir = GENER
 /** Exchange two existing directories atomically. There is deliberately no copy fallback. */
 export function promoteWithExchange(stagedDir, liveDir = LIVE_DIR) {
     assertLegacyNodePublication(path.dirname(liveDir));
-    const result = spawnSync('mv', ['--exchange', '--no-copy', '-T', stagedDir, liveDir], { encoding: 'utf8' });
+    const result = exchangePaths(stagedDir, liveDir);
     if (result.status !== 0) throw new Error(`Atomic exchange failed: ${(result.stderr || result.stdout).trim()}`);
 }
 

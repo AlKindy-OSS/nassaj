@@ -21,8 +21,10 @@ const tmpDir = await mkdtemp(path.join(process.env.NASSAJ_TEST_TMP || tmpdir(), 
 process.env.DATABASE_PATH = path.join(tmpDir, 'db.sqlite');
 
 const { closeConnection, getConnection, initializeDatabase } = await import('@/modules/database/index.js');
-const { createHostContainment, describeFences } = await import('@/modules/execution-permissions/index.js');
+const { acknowledgeSessionFence, createHostContainment, describeFences, describeSessionFence } = await import('@/modules/execution-permissions/index.js');
 const { createSessionPermissionFenceRouter } = await import('./session-permission-fence.routes.js');
+// eslint-disable-next-line boundaries/no-unknown -- shared test helper of the platform folder.
+const { onSimulatedWindows } = await import('@/platform/__tests__/simulated-windows.js');
 
 closeConnection();
 await initializeDatabase();
@@ -135,6 +137,20 @@ test('GET hides an unknown session (404) and reports no fence for a clean sessio
   assert.equal((await call('GET', '/api/sessions/bad%20id/permission-fence')).status, 404);
   const clean = await call('GET', `/api/sessions/${SESSION}/permission-fence`);
   assert.deepEqual(clean.body, { fenced: false, canAcknowledge: false });
+});
+
+test('Windows has no process proof: the panel points to the owner, never to a retry (T-2255)', async () => {
+  fenceSession(seedDecision({ child: 4242 }));
+  const host = createHostContainment(() => true);
+  await onSimulatedWindows(() => {
+    const view = describeSessionFence(db, { sessionId: SESSION, requesterUserId: 2, canWrite: true }, host);
+    assert.equal(view.containment, 'not_provable');
+    assert.throws(() => acknowledgeSessionFence(db, { sessionId: SESSION, actorUserId: 2, actorDeviceSessionId: null }, host),
+      { reason: 'not_provable' });
+  });
+  assert.ok(fenceRow());
+  clearFences();
+  db.prepare("UPDATE permission_launch_decisions SET terminal_outcome = 'failed'").run();
 });
 
 test('GET describes the session fence without paths; only writers may acknowledge', async () => {

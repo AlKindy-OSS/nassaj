@@ -13,9 +13,11 @@ import assert from 'node:assert/strict';
 // ADR-213 (T-2037): the shell_oneshot_runs table + index (durable one-shot runId ledger).
 // B-213: the run_liveness table (durable run liveness ledger), right after the one-shot ledger.
 // T-2202: the push_subscriptions probe, the event_level ALTER, push_outbox (table + two indexes).
+// ADR-281 (T-2275): reminders (table + due index), right after the push outbox.
 // ADR-H20 (S6): sso_device_sessions, sso_device_session_idp_sids and oidc_logout_jtis (table + index each).
 // ADR-219 S1 (T-2072): peer_messages (table + four indexes), peer_session_cost_totals, peer_agent_origin_hops, session_permission_modes.
 // ADR-219 P2 (T-2208): the session_permission_modes probe and the peer_parked_at ALTER (park after Stop).
+// ADR-219 P2 (T-2276): a peer_messages probe and the run_user_id ALTER (whose account a message runs on), right after it.
 // ADR-219 P2a-min (T-2074): peer_holds (table + four indexes), the peer_messages probe and the hold_id ALTER.
 // ADR-241 (B-1880): the session_purge_queue table and four purge lookup indexes (one per exec).
 // ADR-240 D1 (B-1881): three DROP TRIGGER IF EXISTS for the API-key generation triggers the
@@ -58,6 +60,15 @@ import assert from 'node:assert/strict';
 // engine_retention_pin_restored (prepared INSERT, metadata fileClass/oldValue/newValue only, no
 // personal data); it lands after the SSO proof pruning and before turn-supervisor recovery. No
 // isolated user dir exists in the fixture, so exactly one row; a pinned host records none.
+// ADR-273 (T-2260): scheduled_messages gains the nullable credential_id (create text + guarded ALTER);
+// after the T-2159 selections, the credential registry: four tables and three indexes (one per exec),
+// then one INSERT OR IGNORE ... SELECT per shareable unit (7) that gives each member their first
+// credential's row. The fixture holds no share, so the reconcile writes nothing. No secret, no
+// personal data; the snapshot of the ordinary path is not on this path.
+// T-2273: a Linux node on which nobody launched Claude yet arms its redaction check: one app_config
+// write (when it was armed) and its audit_log row, before the audit row that was already here.
+// T-2278 (ADR-282): recordUnaddedLaunchers writes project_visibility.launcher_record_v1 and
+// project_unadded_launchers_recorded together, before the queued steer sweep. No membership changes.
 const reviewedEffects = [
   {
     "phase": "security_startup_authorized",
@@ -212,13 +223,19 @@ const reviewedEffects = [
   {
     "phase": "security_startup_authorized",
     "method": "exec",
-    "sql": "CREATE TABLE IF NOT EXISTS scheduled_messages (\n    id TEXT PRIMARY KEY NOT NULL,\n    user_id INTEGER NOT NULL,\n    session_id TEXT NOT NULL,\n    content TEXT NOT NULL,\n    options_json TEXT NOT NULL DEFAULT '{}',\n    scheduled_for TEXT NOT NULL,\n    available_at TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'pending'\n      CHECK (status IN ('pending', 'running', 'sent', 'failed', 'cancelled')),\n    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),\n    max_attempts INTEGER NOT NULL DEFAULT 3 CHECK (max_attempts BETWEEN 1 AND 10),\n    lease_token TEXT,\n    lease_expires_at TEXT,\n    last_error_code TEXT,\n    sent_at TEXT,\n    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,\n    FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE\n)",
+    "sql": "CREATE TABLE IF NOT EXISTS scheduled_messages (\n    id TEXT PRIMARY KEY NOT NULL,\n    user_id INTEGER NOT NULL,\n    session_id TEXT NOT NULL,\n    content TEXT NOT NULL,\n    options_json TEXT NOT NULL DEFAULT '{}',\n    scheduled_for TEXT NOT NULL,\n    available_at TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'pending'\n      CHECK (status IN ('pending', 'running', 'sent', 'failed', 'cancelled')),\n    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),\n    max_attempts INTEGER NOT NULL DEFAULT 3 CHECK (max_attempts BETWEEN 1 AND 10),\n    lease_token TEXT,\n    lease_expires_at TEXT,\n    last_error_code TEXT,\n    sent_at TEXT,\n    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    credential_id TEXT,\n    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,\n    FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE\n)",
     "shadow": null
   },
   {
     "phase": "security_startup_authorized",
     "method": "all",
     "sql": "PRAGMA table_info(scheduled_messages)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "ALTER TABLE scheduled_messages ADD COLUMN credential_id TEXT",
     "shadow": null
   },
   {
@@ -422,6 +439,18 @@ const reviewedEffects = [
   {
     "phase": "security_startup_authorized",
     "method": "exec",
+    "sql": "CREATE TABLE IF NOT EXISTS reminders (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n  origin_project TEXT,\n  body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 1000),\n  due_at INTEGER NOT NULL,\n  created_at INTEGER NOT NULL,\n  fired_at INTEGER,\n  toasted_at INTEGER,\n  push_checked_at INTEGER,\n  read_at INTEGER\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(due_at) WHERE fired_at IS NULL",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
     "sql": "CREATE TABLE IF NOT EXISTS run_liveness (\n  session_id TEXT NOT NULL,\n  provider TEXT NOT NULL,\n  boot_id TEXT NOT NULL,\n  cli_pid INTEGER NOT NULL,\n  cli_start_ticks TEXT NOT NULL,\n  run_tag TEXT,\n  starter_user_id INTEGER,\n  server_pid INTEGER NOT NULL,\n  server_start_ticks TEXT NOT NULL,\n  recorded_at INTEGER NOT NULL,\n  PRIMARY KEY (session_id, boot_id, cli_pid, cli_start_ticks)\n)",
     "shadow": null
   },
@@ -519,6 +548,18 @@ const reviewedEffects = [
     "phase": "security_startup_authorized",
     "method": "exec",
     "sql": "ALTER TABLE session_permission_modes ADD COLUMN peer_parked_at INTEGER",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "all",
+    "sql": "PRAGMA table_info(peer_messages)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "ALTER TABLE peer_messages ADD COLUMN run_user_id INTEGER",
     "shadow": null
   },
   {
@@ -777,6 +818,90 @@ const reviewedEffects = [
     "phase": "security_startup_authorized",
     "method": "exec",
     "sql": "\nINSERT OR IGNORE INTO provider_credential_selections (grantee_user_id, provider, owner_user_id)\nSELECT k.grantee_user_id, k.provider, COALESCE(\n  (SELECT g.owner_user_id FROM provider_credential_grants g JOIN users u ON u.id = g.owner_user_id\n    WHERE g.grantee_user_id = k.grantee_user_id AND g.provider = k.provider AND g.declined_at IS NULL\n      AND u.is_active = 1 AND u.status = 'active'\n    ORDER BY g.created_at ASC, g.owner_user_id ASC LIMIT 1),\n  (SELECT g.owner_user_id FROM provider_credential_grants g\n    WHERE g.grantee_user_id = k.grantee_user_id AND g.provider = k.provider AND g.declined_at IS NULL\n    ORDER BY g.created_at ASC, g.owner_user_id ASC LIMIT 1))\nFROM (SELECT DISTINCT grantee_user_id, provider FROM provider_credential_grants) k",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "\nCREATE TABLE IF NOT EXISTS credentials (\n    id TEXT PRIMARY KEY,\n    owner_user_id INTEGER NOT NULL,\n    unit TEXT NOT NULL,\n    kind TEXT,\n    seq INTEGER NOT NULL,\n    is_primary INTEGER NOT NULL DEFAULT 0,\n    display_name TEXT,\n    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,\n    removed_at DATETIME,\n    CHECK (is_primary IN (0, 1)),\n    CHECK (is_primary = 1 OR kind IN ('subscription', 'api_key')),\n    CHECK (display_name IS NULL OR length(display_name) BETWEEN 1 AND 64),\n    UNIQUE (owner_user_id, unit, seq),\n    FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE UNIQUE INDEX IF NOT EXISTS idx_credentials_one_primary ON credentials(owner_user_id, unit) WHERE is_primary = 1 AND removed_at IS NULL",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE UNIQUE INDEX IF NOT EXISTS idx_credentials_display_name ON credentials(owner_user_id, unit, display_name) WHERE display_name IS NOT NULL AND removed_at IS NULL",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "\nCREATE TABLE IF NOT EXISTS credential_grants (\n    credential_id TEXT NOT NULL,\n    grantee_user_id INTEGER NOT NULL,\n    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,\n    declined_at DATETIME,\n    PRIMARY KEY (credential_id, grantee_user_id),\n    FOREIGN KEY (credential_id) REFERENCES credentials(id) ON DELETE CASCADE,\n    FOREIGN KEY (grantee_user_id) REFERENCES users(id) ON DELETE CASCADE\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE INDEX IF NOT EXISTS idx_credential_grants_grantee ON credential_grants(grantee_user_id)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "\nCREATE TABLE IF NOT EXISTS credential_defaults (\n    user_id INTEGER NOT NULL,\n    unit TEXT NOT NULL,\n    credential_id TEXT NOT NULL,\n    selected_at DATETIME DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY KEY (user_id, unit),\n    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "\nCREATE TABLE IF NOT EXISTS session_credential_pins (\n    session_id TEXT NOT NULL,\n    user_id INTEGER NOT NULL,\n    unit TEXT NOT NULL,\n    credential_id TEXT NOT NULL,\n    pinned_at DATETIME DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY KEY (session_id, user_id, unit)\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT OR IGNORE INTO credentials\n  (id, owner_user_id, unit, kind, seq, is_primary)\n  SELECT 'p' || u.id || '-' || ?, u.id, ?, NULL, 1, 1 FROM users u",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT OR IGNORE INTO credentials\n  (id, owner_user_id, unit, kind, seq, is_primary)\n  SELECT 'p' || u.id || '-' || ?, u.id, ?, NULL, 1, 1 FROM users u",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT OR IGNORE INTO credentials\n  (id, owner_user_id, unit, kind, seq, is_primary)\n  SELECT 'p' || u.id || '-' || ?, u.id, ?, NULL, 1, 1 FROM users u",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT OR IGNORE INTO credentials\n  (id, owner_user_id, unit, kind, seq, is_primary)\n  SELECT 'p' || u.id || '-' || ?, u.id, ?, NULL, 1, 1 FROM users u",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT OR IGNORE INTO credentials\n  (id, owner_user_id, unit, kind, seq, is_primary)\n  SELECT 'p' || u.id || '-' || ?, u.id, ?, NULL, 1, 1 FROM users u",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT OR IGNORE INTO credentials\n  (id, owner_user_id, unit, kind, seq, is_primary)\n  SELECT 'p' || u.id || '-' || ?, u.id, ?, NULL, 1, 1 FROM users u",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT OR IGNORE INTO credentials\n  (id, owner_user_id, unit, kind, seq, is_primary)\n  SELECT 'p' || u.id || '-' || ?, u.id, ?, NULL, 1, 1 FROM users u",
     "shadow": null
   },
   {
@@ -1226,6 +1351,18 @@ const reviewedEffects = [
   {
     "phase": "security_startup_authorized",
     "method": "run",
+    "sql": "INSERT INTO app_config (key, value) VALUES (?, ?)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT INTO audit_log (user_id, action, metadata, ip_address, user_agent) VALUES (?, ?, ?, ?, ?)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
     "sql": "UPDATE message_coordination_ingress SET delivery_status = 'unconfirmed' WHERE delivery_kind = 'steer' AND delivery_status = 'queued'",
     "shadow": null
   },
@@ -1239,6 +1376,18 @@ const reviewedEffects = [
     "phase": "security_startup_authorized",
     "method": "run",
     "sql": "DELETE FROM sso_apply_proofs WHERE created_at <= ?",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "run",
+    "sql": "INSERT INTO audit_log (user_id, action, metadata, ip_address, user_agent) VALUES (?, ?, ?, ?, ?)",
     "shadow": null
   },
   {

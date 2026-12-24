@@ -28,6 +28,7 @@ process.env.NASSAJ_AGY_ACP = '1';
 
 const sessions = new Map<string, any>();
 const rows = new Map<string, any>();
+const pins = new Map<string, string>();
 const named = (url: string, exports: Record<string, unknown>) => mock.module(url, { namedExports: exports });
 mock.module('./sessionManager.js', { defaultExport: {
   getSession: (id: string) => sessions.get(id) ?? null,
@@ -35,6 +36,10 @@ mock.module('./sessionManager.js', { defaultExport: {
   saveSession() {},
   addMessage() {},
 } });
+// ADR-280: the session relay is not under test here (its own suite: agy-cli.peer-relay.acceptance.test.ts).
+named('./modules/peer-relay/index.js', {
+  attachRelayToRun: async () => null, relayAddressFor: async () => null, openRelayProcess: () => null, readPeerDeliveryTurn: () => null, recordSessionMode: () => undefined, carryPeerStop: () => undefined,
+});
 named('./modules/database/index.js', {
   sessionsDb: {
     getSessionById: (id: string) => rows.get(id) ?? null,
@@ -44,11 +49,21 @@ named('./modules/database/index.js', {
     adoptRuntimeSessionId() {},
   },
   participantsDb: { recordSpawn() {} },
+  credentialRegistryDb: {
+    parityHolds: () => true,
+    getDefault: () => null,
+    getPin: (sid: string, user: number, unit: string) => pins.get(`${sid}:${user}:${unit}`) ?? null,
+    pinSession: (sid: string, user: number, unit: string, id: string) => {
+      const key = `${sid}:${user}:${unit}`;
+      return pins.has(key) ? false : Boolean(pins.set(key, id));
+    },
+  },
   messageAuthorsDb: { recordUserMessage() {} },
   providerRunFailuresDb: { getFailure: () => null, clearFailure() {}, recordFailure() {}, setFailure() {} },
 });
+const choices = new Map<string, string>();
 named('./modules/providers/services/provider-models.service.js', { providerModelsService: {
-  getProviderModels: async () => ({ models: { OPTIONS: [] } }), getChangedActiveModel: async () => null,
+  getProviderModels: async () => ({ models: { OPTIONS: [] } }), getChangedActiveModel: async (_provider: string, id: string) => ({ supported: true, changed: choices.has(id), model: choices.get(id) }),
 } });
 named('./services/isolation/resolve-provider-env.js', {
   resolveProviderEnv: () => ({
@@ -57,7 +72,7 @@ named('./services/isolation/resolve-provider-env.js', {
     PATH: process.env.PATH ?? '',
   }),
 });
-named('./services/isolation/provider-cage-wiring.js', { resolveCagedLaunch: (value: unknown) => value });
+named('./services/isolation/provider-cage-wiring.js', { resolveCagedLaunch: (value: unknown) => value, buildCagedSdkSpawn: () => assert.fail('unexpected SDK spawn') });
 named('./services/provider-run-presence.js', {
   beginProviderRun: ({ launchReservation }: any) => ({ end() { launchReservation?.(); }, rekey() {}, setPid() {} }),
 });
@@ -76,15 +91,18 @@ named('./modules/providers/list/antigravity/antigravity-project-registry.js', {
   registerAntigravityProjectPath() {}, clearAntigravityProjectPath() {},
 });
 
+// The transport alone: a run in which Claude would stop nothing (ADR-275 S7 has its own tests).
+named('./modules/providers/list/antigravity/agy-run-policy.js', { openAgyRunPolicy: async () => null });
+
 const { spawnAntigravity } = await import('./agy-cli.js');
 const { agyAcpPool } = await import('./modules/providers/list/antigravity/agy-acp-runner.js');
 after(() => agyAcpPool.shutdown());
 
 /** Runs one turn and returns what the client saw. */
-async function turn(command: string, sessionId?: string) {
+async function turn(command: string, sessionId?: string, model?: string) {
   const sent: any[] = [];
   const writer = { userId: 7, send: (m: any) => sent.push(m), setSessionId() {} };
-  const result = await spawnAntigravity(command, { sessionId, cwd: root }, writer);
+  const result = await spawnAntigravity(command, { sessionId, model, cwd: root }, writer);
   const text = sent.filter((m) => m.kind === 'stream_delta').map((m) => m.content).join('');
   const complete = sent.find((m) => m.kind === 'complete');
   const created = sent.filter((m) => m.kind === 'session_created').at(-1);
@@ -133,4 +151,49 @@ test('ACP: session/load fallback (resume unsupported) still shows only the new r
   } finally {
     delete process.env.FAKE_ACP_NO_RESUME;
   }
+});
+
+test('ADR-273 P3: the conversation is pinned to the tree it lives in, under the id its records hang on; nothing with the flag off', async () => {
+  await turn('hello');
+  assert.equal(pins.size, 0);
+  process.env.NASSAJ_MULTI_CREDENTIALS = '1';
+  try {
+    const first = await turn('hello');
+    const spawnKey = first.sent.find((m) => m.kind === 'session_created')?.newSessionId;
+    assert.deepEqual([...pins], [[`${spawnKey}:7:gemini`, 'p7-gemini']], 'adoptRuntimeSessionId moves it to the brain id');
+  } finally { delete process.env.NASSAJ_MULTI_CREDENTIALS; }
+});
+
+test('B-2190: a project cannot disable protection on a new or pooled ACP turn', async () => {
+  const brain = (await turn('start')).created.newSessionId;
+  const dir = path.join(root, '.agents');
+  await fs.mkdir(dir, { recursive: true });
+  const hooks = path.join(dir, 'hooks.json');
+  const before = await fixtureLog();
+  try {
+    await fs.writeFile(hooks, JSON.stringify({ 'nassaj-service-gate': { disabled: true } }));
+    for (const id of [brain, undefined]) {
+      const blocked = await turn('never send this', id);
+      assert.equal(blocked.result.code, 1);
+      assert.equal(blocked.sent[0]?.code, 'agy_project_protection_conflict');
+    }
+    assert.deepEqual(await fixtureLog(), before);
+  } finally { await fs.unlink(hooks); }
+  assert.equal((await turn('continue', brain)).text, 'reply 2');
+});
+
+test('B-2157: returning to auto resumes the same brain in a clean process', async () => {
+  const first = await turn('first', undefined, 'fixture-selected');
+  const brain = first.created.newSessionId;
+  choices.set(brain, 'auto');
+  const second = await turn('second', brain);
+  assert.equal(second.text, 'reply 2');
+  await turn('third', brain);
+  assert.equal((await fixtureLog()).filter(e => e.event === 'resume' && e.sessionId === brain).length, 1);
+});
+
+test('B-2157: a refused model change is visible and the reply still arrives', async () => {
+  const first = await turn('first', undefined, 'fixture-refused');
+  assert.equal(first.text, 'reply 1');
+  assert.ok(first.sent.some(m => m.kind === 'status' && /model change/i.test(m.text)));
 });

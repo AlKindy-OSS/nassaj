@@ -13,6 +13,7 @@ import { admitLinkModeRun, type LinkModeRunGate } from './link-mode-admission.js
 import {
   TurnAdapterError,
   type TurnAdapterCapabilities,
+  type TurnAdapterProbeRequest,
   type TurnAdapterRegistration,
   type TurnAdapterResult,
 } from './types.js';
@@ -47,6 +48,7 @@ export interface ClaudeSdkTurnAdapterOptions {
   readonly resolveEnvironment?: (
     userId: string | number,
     baseEnv: NodeJS.ProcessEnv,
+    credential?: TurnAdapterProbeRequest['credential'],
   ) => NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>;
   /** B-1546 seam: the link-mode run gate (throws `LINK_MODE_KEY_MISSING`). */
   readonly assertRunAllowed?: LinkModeRunGate;
@@ -70,14 +72,14 @@ export function createClaudeSdkTurnAdapter(
     });
   const queryFactory = options.queryFactory ?? ((input) => query(input));
   const assertRunAllowed = options.assertRunAllowed
-    ?? ((userId: string | number) => assertLinkModeRunAllowed(userId, 'claude'));
+    ?? ((userId, credential) => assertLinkModeRunAllowed(userId, 'claude', { credential }));
   const resolveEnvironment = options.resolveEnvironment
-    ?? (async (userId, baseEnv) => {
+    ?? (async (userId, baseEnv, credential) => {
       const { resolveClaudeModelRunEnvWithGrant } = await import('../../../services/isolation/claude-grant-spawn.js');
       const { reconcileClaudeSkillsForEnv } = await import('../../../services/isolation/claude-skills-link.js');
       // ADR-152 A1 §3.5: the credential gate admits the turn before the env exists.
       // ADR-248 (qa r1 H2): on a grant, own config dir plus the grant bearer, as on a turn.
-      const env = await resolveClaudeModelRunEnvWithGrant(userId, baseEnv, 'agent');
+      const env = await resolveClaudeModelRunEnvWithGrant(userId, baseEnv, 'agent', { credential });
       reconcileClaudeSkillsForEnv(env); // ADR-203: shared/private skills link
       return env;
     });
@@ -93,7 +95,8 @@ export function createClaudeSdkTurnAdapter(
       // T-1749/ADR-159: claude is unavailable while its harness is being updated.
       if (isSpawnBlockedForRunProvider('claude')) return false;
       const status = await getAuthStatus(request.userId);
-      return status.installed && status.authenticated;
+      // ADR-273: an extra key was admitted on its own presence, whatever the member's first login says.
+      return status.installed && (status.authenticated || request.credential?.isPrimary === false);
     },
     async invoke(request): Promise<TurnAdapterResult> {
       if (request.provider !== 'claude' || !enabled()) {
@@ -113,14 +116,14 @@ export function createClaudeSdkTurnAdapter(
       if (isSpawnBlockedForRunProvider('claude')) {
         throw new TurnAdapterError('provider_unavailable', 'The claude runtime is being updated right now');
       }
-      await admitLinkModeRun(assertRunAllowed, request.userId);
+      await admitLinkModeRun(assertRunAllowed, request.userId, request.credential);
 
       const abortController = new AbortController();
       const forwardAbort = (): void => abortController.abort(request.signal?.reason);
       request.signal?.addEventListener('abort', forwardAbort, { once: true });
 
       try {
-        const env = await resolveEnvironment(request.userId, { ...process.env });
+        const env = await resolveEnvironment(request.userId, { ...process.env }, request.credential);
         // B-1764: the spawn env and every settings file the CLI may load. The
         // query sets no cwd, so the child inherits this process's.
         await assertClaudeSpawnEnvAllowed(env, { cwd: process.cwd() });

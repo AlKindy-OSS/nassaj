@@ -11,6 +11,7 @@ import type { WebSocketWriter } from '@/modules/websocket/services/websocket-wri
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 import { chatImageStoreDatabaseLinkStubs } from '../../../../tests/helpers/chat-image-store-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
 import { dispatchAuthorizedProviderCommand } from './chat-websocket.permission-test-helper.js';
 
 // B-1420: the case HOME (where fixture repos live) is no longer inside the
@@ -20,24 +21,27 @@ process.env.WORKSPACES_ROOT = fs.realpathSync(os.homedir());
 let failLedgerMark = false;
 let resumedRow: { session_id: string; project_path: string; provider: string } | null = null;
 let legacyEligible = false;
-let legacyParticipant = false;
+/** ADR-282: added to the project; taking part in the chat alone no longer lets it resume. */
+let legacyWriter = false;
 let sharedWritable = false;
 let failSharedMark = false;
 const registeredPaths = new Set<string>();
 const sharedMarks: Array<{ sessionId: string; projectPath: string; provider: string }> = [];
 
+const projectAt = (projectPath: string) => resumedRow?.project_path === projectPath
+    || registeredPaths.has(projectPath)
+    ? { project_id: 'project-legacy' } : null;
+await mockProjectFolders(projectAt);
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
     ...chatImageStoreDatabaseLinkStubs(),
     projectsDb: {
-      getProjectPath: (projectPath: string) => resumedRow?.project_path === projectPath
-        || registeredPaths.has(projectPath)
-        ? { project_id: 'project-legacy' } : null,
+      getProjectPath: projectAt,
       isProjectVisibleToUser: () => true,
-      isProjectWritableByUser: () => sharedWritable,
+      isProjectWritableByUser: () => sharedWritable || legacyWriter,
     },
-    participantsDb: { isParticipant: () => legacyParticipant },
+    participantsDb: { isParticipant: () => legacyWriter },
     sessionsDb: { getSessionById: () => resumedRow },
     sessionWorkspaceModesDb: {
       readLegacyEligibility: () => legacyEligible ? { mode: 'legacy_shared' } : null,
@@ -111,7 +115,7 @@ test('legacy resume uses trusted snapshot path and fails closed on cwd or author
   const other = fixture();
   resumedRow = { session_id: 'legacy-session', project_path: repo, provider: 'claude' };
   legacyEligible = true;
-  legacyParticipant = true;
+  legacyWriter = true;
   try {
     const run = async (cwd: string, principalId: number | null) => {
       const sent: Array<Record<string, unknown>> = [];
@@ -139,14 +143,14 @@ test('legacy resume uses trusted snapshot path and fails closed on cwd or author
     assert.equal(cwdRejected.runtimeCwd, undefined);
     assert.equal(cwdRejected.sent.some((frame) => frame.code === 'session_workspace_path_unsafe'), true);
 
-    legacyParticipant = false;
+    legacyWriter = false;
     const authRejected = await run(repo, null);
     assert.equal(authRejected.runtimeCwd, undefined);
-    assert.equal(authRejected.sent.some((frame) => frame.code === 'session_workspace_forbidden'), true);
+    assert.equal(authRejected.sent.some((frame) => frame.code === 'project_write_required'), true);
   } finally {
     resumedRow = null;
     legacyEligible = false;
-    legacyParticipant = false;
+    legacyWriter = false;
     for (const directory of [repo, other]) {
       git(directory, 'worktree', 'prune');
       fs.rmSync(directory, { recursive: true, force: true });
@@ -158,7 +162,7 @@ test('legacy resume accepts a snapshotted project directory that predates Git ov
   const project = fs.mkdtempSync(path.join(os.homedir(), 'nassaj-dispatch-legacy-directory-'));
   resumedRow = { session_id: 'legacy-non-repository', project_path: project, provider: 'claude' };
   legacyEligible = true;
-  legacyParticipant = true;
+  legacyWriter = true;
   let runtimeCwd: unknown;
   try {
     const sent: Array<Record<string, unknown>> = [];
@@ -181,7 +185,7 @@ test('legacy resume accepts a snapshotted project directory that predates Git ov
   } finally {
     resumedRow = null;
     legacyEligible = false;
-    legacyParticipant = false;
+    legacyWriter = false;
     fs.rmSync(project, { recursive: true, force: true });
   }
 });
@@ -196,7 +200,7 @@ test('legacy resume rejects snapshotted final and parent symlinks before runtime
   fs.symlinkSync(project, finalAlias, 'dir');
   fs.symlinkSync(physicalParent, parentAlias, 'dir');
   legacyEligible = true;
-  legacyParticipant = true;
+  legacyWriter = true;
   let runtimeStarted = false;
   try {
     for (const [sessionId, projectPath] of [
@@ -225,7 +229,7 @@ test('legacy resume rejects snapshotted final and parent symlinks before runtime
   } finally {
     resumedRow = null;
     legacyEligible = false;
-    legacyParticipant = false;
+    legacyWriter = false;
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -236,7 +240,7 @@ test('legacy resume accepts an attested repository subdirectory as shared', asyn
   fs.mkdirSync(subdirectory);
   resumedRow = { session_id: 'legacy-subdirectory', project_path: subdirectory, provider: 'claude' };
   legacyEligible = true;
-  legacyParticipant = true;
+  legacyWriter = true;
   let runtimeCwd: unknown;
   try {
     const sent: Array<Record<string, unknown>> = [];
@@ -259,7 +263,7 @@ test('legacy resume accepts an attested repository subdirectory as shared', asyn
   } finally {
     resumedRow = null;
     legacyEligible = false;
-    legacyParticipant = false;
+    legacyWriter = false;
     git(repo, 'worktree', 'prune');
     fs.rmSync(repo, { recursive: true, force: true });
   }

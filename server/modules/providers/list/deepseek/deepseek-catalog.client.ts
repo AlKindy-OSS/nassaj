@@ -16,6 +16,6 @@ export const deepseekCatalogClient = new VendorCatalogClient({
   // per-user stores it found nothing and the live catalog silently never ran.
   // B-436: عضو بلا مفتاح شخصي يُشغَّل بمفتاح المؤسسة، فيجب أن يُسرَد به أيضاً
   // — التفاوت بين المسارين كان يعرض نموذجاً واحداً بينما المزوّد يخدم ثمانية.
-  getApiKey: (identity) => resolveVendorCatalogKey(identity, 'deepseek'),
+  getApiKey: (identity, credential) => resolveVendorCatalogKey(identity, 'deepseek', credential),
   fallback: VENDOR_RUNTIME.deepseek.fallbackModels,
 });

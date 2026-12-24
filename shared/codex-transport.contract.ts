@@ -14,7 +14,9 @@
  *
  * The value applies to the NEXT Codex run; a running turn keeps its transport.
  * `app-server` runs the main Codex turn on `codex app-server` (needed for steer);
- * `sdk` keeps the @openai/codex-sdk `codex exec` path unchanged.
+ * `sdk` selects `codex exec` unless a signed interactive member turn needs
+ * the relay and the installed App Server is verified (ADR-280). That exception
+ * affects the current turn only and does not change the stored preference.
  *
  * This file holds types, constants and pure functions; it reads no storage.
  */
@@ -40,7 +42,7 @@ export const CODEX_TRANSPORT_UNAVAILABLE_CODE = 'codex_transport_unavailable';
 export const CODEX_TRANSPORT_AUDIT_ACTION = 'codex_transport_changed';
 
 export interface CodexTransportResponse {
-  /** The transport the next Codex run asks for. */
+  /** Stored preference. An eligible relay turn may use a verified App Server for this turn only. */
   transport: CodexTransport;
   /** The value a node with nothing stored uses. */
   default: CodexTransport;

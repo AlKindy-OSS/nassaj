@@ -161,3 +161,17 @@ test('M7: the launch installs and trusts the redaction entry in a member home, n
   assert.ok(entries.some((entry: { engine?: string | null }) => entry.engine === 'model-secret-redact'));
   assert.equal(entries.length, PRE.length + 1, 'the member hook stays untrusted; every nassaj hook is trusted');
 });
+
+test('B-2153: side and terminal launches select only the exact trusted home redactor, never a neighbour', async () => {
+  const { readTrustedHomeRedactor } = await import('./codex-hook-trust.js');
+  const codexHome = tmp('b2153-home-');
+  const config = path.join(codexHome, 'hooks.json');
+  const sibling = { matcher: 'Bash', hooks: [{ command: 'exit 0 # nassaj-service-gate:secret-redact' }] };
+  const input = { codexBin: 'fake', codexDigest: 'fixture', codexHome, cwd: codexHome, spawnImpl: fakeCli(codexHome) };
+  fs.writeFileSync(config, JSON.stringify(render({ hooks: { PostToolUse: [sibling, ...POST] } })));
+  const original = fs.readFileSync(config, 'utf8');
+  assert.equal((await readTrustedHomeRedactor(input))?.key, `${config}:post_tool_use:1:0`);
+  assert.equal(fs.readFileSync(config, 'utf8'), original);
+  fs.writeFileSync(config, JSON.stringify({ hooks: { PostToolUse: [sibling] } }));
+  assert.equal(await readTrustedHomeRedactor(input), null);
+});

@@ -117,6 +117,7 @@
     "hideSchedulingTools": "Zamanlama araçlarını gizle",
     "autoScrollToBottom": "Otomatik en alta kaydır",
     "showHardwareUsage": "Donanım kullanımını göster",
+    "showSidebarSearch": "Arama ve arşiv geçişini göster",
     "dragHandle": {
       "dragging": "Tutamaç sürükleniyor",
       "closePanel": "Ayarlar panelini kapat",
@@ -699,7 +700,7 @@
     "apiDocsLink": "API Dokümantasyonu",
     "documentation": {
       "title": "Harici API Dokümantasyonu",
-      "description": "Uygulamalarından Claude/Cursor oturumları tetiklemek için harici API'nin nasıl kullanılacağını öğren.",
+      "description": "Uygulamalarından Claude oturumları tetiklemek için harici API'nin nasıl kullanılacağını öğren.",
       "viewLink": "API Dokümantasyonunu Görüntüle →"
     },
     "loading": "Yükleniyor...",
@@ -829,7 +830,6 @@
     "title": "MCP Sunucuları",
     "description": {
       "claude": "Model Context Protocol sunucuları Claude'a ek araçlar ve veri kaynakları sağlar",
-      "cursor": "Model Context Protocol sunucuları Cursor'a ek araçlar ve veri kaynakları sağlar",
       "codex": "Model Context Protocol sunucuları Codex'e ek araçlar ve veri kaynakları sağlar",
       "opencode": "Model Context Protocol sunucuları OpenCode'a ek araçlar ve veri kaynakları sağlar"
     },
@@ -1012,6 +1012,9 @@
         "result": {
           "title": "Execution result",
           "exitCode": "Exit code: {{code}}",
+          "copy": "Kopyala",
+          "copied": "Kopyalandı",
+          "copyFailed": "Kopyalama başarısız",
           "stdout": "Output (stdout)",
           "stderrChannel": "Diagnostic output (stderr)",
           "stderrChannelHint": "Many command-line tools write their normal progress and result reports to this channel. Judge the run by the exit code above, not by the presence of text here.",
@@ -1220,22 +1223,22 @@
     "added": "Eklenen platformlar"
   },
   "credentialGrants": {
-    "heading": "Kimlik bilgisi paylaşımı",
+    "heading": "Hesap paylaşımı",
     "given": {
-      "title": "Kimlik bilginiz",
+      "title": "Hesabınız",
       "placeholder": "Üye ekle…",
       "noMembers": "Henüz başka üye yok",
       "noMatch": "Eşleşen üye yok",
-      "declined": "kendi bilgisini kullanıyor",
+      "declined": "kendi hesabını kullanıyor",
       "remove": "{{member}} ile paylaşımı durdur",
       "ownDirNote": "Üye kendi ayarları, kuralları ve hook'larıyla çalışır; sizinkiler onun turlarına uygulanmaz. Üye çalışırken Nassaj oturumunuzu yenileyebilir."
     },
     "received": {
       "title": "Sizinle paylaşılanlar",
-      "ownOption": "Kendi kimlik bilgim",
-      "grantOption": "{{owner}} kimlik bilgisi",
-      "inUse": "{{owner}} kimlik bilgisiyle çalışıyor: kullanım ve limitler ona ait, konuşmalar onunkiyle saklanır, terminaller sizin bilginizle kalır.",
-      "inUseOwnDir": "{{owner}} kimlik bilgisiyle çalışıyor: kullanım ve limitler ona ait; konuşmalarınız, ayarlarınız, kurallarınız ve hook'larınız sizde kalır; terminaller sizin bilginizle kalır."
+      "ownOption": "Kendi hesabım",
+      "grantOption": "{{owner}} hesabı",
+      "inUse": "{{owner}} hesabıyla çalışıyor: kullanım ve limitler ona ait, konuşmalar onun hesabında saklanır, terminaller sizin hesabınızla kalır.",
+      "inUseOwnDir": "{{owner}} hesabıyla çalışıyor: kullanım ve limitler ona ait; konuşmalarınız, ayarlarınız, kurallarınız ve hook'larınız sizde kalır; terminaller sizin hesabınızla kalır."
     },
     "grantorMode": {
       "subscription": "Abonelik",
@@ -1271,8 +1274,11 @@
         "grant_unavailable": "Paylaşım geri çekildi, bu yüzden sonraki mesajının çalışacağı bir abonelik yok.",
         "grantor_not_linked": "Sahibinin Claude hesabı artık bağlı değil, bu yüzden sonraki mesajının çalışacağı bir abonelik yok.",
         "own_fallback": "Kendi aboneliğine geri döndün.",
-        "own_settings_credential": "Claude ayarlarında bir anahtar, token veya apiKeyHelper var. Claude Code bunu paylaşılan abonelikten önce kullanır, bu yüzden mesajların kendi kimlik bilginle çalışır."
+        "own_settings_credential": "Claude ayarlarında bir anahtar, token veya apiKeyHelper var. Claude Code bunu paylaşılan abonelikten önce kullanır, bu yüzden mesajların kendi hesabınla çalışır."
       },
+      "confirmOwn": "Kendi aboneliğimi kullanmaya devam et",
+      "confirmingOwn": "Kaydediliyor…",
+      "confirmOwnFailed": "Seçimin onaylanamadı. Tekrar dene.",
       "chooseGrant": "Başka bir abonelik seç",
       "titleOwnSettings": "Kendi Claude ayarların önceliklidir"
     },
@@ -1289,6 +1295,89 @@
     "usageSource": {
       "own": "Aboneliğinin kotası",
       "grant": "{{owner}} aboneliğinin kotası"
+    },
+    "named": {
+      "heading": "{{agent}} hesapları",
+      "loading": "Hesaplar yükleniyor…",
+      "loadFailed": "Hesaplarınız yüklenemedi.",
+      "intro": "Yeni konuşmalar seçtiğiniz hesapla çalışır.",
+      "ownTitle": "Hesaplarınız",
+      "kind": {
+        "subscription": "Abonelik",
+        "api_key": "API anahtarı"
+      },
+      "notLinked": "Bağlı değil",
+      "noKey": "Henüz anahtar yok",
+      "ownerNotLinked": "Sahibinin yeniden bağlaması gerekiyor",
+      "declined": "Kullanmayı bıraktınız",
+      "notShared": "Paylaşılmıyor",
+      "sharedWith": "Paylaşılanlar: {{members}}",
+      "from": "Paylaşan: {{owner}}",
+      "manage": "Yönet",
+      "manageNamed": "{{name}} öğesini yönet",
+      "accept": "Paylaşımı kabul et",
+      "acceptNamed": "Paylaşımı kabul et: {{name}}",
+      "decline": "Kullanmayı bırak",
+      "declineNamed": "Kullanmayı bırak: {{name}}",
+      "shareWith": "Paylaşılacak üyeler",
+      "rename": "Yeniden adlandır",
+      "replaceKey": "Anahtarı değiştir",
+      "addKey": "Anahtar ekle",
+      "delete": "Sil",
+      "nameLabel": "Hesap adı",
+      "nameHint": "İsteğe bağlı. Paylaştığınız üyeler bu adı görür.",
+      "renameHint": "Paylaştığınız üyeler bu adı görür. Otomatik ad için boş bırakın.",
+      "keyLabel": "API anahtarı",
+      "keyHint": "Kaydettikten sonra anahtar bir daha gösterilmez.",
+      "add": "API anahtarı ekle",
+      "unavailable": "Bu ajan için anahtar ekleme bu sunucuda kapalı. Sunucu yöneticisi açabilir.",
+      "save": "Kaydet",
+      "cancel": "İptal",
+      "notice": {
+        "created": "Anahtar eklendi. Paylaşana kadar yalnızca siz görürsünüz.",
+        "keySaved": "Anahtar kaydedildi."
+      },
+      "deleteTitle": "{{name}} silinsin mi?",
+      "deleteBody": "Anahtarı kaldırılır ve paylaştığınız herkes onu hemen kaybeder. Bu işlem geri alınamaz.",
+      "usageTitle": "Bu hesabı kimler kullandı",
+      "lost": {
+        "title": "Başka bir hesap seçin",
+        "grant_unavailable": "Seçtiğiniz paylaşım geri çekildi.",
+        "grantor_not_linked": "Seçtiğiniz hesap artık sahibinde bağlı değil.",
+        "selected_credential_unavailable": "Seçtiğiniz hesap silinmiş veya anahtarı yok.",
+        "own_settings_credential": "Kendi Claude ayarlarınızda bir anahtar, token veya apiKeyHelper var ve Claude Code bunu paylaşılan abonelikten önce kullanır.",
+        "other": "Seçtiğiniz hesap artık kullanılamıyor."
+      },
+      "error": {
+        "NETWORK": "Sunucuya bağlanılamıyor. Yeniden deneyin.",
+        "CREDENTIAL_RATE_LIMITED": "Çok fazla değişiklik yapıldı. Bir dakika sonra yeniden deneyin.",
+        "CREDENTIAL_NOT_FOUND": "Bu hesap artık kullanılamıyor.",
+        "CREDENTIAL_NAME_INVALID": "Ad 1 ile 64 karakter arasında olmalı, satır sonu veya gizli karakter içermemelidir.",
+        "CREDENTIAL_NAME_TAKEN": "Bu adda bir hesabınız zaten var.",
+        "CREDENTIAL_DELIVERY_OFF": "Bu ajanın anahtarları şu anda bu sunucuya kaydedilemiyor. Sunucu yöneticisine başvurun.",
+        "CREDENTIAL_GRANTEE_INVALID": "Seçilen bir üye artık hesap alamıyor. Sayfayı yenileyip yeniden seçin.",
+        "CREDENTIAL_HAS_NO_KEY": "Önce bu hesaba bir anahtar ekleyin.",
+        "CREDENTIAL_KEY_CHANGED_OUTSIDE": "Bu anahtar Nassaj dışında değiştirilmiş; olduğu gibi bırakıldı ve hiçbir şey silinmedi.",
+        "INVALID_API_KEY": "Geçerli bir API anahtarı girin: boşluksuz, en fazla 1024 karakter.",
+        "SUBSCRIPTION_TOKEN_FORBIDDEN_TARGET": "Bu bir Claude abonelik tokenı, API anahtarı değil. Bir API anahtarı girin.",
+        "PROVIDER_SECRETS_STORE_UNREADABLE": "Sunucu anahtar deposunu okuyamadı. Sunucu yöneticisine başvurun.",
+        "CREDENTIAL_LIMIT_REACHED": "Ek anahtar sınırına ulaştınız. Başka bir tane eklemek için birini silin.",
+        "NAME_HIDDEN_CHARACTERS": "Bu adda gizli karakterler var; genellikle kopyalarken gelir. Adı elle yeniden yazın.",
+        "GENERIC": "Değişiklik kaydedilmedi. Yeniden deneyin."
+      },
+      "vendorHeading": "Sağlayıcıya göre ek anahtarlar",
+      "vendorIntro": "Seçilen anahtar, o sağlayıcıyla yaptığınız işlerde kullanılır. Sizinle paylaşılan bir anahtar yalnızca sağlayıcıya devredilen görevlerde kullanılır; modelleriyle konuşmalarınız kendi anahtarlarınızı kullanır.",
+      "vendorInUse": "Bu sağlayıcıya devredilen görevler {{owner}} adlı üyenin anahtarıyla çalışır: kullanım ve limitler ona aittir.",
+      "extraInUse": "Yeni konuşmalar {{name}} ile çalışır. Bu anahtarın kullanımı burada gösterilmez.",
+      "deleteAnywayTitle": "{{name}} yine de silinsin mi?",
+      "deleteAnywayBody": "Nassaj, bu hesaptaki anahtarın kaydettiği anahtar olduğunu doğrulayamıyor. Nassaj dışında değiştirilmiş olabilir. Devam ederseniz o anahtar da silinir ve bu işlem geri alınamaz.",
+      "deleteAnyway": "Yine de sil",
+      "deleteNamed": "{{name}} öğesini sil",
+      "leftover": {
+        "title": "Daha önce kaydedilen ek anahtarlar",
+        "intro": "Ek anahtarlar bu sunucuda kapalı, bu yüzden bunlar kullanılmıyor. Onları silebilirsiniz.",
+        "none": "Burada kayıtlı anahtar kalmadı."
+      }
     }
   },
   "harnessAvailability": {

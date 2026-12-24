@@ -39,7 +39,6 @@ const SPAWN_ENTRY_POINTS: ReadonlyArray<{ file: string; runProvider: string }> =
   { file: 'claude-sdk.js', runProvider: 'claude' },
   { file: 'openai-codex.js', runProvider: 'codex' },
   { file: 'agy-cli.js', runProvider: 'antigravity' },
-  { file: 'cursor-cli.js', runProvider: 'cursor' },
   { file: 'opencode-cli.js', runProvider: 'opencode' },
 ];
 
@@ -153,7 +152,6 @@ const WRITERLESS_SPAWN_SITES: ReadonlyArray<{ file: string; needle: string }> = 
   { file: 'modules/turn-supervisor/adapters/claude-sdk-adapter.ts', needle: "isSpawnBlockedForRunProvider('claude')" },
   { file: 'modules/turn-supervisor/adapters/codex-cli-adapter.ts', needle: "isSpawnBlockedForRunProvider('codex')" },
   { file: 'modules/turn-supervisor/adapters/extended-cli-adapter.ts', needle: 'isSpawnBlockedForRunProvider(provider)' },
-  { file: 'modules/providers/list/cursor/cursor-models.provider.ts', needle: "beginHarnessLaunch('cursor')" },
   { file: 'modules/providers/list/opencode/opencode-models.provider.ts', needle: "beginHarnessLaunch('opencode')" },
   { file: 'modules/providers/list/antigravity/antigravity-models-cli.client.ts', needle: "beginHarnessLaunch('antigravity')" },
 ];

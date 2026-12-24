@@ -117,6 +117,7 @@
     "hideSchedulingTools": "Planungswerkzeuge ausblenden",
     "autoScrollToBottom": "Automatisch nach unten scrollen",
     "showHardwareUsage": "Hardwarenutzung anzeigen",
+    "showSidebarSearch": "Suche und Archivumschalter anzeigen",
     "dragHandle": {
       "dragging": "Handle wird gezogen",
       "closePanel": "Einstellungspanel schließen",
@@ -699,7 +700,7 @@
     "apiDocsLink": "API-Dokumentation",
     "documentation": {
       "title": "Externe API-Dokumentation",
-      "description": "Erfahre, wie du die externe API nutzen kannst, um Claude/Cursor-Sitzungen aus deinen Anwendungen heraus zu starten.",
+      "description": "Erfahre, wie du die externe API nutzen kannst, um Claude-Sitzungen aus deinen Anwendungen heraus zu starten.",
       "viewLink": "API-Dokumentation anzeigen →"
     },
     "loading": "Lädt...",
@@ -829,7 +830,6 @@
     "title": "MCP-Server",
     "description": {
       "claude": "Model Context Protocol-Server stellen Claude zusätzliche Werkzeuge und Datenquellen zur Verfügung",
-      "cursor": "Model Context Protocol-Server stellen Cursor zusätzliche Werkzeuge und Datenquellen zur Verfügung",
       "codex": "Model Context Protocol-Server stellen Codex zusätzliche Werkzeuge und Datenquellen zur Verfügung",
       "opencode": "Model Context Protocol-Server stellen OpenCode zusätzliche Werkzeuge und Datenquellen zur Verfügung"
     },
@@ -1012,6 +1012,9 @@
         "result": {
           "title": "Ausführungsergebnis",
           "exitCode": "Exit-Code: {{code}}",
+          "copy": "Kopieren",
+          "copied": "Kopiert",
+          "copyFailed": "Kopieren fehlgeschlagen",
           "stdout": "Ausgabe (stdout)",
           "stderrChannel": "Diagnoseausgabe (stderr)",
           "stderrChannelHint": "Viele Kommandozeilenwerkzeuge schreiben ihre normalen Fortschritts- und Ergebnismeldungen in diesen Kanal. Beurteilen Sie den Lauf am Exit-Code oben, nicht am Vorhandensein von Text hier.",
@@ -1220,22 +1223,22 @@
     "added": "Hinzugefügte Plattformen"
   },
   "credentialGrants": {
-    "heading": "Zugangsdaten teilen",
+    "heading": "Konto teilen",
     "given": {
-      "title": "Ihre Zugangsdaten",
+      "title": "Ihr Konto",
       "placeholder": "Mitglied hinzufügen…",
       "noMembers": "Noch keine weiteren Mitglieder",
       "noMatch": "Kein passendes Mitglied",
-      "declined": "nutzt eigene",
+      "declined": "nutzt eigenes Konto",
       "remove": "Teilen mit {{member}} beenden",
       "ownDirNote": "Das Mitglied arbeitet mit seinen eigenen Einstellungen, Regeln und Hooks; Ihre werden auf seine Durchläufe nicht angewendet. Nassaj kann Ihre Anmeldung erneuern, während es arbeitet."
     },
     "received": {
       "title": "Mit Ihnen geteilt",
-      "ownOption": "Meine eigenen Zugangsdaten",
-      "grantOption": "Zugangsdaten von {{owner}}",
-      "inUse": "Läuft mit den Zugangsdaten von {{owner}}: Nutzung und Limits gehen auf deren Konto, Unterhaltungen werden dort gespeichert, Terminals laufen weiter mit Ihren eigenen.",
-      "inUseOwnDir": "Läuft mit den Zugangsdaten von {{owner}}: Nutzung und Limits gehen auf deren Konto; Ihre Unterhaltungen, Einstellungen, Regeln und Hooks bleiben Ihre; Terminals laufen weiter mit Ihren eigenen."
+      "ownOption": "Mein eigenes Konto",
+      "grantOption": "Konto von {{owner}}",
+      "inUse": "Läuft über das Konto von {{owner}}: Nutzung und Limits gehen auf dieses Konto, Unterhaltungen werden dort gespeichert, Terminals laufen weiter über Ihr eigenes.",
+      "inUseOwnDir": "Läuft über das Konto von {{owner}}: Nutzung und Limits gehen auf dieses Konto; Ihre Unterhaltungen, Einstellungen, Regeln und Hooks bleiben Ihre; Terminals laufen weiter über Ihr eigenes."
     },
     "grantorMode": {
       "subscription": "Abonnement",
@@ -1271,8 +1274,11 @@
         "grant_unavailable": "Die Freigabe wurde zurückgezogen, deine nächste Nachricht hat also kein Abonnement.",
         "grantor_not_linked": "Das Claude-Konto des Eigentümers ist nicht mehr verknüpft, deine nächste Nachricht hat also kein Abonnement.",
         "own_fallback": "Du nutzt wieder dein eigenes Abonnement.",
-        "own_settings_credential": "Deine Claude-Einstellungen enthalten einen Schlüssel, ein Token oder einen apiKeyHelper. Claude Code verwendet ihn vor einem geteilten Abonnement, deine Nachrichten laufen also mit deinen eigenen Zugangsdaten."
+        "own_settings_credential": "Deine Claude-Einstellungen enthalten einen Schlüssel, ein Token oder einen apiKeyHelper. Claude Code verwendet ihn vor einem geteilten Abonnement, deine Nachrichten laufen also über dein eigenes Konto."
       },
+      "confirmOwn": "Mein eigenes Abonnement behalten",
+      "confirmingOwn": "Wird gespeichert…",
+      "confirmOwnFailed": "Deine Auswahl konnte nicht bestätigt werden. Versuche es erneut.",
       "chooseGrant": "Anderes Abonnement wählen",
       "titleOwnSettings": "Deine eigenen Claude-Einstellungen haben Vorrang"
     },
@@ -1289,6 +1295,89 @@
     "usageSource": {
       "own": "Kontingent deines Abonnements",
       "grant": "Kontingent des Abonnements von {{owner}}"
+    },
+    "named": {
+      "heading": "{{agent}}-Konten",
+      "loading": "Konten werden geladen…",
+      "loadFailed": "Ihre Konten konnten nicht geladen werden.",
+      "intro": "Neue Unterhaltungen laufen über das Konto, das Sie auswählen.",
+      "ownTitle": "Ihre Konten",
+      "kind": {
+        "subscription": "Abonnement",
+        "api_key": "API-Schlüssel"
+      },
+      "notLinked": "Nicht verknüpft",
+      "noKey": "Noch kein Schlüssel",
+      "ownerNotLinked": "Der Besitzer muss es neu verknüpfen",
+      "declined": "Von Ihnen nicht mehr verwendet",
+      "notShared": "Nicht geteilt",
+      "sharedWith": "Geteilt mit {{members}}",
+      "from": "Von {{owner}}",
+      "manage": "Verwalten",
+      "manageNamed": "{{name}} verwalten",
+      "accept": "Freigabe annehmen",
+      "acceptNamed": "Freigabe annehmen: {{name}}",
+      "decline": "Nicht mehr verwenden",
+      "declineNamed": "Nicht mehr verwenden: {{name}}",
+      "shareWith": "Teilen mit",
+      "rename": "Umbenennen",
+      "replaceKey": "Schlüssel ersetzen",
+      "addKey": "Schlüssel hinzufügen",
+      "delete": "Löschen",
+      "nameLabel": "Name des Kontos",
+      "nameHint": "Optional. Mitglieder, mit denen Sie teilen, sehen diesen Namen.",
+      "renameHint": "Mitglieder, mit denen Sie teilen, sehen diesen Namen. Leer lassen für den automatischen Namen.",
+      "keyLabel": "API-Schlüssel",
+      "keyHint": "Nach dem Speichern wird der Schlüssel nicht mehr angezeigt.",
+      "add": "API-Schlüssel hinzufügen",
+      "unavailable": "Das Hinzufügen von Schlüsseln für diesen Agenten ist auf diesem Server ausgeschaltet. Die Serververwaltung kann es einschalten.",
+      "save": "Speichern",
+      "cancel": "Abbrechen",
+      "notice": {
+        "created": "Schlüssel hinzugefügt. Nur Sie sehen ihn, bis Sie ihn teilen.",
+        "keySaved": "Schlüssel gespeichert."
+      },
+      "deleteTitle": "{{name}} löschen?",
+      "deleteBody": "Der Schlüssel wird entfernt, und alle, mit denen Sie ihn geteilt haben, verlieren ihn sofort. Das lässt sich nicht rückgängig machen.",
+      "usageTitle": "Wer dieses Konto genutzt hat",
+      "lost": {
+        "title": "Anderes Konto auswählen",
+        "grant_unavailable": "Die von Ihnen gewählte Freigabe wurde zurückgezogen.",
+        "grantor_not_linked": "Das gewählte Konto ist beim Eigentümer nicht mehr verknüpft.",
+        "selected_credential_unavailable": "Das gewählte Konto wurde gelöscht oder hat keinen Schlüssel.",
+        "own_settings_credential": "Ihre eigenen Claude-Einstellungen enthalten einen Schlüssel, ein Token oder einen apiKeyHelper, und Claude Code verwendet ihn vor einem geteilten Abonnement.",
+        "other": "Das gewählte Konto kann nicht mehr verwendet werden."
+      },
+      "error": {
+        "NETWORK": "Keine Verbindung zum Server. Versuchen Sie es erneut.",
+        "CREDENTIAL_RATE_LIMITED": "Zu viele Änderungen. Versuchen Sie es in einer Minute erneut.",
+        "CREDENTIAL_NOT_FOUND": "Dieses Konto ist nicht mehr verfügbar.",
+        "CREDENTIAL_NAME_INVALID": "Ein Name hat 1 bis 64 Zeichen, ohne Zeilenumbrüche oder unsichtbare Zeichen.",
+        "CREDENTIAL_NAME_TAKEN": "Sie haben bereits ein Konto mit diesem Namen.",
+        "CREDENTIAL_DELIVERY_OFF": "Schlüssel für diesen Agenten können auf diesem Server derzeit nicht gespeichert werden. Wenden Sie sich an die Serververwaltung.",
+        "CREDENTIAL_GRANTEE_INVALID": "Ein ausgewähltes Mitglied kann keine Konten mehr erhalten. Laden Sie die Seite neu und wählen Sie erneut.",
+        "CREDENTIAL_HAS_NO_KEY": "Fügen Sie diesem Konto zuerst einen Schlüssel hinzu.",
+        "CREDENTIAL_KEY_CHANGED_OUTSIDE": "Dieser Schlüssel wurde außerhalb von Nassaj geändert. Er bleibt unverändert, und nichts wurde gelöscht.",
+        "INVALID_API_KEY": "Geben Sie einen gültigen API-Schlüssel ein: keine Leerzeichen, höchstens 1024 Zeichen.",
+        "SUBSCRIPTION_TOKEN_FORBIDDEN_TARGET": "Das ist ein Claude-Abonnement-Token, kein API-Schlüssel. Geben Sie einen API-Schlüssel ein.",
+        "PROVIDER_SECRETS_STORE_UNREADABLE": "Der Server konnte seinen Schlüsselspeicher nicht lesen. Wenden Sie sich an die Serververwaltung.",
+        "CREDENTIAL_LIMIT_REACHED": "Sie haben die Höchstzahl zusätzlicher Schlüssel erreicht. Löschen Sie einen, um einen anderen hinzuzufügen.",
+        "NAME_HIDDEN_CHARACTERS": "Dieser Name enthält unsichtbare Zeichen, oft durch Kopieren. Geben Sie ihn von Hand neu ein.",
+        "GENERIC": "Die Änderung wurde nicht gespeichert. Versuchen Sie es erneut."
+      },
+      "vendorHeading": "Zusätzliche Schlüssel je Anbieter",
+      "vendorIntro": "Der ausgewählte Schlüssel wird für Ihre Arbeit mit diesem Anbieter verwendet. Ein mit Ihnen geteilter Schlüssel gilt nur für an den Anbieter delegierte Aufgaben; Ihre Unterhaltungen mit dessen Modellen nutzen Ihre eigenen Schlüssel.",
+      "vendorInUse": "An diesen Anbieter delegierte Aufgaben laufen mit dem Schlüssel von {{owner}}: Nutzung und Limits gehen auf dessen Konto.",
+      "extraInUse": "Neue Unterhaltungen laufen mit {{name}}. Die Nutzung dieses Schlüssels wird hier nicht angezeigt.",
+      "deleteAnywayTitle": "{{name}} trotzdem löschen?",
+      "deleteAnywayBody": "Nassaj kann nicht bestätigen, dass der Schlüssel in diesem Konto der gespeicherte ist. Er wurde möglicherweise außerhalb von Nassaj geändert. Wenn Sie fortfahren, wird auch dieser Schlüssel gelöscht; das lässt sich nicht rückgängig machen.",
+      "deleteAnyway": "Trotzdem löschen",
+      "deleteNamed": "{{name}} löschen",
+      "leftover": {
+        "title": "Früher gespeicherte zusätzliche Schlüssel",
+        "intro": "Zusätzliche Schlüssel sind auf diesem Server ausgeschaltet, daher werden diese nicht verwendet. Sie können sie löschen.",
+        "none": "Hier sind keine gespeicherten Schlüssel mehr."
+      }
     }
   },
   "harnessAvailability": {

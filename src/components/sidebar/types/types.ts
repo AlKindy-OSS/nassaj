@@ -115,7 +115,6 @@ export type SidebarProps = ProjectToolbarProps & {
 };
 
 export type SessionViewModel = {
-  isCursorSession: boolean;
   isCodexSession: boolean;
   isOpenCodeSession: boolean;
   // Derived once here so every surface reads closure the same way: only an

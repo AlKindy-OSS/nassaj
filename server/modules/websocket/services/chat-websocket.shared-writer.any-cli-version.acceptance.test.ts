@@ -21,6 +21,7 @@ import type { WebSocketWriter } from '@/modules/websocket/services/websocket-wri
 import { reviewEnvelopeDatabaseLinkStubs } from '../../../../tests/helpers/review-envelope-link-stubs.js';
 import { chatImageStoreDatabaseLinkStubs } from '../../../../tests/helpers/chat-image-store-link-stubs.js';
 
+import { mockProjectFolders } from './__tests__/mock-project-folders.js';
 import { dispatchAuthorizedProviderCommand } from './chat-websocket.permission-test-helper.js';
 
 const BASE = fs.realpathSync(fs.mkdtempSync(path.join('/var/tmp', 'nassaj-any-cli-version-')));
@@ -42,13 +43,15 @@ let sessionRow: SessionRow | null = null;
 let projectPath = '';
 const audits: Array<{ event: string; metadata: Record<string, unknown> }> = [];
 
+const projectAt = (candidate: string) => (candidate === projectPath
+    ? { project_id: 'project-member', created_by: MEMBER } : null);
+await mockProjectFolders(projectAt);
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
     ...chatImageStoreDatabaseLinkStubs(),
     projectsDb: {
-      getProjectPath: (candidate: string) => (candidate === projectPath
-        ? { project_id: 'project-member', created_by: MEMBER } : null),
+      getProjectPath: projectAt,
       isProjectVisibleToUser: () => true,
       isProjectWritableByUser: (_projectId: string, userId: number) => userId === MEMBER || activeOwner(userId),
     },
@@ -86,6 +89,13 @@ mock.module('@/modules/providers/harness-update/opencode-crossing/crossing-deps.
   namedExports: {
     openCodeCrossingOffer: () => ({ toVersion: 'unused', available: false, reason: 'not_installed' }),
   },
+});
+// So do its install layout and its release lookup, both for OpenCode alone.
+mock.module('@/modules/providers/list/opencode/adapter/install-layout.js', {
+  namedExports: { changesOpenCodeGeneration: () => false, isOpenCodeCrossed: () => false },
+});
+mock.module('@/modules/providers/harness-update/opencode-crossing/gen2-release.js', {
+  namedExports: { OPENCODE_GEN2_PACKAGE: 'unused' },
 });
 
 // The installed Claude CLI reports the unregistered version (no real `--version` spawn).

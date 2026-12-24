@@ -568,6 +568,37 @@ for (const boundary of ['nodeModules', 'server', 'client']) {
     });
 }
 
+test('ADR-283: a rollback moves the server last, so the code that rolls back can resume every earlier step', () => {
+    const value = fixture();
+    try {
+        exchangeGenerations(value.validation, { exchange: swap });
+        const moved = [];
+        rollbackGenerations(value.validation, { exchange: (left, right) => { moved.push(path.basename(left)); swap(left, right); } });
+        assert.deepEqual(moved, ['node_modules', 'dist', 'dist-server']);
+    } finally { rmSync(value.projectRoot, { recursive: true, force: true }); }
+});
+
+for (const [label, move, refusal] of [
+    ['a detached HEAD', (repo) => repo.git('checkout', '-q', '--detach'), /branch is invalid/],
+    ['a branch at neither commit', (repo) => repo.git('commit', '-q', '--allow-empty', '-m', 'foreign'), /branch CAS mismatch/],
+]) {
+    test(`ADR-283: ${label} refuses the source rollback before its first write`, () => {
+        const repo = planRepository();
+        try {
+            const options = { projectRoot: repo.root, originalHead: repo.originalHead, targetCommit: repo.targetCommit };
+            applySourceManifest(options);
+            move(repo);
+            const head = repo.git('rev-parse', 'HEAD');
+            let wrote = false;
+            assert.throws(() => rollbackSourceManifest({ ...options, beforeWrite: () => { wrote = true; } }), refusal);
+            assert.equal(wrote, false);
+            assert.equal(readFileSync(path.join(repo.root, 'kept.txt'), 'utf8'), 'new', 'the source is whole, not half moved');
+            assert.equal(repo.git('status', '--porcelain'), '');
+            assert.equal(repo.git('rev-parse', 'HEAD'), head);
+        } finally { rmSync(repo.root, { recursive: true, force: true }); }
+    });
+}
+
 test('unrecognized physical bytes block recovery without a compensating exchange', () => {
     const value = fixture();
     try {

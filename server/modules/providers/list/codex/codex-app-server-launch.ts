@@ -103,9 +103,12 @@ export function codexThreadConfigLines(options: CodexRunThreadOptions): string[]
   return lines;
 }
 
-/** argv of the App Server child: every SDK config line as `--config`, then the subcommand. */
-export function codexAppServerArgs(config: AnyRecord | undefined, options: CodexRunThreadOptions): string[] {
-  const lines = [...serializeCodexConfigOverrides(config), ...codexThreadConfigLines(options)];
+/**
+ * argv of the App Server child: every SDK config line as `--config`, then the run policy's own
+ * lines (codex-run-policy.ts; last, so nothing before them can switch the hook off), then the subcommand.
+ */
+export function codexAppServerArgs(config: AnyRecord | undefined, options: CodexRunThreadOptions, policyLines: readonly string[] = []): string[] {
+  const lines = [...serializeCodexConfigOverrides(config), ...codexThreadConfigLines(options), ...policyLines];
   return [...lines.flatMap(line => ['--config', line]), ...CODEX_APP_SERVER_SUBCOMMAND];
 }
 
@@ -114,7 +117,7 @@ export function codexAppServerEnv(env: Record<string, string | undefined>): Reco
   return { ...env, ...CODEX_REMOTE_CONTROL_LEVER };
 }
 
-/** `thread/start` or `thread/resume` params for this run. */
+/** `thread/start` or `thread/resume` params for this run (the relay's `config` is added in codex-app-server-run.ts). */
 export function codexThreadParams(options: CodexRunThreadOptions, resumeThreadId: string | null): AnyRecord {
   return {
     ...(resumeThreadId ? { threadId: resumeThreadId, excludeTurns: true } : {}),
@@ -168,17 +171,37 @@ const NASSAJ_HOOK_TAG = /# nassaj-service-gate(?::[a-z-]+)?$/u;
  * every other nassaj-tagged hook of the home's hooks.json must be trusted too.
  * Returns the problem text, or null when all are trusted.
  */
-export function codexHookTrustProblem(list: AnyRecord | null, codexHome: string, expected: readonly CodexHookTrustEntry[]): string | null {
+export function codexHookTrustProblem(list: AnyRecord | null, codexHome: string, expected: readonly CodexHookTrustEntry[],
+  disabledRedaction?: CodexHookTrustEntry | null): string | null {
   const own = path.join(codexHome, 'hooks.json');
   const hooks: AnyRecord[] = Array.isArray(list?.data) ? list!.data.flatMap((entry: AnyRecord) => entry?.hooks ?? []) : [];
   const ownHooks = hooks.filter(hook => hook?.sourcePath === own);
   const trusted = (hook: AnyRecord) => hook.trustStatus === 'trusted' && hook.enabled !== false;
   for (const entry of expected) {
+    if (entry.key === disabledRedaction?.key && entry.hash === disabledRedaction.hash) continue;
     const listed = ownHooks.find(hook => hook.key === entry.key);
     if (!listed) return `a nassaj guard hook (${entry.key}) is not loaded by this Codex process`;
     if (listed.currentHash !== entry.hash || !trusted(listed)) return `a nassaj guard hook (${entry.key}) is not trusted by this Codex process`;
   }
-  const untagged = ownHooks.find(hook => NASSAJ_HOOK_TAG.test(String(hook.command ?? '')) && !trusted(hook));
+  const untagged = ownHooks.find(hook => NASSAJ_HOOK_TAG.test(String(hook.command ?? '')) && !trusted(hook)
+    && !(disabledRedaction && hook.key === disabledRedaction.key && hook.currentHash === disabledRedaction.hash
+      && String(hook.command).endsWith('# nassaj-service-gate:secret-redact')));
   if (untagged) return `a nassaj guard hook (${untagged.key}) is not trusted by this Codex process`;
+  return null;
+}
+
+/**
+ * ADR-275 F1: the permission hook this run was started with must be loaded and trusted by THIS
+ * process, whatever the member's files, the project's config or nassaj-core say. Returns the
+ * problem text, or null.
+ */
+export function codexPolicyHookProblem(list: AnyRecord | null, expected: CodexHookTrustEntry | undefined): string | null {
+  if (!expected) return 'the run was started without the permission check';
+  const hooks: AnyRecord[] = Array.isArray(list?.data) ? list!.data.flatMap((entry: AnyRecord) => entry?.hooks ?? []) : [];
+  const listed = hooks.find(hook => hook?.source === 'sessionFlags' && hook.key === expected.key);
+  if (!listed) return 'the permission check is not loaded by this Codex process';
+  if (listed.currentHash !== expected.hash || listed.trustStatus !== 'trusted' || listed.enabled === false) {
+    return 'the permission check is not trusted by this Codex process';
+  }
   return null;
 }

@@ -6,6 +6,7 @@
  *   PUT    /:provider/grantees  {userIds:[]}  → the caller's grantee set for a provider
  *   DELETE /:provider/grantees/:userId        → revoke one grant the caller owns
  *   PUT    /:provider/use  {ownerUserId|null} → which received grant the caller runs on
+ *   PUT    /claude/confirm-lost                → confirm own after losing the last Claude grant
  *   GET    /:provider/usage-log?limit&offset   → who used the caller's grant, and when
  *
  * SELF-SCOPED BY CONSTRUCTION, like governance-preferences: the subject of every
@@ -19,13 +20,14 @@ import express, { type Request, type Response } from 'express';
 
 import { createRateLimiter } from '@/middleware/rate-limit.js';
 import { auditLogDb, credentialGrantsDb, getConnection, userDb } from '@/modules/database/index.js';
-import { harnessLinkModeService } from '@/modules/providers/index.js';
+import { harnessLinkModeService, memberAccountChanged } from '@/modules/providers/index.js';
 import { claudeGrantOwnDirEnabled } from '@/services/isolation/claude-grant-own-dir.js';
+import { confirmLostClaude } from '@/services/isolation/confirm-lost-claude.js';
+import { credentialChoiceOf } from '@/services/isolation/credential-choice.js';
 import {
   isGrantableKey,
   GRANTABLE_UNITS,
   credentialUnit,
-  resolveCredentialPrincipal,
 } from '@/services/isolation/credential-principal.js';
 import { terminateStaleWarmProcesses } from '@/services/isolation/warm-credential-processes.js';
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
@@ -118,7 +120,7 @@ function buildOverview(callerId: number) {
     grantorLinkMode: grantorLinkMode(row.ownerUserId, row.provider),
   }));
   for (const provider of GRANTABLE_UNITS) {
-    const { grantedBy } = resolveCredentialPrincipal(callerId, provider);
+    const { grantedBy } = credentialChoiceOf(callerId, provider);
     if (grantedBy === null) continue;
     const row = received.find((r) => r.provider === provider && r.ownerUserId === grantedBy);
     if (row) row.inUse = true;
@@ -152,7 +154,7 @@ function selectionOverview(callerId: number): Record<string, SelectionView> {
   for (const unit of GRANTABLE_UNITS) {
     const selection = credentialGrantsDb.getSelection(callerId, unit);
     if (!selection) continue;
-    const { selectionLost } = resolveCredentialPrincipal(callerId, unit) as { selectionLost?: { reason: string } };
+    const { selectionLost } = credentialChoiceOf(callerId, unit) as { selectionLost?: { reason: string } };
     out[unit] = { ownerUserId: selection.ownerUserId, lost: Boolean(selectionLost), reason: selectionLost?.reason ?? null };
   }
   return out;
@@ -202,7 +204,7 @@ function safePeekMode(userId: number, unit: typeof LINK_MODE_UNITS[number]): 'su
   }
 }
 
-const audit = (req: Request, action: 'credential_grant_created' | 'credential_grant_revoked' | 'credential_grant_declined' | 'credential_grant_accepted', metadata: Record<string, unknown>) => {
+const audit = (req: Request, action: 'credential_default_set' | 'credential_grant_created' | 'credential_grant_revoked' | 'credential_grant_declined' | 'credential_grant_accepted', metadata: Record<string, unknown>) => {
   auditLogDb.record(action, {
     userId: readCallerId(req),
     metadata,
@@ -262,6 +264,8 @@ router.put('/:provider/grantees', writeLimiter, asyncHandler(async (req: Request
     // ADR-152 A1 §3.5: a revoked grantee's warm process ends now, not at its next turn.
     if (action === 'credential_grant_revoked') terminateStaleWarmProcesses({ userId: id });
   }
+  // B-2133: a revoke, and a first grant (it becomes the choice at once), both move the grantee.
+  await Promise.all(changes.map(([, id]) => memberAccountChanged(id, provider)));
 
   res.json(createApiSuccessResponse(buildOverview(callerId)));
 }));
@@ -273,7 +277,23 @@ router.delete('/:provider/grantees/:userId', writeLimiter, asyncHandler(async (r
   if (credentialGrantsDb.revoke(callerId, granteeId, provider)) {
     audit(req, 'credential_grant_revoked', { provider, granteeUserId: granteeId });
     terminateStaleWarmProcesses({ userId: granteeId });
+    await memberAccountChanged(granteeId, provider);
   }
+  res.json(createApiSuccessResponse(buildOverview(callerId)));
+}));
+
+// A separate endpoint keeps older servers from treating this as an unconditional /use.
+router.put('/claude/confirm-lost', writeLimiter, asyncHandler(async (req: Request, res: Response) => {
+  const callerId = readCallerId(req);
+  const expected: unknown = req.body?.confirmLostOwnerUserId;
+  if (req.body?.ownerUserId !== null || typeof expected !== 'number'
+    || !Number.isSafeInteger(expected) || expected <= 0 || expected === callerId) {
+    throw new AppError('Invalid Claude fallback confirmation.', {
+      code: 'CREDENTIAL_SELECTION_INVALID', statusCode: 400,
+    });
+  }
+  confirmLostClaude(callerId, expected);
+  audit(req, 'credential_default_set', { unit: 'claude', confirmedOwn: true });
   res.json(createApiSuccessResponse(buildOverview(callerId)));
 }));
 
@@ -317,6 +337,7 @@ router.put('/:provider/use', writeLimiter, asyncHandler(async (req: Request, res
   for (const [action, ownerUserId] of changes) audit(req, action, { provider, ownerUserId });
   // A changed choice moves the caller's principal: end warm processes on the old one.
   terminateStaleWarmProcesses({ userId: callerId });
+  await memberAccountChanged(callerId, provider);
 
   res.json(createApiSuccessResponse(buildOverview(callerId)));
 }));

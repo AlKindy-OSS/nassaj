@@ -33,13 +33,13 @@ test('T-1801 M7: a Codex or agy run is best-effort when the core ships the hook;
   }
 });
 
-test('qa round 1 M1: the run\'s member is passed to the shipped check', () => {
+test('qa round 1 M1, B-2130: the run\'s member and session are passed to the shipped check', () => {
   const seen: unknown[] = [];
   const result = runWarnings({ provider: 'antigravity', sessionId: 's', userId: 7 }, deps({
-    nativeHookShipped: (_provider, userId) => { seen.push(userId); return true; },
+    nativeHookShipped: (_provider, userId, sessionId) => { seen.push(userId, sessionId); return true; },
   }));
   assert.deepEqual(result, ['harness_best_effort']);
-  assert.deepEqual(seen, [7]);
+  assert.deepEqual(seen, [7, 's']);
 });
 
 test('owner 2026-12-12: no harness version adds a warning (the run deps carry no version check)', () => {

@@ -191,7 +191,6 @@ export const createSessionViewModel = (
   t: TFunction,
 ): SessionViewModel => {
   return {
-    isCursorSession: session.__provider === 'cursor',
     isCodexSession: session.__provider === 'codex',
     isOpenCodeSession: session.__provider === 'opencode',
     // `Boolean(...)` like the star above, not `=== true`: the flag is absent on

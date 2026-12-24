@@ -123,7 +123,7 @@ export default function CommandPalette({
   const showBranches = !page || page === 'branches' || page === 'actions';
 
   const sessions = useSessionsSource(projectId, open && showSessions);
-  const messageMatches = useSessionMessageSearch(projectId, search, open && showSessions);
+  const messageSearch = useSessionMessageSearch(projectId, search, open && showSessions);
   const files = useFilesSource(projectId, open && showFiles);
   const commits = useCommitsSource(projectId, open && showCommits);
   const branches = useBranchesSource(projectId, open && showBranches);
@@ -136,7 +136,7 @@ export default function CommandPalette({
     for (const s of sessions) {
       byId.set(s.id, { id: s.id, label: s.label, provider: s.provider });
     }
-    for (const m of messageMatches) {
+    for (const m of messageSearch.items) {
       const existing = byId.get(m.sessionId);
       if (existing) {
         existing.snippet = m.snippet;
@@ -150,7 +150,7 @@ export default function CommandPalette({
       }
     }
     return Array.from(byId.values());
-  }, [sessions, messageMatches, showSessions]);
+  }, [sessions, messageSearch.items, showSessions]);
 
   const run = React.useCallback((fn: () => void) => {
     setOpen(false);
@@ -210,7 +210,9 @@ export default function CommandPalette({
             onValueChange={setSearch}
           />
           <CommandList>
-            <CommandEmpty>{t('commandPalette.empty')}</CommandEmpty>
+            <CommandEmpty>
+              {t(messageSearch.unavailable ? 'commandPalette.emptyNamesOnly' : 'commandPalette.empty')}
+            </CommandEmpty>
 
             {showActions && (
               <CommandGroup heading={t('commandPalette.groups.actions')}>

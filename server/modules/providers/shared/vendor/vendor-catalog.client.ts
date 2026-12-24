@@ -1,4 +1,5 @@
-import type { ProviderModelOption, ProviderModelsDefinition } from '@/shared/types.js';
+import type { CredentialHandle } from '@/services/isolation/credential-choice.js';
+import type { ProviderCatalogReadOptions, ProviderModelOption, ProviderModelsDefinition } from '@/shared/types.js';
 
 /**
  * Shared live model-catalog client for hosted vendor providers (kimi/deepseek/
@@ -49,8 +50,9 @@ export type CatalogIdentity = string | number;
  */
 export const ANONYMOUS_CATALOG_IDENTITY = '__anonymous__';
 
-/** Bucket key for one identity. Normalizes number/string ids to one bucket. */
-const identityKey = (identity: CatalogIdentity): string => `user:${String(identity)}`;
+/** Bucket key for one identity and, when named, one credential (ADR-273 §4). Normalizes number/string ids to one bucket. */
+const identityKey = (identity: CatalogIdentity, credential: CredentialHandle | null): string =>
+  `user:${String(identity)}${credential ? `:${credential.credentialId}` : ''}`;
 
 export type VendorCatalogClientOptions = {
   /** Stable provider id used to key the per-provider breaker/in-flight state. */
@@ -58,7 +60,7 @@ export type VendorCatalogClientOptions = {
   /** Fully-qualified Anthropic-compatible models endpoint, e.g. `<base>/v1/models`. */
   modelsUrl: string;
   /** Returns THIS identity's API key (or null when none is configured). */
-  getApiKey: (identity: CatalogIdentity) => string | null | Promise<string | null>;
+  getApiKey: (identity: CatalogIdentity, credential: CredentialHandle | null) => string | null | Promise<string | null>;
   /** Built-in catalog served (flagged degraded) on any failure. */
   fallback: ProviderModelsDefinition;
 };
@@ -185,6 +187,19 @@ export class VendorCatalogClient {
     this.inFlight.clear();
   }
 
+  /**
+   * B-2133: `identity` moved to another account. Drops its breaker and shared fetch, of every
+   * credential; a fetch still running is no longer the registered one, so it counts for nothing.
+   */
+  forgetAccount(identity: CatalogIdentity): void {
+    const base = identityKey(identity, null);
+    for (const state of [this.circuits, this.inFlight]) {
+      for (const key of [...state.keys()]) {
+        if (key === base || key.startsWith(`${base}:`)) state.delete(key);
+      }
+    }
+  }
+
   private circuitFor(key: string): CircuitState {
     const existing = this.circuits.get(key);
     if (existing) {
@@ -213,8 +228,8 @@ export class VendorCatalogClient {
    * Performs the live fetch with an abort timeout. Returns the parsed catalog, or
    * `null` on any failure (no key, network/HTTP/parse error). Never throws.
    */
-  private async fetchLive(identity: CatalogIdentity): Promise<ProviderModelsDefinition | null> {
-    const apiKey = await this.options.getApiKey(identity);
+  private async fetchLive(identity: CatalogIdentity, credential: CredentialHandle | null): Promise<ProviderModelsDefinition | null> {
+    const apiKey = await this.options.getApiKey(identity, credential);
     if (!apiKey) {
       return null;
     }
@@ -255,12 +270,16 @@ export class VendorCatalogClient {
    * provider fallback flagged `degraded: true`. Honours the circuit breaker and
    * coalesces concurrent calls. Never throws.
    */
-  async getCatalog(identity: CatalogIdentity): Promise<ProviderModelsDefinition> {
-    const key = identityKey(identity);
+  async getCatalog(
+    identity: CatalogIdentity,
+    credential: CredentialHandle | null = null,
+    { explicitRefresh = false }: ProviderCatalogReadOptions = {},
+  ): Promise<ProviderModelsDefinition> {
+    const key = identityKey(identity, credential);
     const now = Date.now();
     // Read without creating: a lookup must not leave a breaker entry behind, or
     // the map would grow one row per identity that ever asked.
-    if ((this.circuits.get(key)?.openUntil ?? 0) > now) {
+    if (!explicitRefresh && (this.circuits.get(key)?.openUntil ?? 0) > now) {
       return this.degradedFallback();
     }
 
@@ -269,17 +288,18 @@ export class VendorCatalogClient {
       return existing;
     }
 
-    const probe = (async () => {
+    // False once the member switched accounts mid-fetch (B-2133).
+    const isCurrent = (): boolean => this.inFlight.get(key) === probe;
+    const probe: Promise<ProviderModelsDefinition> = (async () => {
       try {
-        const live = await this.fetchLive(identity);
-        if (live) {
-          this.recordSuccess(key);
-          return live;
+        const live = await this.fetchLive(identity, credential);
+        if (isCurrent()) {
+          if (live) this.recordSuccess(key);
+          else this.recordFailure(key, Date.now());
         }
-        this.recordFailure(key, Date.now());
-        return this.degradedFallback();
+        return live ?? this.degradedFallback();
       } finally {
-        this.inFlight.delete(key);
+        if (isCurrent()) this.inFlight.delete(key);
       }
     })();
 

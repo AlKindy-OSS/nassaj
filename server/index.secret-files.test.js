@@ -26,7 +26,9 @@ import { fileURLToPath } from 'node:url';
 import test, { after, before } from 'node:test';
 
 import { resetSecretPathGuardCache, classifySecretPath } from './shared/secret-path-guard.js';
-import { isProjectSecretFileAt, isResolvedPathInsideRootReal, openReadableProjectFile } from './utils/path-guard.js';
+import {
+  DEPENDENCY_DIR_NAME, deletionRemovesProjectSecret, isProjectSecretFileAt, isResolvedPathInsideRootReal, openReadableProjectFile,
+} from './utils/path-guard.js';
 import { guardedFileText, sendNotARegularFile } from './utils/guarded-file-text.js';
 import {
   SECRET_FILE_ADMIN_ONLY_CODE,
@@ -230,8 +232,11 @@ const auditSecretFileDenied = buildTopLevelFunction(
   });
 
 const secretCollaborators = {
+  // ADR-282: no project lies inside these; that check has its own acceptance suite.
+  refuseTargetWrite: () => false,
   isSecretFileConfirmed, sendSecretFileConfirmationRequired, sendSecretFileAdminOnly, roleSatisfies,
-  sendSecretFileTooLarge, auditSecretFileDenied, isProjectSecretFileAt, path,
+  sendSecretFileTooLarge, auditSecretFileDenied, isProjectSecretFileAt, deletionRemovesProjectSecret,
+  DEPENDENCY_DIR_NAME, path,
   auditSecretFileAccess,
   resolveFileRootOrRespond: projectRootOnly, rebaseRequestedPath,
 };
@@ -708,4 +713,79 @@ test('B-1581: a member still reads ordinary files and public key halves', async 
   for (const filePath of ['b1581/README.md', 'b1581/keys/id_rsa.pub']) {
     assert.equal((await read(filePath, { user: member })).status, 200, filePath);
   }
+});
+
+function deleteHandler(root = project) {
+  return buildHandler("app.delete('/api/projects/:projectId/files'", {
+    coerceUserId: (id) => id,
+    projectsDb: { isProjectWritableByUser: () => true, getProjectPathById: async () => root },
+    validatePathInProject: buildValidatePathInProject(),
+    fsPromises: fs.promises,
+    console: quiet,
+    ...secretCollaborators,
+  });
+}
+
+async function remove(targetPath, user) {
+  const { res, sent } = makeResponseDouble();
+  await deleteHandler()({ params: { projectId: 'p' }, body: { path: targetPath }, user, ip: '10.0.0.1' }, res);
+  return sent[0];
+}
+
+test('B-2125 acceptance: a member cannot delete a project secret file, nor a folder holding one', async () => {
+  const put = (name, text) => {
+    fs.mkdirSync(path.dirname(path.join(project, name)), { recursive: true });
+    fs.writeFileSync(path.join(project, name), text);
+  };
+  resetSecretFileDenialAudit();
+  deniedRows = [];
+  put('remove/deep/er/.env', 'JWT_SECRET=plain-but-secret\n');
+  put('remove/holds-token.txt', `T=${FAKE_GITHUB_TOKEN}\n`);
+  for (const target of ['remove/deep/er/.env', 'remove/holds-token.txt', 'remove/deep', 'remove']) {
+    const refused = await remove(target, member);
+    assert.equal(refused.status, 403, target);
+    assert.equal(refused.payload.code, SECRET_FILE_ADMIN_ONLY_CODE, target);
+    assert.equal(fs.existsSync(path.join(project, target)), true, `${target} was kept`);
+  }
+  assert.equal(deniedRows.length, 4);
+  assert.equal(deniedRows[0].metadata.access, 'delete');
+
+  assert.equal((await remove('remove/deep/er/.env', admin)).status, 200, 'an admin may delete it');
+  assert.equal((await remove('remove', owner)).status, 200, 'an owner may delete the folder');
+  assert.equal(fs.existsSync(path.join(project, 'remove')), false);
+});
+
+test('B-2125: a member still deletes ordinary files and folders, dependencies and links', async () => {
+  const target = path.join(project, 'plain');
+  fs.mkdirSync(path.join(target, 'node_modules', 'pkg'), { recursive: true });
+  fs.writeFileSync(path.join(target, 'a.txt'), 'hello');
+  fs.writeFileSync(path.join(target, '.env.example'), 'JWT_SECRET=');
+  fs.writeFileSync(path.join(target, 'node_modules', 'pkg', '.env'), 'SHIPPED=1');
+  fs.symlinkSync(target, path.join(target, 'loop'));
+  fs.writeFileSync(path.join(target, 'Thumbs.db'), 'thumbnails');
+  assert.equal((await remove('plain/a.txt', member)).status, 200);
+  assert.equal((await remove('plain/node_modules', member)).status, 200, 'installed packages may go');
+  fs.mkdirSync(path.join(target, 'node_modules', 'pkg'), { recursive: true });
+  fs.writeFileSync(path.join(target, 'node_modules', 'pkg', '.env'), 'SHIPPED=1');
+  assert.equal((await remove('plain', member)).status, 200, 'a package-shipped .env does not block');
+  assert.equal(fs.existsSync(target), false);
+});
+
+test('B-2125: a member cannot hide a secret folder as node_modules and then delete it', async () => {
+  fs.mkdirSync(path.join(project, 'hide', 'api'), { recursive: true });
+  fs.writeFileSync(path.join(project, 'hide', 'api', '.env'), 'JWT_SECRET=plain-but-secret');
+  const refused = await rename('hide/api', 'node_modules', member);
+  assert.equal(refused.status, 403);
+  assert.equal(refused.payload.code, SECRET_FILE_ADMIN_ONLY_CODE);
+  assert.equal((await rename('hide/api', 'server', member)).status, 200, 'other folder renames still work');
+  assert.equal((await remove('hide', member)).status, 403);
+});
+
+test('B-2125: a folder that cannot be read is not deleted by a member', async (t) => {
+  if (process.getuid?.() === 0) return t.skip('root reads every folder');
+  const locked = path.join(project, 'locked', 'inner');
+  fs.mkdirSync(locked, { recursive: true, mode: 0o700 });
+  fs.chmodSync(locked, 0o000);
+  t.after(() => fs.chmodSync(locked, 0o700));
+  assert.equal((await remove('locked', member)).status, 403);
 });

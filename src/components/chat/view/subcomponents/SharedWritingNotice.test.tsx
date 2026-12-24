@@ -20,7 +20,7 @@ import SharedWritingNotice from './SharedWritingNotice';
 
 afterEach(cleanup);
 
-const names = (id: number | null) => (id === 1 ? 'ibrahim' : null);
+const names = (id: number | null) => (id === 1 ? 'idris' : null);
 
 describe('SharedWritingNotice — busy', () => {
   it.each(['running', 'post_result', 'scheduled_wake', 'launching'] as const)('phase %s names the holder', (phase) => {
@@ -31,7 +31,7 @@ describe('SharedWritingNotice — busy', () => {
         onDismiss={vi.fn()}
       />,
     );
-    expect(screen.getByText(`sharedWriting.busy.${phase}[name=ibrahim]`)).not.toBeNull();
+    expect(screen.getByText(`sharedWriting.busy.${phase}[name=idris]`)).not.toBeNull();
     expect(screen.queryByRole('button', { name: 'sharedWriting.stopStuck' })).toBeNull();
   });
 
@@ -80,7 +80,7 @@ describe('SharedWritingNotice — stop refused', () => {
         onDismiss={vi.fn()}
       />,
     );
-    expect(screen.getByText('sharedWriting.stopForbidden[name=ibrahim]')).not.toBeNull();
+    expect(screen.getByText('sharedWriting.stopForbidden[name=idris]')).not.toBeNull();
   });
 });
 
@@ -89,14 +89,30 @@ describe('SharedWritingNotice — unsupported', () => {
     const onFork = vi.fn();
     render(
       <SharedWritingNotice
-        notice={{ kind: 'unsupported', sessionId: 's', provider: 'codex', creatorName: 'ibrahim', canFork: true }}
+        notice={{ kind: 'unsupported', sessionId: 's', provider: 'codex', creatorName: 'idris', canFork: true }}
         resolveName={names}
         providerName="Codex"
         onFork={onFork}
         onDismiss={vi.fn()}
       />,
     );
-    expect(screen.getByText('sharedWriting.unsupported[creator=ibrahim,provider=Codex]')).not.toBeNull();
+    expect(screen.getByText('sharedWriting.unsupported[creator=idris,provider=Codex]')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'sharedWriting.fork' }));
+    expect(onFork).toHaveBeenCalledTimes(1);
+  });
+
+  it('B-2139: says the record is unavailable, not that only the creator can continue, and still forks', () => {
+    const onFork = vi.fn();
+    render(
+      <SharedWritingNotice
+        notice={{ kind: 'unsupported', sessionId: 's', provider: 'codex', creatorName: null, canFork: true, unavailable: true }}
+        resolveName={names}
+        providerName="Codex"
+        onFork={onFork}
+        onDismiss={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('serverError.shared_write_transcript_unavailable')).not.toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'sharedWriting.fork' }));
     expect(onFork).toHaveBeenCalledTimes(1);
   });
@@ -148,7 +164,7 @@ describe('SharedWritingNotice — stopped by another member (P8 B4)', () => {
         onDismiss={vi.fn()}
       />,
     );
-    expect(screen.getByText('sharedWriting.stoppedBy[name=ibrahim]')).not.toBeNull();
+    expect(screen.getByText('sharedWriting.stoppedBy[name=idris]')).not.toBeNull();
   });
 });
 

@@ -167,3 +167,19 @@ describe('unified key mode lists only supported, linked cells (ADR-200 S9)', () 
     expect(ids(rowsForBody('opencode', catalog, { kimi: true })).some((id) => /^moonshotai|^Moonshot/.test(id))).toBe(false);
   });
 });
+
+describe('the engine line follows the account in use (ADR-273)', () => {
+  const engineOf = (account?: { kind: 'subscription' | 'api_key' | null; isShared: boolean }) =>
+    rowsForBody('codex', CATALOG, KEYED, undefined, account && { accounts: { codex: account } })[0].engine;
+
+  it('is unchanged without a named account, or on the member\'s own subscription', () => {
+    expect(engineOf()).toEqual({ key: 'subscription', vars: { engine: 'OpenAI' } });
+    expect(engineOf({ kind: 'subscription', isShared: false })).toEqual(engineOf());
+  });
+
+  it('an API key is not called a subscription, nor a shared subscription «yours»', () => {
+    expect(engineOf({ kind: 'api_key', isShared: false }).key).toBe('apiKey');
+    expect(engineOf({ kind: 'api_key', isShared: true }).key).toBe('apiKey');
+    expect(engineOf({ kind: 'subscription', isShared: true }).key).toBe('upstream');
+  });
+});

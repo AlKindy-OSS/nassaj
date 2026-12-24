@@ -1,6 +1,6 @@
 {
   "name": "nassaj",
-  "version": "2.4.0.6",
+  "version": "2.4.0.7",
   "description": "Nassaj — multi-provider AI coding workspace with RTL Arabic support",
   "type": "module",
   "private": true,
@@ -68,7 +68,7 @@
     "build:server:watch": "node scripts/server-build-watch.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p server/tsconfig.json",
-    "lint": "eslint src/ server/ shared/ scripts/ commitlint.config.js postcss.config.js tailwind.config.js vite.config.js eslint.config.js ecosystem.config.example.cjs --report-unused-disable-directives-severity=warn --max-warnings=460",
+    "lint": "eslint src/ server/ shared/ scripts/ desktop/ commitlint.config.js postcss.config.js tailwind.config.js vite.config.js eslint.config.js ecosystem.config.example.cjs --report-unused-disable-directives-severity=warn --max-warnings=460",
     "lint:fix": "eslint src/ server/ shared/ scripts/ commitlint.config.js postcss.config.js tailwind.config.js vite.config.js eslint.config.js ecosystem.config.example.cjs --fix",
     "start": "npm run build && npm run server",
     "release": "./release.sh",
@@ -88,8 +88,6 @@
     "claude-code-ui",
     "cloudcli",
     "codex",
-    "cursor",
-    "cursor-cli",
     "anthropic",
     "openai",
     "google",
@@ -246,6 +244,7 @@
     "shell-quote": "^1.11.0",
     "undici": "^6.24.0",
     "prismjs": "^1.30.0",
+    "parse5@^7.0.0": "^8.1.1",
     "tar": "^8.0.2",
     "pm2@7.0.1": {
       "ws@8.20.0": "^8.23.1"

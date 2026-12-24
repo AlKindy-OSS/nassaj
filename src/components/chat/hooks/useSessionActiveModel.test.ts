@@ -13,7 +13,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { useSessionActiveModel } from './useSessionActiveModel';
-import { writePendingModelStamp } from './pendingModelStamp';
+import { bindPendingClaudeModel, writePendingModelStamp } from './pendingModelStamp';
 
 // ─── Mock ────────────────────────────────────────────────────────────────────
 
@@ -264,6 +264,7 @@ describe('B-1483 — الطابع المعلَّق يمنع انقلاب الع�
 
     expect(result.current.displayModel).toBe('claude-haiku-4-5-20251001');
 
+    bindPendingClaudeModel('session-new-1');
     rerender({ sessionId: 'session-new-1' });
 
     // الطابع يُستهلك مباشرة — بلا جلب، وبلا عودةٍ إلى "default" الخادم.
@@ -296,6 +297,7 @@ describe('B-1483 — الطابع المعلَّق يمنع انقلاب الع�
       { initialProps: { sessionId: null as string | null } },
     );
 
+    bindPendingClaudeModel('session-new-1');
     rerender({ sessionId: 'session-new-1' });
     expect(result.current.displayModel).toBe('claude-haiku-4-5-20251001');
     expect(mockFetch).not.toHaveBeenCalled();
@@ -303,6 +305,51 @@ describe('B-1483 — الطابع المعلَّق يمنع انقلاب الع�
     // تبديل إلى جلسة أخرى قائمة بلا طابع جديد → يجب أن يُجلب من الخادم كالمعتاد.
     rerender({ sessionId: 'session-existing-2' });
     await waitFor(() => expect(result.current.displayModel).toBe('claude-opus-4-8'));
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ─── T-2274: an agy chat is born under a temporary `agy_…` id ───────────────
+
+describe('T-2274 — the pending stamp of a first Antigravity send', () => {
+  const open = (provider: string, sessionId: string) => {
+    const { result, rerender } = renderHook(
+      (props: { provider: string; sessionId: string | null }) =>
+        useSessionActiveModel(props.provider, props.sessionId, 'fallback'),
+      { initialProps: { provider, sessionId: null as string | null } },
+    );
+    rerender({ provider, sessionId });
+    return result;
+  };
+
+  it('keeps the pending Claude model out of an unrelated saved chat', async () => {
+    writePendingModelStamp('next-claude');
+    mockFetch.mockReturnValue(okResponse('saved-claude'));
+    const saved = open('claude', 'old');
+    await waitFor(() => expect(saved.current.displayModel).toBe('saved-claude'));
+    bindPendingClaudeModel('created');
+    expect(open('claude', 'created').current.displayModel).toBe('next-claude');
+  });
+
+  it.each(['codex', 'glm', 'unknown'])('keeps the bound Claude pick when %s opens the same session id', async provider => {
+    writePendingModelStamp('next-claude');
+    bindPendingClaudeModel('created');
+    mockFetch.mockReturnValue(okResponse('stored'));
+    const other = open(provider, 'created');
+    await waitFor(() => expect(other.current.displayModel).toBe('stored'));
+    expect(open('claude', 'created').current.displayModel).toBe('next-claude');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['antigravity', 'claude'])('is not read by a saved %s chat, which asks the server', async provider => {
+    writePendingModelStamp('sent-low', 'antigravity');
+    mockFetch.mockReturnValue(okResponse('stored-high'));
+    const saved = open(provider, 'b1c2d3e4-saved');
+    await waitFor(() => expect(saved.current.displayModel).toBe('stored-high'));
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // It is still there for the chat it was written for.
+    expect(open('antigravity', 'agy_1766500000000_a1b2c3d4').current.displayModel).toBe('sent-low');
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 });

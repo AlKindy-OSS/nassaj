@@ -15,6 +15,10 @@
  *    its post); dsh keeps `'never'`. The engine decides (hooks + rules + mode); ask goes to
  *    the member (`askMember`) and only `approve` allows. Every decision is logged with the
  *    argument hash (`requireHash`: the plugin must send it; else checked when present).
+ *    A PreToolUse hook's `continue: false` ends the turn as in Claude: after the call it let run, at
+ *    once when a hook also denied it, not at all when a rule or the member did. Inside a sub-agent it
+ *    ends that agent only (its later calls are denied). A harness that cannot end its turn
+ *    (no `onTurnStop`) gets a denial instead.
  *  - post: PostToolUse hooks run for every Claude call of the decision; a result with no
  *    recorded allow for the same key and hash kills the harness, unless it failed without
  *    its body running. T-1801 M3 (ADR-236 §4, §5): the reply carries the FINAL text the model
@@ -24,6 +28,11 @@
  *    A failing third-party PostToolUse hook stays non-blocking.
  *  - scrub (OpenCode `experimental.chat.messages.transform`): `{ items: [{ tool, args, text }] }`
  *    → `{ texts }`, each history item redacted on its own (errored tool parts included).
+ *  - question (OpenCode, ADR-275 S12): the running `question` tool asks for the member's answer.
+ *    Only for a recorded allowed AskUserQuestion call, once, with the input the engine decided;
+ *    a subagent cannot ask, as in Claude. → `{ answers, text }`, or `{ message }` (no answer).
+ *  - agent-stop (dsh, ADR-275 S13): a sub-agent is about to end → `{ next }`: what sends it back to
+ *    work (`onAgentStop`), or null.
  *  - checkResult / toolResult: the same rule for the harness's own result stream (dsh ACP
  *    view; OpenCode stdout tool parts — main session only: subagent parts never reach
  *    stdout, stage 0 item 9). `strictFailures`: a failed result needs a recorded decision
@@ -31,6 +40,7 @@
  */
 import crypto from 'node:crypto';
 
+import { commandErrorText } from './member-hook-events.js';
 import { MAX_SCAN_CHARS, WITHHELD_CODES, withheldText } from './tool-output-redaction.js';
 
 export const BROKER_CODES = Object.freeze({
@@ -44,6 +54,12 @@ export const BROKER_CODES = Object.freeze({
 
 /** Largest inbound frame (chars); a post carries up to 4 MiB of text, JSON-escaped. Larger kills. */
 export const MAX_FRAME_CHARS = 32 * 1024 * 1024;
+
+/** What a subagent's question gets: only the main agent asks the member, as in Claude. */
+const SUBAGENT_QUESTION = 'Nassaj: a subagent cannot ask the user; report the question to the main agent.';
+
+/** What a call gets after one of the member's hooks ended the turn. */
+const STOPPED = 'Nassaj: one of Claude\'s hooks ended this turn; the call was denied.';
 
 /** Canonical JSON (sorted keys, no spaces), or null when not pure JSON (mirrors the plugins). */
 export function canonicalJson(value) {
@@ -95,14 +111,21 @@ export function normalizeHelloPolicy(policy) {
 /**
  * @param {{ engine: { decideTool: Function, hooks?: { postToolUse: Function } }, kill: () => void,
  *   onIncident: (incident: object) => void, askMember?: (card: object) => Promise<string>,
+ *   askQuestion?: (question: { callId: string, sessionID?: string, input: any }) => Promise<{ answers?: string[][], text?: string, message?: string }>,
  *   helloPolicy: object, log?: (entry: object) => void, callIdReuse?: 'afterSettle'|'never',
  *   requireHash?: boolean, strictFailures?: boolean, fatalIncidents?: Iterable<string>,
  *   redactOutput?: (texts: string[], call: { tool: string, args: any }) => Promise<{ texts: string[] | null, withheld: string | null,
- *     generation?: number | null }> }} deps
+ *     generation?: number | null }>, onTurnStop?: ((reason: string, callId: string) => void) | null, mainHasAgentId?: boolean,
+ *   onAgentStop?: ((end: { agent: { id: string }, task?: string, text: string }) => Promise<string|null>) | null,
+ *   onTaskResult?: ((call: { callId: string, input: any, text: string }, stopped: (agentId: string) => boolean) => Promise<void>) | null }} deps
+ *   `onTaskResult`: a sub-agent call (Claude's Task) returned `text`; awaited before its PostToolUse hooks.
  *   `redactOutput`: the in-server redactor (tool-output-redaction.js); absent = texts pass unchanged.
+ *   `onTurnStop`: a tool hook answered `continue: false`; called before that call's post reply.
+ *   `mainHasAgentId`: the harness names its main agent too, so `onTurnStop` itself tells whose call it was.
  */
-export function createParityBroker({ engine, kill, onIncident, askMember = async () => 'reject', helloPolicy, log = () => {},
-  callIdReuse = 'afterSettle', requireHash = false, strictFailures = false, fatalIncidents = [], redactOutput = null }) {
+export function createParityBroker({ engine, kill, onIncident, askMember = async () => 'reject', askQuestion = null, helloPolicy, log = () => {},
+  callIdReuse = 'afterSettle', requireHash = false, strictFailures = false, fatalIncidents = [], redactOutput = null, onTurnStop = null, mainHasAgentId = false,
+  onAgentStop = null, onTaskResult = null }) {
   const policy = normalizeHelloPolicy(helloPolicy);
   const fatal = new Set(fatalIncidents);
   const state = { hello: false, refusal: null, calls: new Map(), bodyRan: new Set(), killed: false };
@@ -136,6 +159,23 @@ export function createParityBroker({ engine, kill, onIncident, askMember = async
     return { ok: true, ...(result.reply ?? {}) };
   }
 
+  /** Sub-agents a hook ended, and whether one ended the turn. */
+  const stopped = { turn: false, agents: new Set() };
+  /** Ends the turn, or only the sub-agent the call belongs to. */
+  function stopFor(reason, callId, agentId) {
+    if (agentId) stopped.agents.add(agentId);
+    if (!onTurnStop || stopped.turn || (agentId && !mainHasAgentId)) return;
+    stopped.turn = !agentId;
+    onTurnStop(reason, callId);
+  }
+  /** The turn ends with a call whose PreToolUse hook said so, once it is over. */
+  function stopAfter(record, callId) {
+    const reason = record?.stopTurn;
+    if (typeof reason !== 'string') return;
+    record.stopTurn = null;
+    stopFor(reason, callId, record.agentId);
+  }
+
   /** The records of one key (in arrival order). */
   const recordsOf = (key) => {
     if (!state.calls.has(key)) state.calls.set(key, []);
@@ -150,6 +190,10 @@ export function createParityBroker({ engine, kill, onIncident, askMember = async
     return !blocked;
   }
 
+  /** Where nothing can end the turn, a hook that wants it ended denies the call. */
+  const endable = (verdict) => (onTurnStop || typeof verdict.stopTurn !== 'string' ? verdict
+    : { ...verdict, decision: 'deny', reason: verdict.hookDenied ? verdict.reason : verdict.stopTurn });
+
   async function pre(frame) {
     const callId = frame.callID ?? frame.callId;
     const { sessionID, tool, args, hash, agent } = frame;
@@ -158,6 +202,7 @@ export function createParityBroker({ engine, kill, onIncident, askMember = async
       incident(BROKER_CODES.replayedCall, { callId: callId ?? null });
       return { decision: 'deny', reason: 'Nassaj: missing call id.' };
     }
+    if (agent?.id ? stopped.agents.has(agent.id) : stopped.turn) return { decision: 'deny', reason: STOPPED };
     const key = callKey(sessionID, callId);
     if (!admits(key, callId, sessionID)) return { decision: 'deny', reason: 'Nassaj: duplicate call id.' };
     const own = argumentHash(args);
@@ -167,16 +212,24 @@ export function createParityBroker({ engine, kill, onIncident, askMember = async
       return { decision: 'deny', reason: 'Nassaj: argument hash mismatch.' };
     }
     record.settled = false;
-    const verdict = await engine.decideTool({ callId, sessionID, tool, args, agent: agent?.id ? agent : undefined });
+    const verdict = endable(await engine.decideTool({ callId, sessionID, tool, args, agent: agent?.id ? agent : undefined }));
     let decision = verdict.decision === 'allow' ? 'allow' : 'deny';
-    if (verdict.decision === 'ask') {
+    let reason = verdict.reason;
+    const asksMember = askQuestion && verdict.claude?.tool_name === 'AskUserQuestion';
+    if (verdict.decision === 'ask' && asksMember) {
+      // The question card is itself the ask; a subagent has no card.
+      decision = agent?.id ? 'deny' : 'allow';
+      if (agent?.id) reason = SUBAGENT_QUESTION;
+    } else if (verdict.decision === 'ask') {
       const answer = await askMember({ callId, sessionID, tool, args, claude: verdict.claude, claudeCalls: verdict.claudeCalls,
         reason: verdict.reason, agent });
       decision = answer === 'approve' ? 'allow' : 'deny';
     }
-    Object.assign(record, { decision, args, claude: verdict.claude, claudeCalls: verdict.claudeCalls, settled: decision !== 'allow' });
+    const stopTurn = decision === 'allow' ? verdict.stopTurn : null;
+    if (decision !== 'allow' && verdict.hookDenied && typeof verdict.stopTurn === 'string') stopFor(verdict.stopTurn, callId, agent?.id);
+    Object.assign(record, { stopTurn, agentId: agent?.id, decision, args, claude: verdict.claude, claudeCalls: verdict.claudeCalls, subagent: Boolean(agent?.id), settled: decision !== 'allow' });
     log({ callId, sessionID: sessionID ?? null, tool, hash: own, decision, engine: verdict.decision, agent: agent?.id ?? null });
-    return { decision, reason: decision === 'allow' ? undefined : (verdict.reason || 'Nassaj: not approved.') };
+    return { decision, reason: decision === 'allow' ? undefined : (reason || 'Nassaj: not approved.') };
   }
 
   /**
@@ -192,31 +245,50 @@ export function createParityBroker({ engine, kill, onIncident, askMember = async
     return decided;
   }
 
+  /** PostToolUseFailure hooks started from the result stream that still run. */
+  const failing = new Set();
+  /** Settles once they are over; the turn waits for them before its Stop hooks and its end. */
+  const failureHooksOver = async () => { while (failing.size > 0) await Promise.all(failing); };
+
   /**
-   * The harness result stream: `{ sessionID, callID|callId, input, status }` (completed|error|failed).
+   * The harness result stream: `{ sessionID, callID|callId, input, status, error }` (completed|error|failed).
+   * `error` (OpenCode) is why the body threw: PostToolUseFailure hooks run here, and the model no longer hears them.
    * A result also settles its call: OpenCode fires no `tool.execute.after` when the body throws.
    */
-  function toolResult({ sessionID, callID, callId, input, status }) {
+  function toolResult({ sessionID, callID, callId, input, status, error }) {
     if (!['completed', 'error', 'failed'].includes(status)) return true;
     const key = callKey(sessionID, callID ?? callId);
     const hash = input === undefined ? undefined : argumentHash(input);
     const decided = checkResult(key, hash, { isError: status !== 'completed', bodyRan: state.bodyRan.has(key) });
     const record = (state.calls.get(key) ?? []).find((entry) => !entry.settled && (hash === undefined || entry.hash === hash));
-    if (record) record.settled = true;
+    if (!record) return decided;
+    record.settled = true;
+    // A question the member did not answer is a refusal in Claude, not a failure.
+    if (typeof error === 'string' && !stopped.turn && record.claude?.tool_name !== 'AskUserQuestion') {
+      const running = postHooks(record, { callID: callID ?? callId, isError: true }, error).finally(() => failing.delete(running));
+      failing.add(running);
+    }
+    stopAfter(record, callID ?? callId); // the harness has already gone on, so no hook holds this back
     return decided;
   }
 
-  /** PostToolUse hooks for every Claude call of the decision; a hook failure never blocks. */
+  /** PostToolUse (or PostToolUseFailure) hooks for every Claude call of the decision; a hook failure never blocks. */
   async function postHooks(record, frame, text) {
     const calls = record.claudeCalls ?? (record.claude ? [record.claude] : []);
     try {
-      const results = await Promise.all(calls.map((claude) => engine.hooks.postToolUse({ tool_name: claude.tool_name,
-        tool_input: claude.tool_input, tool_use_id: frame.callID ?? frame.callId, agent: frame.agent?.id ? frame.agent : undefined,
-        tool_response: { output: text } })));
+      // A call that failed runs Claude's PostToolUseFailure hooks instead (measured on 2.1.355).
+      // OpenCode returns a command that exited non-zero as an ordinary result with its exit code.
+      const failed = frame.isError || (Number.isInteger(frame.exit) && frame.exit !== 0);
+      const run = failed ? engine.hooks.postToolUseFailure : engine.hooks.postToolUse;
+      const outcome = failed ? { error: commandErrorText(text, frame.exit), is_interrupt: false } : { tool_response: { output: text } };
+      const results = await Promise.all(calls.map((claude) => run({ tool_name: claude.tool_name,
+        tool_input: claude.tool_input, tool_use_id: frame.callID ?? frame.callId, agent: frame.agent?.id ? frame.agent : undefined, ...outcome })));
       for (const result of results) {
         if (result?.ignoredUpdatedToolOutput) log({ event: 'parity_post_updated_output_ignored', callId: frame.callID ?? frame.callId });
       }
       const blocking = results.find((result) => result?.block);
+      const stopping = results.find((result) => typeof result?.stopTurn === 'string');
+      if (stopping) stopFor(stopping.stopTurn, frame.callID ?? frame.callId, frame.agent?.id);
       return { block: Boolean(blocking), reason: blocking?.reason, additionalContext: results.flatMap((result) => result?.additionalContext ?? []) };
     } catch {
       // The runner never rejects for a hook's own failure; a rejection is a Nassaj fault (qa 13):
@@ -287,8 +359,12 @@ export function createParityBroker({ engine, kill, onIncident, askMember = async
     }
     if (!decided) return withheldReply(frame, WITHHELD_CODES.noDecision);
     const call = { tool: frame.tool, args: record.args };
+    if (onTaskResult && !frame.isError && !stopped.turn && record.claude?.tool_name === 'Task') {
+      await onTaskResult({ callId: frame.callID ?? frame.callId, input: record.claude.tool_input, text: hookText(frame) }, (id) => stopped.agents.has(id));
+    }
     const hooks = engine.hooks?.postToolUse
       ? await postHooks(record, frame, hookText(frame)) : { block: false, additionalContext: [] };
+    stopAfter(record, frame.callID ?? frame.callId);
     return finalReply(frame, call, hooks);
   }
 
@@ -314,6 +390,22 @@ export function createParityBroker({ engine, kill, onIncident, askMember = async
     return { texts, generation };
   }
 
+  /** The member's answer to a running question call. */
+  async function question({ sessionID, callID }) {
+    const record = (state.calls.get(callKey(sessionID, callID)) ?? [])
+      .find((entry) => !entry.settled && !entry.asked && entry.claude?.tool_name === 'AskUserQuestion');
+    if (!askQuestion || !record) return { message: 'Nassaj: this question was not allowed.' };
+    if (record.subagent) return { message: SUBAGENT_QUESTION };
+    record.asked = true;
+    return askQuestion({ callId: callID, sessionID, input: record.claude.tool_input });
+  }
+
+  /** A sub-agent is about to end; one a hook ended, or of a turn a hook ended, is let go. */
+  async function agentStop({ agent, task, text }) {
+    const over = !onAgentStop || !state.hello || !agent?.id || stopped.turn || stopped.agents.has(agent.id);
+    return { next: over ? null : await onAgentStop({ agent, task, text: typeof text === 'string' ? text : '' }) };
+  }
+
   /** One inbound frame → its reply (null for notifications). */
   async function receive(frame) {
     if (!frame || typeof frame !== 'object') return null;
@@ -323,6 +415,8 @@ export function createParityBroker({ engine, kill, onIncident, askMember = async
       case 'pre': return reply(await pre(frame));
       case 'post': return reply(await post(frame));
       case 'scrub': return reply(await scrub(frame));
+      case 'agent-stop': return reply(await agentStop(frame));
+      case 'question': return reply(await question(frame));
       case 'incident': {
         const code = typeof frame.code === 'string' ? frame.code : 'parity_unknown_incident';
         if (fatal.has(code)) killFor(code, { callId: frame.callID ?? frame.callId ?? null, tool: frame.tool ?? null });
@@ -358,5 +452,10 @@ export function createParityBroker({ engine, kill, onIncident, askMember = async
     stream.on('error', () => {});
   }
 
-  return { receive, attach, checkResult, toolResult, state, handshake };
+  /** Whether every decided call of the main session has its result. */
+  const settled = () => [...state.calls.values()].every((records) => records.every((record) => record.settled || record.subagent));
+
+  return { receive, attach, checkResult, toolResult, settled, failureHooksOver,
+    /** A stop decided elsewhere: the turn's (or that sub-agent's) later calls are denied. */
+    markStopped: (agentId) => { if (agentId) stopped.agents.add(agentId); else stopped.turn = true; }, state, handshake };
 }

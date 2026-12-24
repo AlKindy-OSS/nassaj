@@ -165,7 +165,7 @@ export function digestsText(files) {
 /** AGPL §6(d): where the corresponding source of this generation lives. */
 export function sourceText({ repository, commit, version }) {
     return [
-        'Nassaj — corresponding source (AGPL-3.0-only, section 6(d))',
+        'Nassaj — corresponding source (AGPL-3.0-or-later, section 6(d))',
         `version: ${version}`,
         `repository: https://github.com/${repository}`,
         `commit: ${commit}`,

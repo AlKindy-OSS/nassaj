@@ -50,6 +50,21 @@ describe('PeerMessageCard — inbound (target session)', () => {
     expect(container.querySelectorAll('a')).toHaveLength(0);
   });
 
+  it('marks an automatic reply on both sides, and only that', async () => {
+    await i18n.changeLanguage('en');
+    for (const currentSessionId of [TARGET, SENDER]) {
+      const marked = render(<PeerMessageCard message={view({ automatic: true })} currentSessionId={currentSessionId} />);
+      expect(marked.container.querySelector('[data-peer-automatic]')!.textContent).toBe('Automatic reply');
+      cleanup();
+      const plain = render(<PeerMessageCard message={view()} currentSessionId={currentSessionId} />);
+      expect(plain.container.querySelector('[data-peer-automatic]')).toBeNull();
+      cleanup();
+    }
+    await i18n.changeLanguage('ar');
+    const arabic = render(<PeerMessageCard message={view({ automatic: true })} currentSessionId={TARGET} />);
+    expect(arabic.container.querySelector('[data-peer-automatic]')!.textContent).toBe('رد تلقائي');
+  });
+
   it('is never styled as the user bubble', () => {
     const { container } = render(<PeerMessageCard message={view()} currentSessionId={TARGET} />);
     const html = container.innerHTML;
@@ -131,7 +146,8 @@ describe('peerDisplayState', () => {
 describe('qa L4: every relay cause a viewer can meet has a label (en and ar)', () => {
   const CAUSES = ['parked_after_stop', 'parked_session_closed', 'parked_expired', 'steer_not_taken', 'wall_clock_cap',
     'mode_mismatch_at_delivery', 'unwritable_at_delivery', 'budget_stop', 'loop_guard', 'target_queue_full',
-    'mode_unknown', 'owner_unknown', 'session_busy', 'cross_user'];
+    'mode_unknown', 'owner_unknown', 'session_busy', 'cross_user', 'delivery_unconfirmed',
+    'sender_not_in_project', 'sender_inactive', 'CREDENTIAL_NOT_LINKED', 'shared_writing_unsupported'];
   it.each(['en', 'ar'])('%s', async (lang) => {
     await i18n.changeLanguage(lang);
     for (const cause of CAUSES) {

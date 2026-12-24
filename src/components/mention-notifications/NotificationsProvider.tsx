@@ -1,14 +1,20 @@
 import {
-  createContext, useCallback, useContext, useId, useMemo, useRef, useState, type ReactNode,
+  createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode,
 } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import { useInternalSessionChatCapability } from '../../stores/serverCapabilitiesStore';
+import ReminderToast from '../reminders/ReminderToast';
+import type { Reminder } from '../reminders/remindersApi';
+import { useReminders, type RemindersState } from '../reminders/useReminders';
+import { useTimeZonePreference } from '../reminders/useTimeZonePreference';
 
 import MentionToast from './MentionToast';
 import {
   fetchNotifications, markAllNotificationsRead, markNotificationRead, type MentionNotification, type NotificationPage,
 } from './notificationsApi';
 import NotificationsPanel from './NotificationsPanel';
+import { ToastStack } from './ToastFrame';
 import { useMentionToasts } from './useMentionToasts';
 import {
   useArrivalAnnouncer, useCountFrames, useCountRefresh, useGuardedCount, type GuardedCount,
@@ -25,8 +31,9 @@ export type NotificationListState = {
 export type LoadMoreResult = { appended: number; exhausted: boolean };
 
 export type NotificationsContextValue = {
-  /** Capability present: bells render and requests are allowed. */
+  /** Mentions capability present: mention requests are allowed. Reminders do not need it. */
   available: boolean;
+  /** Mentions and reminders together. */
   unreadCount: number;
   panelId: string;
   /** The bell that opened the panel; focus returns to it on Esc. */
@@ -34,12 +41,13 @@ export type NotificationsContextValue = {
   toggle: (trigger: HTMLElement) => void;
   close: (restoreFocus: boolean) => void;
   list: NotificationListState;
+  reminders: RemindersState;
   retry: () => void;
   /** Appends the next page: rows appended, and whether the list has no further page. */
   loadMore: () => Promise<LoadMoreResult>;
   markRead: (item: MentionNotification) => void;
   markAllRead: () => void;
-  /** Count refetch, plus the list when the panel is open (deep-link failure path). */
+  /** Refetches both counts, plus the mention list when the panel is open. */
   refresh: () => void;
 };
 
@@ -160,10 +168,78 @@ function usePanelOpener(onOpen: () => void, onClose: () => void) {
   return { opener, close, toggle };
 }
 
+type ContextParts = Pick<NotificationsContextValue, 'available' | 'panelId' | 'opener' | 'toggle' | 'close'> & {
+  mentions: ReturnType<typeof useNotificationList>;
+  reminders: ReturnType<typeof useReminders>;
+  refreshCount: () => Promise<void>;
+  mentionCount: number;
+};
+
+/** One value for the bells and the panel: both sources behind a single count and action. */
+function useContextValue(parts: ContextParts): NotificationsContextValue {
+  const { available, panelId, opener, toggle, close, mentions, reminders, refreshCount, mentionCount } = parts;
+  const { list, loadFirst, loadMore, markRead, markAllRead: markMentionsRead } = mentions;
+  const { state, refresh: refreshReminders, markAllRead: markRemindersRead } = reminders;
+  const reload = useCallback(() => {
+    if (available) void loadFirst();
+    void refreshReminders();
+  }, [available, loadFirst, refreshReminders]);
+  const refresh = useCallback(() => {
+    void refreshCount();
+    if (opener) reload(); else void refreshReminders();
+  }, [opener, refreshCount, refreshReminders, reload]);
+  const markAllRead = useCallback(() => {
+    if (mentionCount > 0) markMentionsRead();
+    if (state.unreadCount > 0) void markRemindersRead();
+  }, [markMentionsRead, markRemindersRead, mentionCount, state.unreadCount]);
+  return useMemo(() => ({
+    available, unreadCount: mentionCount + state.unreadCount, panelId, opener, toggle, close, list,
+    reminders: state, retry: reload, loadMore, markRead, markAllRead, refresh,
+  }), [available, close, list, loadMore, markAllRead, markRead, mentionCount, opener, panelId, refresh, reload, state, toggle]);
+}
+
+type ToastsProps = {
+  mentions: ReturnType<typeof useMentionToasts>;
+  reminders: ReturnType<typeof useReminders>;
+  markRead: NotificationsContextValue['markRead'];
+  toggle: NotificationsContextValue['toggle'];
+};
+
+/** A due reminder on top, a mention below it. */
+function NotificationToasts({ mentions, reminders, markRead, toggle }: ToastsProps) {
+  const due = reminders.toast;
+  if (!due && !mentions.toast) return null;
+  return (
+    <ToastStack>
+      {due && <ReminderToast reminder={due} onDismiss={() => reminders.dismiss(due.id)} />}
+      {mentions.toast && (
+        <MentionToast
+          toast={mentions.toast}
+          onDismiss={mentions.dismiss}
+          onOpen={(item) => { markRead(item); mentions.dismiss(); }}
+          onOpenPanel={() => { mentions.dismiss(); const bell = visibleBell(); if (bell) toggle(bell); }}
+        />
+      )}
+    </ToastStack>
+  );
+}
+
+/** Speaks each reminder once when its toast comes on screen. */
+function useSpokenReminder(toast: Reminder | null, say: (message: string) => void) {
+  const { t } = useTranslation('common');
+  const spokenRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!toast || spokenRef.current === toast.id) return;
+    spokenRef.current = toast.id;
+    say(t('reminders.announce', { text: toast.text }));
+  }, [say, t, toast]);
+}
+
 /**
  * ADR-238 §5 (M10): the single owner of mention notifications on the client —
  * capability check, `unread-count` and list fetches, the `/ws` count slice, the
- * stale guard, the live region, the one panel and the one toast. Bells are views of it.
+ * stale guard, the live region, the one panel and the toasts. ADR-281 adds the
+ * reminders to the same bell, panel and live region. Bells are views of it.
  */
 export function NotificationsProvider({ children }: { children: ReactNode }) {
   const available = useInternalSessionChatCapability().notifications;
@@ -173,43 +249,33 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
   // frame handler that reads the opener and the list.
   const guard = useGuardedCount();
   const refreshCount = useCountRefresh(available, guard);
-  const { list, loadFirst, syncFirst, loadMore, markRead, markAllRead, abort } = useNotificationList(guard, toasts.noteSeen);
+  const mentions = useNotificationList(guard, toasts.noteSeen);
   const { clear: clearToasts } = toasts;
+  const { abort, loadFirst } = mentions;
   const onOpen = useCallback(() => {
     clearToasts();
-    void refreshCount(); void loadFirst();
-  }, [clearToasts, loadFirst, refreshCount]);
+    if (available) { void refreshCount(); void loadFirst(); }
+  }, [available, clearToasts, loadFirst, refreshCount]);
   const { opener, close, toggle } = usePanelOpener(onOpen, abort);
+  const reminders = useReminders(opener !== null);
+  useTimeZonePreference();
+  useSpokenReminder(reminders.toast, say);
   useCountFrames(available, guard, {
-    onFrame: () => { if (opener) void syncFirst(); },
+    onFrame: () => { if (opener) void mentions.syncFirst(); },
     onArrival: (delta) => { if (opener) announce(delta); else toasts.push(delta); },
     onReset: toasts.reset,
   });
-  const { unreadCount } = guard;
   const panelId = useId();
-
-  const refresh = useCallback(() => {
-    void refreshCount();
-    if (opener) void loadFirst();
-  }, [loadFirst, opener, refreshCount]);
-
-  const value = useMemo<NotificationsContextValue>(() => ({
-    available, unreadCount, panelId, opener, toggle, close, list, retry: () => { void loadFirst(); },
-    loadMore, markRead, markAllRead, refresh,
-  }), [available, close, list, loadFirst, loadMore, markAllRead, markRead, opener, panelId, refresh, toggle, unreadCount]);
+  const value = useContextValue({
+    available, panelId, opener, toggle, close, mentions, reminders, refreshCount, mentionCount: guard.unreadCount,
+  });
 
   return (
     <NotificationsContext.Provider value={value}>
       {children}
-      {available && <p className="sr-only" role="status" aria-live="polite">{liveText}</p>}
-      {available && opener && <NotificationsPanel />}
-      {available && !opener && toasts.toast && (
-        <MentionToast
-          toast={toasts.toast}
-          onDismiss={toasts.dismiss}
-          onOpen={(item) => { markRead(item); toasts.dismiss(); }}
-          onOpenPanel={() => { toasts.dismiss(); const bell = visibleBell(); if (bell) toggle(bell); }}
-        />
+      <p className="sr-only" role="status" aria-live="polite">{liveText}</p>
+      {opener ? <NotificationsPanel /> : (
+        <NotificationToasts mentions={toasts} reminders={reminders} markRead={mentions.markRead} toggle={toggle} />
       )}
     </NotificationsContext.Provider>
   );

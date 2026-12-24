@@ -16,7 +16,7 @@ import { requireStartupAdmission } from '../../bootstrap-startup-context.js';
 import { createCodexCliAdapter } from './adapters/codex-cli-adapter.js';
 import { createExtendedCliAdapter, isSpawnOnlyOpenCodeModel } from './adapters/extended-cli-adapter.js';
 import { TurnAdapterRegistry } from './adapters/registry.js';
-import type { CliTurnProvider, TurnAdapterRegistration } from './adapters/types.js';
+import type { CliTurnProvider, TurnAdapterProbeRequest, TurnAdapterRegistration } from './adapters/types.js';
 import {
   CANCELLATION_SCHEMA_SQL, CancellationCascade, releaseRecoveredCancellationLease,
   SqliteCancellationStore, resumePendingCancellations,
@@ -100,7 +100,7 @@ export const CLI_TURN_SUPERVISOR_OWNER_ID = `cli-turn-supervisor:${process.pid}:
 export const CLI_HARNESS_MATRIX = Object.freeze([
   ...(['codex', 'opencode'] as const).map((provider) => Object.freeze({ provider, mode: 'chat', runtime: 'ephemeral_cli', supported: true,
     levels: Object.freeze(['direct', 'delegate', 'delegate_review'] as const) })),
-  ...(['cursor', 'antigravity'] as const).map((provider) =>
+  ...(['antigravity'] as const).map((provider) =>
     Object.freeze({ provider, mode: 'chat', runtime: 'legacy_cli',
       supported: false, levels: Object.freeze([]),
       reason: 'runtime_persists_state_or_exposes_effectful_tools_without_supervisor_role_cage' as const })),
@@ -265,6 +265,8 @@ export class CliTurnSupervisorRuntime {
     provider: CliHarnessProvider; mode: CliHarnessMode; coordinationLevel: CoordinationLevel;
     model?: string; prompt: string; userId: number; clientMsgId: string;
     sessionId: string | null; projectPath?: string;
+    /** The credential the chat socket admitted this turn on (ADR-273 §3.1). */
+    credential?: TurnAdapterProbeRequest['credential'];
     onSession(sessionId: string, isNew: boolean): void;
   }): Promise<{ text: string; model: string; sessionId: string; isNewSession: boolean }> {
     await this.#ensureReady();
@@ -366,7 +368,7 @@ export class CliTurnSupervisorRuntime {
         dependencies, config, env: this.env,
         turn: {
           coordinationLevel: input.coordinationLevel, prompt: input.prompt, userId: input.userId,
-          turn: adopted.turn, run: adopted.run, writerEpoch, cancellationEpoch: 0,
+          credential: input.credential, turn: adopted.turn, run: adopted.run, writerEpoch, cancellationEpoch: 0,
           hostedResultContext: {
             provider: input.provider, model, sessionId, isNewSession,
             projectPath: input.projectPath,

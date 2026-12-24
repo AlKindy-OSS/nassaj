@@ -37,6 +37,7 @@ function start(steps: unknown[], env: Record<string, string> = {}) {
   const witnesses: Array<{ clientId: string; content: unknown }> = [];
   let pending = new Set<string>();
   const thread = createCodexAppServerThread({
+    policy: null,
     identity: fake.identity,
     env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '/', FAKE_CODEX_DIR: fake.dir,
       FAKE_CODEX_SCRIPT: fake.writeScript(steps), ...env },

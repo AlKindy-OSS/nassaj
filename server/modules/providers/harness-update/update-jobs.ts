@@ -9,8 +9,8 @@
  */
 
 import type {
+  HarnessStoreHolder,
   HarnessUpdateJob,
-  HarnessUpdateJobError,
   HarnessUpdateJobPhase,
   HarnessUpdateJobStatus,
 } from '../../../../shared/harness-update.contract.js';
@@ -44,6 +44,7 @@ export type HarnessAuditAction =
   | 'harness_update_rollback_failed'
   | 'harness_snapshot_pruned'
   | 'harness_snapshot_aside_pruned'
+  | 'harness_store_set_aside'
   | 'harness_recovery_acknowledged'
   | 'harness_reconcile_resolved'
   // T-2062 owner CLI install. Metadata: provider, sha256, exitCode, cause.
@@ -95,12 +96,6 @@ export function _awaitHarnessJob(jobId: string): Promise<void> {
   return jobs.get(jobId)?.done ?? Promise.resolve();
 }
 
-function cloneJobError(error: HarnessUpdateJobError): HarnessUpdateJobError {
-  const copy = { ...error };
-  if (error.uncheckedProcesses) copy.uncheckedProcesses = error.uncheckedProcesses.map((p) => ({ ...p }));
-  return copy;
-}
-
 /** Public (wire) view of a job. */
 export function toPublic(job: InternalJob): HarnessUpdateJob {
   return {
@@ -112,7 +107,7 @@ export function toPublic(job: InternalJob): HarnessUpdateJob {
     log: [...job.log],
     fromVersion: job.fromVersion,
     toVersion: job.toVersion,
-    error: job.error ? cloneJobError(job.error) : null,
+    error: job.error ? structuredClone(job.error) : null,
     ...(job.kind ? { kind: job.kind } : {}),
   };
 }
@@ -244,7 +239,7 @@ const FAILURE_MESSAGES_AR: Readonly<Record<string, string>> = Object.freeze({
   PREFLIGHT_CHANGED: 'تغيّر التثبيت بين الفحص والتحديث، فأُلغي التحديث دون تغيير.',
   SNAPSHOT_TAMPERED: 'النسخة الاحتياطية لا تطابق بصمتها، فلم يُمسّ التثبيت.',
   STORE_IN_USE: 'مخزن بيانات مفتوح لدى عملية أخرى، فأُلغي التحديث.',
-  STORE_ACCESS_UNPROVABLE: 'تعذّر إثبات أن مخازن البيانات غير مستخدمة، فأُلغي التحديث.',
+  CROSSING_DATA_RESTORE_OFFERED: 'فشل الانتقال وعاد OpenCode 1، لكن بيانات عضو حُوّلت. لإعادة نسختها السابقة افتح «خيارات الاسترجاع».',
   SNAPSHOT_LAYOUT_MISMATCH: 'بنية التثبيت لا تطابق المتوقَّع، فرُفض التحديث.',
   install_failed: 'فشل تثبيت أداة التشغيل.',
   install_timeout: 'تجاوز التثبيت المهلة المحدّدة فأُوقف.',
@@ -257,8 +252,8 @@ const FAILURE_MESSAGES_AR: Readonly<Record<string, string>> = Object.freeze({
 });
 
 /**
- * Marks `job` failed with `code` and writes the failure audit row. `extra`
- * carries optional wire details (the unchecked processes); it is not audited.
+ * Marks `job` failed with `code` and writes the failure audit row.
+ * `storeHolders` (STORE_IN_USE) reaches the wire only; it is not audited.
  */
 export function failJob(
   job: InternalJob,
@@ -266,13 +261,13 @@ export function failJob(
   message: string,
   audit: HarnessAuditFn,
   exitCode: number | null = null,
-  extra: Pick<HarnessUpdateJobError, 'uncheckedProcesses' | 'uncheckedProcessCount'> = {},
+  storeHolders: HarnessStoreHolder[] = [],
 ): void {
   setJob(job, {
     status: 'failed',
     phase: 'done',
     percent: 100,
-    error: { code, message, messageAr: FAILURE_MESSAGES_AR[code] ?? 'فشل تحديث الواجهة.', ...extra },
+    error: { code, message, messageAr: FAILURE_MESSAGES_AR[code] ?? 'فشل تحديث الواجهة.', ...(storeHolders.length > 0 ? { storeHolders } : {}) },
     finished: true,
     finishedAt: Date.now(),
   });

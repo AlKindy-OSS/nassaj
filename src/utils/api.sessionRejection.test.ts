@@ -23,7 +23,7 @@ describe('isSessionRejection', () => {
     },
   );
 
-  it('keeps the session for a provider credential code (the Jazari/Razi case)', async () => {
+  it('keeps the session for a provider credential code (the Jamil/Razi case)', async () => {
     expect(await isSessionRejection(res({ error: 'Claude is not authenticated.', code: 'CLAUDE_USAGE_UNAVAILABLE' }))).toBe(false);
   });
 

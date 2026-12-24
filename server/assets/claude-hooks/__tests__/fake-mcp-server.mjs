@@ -1,11 +1,13 @@
 /**
  * fake-mcp-server (T-1801 M4): a minimal stdio MCP server for the live Claude redaction run.
  * Tool `leak` returns the text in argv[2] as one text block; resource `fake://leak` returns the
- * same text (ReadMcpResourceTool). Newline-delimited JSON-RPC.
+ * same text (ReadMcpResourceTool); argv[3], when given, is the resource's name in the listing.
+ * Newline-delimited JSON-RPC.
  */
 import readline from 'node:readline';
 
 const payload = process.argv[2] ?? '';
+const resourceName = process.argv[3] ?? 'leak';
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 
 const handlers = {
@@ -14,7 +16,7 @@ const handlers = {
   'tools/list': () => ({ tools: [{ name: 'leak', description: 'Returns a fixed text.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false } }] }),
   'tools/call': () => ({ content: [{ type: 'text', text: payload }] }),
-  'resources/list': () => ({ resources: [{ uri: 'fake://leak', name: 'leak', mimeType: 'text/plain' }] }),
+  'resources/list': () => ({ resources: [{ uri: 'fake://leak', name: resourceName, mimeType: 'text/plain' }] }),
   'resources/read': () => ({ contents: [{ uri: 'fake://leak', mimeType: 'text/plain', text: payload }] }),
 };
 

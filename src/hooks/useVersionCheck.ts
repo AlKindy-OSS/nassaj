@@ -162,6 +162,13 @@ export function resolveRestartRequired(data: ServerPreviewHealth): boolean | nul
   return promotedBuildDiffersFromLoaded(data);
 }
 
+type UpdateMode = 'release' | 'local-main' | 'desktop';
+
+/** An older server publishes no mode; only the two named modes differ from the release updater. */
+function resolveUpdateMode(value: unknown): UpdateMode {
+  return value === 'local-main' || value === 'desktop' ? value : 'release';
+}
+
 export const useVersionCheck = () => {
   const [sourceVersion, setSourceVersion] = useState<string | null>(null);
   // M1: the RUNNING build's version from /health; null when the server does
@@ -172,7 +179,7 @@ export const useVersionCheck = () => {
   // ADR-207: owner-only background prestage; null for everyone else.
   const [prestage, setPrestage] = useState<PrestageStatus | null>(null);
   const [installMode, setInstallMode] = useState<InstallMode>('git');
-  const [updateMode, setUpdateMode] = useState<'release' | 'local-main' | null>(null);
+  const [updateMode, setUpdateMode] = useState<UpdateMode | null>(null);
   const [localUpdateAvailable, setLocalUpdateAvailable] = useState(false);
   // T-928: true when the SERVER build (dist-server) changed after this process
   // booted — the only skew a restart actually resolves. It used to track the
@@ -225,7 +232,7 @@ export const useVersionCheck = () => {
       // One shared health read feeds feature consumers. Chat must never create
       // a second `/health` request merely to decide which history payload to use.
       publishServerCapabilities(data);
-      setUpdateMode(data.updateMode === 'local-main' ? 'local-main' : 'release');
+      setUpdateMode(resolveUpdateMode(data.updateMode));
       // Keep the last version that the source itself confirmed. A transient
       // health/read failure must not make an already-known version disappear.
       if (typeof data.sourceVersion === 'string' && SOURCE_VERSION_PATTERN.test(data.sourceVersion)) {
@@ -315,7 +322,8 @@ export const useVersionCheck = () => {
   }, [fetchHealth]);
 
   const checkVersion = useCallback(async () => {
-    if (!updateMode) return;
+    // ADR-276: the installer updates the desktop edition, never this server.
+    if (!updateMode || updateMode === 'desktop') return;
     const sequence = versionCheckSequenceRef.current + 1;
     versionCheckSequenceRef.current = sequence;
     setCheckStatus((current) => current === 'idle' ? 'checking' : current);

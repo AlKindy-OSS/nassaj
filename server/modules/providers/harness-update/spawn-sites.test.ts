@@ -70,11 +70,6 @@ const SPAWN_SITES: Readonly<Record<string, ReadonlyArray<{ file: string; needle:
     { file: 'modules/providers/list/antigravity/agy-acp-runner.js', needle: "beginHarnessLaunch('antigravity')" },
     { file: 'modules/providers/list/antigravity/antigravity-models-cli.client.ts', needle: "beginHarnessLaunch('antigravity')" },
   ],
-  cursor: [
-    { file: 'cursor-cli.js', needle: "beginHarnessLaunch('cursor')" },
-    { file: 'modules/providers/list/cursor/cursor-models.provider.ts', needle: "beginHarnessLaunch('cursor')" },
-    { file: 'modules/providers/list/cursor/cursor-auth.provider.ts', needle: "beginHarnessLaunch('cursor')" },
-  ],
   // opencode incl. the GLM carrier (a glm/* model through opencode-cli.js).
   opencode: [
     { file: 'opencode-cli.js', needle: "refuseSpawnIfHarnessUpdating('opencode'" },
@@ -104,7 +99,7 @@ const EXEMPT: Readonly<Record<string, string>> = {
 };
 
 const ADMISSION = /admissionRefusal\(|beginHarnessLaunch\(|assertHarnessNotUpdating\(|refuseSpawnIfHarnessUpdating\(|isSpawnBlockedForRunProvider\(|beginProviderRun\(/;
-const RESOLVES_HARNESS = /resolveCliExecutablePath\(|resolveClaudeCodeExecutablePath|resolve(Kimi|Cursor|Qwen|OpenCode\w*|Agy\w*|Codex\w*)Binary\w*|claude-agent-sdk['"]/;
+const RESOLVES_HARNESS = /resolveCliExecutablePath\(|resolveClaudeCodeExecutablePath|resolve(OpenCode\w*|Agy\w*|Codex\w*)Binary\w*|claude-agent-sdk['"]/;
 const SPAWNS = /\bspawn(Sync)?\(|execFile(Sync)?\(|pty\.spawn\(|\bquery\(|spawnFn\(|spawnFunction\(|crossSpawn\(/;
 
 function read(rel: string): string {
@@ -164,14 +159,13 @@ test('each guard form notes the admitted spawn in the ledger (GLM → opencode, 
   const ledger = new SpawnLedger(path.join(root, 'ledger.json'), () => now);
   _setSharedSpawnLedger(ledger);
   _resetHarnessLaunches();
-  for (const h of ['claude', 'codex', 'opencode', 'antigravity', 'cursor']) ledger.recordUpdateSuccess(h, `job-${h}`, 500);
+  for (const h of ['claude', 'codex', 'opencode', 'antigravity']) ledger.recordUpdateSuccess(h, `job-${h}`, 500);
   now = 2_000;
   assert.equal(refuseSpawnIfHarnessUpdating('glm', null), false);
-  assertHarnessNotUpdating('cursor');
   beginHarnessLaunch('agy')();
   assert.equal(isSpawnBlockedForRunProvider('codex'), false);
   beginHarnessLaunch('claude')();
-  for (const h of ['opencode', 'cursor', 'antigravity', 'codex', 'claude']) {
+  for (const h of ['opencode', 'antigravity', 'codex', 'claude']) {
     assert.deepEqual(ledger.spawnFactsSince(h, `job-${h}`), { firstSpawnAt: 2_000, count: 1, unknown: false }, h);
   }
   assert.equal(isSpawnBlockedForRunProvider('deepseek'), false, 'no binary, never blocked');

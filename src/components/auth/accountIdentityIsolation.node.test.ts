@@ -32,7 +32,7 @@ async function withBrowser(run: () => Promise<void>, extras: Record<string, unkn
 test('identity purge announces disconnection then erases account data in both browser stores', async () => {
   await withBrowser(async () => {
     const sensitive = ['auth-token', 'draft_input_private', 'nassaj_outbox_user-1',
-      'server-action-outcomes:private', 'cursorSessionId',
+      'server-action-outcomes:private',
       'nassaj:session-workspace-generation:private-session'];
     for (const storage of [localStorage, sessionStorage]) {
       for (const key of sensitive) storage.setItem(key, 'private-account-data');

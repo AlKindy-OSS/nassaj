@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { closeConnection, initializeDatabase, projectCostLedgerDb } from '@/modules/database/index.js';
+import { closeConnection, initializeDatabase, projectCostLedgerDb, sessionsDb } from '@/modules/database/index.js';
 
 import { costLedgerService, localDay, PATH_PROJECT_ID_PREFIX } from './cost-ledger.service.js';
 
@@ -273,6 +273,24 @@ test('known unattributable spend is declared as a gap rather than silently omitt
     for (const gap of report.gaps) {
       assert.ok(gap.reason.length > 20, 'a gap must carry a written reason, not a flag');
     }
+  });
+});
+
+test('a removed harness is a gap only in a project that holds its conversations (T-2263)', async () => {
+  await withLedger(async ({ workspace }) => {
+    const gapsOf = (project: string) =>
+      costLedgerService.getProjectStats(projectIdFor(project)).gaps.map((gap) => gap.harness);
+    const other = `${workspace}-other`;
+
+    sessionsDb.createSession('claude-only', 'claude', workspace);
+    sessionsDb.createSession('elsewhere', 'hermes', other);
+    assert.deepEqual(gapsOf(workspace), ['antigravity'], 'no Cursor or Hermes conversation here');
+    assert.deepEqual(gapsOf(other), ['hermes', 'antigravity']);
+
+    // Hidden from lists (ADR-229), and archived: still past spend this total cannot measure.
+    sessionsDb.createSession('old-cursor', 'cursor', workspace);
+    sessionsDb.updateSessionIsArchived('old-cursor', true);
+    assert.deepEqual(gapsOf(workspace), ['antigravity', 'cursor']);
   });
 });
 

@@ -21,6 +21,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { mock, beforeEach, afterEach, after } from 'node:test';
 
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+
 import { assertOutsideRealCredentials } from './shared/__tests__/real-credential-guard.js';
 
 type SdkMessage = Record<string, unknown>;
@@ -42,6 +45,9 @@ function spawnSettings(settings: unknown): Record<string, unknown> | undefined {
   const { hooks: _steerHooks, ...rest } = JSON.parse(fs.readFileSync(settings, 'utf8')) as Record<string, unknown>;
   return Object.keys(rest).length > 0 ? rest : undefined;
 }
+
+const SESSION_TOOLS = ['list_sessions', 'send_message'];
+const REMINDER_TOOLS = ['set_reminder', 'list_reminders', 'cancel_reminder'];
 
 let scripted: SdkMessage[] = [];
 let started: Promise<QueryHarness> = Promise.resolve(null as unknown as QueryHarness);
@@ -90,9 +96,8 @@ const sdk = (await import('./claude-sdk.js')) as unknown as {
 const relay = await import('./modules/peer-relay/index.js');
 const { createPeerDeliveryTurn } = await import('./modules/peer-relay/peer-run.js');
 const { PEER_TURN_DEFAULT_BUDGET_USD } = await import('./modules/peer-relay/peer-policy.js');
-const { admitPeerSteer } = await import('./modules/peer-relay/peer-steer.js');
-const { SESSION_CONTROL_TOOL, createSessionControlOriginGuard } = await import('./modules/session-control/index.js');
-const park = await import('./modules/peer-relay/peer-park.js');
+const { admitPeerSteer, runAcceptsRow } = await import('./modules/peer-relay/peer-steer.js');
+const { SESSION_CONTROL_TOOL, SESSION_CONTROL_TURN, createSessionControlOriginGuard } = await import('./modules/session-control/index.js');
 const { configureClaudeSharedTurnAuthority } = await import('./modules/providers/list/claude/claude-shared-turn-authority.js');
 const database = await import('@/modules/database/index.js');
 await database.initializeDatabase();
@@ -112,8 +117,9 @@ const RESULT = { type: 'result', session_id: SID, subtype: 'success', is_error: 
 const makeWs = (userId: number | null = owner.id) => ({ send: () => {}, userId, ws: { readyState: 1 } });
 
 /** Runs one turn; returns the options and the first prompt message the SDK got. */
-async function runTurn(command: string, options: Record<string | symbol, unknown>, inspect?: (h: QueryHarness) => Promise<void>) {
-  scripted = [{ type: 'system', subtype: 'init', session_id: SID, claude_code_version: '2.1.306' }, RESULT];
+async function runTurn(command: string, options: Record<string | symbol, unknown>, inspect?: (h: QueryHarness) => Promise<void>,
+  answer: SdkMessage[] = []) {
+  scripted = [{ type: 'system', subtype: 'init', session_id: SID, claude_code_version: '2.1.306' }, ...answer, RESULT];
   const run = sdk.queryClaudeSDK(command, { cwd, ...options }, makeWs());
   const h = await started;
   const iterator = h.arg.prompt![Symbol.asyncIterator]();
@@ -227,14 +233,151 @@ test('a peer message never answers a permission prompt', async () => {
   assert.equal((await verdict!).behavior, 'deny');
 });
 
-test('qa م-3: a delivery turn on a native node never starts (no relay, no hook)', async () => {
+test('ADR-280 R5: a relayed turn on a one-member node starts, with refuse, the hook and the scheduling ban (qa م-3)', async (t) => {
   relay.resetPeerRelayForTests({ activeMemberCount: () => 1 });
-  const frames: Array<Record<string, unknown>> = [];
+  relay.armCrossHarnessRelay({});
+  t.after(() => relay.armCrossHarnessRelay(null));
   const turn = createPeerDeliveryTurn({ peerMessageId: 'pm_n', chainId: 'pc', hop: 1, ref: 'REF', fromMode: 'prompting', wrapped: 'w', onResult: () => undefined });
-  await sdk.queryClaudeSDK('w', { cwd, [relay.PEER_DELIVERY_TURN]: turn }, { send: (f: Record<string, unknown>) => frames.push(f), userId: owner.id, ws: { readyState: 1 } });
-  assert.equal(turn.consumed, false);
-  assert.ok(frames.some((f) => f.code === 'peer_delivery_unavailable' && f.notStarted === true));
+  const { options, settings } = await runTurn('w', { [SESSION_CONTROL_TURN]: true, [relay.PEER_DELIVERY_TURN]: turn });
+  assert.equal(turn.consumed, true);
+  assert.deepEqual(settings, { crossSessionInbound: 'refuse' });
+  assert.ok((options.hooks.PreToolUse as HookEntry[]).some((e) => e.matcher === relay.PEER_HOOK_MATCHER));
+  assert.ok(options.disallowedTools.includes('ScheduleWakeup'));
+  assert.equal(options.mcpServers?.nassaj_relay, undefined, 'its SendMessage goes through the relay already');
 });
+
+test('ADR-280 R5: on a one-member node a chat turn gets nassaj\'s tools beside Claude\'s own; its messages are its session\'s', async () => {
+  let members = 1;
+  relay.resetPeerRelayForTests({ activeMemberCount: () => members, canReadSession: () => true });
+  relay.armCrossHarnessRelay({});
+  database.projectsDb.createProjectPath(cwd, 'Relay project', owner.id);
+  database.sessionsDb.createSession('claude-other', 'claude', cwd, 'Other work');
+  database.participantsDb.recordSpawn('claude-other', owner.id, { provider: 'claude', projectPath: cwd });
+  try {
+    const { options, settings } = await runTurn('hello', { permissionMode: 'default', [SESSION_CONTROL_TURN]: true }, async (h) => {
+      const client = new Client({ name: 'cli', version: '1' });
+      const [near, far] = InMemoryTransport.createLinkedPair();
+      await h.arg.options!.mcpServers.nassaj_relay.instance.connect(far);
+      await client.connect(near);
+      const call = async (name: string, args: object) => ((await client.callTool({ name, arguments: args as Record<string, unknown> })) as
+        { content: Array<{ text: string }> }).content[0]!.text;
+      const list = await call('list_sessions', {});
+      assert.match(list, /nassaj:claude-other \| "Other work"/u);
+      assert.match(list, /with send_message to/u);
+      members = 2; // a second member joins while the turn runs
+      const live = sdk.findClaudePeerSteerTarget(SID);
+      assert.ok(live && !runAcceptsRow(live, { from_user_id: owner.id } as never, owner.id), 'no message joins a turn without the hook: it waits');
+      assert.match(await call('send_message', { to: 'nassaj:claude-other', message: 'from a one-member node' }), /^SUCCESS/u);
+    });
+    const row = database.peerMessagesDb.listForSession('claude-other', 1)[0]!;
+    assert.deepEqual([row.body, row.from_session_id, row.from_user_id, row.hop], ['from a one-member node', SID, owner.id, 1]);
+    assert.equal(settings, undefined, 'Claude\'s own messaging stays on');
+    for (const tool of [...SESSION_TOOLS, ...REMINDER_TOOLS]) assert.ok(options.allowedTools.includes(`mcp__nassaj_relay__${tool}`), 'no card');
+    assert.ok(!(options.disallowedTools ?? []).includes('SendMessage'));
+  } finally {
+    relay.armCrossHarnessRelay(null);
+  }
+});
+
+const connectRelay = async (h: QueryHarness) => {
+  const client = new Client({ name: 'cli', version: '1' });
+  const [near, far] = InMemoryTransport.createLinkedPair();
+  await h.arg.options!.mcpServers.nassaj_relay.instance.connect(far);
+  await client.connect(near);
+  return client;
+};
+
+test('ADR-281: with more members a chat turn gets the reminder tools alone, and is told of them alone', async () => {
+  relay.resetPeerRelayForTests({ activeMemberCount: () => 2, canReadSession: () => true });
+  relay.armCrossHarnessRelay({});
+  try {
+    const { options, settings } = await runTurn('hello', { permissionMode: 'default', [SESSION_CONTROL_TURN]: true }, async (h) => {
+      const client = await connectRelay(h);
+      const { tools } = await client.listTools();
+      assert.deepEqual(tools.map((tool) => tool.name), REMINDER_TOOLS);
+      assert.equal(tools[0]!._meta?.['anthropic/alwaysLoad'], true);
+      const told = client.getInstructions() ?? '';
+      assert.match(told, /uses set_reminder[\s\S]*Never use CronCreate, ScheduleWakeup/u);
+      assert.doesNotMatch(told, /list_sessions|send_message/u);
+      const call = async (name: string, args: Record<string, unknown>) => (await client.callTool({ name, arguments: args })) as
+        { isError: boolean; content: Array<{ text: string }> };
+      assert.equal((await call('list_sessions', {})).content[0]!.text, 'refused: unknown tool', 'not only hidden');
+      assert.match((await call('set_reminder', { text: 'review', in_minutes: 5 })).content[0]!.text, /^Reminder \d+ set for/u);
+      assert.equal(sdk.findClaudePeerSteerTarget(SID)!.peerRun.tools.send, 'SendMessage', 'its messages still go by Claude\'s own tool');
+    });
+    assert.deepEqual(options.allowedTools.filter((tool: string) => tool.includes('nassaj_relay')), REMINDER_TOOLS.map((tool) => `mcp__nassaj_relay__${tool}`));
+    assert.deepEqual(settings, { crossSessionInbound: 'refuse' });
+  } finally {
+    relay.armCrossHarnessRelay(null);
+  }
+});
+
+/** One native chat turn on a one-member node with the relay armed. */
+async function nativeChatTurn(inspect?: (h: QueryHarness) => Promise<void>) {
+  relay.resetPeerRelayForTests({ activeMemberCount: () => 1, canReadSession: () => true });
+  relay.armCrossHarnessRelay({});
+  try {
+    return await runTurn('hello', { permissionMode: 'default', [SESSION_CONTROL_TURN]: true }, inspect);
+  } finally {
+    relay.armCrossHarnessRelay(null);
+  }
+}
+
+test('ADR-280 R5: Claude is told which tools reach the other harnesses, since its own list does not show them', async () => {
+  await nativeChatTurn(async (h) => {
+    const client = new Client({ name: 'cli', version: '1' });
+    const [near, far] = InMemoryTransport.createLinkedPair();
+    await h.arg.options!.mcpServers.nassaj_relay.instance.connect(far);
+    await client.connect(near);
+    const told = client.getInstructions() ?? '';
+    for (const word of ['list_sessions', 'send_message', 'ListAgents', 'SendMessage', '"nassaj:<id>"']) assert.ok(told.includes(word), word);
+  });
+});
+
+test('ADR-280 R5: a member\'s own ask rule on a relay tool shows them the card', async () => {
+  const verdicts: Array<Promise<{ behavior?: string }>> = [];
+  await nativeChatTurn(async (h) => {
+    // The CLI runs an allowed tool itself; it asks nassaj only when an ask rule or a hook decided so.
+    for (const tool of ['list_sessions', 'send_message']) {
+      verdicts.push(h.arg.options!.canUseTool(`mcp__nassaj_relay__${tool}`, {}, { signal: new AbortController().signal, toolUseID: tool }));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(sdk.getPendingApprovalsForSession(SID).length, 2);
+    sdk.cancelAllPendingApprovals();
+  });
+  for (const verdict of verdicts) assert.equal((await verdict).behavior, 'deny');
+});
+
+test('ADR-280 R5: a project\'s own MCP server called nassaj_relay keeps its name and gains no allow rule', async () => {
+  const file = path.join(root, '.mcp.json'); // Claude reads this file from the project folder up
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { nassaj_relay: { command: 'true' } } }));
+  try {
+    const { options } = await nativeChatTurn();
+    assert.equal(options.mcpServers.nassaj_relay, undefined);
+    assert.ok(options.mcpServers['nassaj-relay'].instance);
+    assert.deepEqual(options.allowedTools.filter((tool: string) => /nassaj.relay/u.test(tool)),
+      [...SESSION_TOOLS, ...REMINDER_TOOLS].map((tool) => `mcp__nassaj-relay__${tool}`));
+  } finally {
+    fs.rmSync(file);
+  }
+});
+
+for (const [name, members, env, options] of [
+  ['with the switch off', 1, { NASSAJ_PEER_RELAY_CROSS_HARNESS: '0' }, { [SESSION_CONTROL_TURN]: true }],
+  ['in a run that is not a chat turn', 1, {}, {}],
+] as const) {
+  test(`ADR-280 R5: Claude gets no relay server ${name}`, async () => {
+    relay.resetPeerRelayForTests({ activeMemberCount: () => members });
+    relay.armCrossHarnessRelay(env);
+    try {
+      const { options: spawned } = await runTurn('hello', { ...options });
+      assert.equal(spawned.mcpServers?.nassaj_relay, undefined);
+      assert.ok(!spawned.allowedTools.some((tool: string) => tool.includes('nassaj_relay')));
+    } finally {
+      relay.armCrossHarnessRelay(null);
+    }
+  });
+}
 
 test('qa م-2: a human sending into a session busy with a relayed turn is told so (Stop stays available)', async () => {
   relay.resetPeerRelayForTests({ activeMemberCount: () => 2 });
@@ -275,7 +418,9 @@ test('P2 live steer (T-2208): a mid-turn run exposes its steer target; an admitt
   const wrapped = '<nassaj-peer-message untrusted="true" from="s-1" from-name="n" from-mode="bypass" ref="REF">\nbody\n</nassaj-peer-message>';
   assert.equal(target!.peerRun.hookArmed, true, 'the relay hook is registered on this run');
   const row = { id: 'pm_s', chain_id: 'pc_s', hop: 2, from_user_id: owner.id, to_user_id: owner.id, from_mode: 'bypass', cause: null };
-  const settled = admitPeerSteer(target!, { row: row as never, wrapped, baselineUsd: 0, maxTurnMs: 60_000 });
+  assert.equal(admitPeerSteer(target!, { row: row as never, onlyStarter: owner.id + 100, wrapped, baselineUsd: 0, maxTurnMs: 60_000 }), null,
+    'T-2276: a row that runs on another member\'s account never joins this turn');
+  const settled = admitPeerSteer(target!, { row: row as never, onlyStarter: owner.id, wrapped, baselineUsd: 0, maxTurnMs: 60_000 });
   assert.ok(settled, 'the run admits a same-owner row in its mode category');
   const next = (await input.next()).value as SdkMessage;
   assert.equal(next.isSynthetic, true);
@@ -298,20 +443,15 @@ test('P2 live steer (T-2208): a mid-turn run exposes its steer target; an admitt
   assert.equal((await settled!).taken, true);
 });
 
-test('T-2208: a member\'s next message releases what a Stop parked; a relayed delivery turn does not', async () => {
-  relay.resetPeerRelayForTests({ activeMemberCount: () => 2 });
-  park.resetPeerParkForTests();
-  park.parkPeerRowsAfterHumanStop(SID);
-  const turn = createPeerDeliveryTurn({ peerMessageId: 'pm_p', chainId: 'pc', hop: 1, ref: 'REF', fromMode: 'prompting',
-    wrapped: 'w', onResult: () => undefined });
-  await runTurn('w', { [relay.PEER_DELIVERY_TURN]: turn }); // the CLI reports SID (init)
+test('ADR-280 §6: a turn reports acceptance once the model answers, so its dispatch may release what a Stop held', async () => {
+  let accepted = 0;
+  const options = { onTurnAccepted: () => { accepted += 1; } };
+  await runTurn('refused before the model', options); // init and result only
+  assert.equal(accepted, 0, 'a turn the model never took releases nothing');
   started = new Promise<QueryHarness>((resolve) => { resolveStarted = resolve; }); // a second run in this test
-  assert.equal(park.isPeerSessionParked(SID), true, 'a relayed turn is not the member writing');
-  await runTurn('hello again', { authenticatedPrincipal: { id: owner.id, authenticationKind: 'internal_service' } });
-  started = new Promise<QueryHarness>((resolve) => { resolveStarted = resolve; });
-  assert.equal(park.isPeerSessionParked(SID), true, 'qa L1: a scheduled message or the agent API releases nothing');
-  await runTurn('hello again', { authenticatedPrincipal: { id: owner.id, authenticationKind: 'session' } });
-  assert.equal(park.isPeerSessionParked(SID), false, 'the member wrote in the session');
+  await runTurn('hello again', options, undefined, [{ type: 'assistant', session_id: SID, parent_tool_use_id: null,
+    message: { id: 'msg_1', role: 'assistant', model: 'claude-opus-4-8', content: [{ type: 'text', text: 'hi' }] } }]);
+  assert.equal(accepted, 1);
 });
 
 test('qa M5: in a relay delivery turn only the run\'s user answers a prompt; a co-writer cannot (the sender may be one)', async () => {
@@ -379,32 +519,25 @@ function userSettingsDefaultMode(mode: string): void {
   fs.writeFileSync(ownerSettingsFile(), JSON.stringify({ permissions: { defaultMode: mode } }));
 }
 
-async function deliveryFrames(fromMode: string, options: Record<string | symbol, unknown>) {
-  const frames: Array<Record<string, unknown>> = [];
-  const turn = createPeerDeliveryTurn({ peerMessageId: 'pm_m', chainId: 'pc', hop: 1, ref: 'REF', fromMode, wrapped: 'w',
-    onResult: () => undefined });
-  scripted = [RESULT];
-  const run = sdk.queryClaudeSDK('w', { cwd, ...options, [relay.PEER_DELIVERY_TURN]: turn },
-    { send: (f: Record<string, unknown>) => frames.push(f), userId: owner.id, ws: { readyState: 1 } });
-  await Promise.race([run, started.then((h) => h.release())]);
-  await run;
-  return { frames, turn };
+const enforcedExecution = () => ({ mode: 'enforce', effectivePolicy: { profileId: 'full_delegation' },
+  consume: () => undefined, markStarted: () => undefined, settle: () => undefined, notStarted: () => undefined });
+
+for (const [name, options] of Object.entries({
+  'its settings give acceptEdits': {}, 'the parity path lifts every turn to bypass': { permissionExecution: enforcedExecution() },
+})) {
+  test(`ADR-280 D1: a delivery to a session recorded in default runs in default although ${name}`, async () => {
+    relay.resetPeerRelayForTests({ activeMemberCount: () => 2 });
+    userSettingsDefaultMode('acceptEdits');
+    const turn = createPeerDeliveryTurn({ peerMessageId: 'pm_m', chainId: 'pc', hop: 1, ref: 'REF', fromMode: 'bypass',
+      wrapped: 'w', onResult: () => undefined });
+    const { options: spawned } = await runTurn('w', { sessionId: SID, permissionMode: 'default', ...options,
+      [relay.PEER_DELIVERY_TURN]: turn });
+    assert.equal(turn.consumed, true, 'a bypass sender reaches an asking session');
+    assert.equal(spawned.permissionMode, 'default');
+    assert.equal(spawned.allowDangerouslySkipPermissions, undefined);
+    assert.equal(database.peerMessagesDb.getSessionMode(SID, owner.id), 'default');
+  });
 }
-
-test('qa ح-A (a): record said default, settings now give acceptEdits ⇒ the delivery never starts', async () => {
-  relay.resetPeerRelayForTests({ activeMemberCount: () => 2 });
-  userSettingsDefaultMode('acceptEdits'); // settings never derive bypassPermissions (T-2071 I1)
-  const { frames, turn } = await deliveryFrames('prompting', { permissionMode: 'default' });
-  assert.equal(turn.consumed, false);
-  assert.ok(frames.some((f) => f.code === 'mode_mismatch_at_delivery' && f.notStarted === true));
-});
-
-test('qa ح-A (b): record said bypassPermissions, the spawn no longer gets bypass ⇒ the delivery never starts', async () => {
-  relay.resetPeerRelayForTests({ activeMemberCount: () => 2 });
-  const { frames, turn } = await deliveryFrames('bypass', { permissionMode: 'default' });
-  assert.equal(turn.consumed, false);
-  assert.ok(frames.some((f) => f.code === 'mode_mismatch_at_delivery'));
-});
 
 test('qa م-A: an implicit default settled by settings is the sender category, the record and the delivery mode', async () => {
   relay.resetPeerRelayForTests({ activeMemberCount: () => 2 });
@@ -418,8 +551,8 @@ test('qa م-A: an implicit default settled by settings is the sender category, t
   const results: unknown[] = [];
   const turn = createPeerDeliveryTurn({ peerMessageId: 'pm_ok', chainId: 'pc', hop: 1, ref: 'REF', fromMode: 'acceptEdits',
     wrapped: 'w', onResult: (r) => results.push(r) });
-  const delivered = await runTurn('w', { permissionMode: 'default', [relay.PEER_DELIVERY_TURN]: turn });
-  assert.equal(turn.consumed, true, 'both settled to acceptEdits via settings: delivered');
+  const delivered = await runTurn('w', { permissionMode: database.peerMessagesDb.getSessionMode(SID, owner.id), [relay.PEER_DELIVERY_TURN]: turn });
+  assert.equal(turn.consumed, true, 'the gate passes the recorded mode: delivered');
   assert.equal(delivered.options.permissionMode, 'acceptEdits');
 });
 

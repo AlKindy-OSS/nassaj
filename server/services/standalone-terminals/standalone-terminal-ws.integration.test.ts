@@ -27,7 +27,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test, { mock } from 'node:test';
+import test, { after, mock } from 'node:test';
 
 // The registry's PTY is mocked; avoid coupling the integration fixture to a
 // globally installed Claude CLI on the host.
@@ -105,6 +105,7 @@ mock.module('@/services/isolation/resolve-provider-env.js', {
 
 mock.module('@/services/isolation/provider-cage-wiring.js', {
   namedExports: {
+    buildCagedSdkSpawn: () => { throw new Error('unexpected SDK spawn in a terminal'); },
     resolveCagedLaunch: (spec: { cmd: string; args?: string[] }) => ({
       cmd: spec.cmd,
       args: spec.args ?? [],
@@ -113,12 +114,20 @@ mock.module('@/services/isolation/provider-cage-wiring.js', {
 });
 
 const databaseExports = await import('@/modules/database/index.js');
+// The launch gate looks for the project holding the folder (ADR-282): give it an empty database.
+const databaseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'term-db-'));
+process.env.DATABASE_PATH = path.join(databaseDir, 'auth.db');
+await databaseExports.initializeDatabase();
+after(() => {
+  databaseExports.closeConnection();
+  fs.rmSync(databaseDir, { recursive: true, force: true });
+});
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...databaseExports,
     projectsDb: {
       getProjectPath: () => null,
-      isProjectVisibleToUser: () => true,
+      isProjectWritableByUser: () => true,
     },
     userDb: {
       getUserById: () => null,

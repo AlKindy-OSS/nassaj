@@ -45,13 +45,20 @@ describe('readSharedWritingRefusal', () => {
   it('reads creator, provider and fork offer', () => {
     expect(readSharedWritingRefusal({
       kind: 'complete', code: 'shared_writing_unsupported', success: false, notStarted: true,
-      provider: 'codex', creatorName: 'ibrahim', canFork: true,
-    })).toEqual({ provider: 'codex', creatorName: 'ibrahim', canFork: true });
+      provider: 'codex', creatorName: 'idris', canFork: true,
+    })).toEqual({ provider: 'codex', creatorName: 'idris', canFork: true });
   });
 
   it('is null for any other frame', () => {
     expect(readSharedWritingRefusal({ kind: 'complete', success: false, code: 'spawn_failed' })).toBeNull();
     expect(readSharedWritingRefusal({ kind: 'error', code: 'shared_writing_unsupported' })).toBeNull();
+  });
+
+  it('B-2139: a record or account that cannot be used now keeps its fork offer', () => {
+    const frame = { kind: 'complete', code: 'shared_write_transcript_unavailable', success: false, notStarted: true, provider: 'codex' };
+    expect(readSharedWritingRefusal({ ...frame, canFork: true }))
+      .toEqual({ provider: 'codex', creatorName: null, canFork: true, unavailable: true });
+    expect(readSharedWritingRefusal(frame)).toBeNull();
   });
 
   it('treats a missing creator or fork flag conservatively', () => {

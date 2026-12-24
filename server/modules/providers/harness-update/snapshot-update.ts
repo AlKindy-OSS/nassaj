@@ -3,7 +3,8 @@
  * shared by "update" and "restore compatible version":
  *
  *   preflight [lease + cross-process lock; spawns blocked; live-session gate;
- *              prune; layout; open-handle scan; disk guard + count cap;
+ *              prune; layout; disk guard + count cap (the OpenCode 2 crossing,
+ *              the only kind that copies data, also scans for open stores);
  *              read `from` AFTER the lease]                     (in the request)
  *   → snapshotting → snapshotted → recheck (PREFLIGHT_CHANGED)
  *   → mutating [durable recovery intent BEFORE the mutation] → verifying
@@ -42,16 +43,14 @@ import {
   type ManifestKind,
   type VersionFacts,
 } from './snapshot/manifest.js';
-import { uncheckedDetailsOf } from './snapshot/open-handles.js';
+import { storeHoldersOf } from './snapshot/open-handles.js';
 import { ensurePrivateDir, jobSnapshotDir } from './snapshot/paths.js';
 import { assertDiskHeadroom, assertSnapshotCountWithinCap, SNAPSHOT_MAX_AGE_MS } from './snapshot/retention.js';
 import { backupStoresWithSqliteApi } from './snapshot/sqlite-store-backup.js';
 import {
-  backupStores,
   enumerateStoreCoverage,
   estimateStoreBackupBytes,
   storeCheckPaths,
-  storesFingerprint,
   type StoreCoverage,
 } from './snapshot/store-backup.js';
 import { resolveDescriptorBinary, type SnapshotRuntime } from './snapshot-runtime.js';
@@ -77,9 +76,13 @@ export type SnapshotVerdict = 'succeeded' | 'noop' | 'rollback';
 /** What varies between an update and a restore-compatible job. */
 export interface SnapshotMutation {
   kind: ManifestKind;
+  /** Check the installed version under the lease before creating the snapshot. */
+  validateSource?(from: VersionFacts): void;
   mutate(ctx: SnapshotJobContext): Promise<RunResult>;
   judge(from: VersionFacts, to: VersionFacts | null, result: RunResult): SnapshotVerdict;
   onSucceeded?(ctx: SnapshotJobContext): void;
+  /** What the owner must still decide after the program was put back; null: nothing. */
+  afterRollback?(ctx: SnapshotJobContext): { code: string; message: string } | null;
   /** How long a succeeded snapshot stays restorable (default SNAPSHOT_MAX_AGE_MS). */
   keepForMs?: number;
 }
@@ -296,6 +299,7 @@ export async function startSnapshotJob(d: HarnessDescriptor, opts: SnapshotJobOp
     const from = await readLiveFacts(rt, d, pre.layout);
     const job = makeJob(jobId, d.id, opts.userId, opts.trigger, 'running', 'preflight', 5);
     if (!from) return refuseUnrecognized(rt, job, hold);
+    opts.mutation.validateSource?.(from);
     job.fromVersion = from.version;
     const ctx = createContext(rt, d, job, pre, from, opts.mutation);
     storeJob(job, rt.now());
@@ -344,31 +348,22 @@ async function runSnapshotJob(ctx: SnapshotJobContext, mutation: SnapshotMutatio
     appendOutput(ctx.job, result);
     await verifyAndSettle(ctx, mutation, result);
   } catch {
-    await settleUnexpected(ctx);
+    await settleUnexpected(ctx, mutation);
   }
 }
 
 /** A failure outside the planned paths: roll back once mutation began, else abandon. */
-async function settleUnexpected(ctx: SnapshotJobContext): Promise<void> {
+async function settleUnexpected(ctx: SnapshotJobContext, mutation: SnapshotMutation): Promise<void> {
   const mutated = ['mutating', 'verifying', 'recovering'].includes(ctx.manifest.state);
   if (!mutated) {
     abandon(ctx, 'update_exception');
     return;
   }
-  await recoverJob(ctx, 'update_exception');
+  await recoverJob(ctx, mutation, 'update_exception');
 }
 
 function codeOf(error: unknown, fallback: string): string {
   return error instanceof AppError ? error.code : fallback;
-}
-
-/** The store backup of the descriptor's kind (file copies, or the SQLite backup API). */
-async function backupJobStores(ctx: SnapshotJobContext): Promise<HarnessSnapshotManifest['stores']> {
-  if (!ctx.coverage) return null;
-  if (ctx.descriptor.snapshot?.storeBackup === 'sqlite-api') {
-    return backupStoresWithSqliteApi(ctx.coverage, ctx.dir, ctx.rt.assertNoHolders);
-  }
-  return backupStores(ctx.coverage, ctx.dir, ctx.rt.assertNoHolders);
 }
 
 /** snapshotting → snapshotted; any failure abandons without touching live. */
@@ -379,7 +374,7 @@ async function takeSnapshot(ctx: SnapshotJobContext): Promise<boolean> {
     ensurePrivateDir(ctx.dir);
     writeManifest(ctx.dir, ctx.manifest);
     const binary = takeBinarySnapshot(ctx.layout, ctx.dir, { deviceOf: rt.deviceOf });
-    const stores = await backupJobStores(ctx);
+    const stores = ctx.coverage ? await backupStoresWithSqliteApi(ctx.coverage, ctx.dir, rt.assertNoHolders) : null;
     ctx.manifest = transitionManifest(ctx.dir, { ...ctx.manifest, binary, stores }, 'snapshotted', rt.now());
     return true;
   } catch (error) {
@@ -388,14 +383,12 @@ async function takeSnapshot(ctx: SnapshotJobContext): Promise<boolean> {
   }
 }
 
-/** Re-fingerprints binary and stores just before the mutation (M-2). */
+/** Re-fingerprints the binary just before the mutation (M-2); data written meanwhile stays live. */
 async function recheck(ctx: SnapshotJobContext): Promise<boolean> {
   const { rt } = ctx;
   ctx.manifest = transitionManifest(ctx.dir, ctx.manifest, 'recheck', rt.now());
   const live = await readLiveFacts(rt, ctx.descriptor, ctx.layout).catch(() => null);
-  const stores = ctx.manifest.stores;
-  const storesSame = !stores || storesFingerprint(stores.coverage) === stores.preFingerprint;
-  if (sameFacts(ctx.manifest.from, live) && storesSame) return true;
+  if (sameFacts(ctx.manifest.from, live)) return true;
   abandon(ctx, 'PREFLIGHT_CHANGED');
   return false;
 }
@@ -427,7 +420,7 @@ export function recordUpdaterGroup(ctx: SnapshotJobContext, pid: number): void {
 
 /**
  * Deletes the snapshot payload, records `abandoned` and fails the job. A
- * STORE_ACCESS_UNPROVABLE `cause` forwards its unchecked processes to the job.
+ * STORE_IN_USE `cause` names the programs holding the store on the job.
  */
 function abandon(ctx: SnapshotJobContext, code: string, cause?: unknown): void {
   const { rt } = ctx;
@@ -438,9 +431,8 @@ function abandon(ctx: SnapshotJobContext, code: string, cause?: unknown): void {
     fs.rmSync(ctx.dir, { recursive: true, force: true });
   }
   clearFence(ctx);
-  const extra = code === 'STORE_ACCESS_UNPROVABLE' && cause instanceof AppError
-    ? uncheckedDetailsOf(cause.details) ?? {} : {};
-  failJob(ctx.job, code, 'The harness action was abandoned before any change.', rt.audit, null, extra);
+  const storeHolders = cause instanceof AppError ? storeHoldersOf(cause.details) : [];
+  failJob(ctx.job, code, 'The harness action was abandoned before any change.', rt.audit, null, storeHolders);
 }
 
 function clearFence(ctx: SnapshotJobContext): void {
@@ -475,14 +467,13 @@ async function verifyAndSettle(ctx: SnapshotJobContext, mutation: SnapshotMutati
   const verdict = mutation.judge(ctx.manifest.from, to, result);
   if (verdict === 'succeeded' && to) settleSucceeded(ctx, mutation, to);
   else if (verdict === 'noop') settleNoop(ctx);
-  else await recoverJob(ctx, failureCode(result, to));
+  else await recoverJob(ctx, mutation, failureCode(result, to));
 }
 
-/** succeeded: post fingerprint, ledger, version record, fence cleared. */
+/** succeeded: ledger, version record, fence cleared. */
 function settleSucceeded(ctx: SnapshotJobContext, mutation: SnapshotMutation, to: VersionFacts): void {
   const { rt, descriptor, job } = ctx;
-  const stores = ctx.manifest.stores ? { ...ctx.manifest.stores, postFingerprint: storesFingerprint(ctx.manifest.stores.coverage) } : null;
-  ctx.manifest = transitionManifest(ctx.dir, { ...ctx.manifest, to, stores, counted: true }, 'succeeded', rt.now());
+  ctx.manifest = transitionManifest(ctx.dir, { ...ctx.manifest, to, counted: true }, 'succeeded', rt.now());
   try {
     rt.ledger.recordUpdateSuccess(descriptor.id, job.jobId, rt.now());
   } catch {
@@ -514,12 +505,13 @@ function settleNoop(ctx: SnapshotJobContext): void {
 }
 
 /** recovering → rolled_back | rollback_failed. */
-async function recoverJob(ctx: SnapshotJobContext, code: string): Promise<void> {
+async function recoverJob(ctx: SnapshotJobContext, mutation: SnapshotMutation, code: string): Promise<void> {
   const { rt, descriptor, job } = ctx;
   setJob(job, { phase: 'recovering', percent: 90 });
   appendLog(job, 'Restoring the previous install from the snapshot.');
   if (await autoRollback(rt, descriptor, ctx.dir, ctx.manifest)) {
-    finishJob(job, 'rolled_back', { code, message: 'The action failed; the previous install was restored and verified.' });
+    finishJob(job, 'rolled_back', mutation.afterRollback?.(ctx)
+      ?? { code, message: 'The action failed; the previous install was restored and verified.' });
     return;
   }
   job.retainLease = true;

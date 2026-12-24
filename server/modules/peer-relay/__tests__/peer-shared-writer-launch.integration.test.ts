@@ -1,12 +1,12 @@
 /* eslint-disable boundaries/dependencies -- the launch is proven on the real dispatch, DB and env resolver. */
 /**
- * T-2212 launch proof (the ADR-255 spike, kept): a row ANOTHER member sent is
- * delivered through the REAL dispatchProviderCommand as the TARGET OWNER —
- * internal_service principal `peer-message:<id>`, the run fence armed for the
- * owner, the real permission gateway and the real credential gate — and the Claude
+ * T-2276 launch proof (the ADR-255 spike, kept): a row ANOTHER member sent is
+ * delivered through the REAL dispatchProviderCommand as its PAYER, the sending member —
+ * internal_service principal `peer-message:<id>`, the run fence armed for him,
+ * the real permission gateway and the real credential gate — and the Claude
  * spawn env is built from `ws.userId` exactly as claude-sdk.js does
- * (`claudeSpawnEnvFor(assertModelRunActor(ws.userId))`), so the turn runs on the
- * owner's own CLAUDE_CONFIG_DIR, never the sender's.
+ * (`claudeSpawnEnvFor(assertModelRunActor(ws.userId))`), so the turn runs on his
+ * own CLAUDE_CONFIG_DIR, as an ADR-173 shared resume, never the owner's.
  *
  * Real: database (migrated), project registry and members, participants, the
  * git workspace overlay binder, WebSocketWriter, the turn runner, the gateway.
@@ -33,7 +33,8 @@ const { claudeSpawnEnvFor } = await import('../../../services/isolation/claude-s
 const { assertModelRunActor } = await import('../../../services/isolation/credential-actor.js');
 const { resolveClaudeRequestedPermissionMode } = await import('../../../services/isolation/claude-permission-mode.js');
 const { userConfigDir } = await import('../../../services/isolation/provision-user-dirs.js');
-const { createPeerDeliveryTurn, peerRunUserId, readPeerDeliveryTurn } = await import('../peer-run.js');
+const { deliveryAccount } = await import('../peer-payer.js');
+const { createPeerDeliveryTurn, readPeerDeliveryTurn } = await import('../peer-run.js');
 const { createPeerTurnRunner } = await import('../peer-turn-runner.js');
 
 type Frame = Record<string, unknown>;
@@ -92,10 +93,9 @@ function runner() {
       type, data as never, writer as never, chatDependencies as never, userId, principal),
     acquireWriterLease: async () => ({ release: () => undefined }),
     runOutsideWriterContext: (fn) => fn(),
-    isUnsupportedPath: () => false,
-    abortSession: () => undefined,
+    adapters: { claude: { commandType: 'claude-command', isUnsupportedPath: () => false, abort: () => undefined } },
   });
-  return (row: never, turn: ReturnType<typeof newTurn>, mode: string) => run(row, turn, mode, peerRunUserId(row));
+  return (row: never, turn: ReturnType<typeof newTurn>, mode: string) => run(row, turn, mode, deliveryAccount(row).userId);
 }
 
 before(async () => {
@@ -134,7 +134,7 @@ after(() => {
 
 function deliveryRow(overrides: Frame) {
   return {
-    id: `pm_${overrides.tag as string}`, to_session_id: SESSION_ID, to_user_id: owner, from_user_id: owner,
+    id: `pm_${overrides.tag as string}`, to_session_id: SESSION_ID, to_user_id: owner, from_user_id: owner, run_user_id: owner,
     attempts: 1, updated_at: Date.now(), from_mode: 'prompting', ...overrides,
   } as never;
 }
@@ -142,20 +142,20 @@ function deliveryRow(overrides: Frame) {
 const newTurn = (id: string) => createPeerDeliveryTurn({ peerMessageId: id, chainId: 'pc', hop: 1, ref: 'REF',
   fromMode: 'prompting', wrapped: 'peer wrapper', onResult: () => undefined });
 
-test('T-2212: a row another member sent launches as the target owner (identity, tree, principal), never the sender', async () => {
+test('T-2276: a row another member sent launches as the sender (identity, tree, principal), never the target\'s owner', async () => {
   launches.length = 0;
-  const outcome = await runner()(deliveryRow({ tag: 'x1', from_user_id: writerUser }), newTurn('pm_x1'), 'default');
+  const outcome = await runner()(deliveryRow({ tag: 'x1', from_user_id: writerUser, run_user_id: writerUser }), newTurn('pm_x1'), 'default');
   assert.equal(launches.length, 1, `not launched: ${JSON.stringify(outcome)}`);
   const [launch] = launches;
-  assert.equal(launch!.userId, owner, 'ws.userId at launch is the target owner');
-  assert.equal(launch!.configDir, userConfigDir(owner, '.claude'), 'the owner\'s own CLAUDE_CONFIG_DIR');
-  assert.notEqual(launch!.configDir, userConfigDir(writerUser, '.claude'));
-  assert.notEqual(launch!.options.sharedResume, true, 'the owner resumes their own session');
+  assert.equal(launch!.userId, writerUser, 'ws.userId at launch is the sender');
+  assert.equal(launch!.configDir, userConfigDir(writerUser, '.claude'), 'the sender\'s own CLAUDE_CONFIG_DIR');
+  assert.notEqual(launch!.configDir, userConfigDir(owner, '.claude'));
+  assert.equal(launch!.options.sharedResume, true, 'he resumes it as a shared writer (ADR-173): the bridge runs');
   const principal = launch!.options.authenticatedPrincipal as Frame;
   assert.equal(principal.authenticationKind, 'internal_service');
   assert.equal(principal.authenticationCredentialId, 'peer-message:pm_x1');
-  assert.equal(principal.id, owner);
-  assert.ok(launch!.options.permissionExecution, 'the gateway admitted the owner (run fence armed first)');
+  assert.equal(principal.id, writerUser);
+  assert.ok(launch!.options.permissionExecution, 'the gateway admitted him (run fence armed first)');
   assert.equal(launch!.mode, 'default', 'the gate\'s mode survives the parity resolver');
   assert.deepEqual(outcome, { started: true, code: null, permanent: false });
 });
@@ -169,5 +169,7 @@ test('an owner\'s own row runs the same way', async () => {
 
 test('the stand-in derives the env as the real spawn does (claude-sdk.js source guard)', () => {
   const source = fs.readFileSync(new URL('../../../claude-sdk.js', import.meta.url), 'utf8');
-  assert.match(source, /sdkOptions\.env = claudeSpawnEnvFor\(assertModelRunActor\(ws\?\.userId\), sdkOptions\.env\);/u);
+  // ADR-273 PIN: the real spawn passes the turn's handle; with no grant it is the member's own primary.
+  assert.match(source,
+    /sdkOptions\.env = claudeSpawnEnvFor\(assertModelRunActor\(ws\?\.userId\), sdkOptions\.env, \{ credential: turnCredential \}\);/u);
 });

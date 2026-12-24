@@ -11,6 +11,7 @@ import {
     pruneOrphanSessionRefs,
     migrateSourceUpdateDeferral,
     runMigrations,
+    snapshotBeforeCredentialRegistry,
 } from "@/modules/database/migrations.js";
 import { migrateConnectorAuthSchema } from '@/modules/database/connector-auth.migration.js';
 import { retireProviderSharing } from "@/modules/database/provider-sharing-retirement.migration.js";
@@ -41,6 +42,7 @@ import { migrateAuthTokenEpoch } from './auth-token-epoch.migration.js';
 import { migrateShellOneShotRuns } from './shell-oneshot-runs.migration.js';
 import { migrateRunLiveness } from './run-liveness.migration.js';
 import { migratePushOutbox } from './push-outbox.migration.js';
+import { migrateReminders } from './reminders.migration.js';
 import { migrateSsoLinkedSessions } from './sso-linked-sessions.migration.js';
 import { migratePeerMessages } from './peer-messages.migration.js';
 import { migratePeerHolds } from './peer-holds.migration.js';
@@ -111,6 +113,8 @@ export const initializeAdmittedDatabase = (db: ReturnType<typeof getConnection>,
     // every push on update-button nodes fails to enqueue (no notification lost
     // silently: the send path logs a code-only line).
     migratePushOutbox(db);
+    // ADR-281 (T-2275): reminders. Without the table every reminder tool and route fails.
+    migrateReminders(db);
     // B-213: the run liveness ledger. Without it a reply that outlived a restart
     // reads as idle (the ledger fails open to today's answer).
     migrateRunLiveness(db);
@@ -203,6 +207,7 @@ const runSecondaryMigrations = (db: ReturnType<typeof getConnection>, freshInsta
     // ADR-213 (T-2037): durable one-shot runId ledger (idempotent).
     migrateShellOneShotRuns(db);
     migratePushOutbox(db);
+    migrateReminders(db);
     // B-213: run liveness ledger (idempotent).
     migrateRunLiveness(db);
     // ADR-H20 (S6): linked sign-in and sign-out tables (idempotent).
@@ -287,6 +292,7 @@ export const initializeDatabase = async ({ step = runUntimed }: { step?: InitSte
             step('admitted_database', () => initializeAdmittedDatabase(db, authorityRootPath));
             return;
         }
+        step('credential_registry_snapshot', () => snapshotBeforeCredentialRegistry(db));
         step('guarded_bootstrap', () => runConnectorPolicyV2GuardedBootstrap(db, authorityRootPath,
             () => bootstrapOrdinarySchema(db, step)));
         // Idempotent; the only place it runs when the fence wrapped runMigrations

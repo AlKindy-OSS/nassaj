@@ -157,3 +157,33 @@ test('a pending grant quota cannot satisfy an own-account request or survive rev
   assert.deepEqual(own?.credentialSource, { kind: 'own' });
   assert.equal(await pending, null);
 });
+
+test('Antigravity quota runs in the grantee mirror, never the owner home, and drops revoked grants', async () => {
+  const { readAgyUsage } = await import('@/modules/providers/list/antigravity/antigravity-usage.client.js');
+  const owner = member('owner');
+  const grantee = member();
+  const fake = path.join(sandbox, 'agy');
+  fs.writeFileSync(fake, '#!/bin/sh\n[ "$*" = "usage --json" ] || exit 1\nprintf %s "$HOME"\n', { mode: 0o700 });
+  const previous = process.env.AGY_PATH;
+  process.env.AGY_PATH = fake;
+  const homes: Array<string | null> = [];
+  try {
+    const readAgy: typeof readAgyUsage = async (id, handle) => {
+      homes.push(await readAgyUsage(id, handle));
+      return null;
+    };
+    const deps = { readAgy, read: async () => assert.fail('unexpected HTTP') };
+    await providerQuotaService.getWindows('antigravity', grantee.id, deps);
+    credentialGrantsDb.grant(owner.id, grantee.id, 'gemini');
+    const { primaryCredentialId } = await import('@/services/isolation/credential-choice.js');
+    const grant = primaryCredentialId(owner.id, 'gemini');
+    await providerQuotaService.getWindows('antigravity', grantee.id, deps, null, grant);
+    credentialGrantsDb.revoke(owner.id, grantee.id, 'gemini');
+    providerQuotaService.__resetCache();
+    assert.equal(await providerQuotaService.getWindows('antigravity', grantee.id, deps, null, grant), null);
+    const own = path.join(home, '.nassaj-users', String(grantee.id));
+    assert.deepEqual(homes, [own, path.join(own, '.grants', String(owner.id))]);
+  } finally {
+    if (previous === undefined) delete process.env.AGY_PATH; else process.env.AGY_PATH = previous;
+  }
+});

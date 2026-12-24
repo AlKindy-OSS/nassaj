@@ -19,13 +19,14 @@ import { classifyDivergence, diffDependencyVersions } from '../../scripts/lib/lo
 import { parseNodeOverlay } from '../../scripts/lib/node-overlay.mjs';
 import { planSourceManifest } from '../../scripts/lib/source-update-activation.mjs';
 import { buildSourceUpdateAction } from '../../scripts/lib/source-update-action-schema.mjs';
-import { supportsAtomicExchange } from '../../scripts/lib/atomic-exchange-capability.mjs';
+import { ATOMIC_EXCHANGE_REQUIREMENT, supportsAtomicExchange } from '../../scripts/lib/atomic-exchange-capability.mjs';
 import { prepareClientPublicationAssets } from '../../scripts/lib/client-publication-archive.mjs';
 import { verifyAssetClosure } from '../../scripts/lib/client-publication-artifacts.mjs';
 import { reserveFullUpdateWaiter, failReleaseUpdateWaiter } from '../../scripts/lib/client-publication-control.mjs';
 import { UPDATE_RUNTIME_CAPABILITY } from '../../scripts/lib/update-runtime-bundle.mjs';
 
 import { assertCandidateBuildMemory, readMemAvailableBytes } from './candidate-memory-preflight.js';
+import { assertCandidateRedaction } from './candidate-redaction-preflight.js';
 import { createUpdateMaintenanceGate } from './update-maintenance-gate.js';
 import { buildMutexHolder, tryAcquireBuildMutex } from './source-update-build-mutex.js';
 import { PRESTAGE_BUILD_MUTEX_KIND } from './update-prestage-slot.js';
@@ -1009,8 +1010,8 @@ async function admitCandidateHost(ctx) {
     assertFence();
     fs.mkdirSync(candidatesRoot, { recursive: true, mode: 0o700 });
     // The other two host-compatibility gates of ADR-156 ب.2, also settled
-    // before the build: `mv --exchange --no-copy` is what activation runs
-    // with no fallback, and it cannot cross a filesystem boundary. Both
+    // before the build: an atomic exchange is what activation runs,
+    // with no copy fallback, and it cannot cross a filesystem boundary. Both
     // used to surface at exchange time — or, worse, at rollback time,
     // where they turned a recoverable update into MANUAL (B-1054).
     // They run BEFORE candidates/<tx> exists: a refusal used to leave that
@@ -1026,7 +1027,7 @@ async function admitCandidateHost(ctx) {
     }
     if (ctx.exchangeProbe() !== true) {
         throw new SourceUpdateError('exchange_capability',
-            'This host lacks mv --exchange --no-copy, which activation requires with no fallback. Install GNU coreutils 9 or newer.', 409);
+            `Activation swaps the build directories atomically, and this host cannot. ${ATOMIC_EXCHANGE_REQUIREMENT}`, 409);
     }
     assertFence();
     run.hostAdmitted = true;
@@ -1307,7 +1308,7 @@ async function assertLiveSourceUnchanged(ctx, built) {
 }
 
 /**
- * ADR-207 S1: publish the client generation, seal the activation action, hand
+ * ADR-207 S1: test the candidate's secret hiding (T-2273), publish the client generation, seal the activation action, hand
  * it to the job (beforeQueue), queue the governed restart and, once the
  * candidate is persisted, advance the tracking ref (B-1625).
  *
@@ -1320,6 +1321,11 @@ async function assertLiveSourceUnchanged(ctx, built) {
 async function sealAndQueue(ctx, built) {
     const { step } = ctx;
     try {
+        // T-2273: a version that would not hide secrets is refused before anything is published or queued.
+        if (ctx.redactionPolicy) await step('check_secret_hiding', () => assertCandidateRedaction({
+            policy: ctx.redactionPolicy, candidateRoot: built.candidateRoot, run: ctx.guardedRun, onOutput: ctx.onOutput,
+            createError: (...args) => new SourceUpdateError(...args),
+        }));
         step('publish_client_generation', () => publishClientGeneration(ctx, built));
         const sealed = step('seal_activation', () => sealActivation(ctx, built));
         await step('queue_activation', () => queueActivation(ctx, built, sealed));
@@ -1432,12 +1438,13 @@ export function createSourceUpdater({
     probeRuntime = probeRuntimeIdentity,
     probeNpm = probeNpmIdentity,
     readMemAvailable = readMemAvailableBytes,
+    redactionPolicy = null,
 } = {}) {
     if (!appRoot || typeof activeSessionCount !== 'function') throw new TypeError('Updater dependencies are required');
     const deps = createUpdaterDeps({
         appRoot, activeSessionCount, commandRunner, env, remote, branch, queueRestartAction, removeRestartAction,
         statfs, stat, exchangeProbe, sourcePlanner, loadedRuntimeCommit,
-        prestageAdoption, adoptionCarry, builderBuildId, probeRuntime, probeNpm, readMemAvailable,
+        prestageAdoption, adoptionCarry, builderBuildId, probeRuntime, probeNpm, readMemAvailable, redactionPolicy,
     });
     /**
      * ADR-207 §3.4 (qa S3 condition 3): the job always wins. A prestage

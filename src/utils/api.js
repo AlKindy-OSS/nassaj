@@ -652,12 +652,60 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify({ ownerUserId }),
       }),
+    confirmLost: (confirmLostOwnerUserId) =>
+      authenticatedFetch('/api/credential-grants/claude/confirm-lost', {
+        method: 'PUT',
+        body: JSON.stringify({ ownerUserId: null, confirmLostOwnerUserId }),
+      }),
     // T-2159: who used the caller's grant of one provider (counts only, no content).
     usageLog: (provider, { limit = 50, offset = 0 } = {}) => {
       const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
       return authenticatedFetch(
         `/api/credential-grants/${encodeURIComponent(provider)}/usage-log?${params.toString()}`,
       );
+    },
+  },
+
+  // ADR-273: the caller's named credentials, each shared on its own. Self-scoped;
+  // a key travels one way (setSecret) and no answer ever carries one.
+  credentials: {
+    overview: () => authenticatedFetch('/api/credentials'),
+    create: ({ unit, displayName }) =>
+      authenticatedFetch('/api/credentials', {
+        method: 'POST',
+        body: JSON.stringify({ unit, kind: 'api_key', ...(displayName ? { displayName } : {}) }),
+      }),
+    rename: (id, displayName) =>
+      authenticatedFetch(`/api/credentials/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ displayName }),
+      }),
+    setSecret: (id, apiKey) =>
+      authenticatedFetch(`/api/credentials/${encodeURIComponent(id)}/secret`, {
+        method: 'PUT',
+        body: JSON.stringify({ apiKey }),
+      }),
+    // `confirmed`: the owner agreed to delete a key the server cannot recognise as its own.
+    remove: (id, confirmed) =>
+      authenticatedFetch(`/api/credentials/${encodeURIComponent(id)}${confirmed ? '?confirm=true' : ''}`, { method: 'DELETE' }),
+    setGrantees: (id, userIds) =>
+      authenticatedFetch(`/api/credentials/${encodeURIComponent(id)}/grantees`, {
+        method: 'PUT',
+        body: JSON.stringify({ userIds }),
+      }),
+    respond: (id, declined) =>
+      authenticatedFetch(`/api/credentials/${encodeURIComponent(id)}/response`, {
+        method: 'PUT',
+        body: JSON.stringify({ declined }),
+      }),
+    setDefault: (unit, credentialId) =>
+      authenticatedFetch(`/api/credential-defaults/${encodeURIComponent(unit)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ credentialId }),
+      }),
+    usageLog: (id, { limit = 50, offset = 0 } = {}) => {
+      const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+      return authenticatedFetch(`/api/credentials/${encodeURIComponent(id)}/usage-log?${params.toString()}`);
     },
   },
 
@@ -991,7 +1039,10 @@ export const api = {
   providers: {
     // Claude account usage (plan limits, session/weekly windows, extra usage).
     // Backend caches for 180s; the client should not poll more frequently.
-    claudeUsage: () => authenticatedFetch('/api/providers/claude/usage'),
+    // ADR-273: `credentialId` reads one named credential instead of the active one.
+    claudeUsage: (options = {}) => authenticatedFetch(
+      `/api/providers/claude/usage${options.credentialId ? `?credential=${encodeURIComponent(options.credentialId)}` : ''}`,
+    ),
     // T-2159: every Claude credential the caller may run on (own + each grantor),
     // with its quota, which one is active, and whether the chosen grant was lost.
     claudeUsageOptions: (options = {}) => authenticatedFetch('/api/providers/claude/usage/options', { signal: options.signal }),
@@ -1015,12 +1066,16 @@ export const api = {
     // glm: z.ai monitor). 404 = no official source for that provider — an
     // explicit answer the caller must distinguish from a failure. The token/key
     // stays server-side; only percentages and reset instants come back.
-    providerQuota: (provider, options = {}) =>
-      authenticatedFetch(
-        `/api/providers/${encodeURIComponent(provider)}/quota` +
-          (options.model ? `?model=${encodeURIComponent(options.model)}` : ''),
+    providerQuota: (provider, options = {}) => {
+      const params = new URLSearchParams();
+      if (options.model) params.set('model', options.model);
+      if (options.credentialId) params.set('credential', options.credentialId);
+      const query = params.toString();
+      return authenticatedFetch(
+        `/api/providers/${encodeURIComponent(provider)}/quota${query ? `?${query}` : ''}`,
         { signal: options.signal },
-      ),
+      );
+    },
     // Billing cycle per provider — the CHEAP half of the subscription surface:
     // anchor + window only, no amounts (measured 742ms cold / 0ms warm, against
     // ~14s for /costs/subscriptions, which scans every transcript in the cycle

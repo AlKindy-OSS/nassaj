@@ -1,0 +1,291 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2015,SC2016 # "test && test || stop" is meant: stop exits; the PM2 wrapper keeps its own $PATH and $@
+# Nassaj installer for Linux x64. Nothing here needs sudo, and everything downloaded is checked
+# against a SHA-256 or SHA-512 value written below when this release was built.
+#
+#   curl -fsSL https://github.com/AlKindy-OSS/nassaj/releases/latest/download/install.sh | bash
+#
+# It writes to ~/nassaj (the application), ~/.local/share/nassaj (Node.js, PM2, the database) and
+# ~/.pm2 (the process manager's state). Nassaj itself then creates ~/.nassaj-* and ~/.config/nassaj.
+# It also changes one Claude Code setting: cleanupPeriodDays becomes 3650 in ~/.claude/settings.json (and
+# in the managed-settings.json beside it), so that Claude Code does not delete old conversations.
+# A failed install puts the earlier value back.
+# NASSAJ_PORT chooses another port than 3001.
+# The whole script is one function called on the last line, so a cut-off download runs nothing.
+
+nassaj_install() {
+  set -euo pipefail
+  umask 022
+
+  VERSION='@@VERSION@@' TAG='@@TAG@@' COMMIT='@@COMMIT@@'
+  REPOSITORY_URL='@@REPOSITORY_URL@@' ASSET_URL='@@ASSET_URL@@'
+  PAYLOAD='@@PAYLOAD_NAME@@' PAYLOAD_SHA256='@@PAYLOAD_SHA256@@'
+  PM2_LOCK='@@PM2_LOCK_NAME@@' PM2_LOCK_SHA256='@@PM2_LOCK_SHA256@@'
+  NODE_URL='@@NODE_URL@@' NODE_SHA256='@@NODE_SHA256@@'
+  SDK_URL='@@SDK_URL@@' SDK_SHA512='@@SDK_SHA512@@'
+  MIN_GLIBC_MINOR=38 MIN_DISK_MB=5120 MIN_MEMORY_MB=1024
+
+  PORT="${NASSAJ_PORT:-3001}" OWNER=owner OWNER_PASSWORD=''
+  APP="$HOME/nassaj" DATA="$HOME/.local/share/nassaj" STAGE='' RETENTION_WAS=''
+  # What the running application creates for itself; removed after a failure unless it was there before.
+  STATE=("$HOME/.nassaj-users" "$HOME/.nassaj-vendor-sessions" "$HOME/.nassaj-provider-secrets.key" "$HOME/.config/nassaj")
+  MADE_STATE=() MADE_APP='' MADE_DATA='' STARTED='' DONE='' MADE_PM2_HOME='' JOBS=() KEPT_ENV=() MADE_MANAGED=()
+  export PM2_HOME="${PM2_HOME:-$HOME/.pm2}" PM2_DISABLE_VERSION_CHECK=true
+
+  REPORT="If it fails again, report it: ${REPOSITORY_URL%.git}/issues"
+
+  say() { printf '%s\n' "$*"; }
+  stop() { printf '\nNassaj was not installed: %s\n' "$1" >&2; [ -z "${2:-}" ] || printf 'Fix: %s\n' "$2" >&2; exit 1; }
+
+  # Runs on every exit. After a failure it removes only what this run created.
+  cleanup() {
+    local job
+    trap '' INT TERM HUP
+    for job in "${JOBS[@]}"; do kill -- "-$job" 2>/dev/null || true; done
+    if [ -z "$DONE" ]; then
+      if [ -n "$STARTED" ]; then
+        if [ -n "$MADE_PM2_HOME" ]; then pm2 kill >/dev/null 2>&1 || true
+        else pm2 delete nassaj >/dev/null 2>&1 || true; fi
+        "$DATA/node/bin/node" "$STAGE/installer/finish-install.mjs" restore "$HOME" "$STAGE/claude-settings" 2>/dev/null \
+          || say 'Check cleanupPeriodDays in ~/.claude/settings.json: its earlier value could not be put back.' >&2
+      fi
+      [ -z "$MADE_PM2_HOME" ] || rm -rf -- "$PM2_HOME"
+      [ "${#MADE_STATE[@]}" = 0 ] || rm -rf -- "${MADE_STATE[@]}"
+      [ -z "$MADE_APP" ] || rm -rf -- "$APP"
+      [ -z "$MADE_DATA" ] || rm -rf -- "$DATA"
+    fi
+    [ -z "$STAGE" ] || rm -rf -- "$STAGE"
+  }
+
+  # Local addresses listening on a port, in the kernel's hexadecimal form.
+  listeners() {
+    awk -v port="$(printf ':%04X' "$1")" '$4 == "0A" && substr($2, length($2) - 4) == port {
+      print substr($2, 1, length($2) - 5) }' /proc/net/tcp /proc/net/tcp6 2>/dev/null
+  }
+
+  check_machine() {
+    [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] \
+      || stop "it needs Linux on an x64 processor; this is $(uname -s) $(uname -m)." 'use an x64 Linux server.'
+    [ "$(id -u)" != 0 ] || stop 'do not run it as root: agents would run commands as root.' \
+      "create a normal user (adduser nassaj), sign in as that user, and run the same command."
+    local glibc missing=() tool path
+    if grep -qsE '^ *"name": *"nassaj",?$' "$APP/package.json"; then
+      say "Nassaj is already installed (found $APP). Nothing was changed."
+      say 'To update it, open Nassaj as the owner and use the update button.'
+      DONE=1; exit 0
+    fi
+    for path in "$APP" "$DATA"; do
+      if [ -e "$path" ] || [ -L "$path" ]; then
+        stop "$path already exists and is not a Nassaj installation." 'rename or move it, then run the same command again.'
+      fi
+    done
+    glibc="$(getconf GNU_LIBC_VERSION 2>/dev/null || true)"
+    [[ "$glibc" =~ ^glibc\ 2\.([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -ge "$MIN_GLIBC_MINOR" ] \
+      || stop "it needs glibc 2.$MIN_GLIBC_MINOR or newer; this system has ${glibc:-another C library}." \
+        'use Debian 13, Ubuntu 24.04, or newer.'
+    for tool in git curl tar xz; do
+      command -v "$tool" >/dev/null || missing+=("${tool/#xz/xz-utils}")
+    done
+    [ "${#missing[@]}" = 0 ] || stop "these programs are missing: ${missing[*]}." \
+      "sudo apt-get update && sudo apt-get install -y ${missing[*]}"
+    [ "$(df -Pm "$HOME" | awk 'NR == 2 { print $4 }')" -ge "$MIN_DISK_MB" ] \
+      || stop "it needs $((MIN_DISK_MB / 1024)) GB of free disk space in $HOME." 'free some space, then run it again.'
+    [ "$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)" -ge "$MIN_MEMORY_MB" ] \
+      || stop "it needs $((MIN_MEMORY_MB / 1024)) GB of available memory." 'stop other programs or add memory.'
+    [[ "$PORT" =~ ^[1-9][0-9]{3,4}$ ]] && [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] \
+      || stop "NASSAJ_PORT must be between 1024 and 65535, not '$PORT'." 'choose another port.'
+    [ -z "$(listeners "$PORT")" ] || stop "port $PORT is already in use." \
+      "choose a free port: put NASSAJ_PORT=$((PORT < 65535 ? PORT + 1 : 3001)) before 'bash' in the command."
+    { : >/dev/tty; } 2>/dev/null || stop 'it must run in a terminal, because it shows the password once.' \
+      'open a terminal on the server (with ssh, add -t) and run it there.'
+  }
+
+  # get <url> <file> <sha256sum|sha512sum> <hex digest>
+  get() {
+    curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 20 --retry 3 -o "$2" "$1" \
+      || { echo "could not download $1"; return 1; }
+    echo "$4  $2" | "$3" -c --quiet >/dev/null 2>&1 \
+      || { echo "the file from $1 does not match its expected checksum, so it was not used"; return 1; }
+  }
+
+  step_runtime() {
+    get "$NODE_URL" "$STAGE/node.tar.xz" sha256sum "$NODE_SHA256"
+    tar -xJf "$STAGE/node.tar.xz" -C "$STAGE/data/node" --strip-components=1 --no-same-owner
+    touch "$STAGE/node.ready"
+    get "$ASSET_URL/$PM2_LOCK" "$STAGE/pm2.tar.gz" sha256sum "$PM2_LOCK_SHA256"
+    tar -xzf "$STAGE/pm2.tar.gz" -C "$STAGE/data/pm2" --no-same-owner
+    cd "$STAGE/data/pm2"
+    PATH="$STAGE/data/node/bin:$PATH" npm_config_cache="$STAGE/npm" npm_config_userconfig=/dev/null \
+      npm ci --ignore-scripts --no-audit --no-fund --loglevel=error --registry=https://registry.npmjs.org/
+  }
+
+  step_payload() {
+    get "$ASSET_URL/$PAYLOAD" "$STAGE/payload" sha256sum "$PAYLOAD_SHA256"
+    until [ -e "$STAGE/node.ready" ]; do sleep .1; done
+    # Node reads the zstd format itself, so no zstd program is needed.
+    "$STAGE/data/node/bin/node" -e 'const [, file] = process.argv;
+      require("node:stream").pipeline(require("node:fs").createReadStream(file),
+        require("node:zlib").createZstdDecompress(), process.stdout, (error) => { if (error) throw error; });' \
+      "$STAGE/payload" | tar -x -C "$STAGE" --no-same-owner
+  }
+
+  step_sdk() {
+    # Anthropic's package is not redistributed: it comes from npm, checked against Nassaj's lockfile.
+    get "$SDK_URL" "$STAGE/sdk.tgz" sha512sum "$SDK_SHA512"
+    tar -xzf "$STAGE/sdk.tgz" -C "$STAGE/sdk" --strip-components=1 --no-same-owner
+  }
+
+  step_source() {
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+    cd "$STAGE/app"
+    git remote add origin "$REPOSITORY_URL"
+    git fetch -q --depth 1 --no-tags origin "refs/tags/$TAG:refs/tags/$TAG"
+    [ "$(git cat-file -t "refs/tags/$TAG")" = tag ] && [ "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$COMMIT" ] \
+      || { echo "the public tag $TAG is not the commit this installer was built for, so it was not used"; return 1; }
+    git checkout -q -b main "$COMMIT"
+  }
+
+  # Run the named steps at the same time; the first failure stops the installation.
+  together() {
+    local step finished
+    local -A steps=()
+    set -m
+    for step in "$@"; do
+      ( set -euo pipefail; "step_$step" ) </dev/null >"$STAGE/$step.log" 2>&1 &
+      JOBS+=("$!"); steps[$!]=$step
+    done
+    set +m
+    while [ "${#steps[@]}" -gt 0 ]; do
+      wait -n -p finished "${!steps[@]}" \
+        || stop "$(tail -n 5 "$STAGE/${steps[$finished]}.log")" "check the internet connection and run the same command again. $REPORT"
+      unset "steps[$finished]"
+    done
+    JOBS=()
+  }
+
+  # finish <what> <arguments>: one local step, quiet unless it fails.
+  finish() {
+    "$DATA/node/bin/node" "$STAGE/installer/finish-install.mjs" "$@" </dev/null 2>>"$STAGE/finish.log" \
+      || stop "$(tail -n 5 "$STAGE/finish.log")" "run the same command again. $REPORT"
+  }
+
+  # PM2 writes the environment it was started with to disk, so it gets only what Nassaj and the agents
+  # need: no token or key of this shell. A proxy address that holds a password is left out too.
+  keep_environment() {
+    local name
+    for name in HOME USER LOGNAME SHELL PATH TERM TZ LANG LANGUAGE "${!LC_@}" PM2_HOME PM2_DISABLE_VERSION_CHECK \
+      XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR \
+      NODE_EXTRA_CA_CERTS SSL_CERT_FILE SSL_CERT_DIR \
+      http_proxy https_proxy all_proxy no_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY; do
+      [ -n "${!name:-}" ] || continue
+      case "$name=${!name}" in
+        *_[pP][rR][oO][xX][yY]=*@*) say "Note: $name holds a password, so it was not passed on to Nassaj." ;;
+        *) KEPT_ENV+=("$name=${!name}") ;;
+      esac
+    done
+  }
+
+  pm2() { env -i "${KEPT_ENV[@]}" "$DATA/bin/pm2" "$@"; }
+
+  wait_until_ready() {
+    local deadline=$((SECONDS + 90)) health
+    while [ "$SECONDS" -lt "$deadline" ]; do
+      health="$(curl -fsS --noproxy '*' --max-time 5 "http://127.0.0.1:$PORT/health" 2>/dev/null || true)"
+      case "$health" in *"\"runtimeVersion\":\"$VERSION\""*) break ;; esac
+      health=''; sleep .2
+    done
+    [ -n "$health" ] || stop "it did not start within 90 seconds. $(tail -n 5 "$PM2_HOME/logs/nassaj-error.log" 2>/dev/null)" \
+      "$REPORT"
+    [ "$(listeners "$PORT" | sort -u)" = 0100007F ] \
+      || stop "port $PORT is open to more than this machine." "$REPORT"
+    case "$health" in *'"updateReady":true'*) ;; *) say 'Note: the update button is not ready yet; see Settings.' ;; esac
+  }
+
+  summary() {
+    local pm2 stop_service=(delete nassaj) made=("$APP" "$DATA" "${MADE_STATE[@]}" "${MADE_MANAGED[@]}") left=() item
+    printf -v pm2 %q "$DATA/bin/pm2"
+    if [ -n "$MADE_PM2_HOME" ]; then stop_service=(kill); made+=("$PM2_HOME"); else left+=("$PM2_HOME"); fi
+    for item in "${STATE[@]}"; do
+      [[ " ${MADE_STATE[*]} " == *" $item "* ]] || left+=("$item")
+    done
+    say ''
+    say "Nassaj $VERSION is running (${SECONDS} seconds)."
+    say "تم تثبيت نسّاج، وهو يعمل الآن."
+    say ''
+    say "  Address:   http://127.0.0.1:$PORT  (this machine only)"
+    printf '  Owner:     %s\n  Password:  %s\n' "$OWNER" "$OWNER_PASSWORD" >/dev/tty
+    say '  The password is shown only now. Save it, then change it in Settings > Profile.'
+    say ''
+    say 'From another computer, open a tunnel first, then use the same address there:'
+    say "  ssh -L $PORT:127.0.0.1:$PORT $(id -un)@YOUR-SERVER"
+    if [ -n "$MADE_PM2_HOME" ]; then
+      say 'Start Nassaj when the server boots (asks for sudo):'
+    else
+      say 'You already use PM2, and its saved list was not changed. To start Nassaj when the server boots, save'
+      say 'the list, which then holds everything PM2 runs now:'
+      say "  $pm2 save"
+      say 'If PM2 itself does not start at boot yet, run this too (asks for sudo):'
+    fi
+    say "  sudo $pm2 startup systemd -u $(id -un) --hp $(printf %q "$HOME")"
+    if [ "$RETENTION_WAS" != 3650 ]; then
+      say 'One Claude Code setting was changed, so that it does not delete old conversations:'
+      say "  cleanupPeriodDays in ~/.claude/settings.json is now 3650 (before: $RETENTION_WAS)."
+      say '  Uninstalling does not change it back.'
+    fi
+    say 'Uninstall, including the database and the saved agent sign-ins:'
+    say "  $pm2 ${stop_service[*]} && rm -rf --$(printf ' %q' "${made[@]}")"
+    [ "${#left[@]}" = 0 ] || say "These were there before, so that command leaves them:$(printf ' %q' "${left[@]}")"
+  }
+
+  check_machine
+  trap cleanup EXIT
+  trap 'exit 130' INT TERM HUP
+  mkdir -p "$HOME/.local/share"
+  STAGE="$(mktemp -d "$HOME/.local/share/.nassaj-install.XXXXXX")"
+  mkdir -p "$STAGE"/{app,sdk,data/{node,pm2,bin}} "$STAGE/npm"
+  git init -q -b main "$STAGE/app"
+
+  say "Downloading Nassaj $VERSION ..."
+  together runtime payload sdk source
+
+  say 'Installing ...'
+  mkdir -p "$STAGE/app/node_modules/@anthropic-ai"
+  mv "$STAGE/sdk" "$STAGE/app/node_modules/@anthropic-ai/claude-agent-sdk"
+  mv "$STAGE/legal" "$STAGE/data/legal"
+  printf '#!/bin/sh\nPATH="%s/node/bin:$PATH" exec "%s/pm2/node_modules/pm2/bin/pm2" "$@"\n' "$DATA" "$DATA" >"$STAGE/data/bin/pm2"
+  chmod 755 "$STAGE/data/bin/pm2"
+  chmod 700 "$STAGE/data"
+  mv -T -n "$STAGE/data" "$DATA"; [ ! -e "$STAGE/data" ] || stop "$DATA appeared while installing." 'run the same command again.'
+  MADE_DATA=1
+  mv -T -n "$STAGE/app" "$APP"; [ ! -e "$STAGE/app" ] || stop "$APP appeared while installing." 'run the same command again.'
+  MADE_APP=1
+  export PATH="$DATA/node/bin:$DATA/bin:$PATH"
+  finish configure "$APP" "$PORT" "$DATA/db.sqlite" >>"$STAGE/finish.log"
+  OWNER_PASSWORD="$(finish owner "$APP" "$DATA/db.sqlite" "$OWNER")"
+
+  say 'Starting ...'
+  keep_environment
+  if [ ! -e "$PM2_HOME" ] && [ ! -L "$PM2_HOME" ]; then
+    mkdir -p "$(dirname "$PM2_HOME")"
+    mkdir -m 700 "$PM2_HOME"
+    MADE_PM2_HOME=1
+  elif [ "$(pm2 id nassaj 2>/dev/null | tail -n 1)" != '[]' ]; then
+    stop 'PM2 already runs a process named nassaj.' 'remove it with: pm2 delete nassaj'
+  fi
+  local item
+  for item in "${STATE[@]}"; do [ -e "$item" ] || MADE_STATE+=("$item"); done
+  RETENTION_WAS="$(finish remember "$HOME" "$STAGE/claude-settings")"
+  item="$HOME/.claude/managed-settings.json"
+  [ -e "$item" ] || MADE_MANAGED=("$item")
+  STARTED=1
+  # HOST and the port come from ~/nassaj/.env and the generated PM2 file, not from this shell.
+  (cd "$APP" && pm2 start config/ecosystem.nassaj.config.cjs) \
+    </dev/null >"$STAGE/pm2.log" 2>&1 || stop "$(tail -n 5 "$STAGE/pm2.log")" "$REPORT"
+  wait_until_ready
+  # An existing PM2 setup keeps its own saved list; its user decides when to run "pm2 save".
+  [ -z "$MADE_PM2_HOME" ] || pm2 save >/dev/null 2>&1
+  DONE=1
+  summary
+}
+
+nassaj_install

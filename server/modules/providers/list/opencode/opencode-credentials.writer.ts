@@ -4,11 +4,7 @@
  * → resolveProviderEnv). For a signed-in user that is always their own
  * `~/.nassaj-users/<userId>/.local/share/opencode/` (ADR-152 A1).
  *
- * ADR-268 §4: the installed generation picks the store. Gen 1 reads `auth.json` at every turn
- * (`opencode-auth-file.ts`); gen 2 keeps keys in its database, written only through its CLI,
- * and `auth.json` stays current as the rollback copy. An installed major this release does not
- * launch keeps the gen-1 behaviour (auth.json only). Either store refuses to replace or remove
- * a login nassaj did not create (B-377).
+ * Writes require a supported CLI. auth.json remains its rollback copy.
  */
 
 import { assertNotClaudeSubscriptionToken } from '@/modules/providers/shared/credentials/subscription-token-guard.js';
@@ -20,7 +16,7 @@ import type {
 import { AppError, resolveOpenCodeBinaryPath } from '@/shared/utils.js';
 
 import type { OpenCodeCredentialTarget, OpenCodeCredentials } from './adapter/opencode-adapter.js';
-import { OPENCODE_AUTH_FILE_CREDENTIALS, readAuthFileKey } from './opencode-auth-file.js';
+import { readAuthFileKey } from './opencode-auth-file.js';
 import { resolveOpenCodeDataHomeForUser } from './opencode-home.js';
 
 /**
@@ -65,14 +61,15 @@ async function installedCredentials(): Promise<InstalledOpenCodeCredentials> {
   } catch {
     binary = null;
   }
-  const { adapter } = await resolveOpenCodeAdapter({
+  const { adapter, refusal } = await resolveOpenCodeAdapter({
     resolveBinary: () => {
       if (!binary) throw new Error('opencode is not installed');
       return binary;
     },
     runVersion: defaultRunVersion,
   });
-  return { credentials: adapter ? openCodeCredentialsFor(adapter) : OPENCODE_AUTH_FILE_CREDENTIALS, binary };
+  if (refusal) throw new AppError(refusal.message, { code: refusal.code, statusCode: 409 });
+  return { credentials: openCodeCredentialsFor(adapter), binary };
 }
 
 export class OpenCodeCredentialsWriter implements IProviderCredentialWriter {

@@ -8,8 +8,7 @@ import {
 } from '../../../../shared/harness-update-batch.js';
 import type { HarnessUpdateJob, HarnessVersionStatus } from '../../../../shared/harness-update.contract.js';
 
-import { getHarnessDescriptor } from './descriptors.js';
-import { uncheckedDetailsOf } from './snapshot/open-handles.js';
+import { getHarnessDescriptor, isVersionAdvance } from './descriptors.js';
 
 export type BatchDeps = {
   owner: (userId: number) => boolean;
@@ -62,22 +61,13 @@ function finish(row: HarnessBatchRow, status: HarnessBatchRow['status'], reason:
   Object.assign(row, { status, reason, retryable, phase: null, percent: null });
 }
 
-/** Keep the batch diagnostic actionable without copying process metadata into the row. */
-function failureReason(code: string | undefined, details: unknown) {
-  if (code !== 'STORE_ACCESS_UNPROVABLE') return 'failed';
-  const count = (details as { uncheckedProcessCount?: unknown } | null)?.uncheckedProcessCount;
-  const unchecked = (Number.isSafeInteger(count) && Number(count) > 0) || uncheckedDetailsOf(details);
-  return unchecked ? 'store_processes_unchecked' : 'store_access_unprovable';
-}
-
 function refused(row: HarnessBatchRow, error: unknown) {
   const code = error instanceof AppError ? error.code : '';
   if (code === 'CONFIRMATION_REQUIRED') return finish(row, 'confirmation_required', 'confirmation_required');
-  if (code === 'HARNESS_UPDATE_IN_PROGRESS' || code === 'STORE_IN_USE') return finish(row, 'skipped', 'busy');
+  if (code === 'HARNESS_UPDATE_IN_PROGRESS') return finish(row, 'skipped', 'busy');
   if (code === 'HARNESS_NOT_INSTALLED') return finish(row, 'skipped', 'missing');
   if (code === 'HARNESS_RECOVERY_FAILED') return finish(row, 'skipped', 'recovery_failed');
-  if (code === 'OPENCODE_GEN2_UPDATE_PINNED') return finish(row, 'skipped', 'pinned');
-  return finish(row, 'failed', failureReason(code, error instanceof AppError ? error.details : null), true);
+  return finish(row, 'failed', 'failed', true);
 }
 
 async function verify(row: HarnessBatchRow, job: HarnessUpdateJob | null, deps: BatchDeps) {
@@ -90,7 +80,7 @@ async function verify(row: HarnessBatchRow, job: HarnessUpdateJob | null, deps: 
   if (job.status === 'rolled_back') return finish(row, 'failed', 'rolled_back', true);
   if (job.error?.code === 'update_held') return finish(row, 'failed', 'held');
   if (job.status !== 'succeeded' && job.status !== 'noop') {
-    return finish(row, 'failed', failureReason(job.error?.code, job.error), true);
+    return finish(row, 'failed', 'failed', true);
   }
   const observed = await deps.installed(row.provider).catch(() => null);
   row.toVersion = observed;
@@ -99,7 +89,7 @@ async function verify(row: HarnessBatchRow, job: HarnessUpdateJob | null, deps: 
     return finish(row, 'failed', 'verification_failed');
   }
   // B-2076: landing below the advertised version is reported, never a plain success.
-  const shortOfTarget = row.targetVersion !== null && observed !== row.targetVersion;
+  const shortOfTarget = row.targetVersion !== null && isVersionAdvance(observed, row.targetVersion);
   return finish(row, job.status === 'noop' ? 'unchanged' : 'updated', shortOfTarget ? 'target_not_reached' : null);
 }
 

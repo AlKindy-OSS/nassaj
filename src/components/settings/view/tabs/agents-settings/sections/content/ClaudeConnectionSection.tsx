@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 
 import { useClaudeConnection } from '../../../../../hooks/useClaudeConnection';
 import type { AuthStatus } from '../../../../../types/types';
+import { announceProviderAccountChanged } from '../../../../../../provider-auth/providerAccountEvents';
 import ProviderLoginModal from '../../../../../../provider-auth/view/ProviderLoginModal';
 
 import AccountContent, { type UserCredentialLink } from './AccountContent';
@@ -50,10 +51,16 @@ export default function ClaudeConnectionSection({
 
   // The badge reads BOTH checks (`authStatus.authenticated || connected`), so a
   // re-check that refreshed only the link left a stale "connected" on screen.
-  const recheckAll = useCallback(() => {
-    void refresh();
+  const recheckAll = useCallback((): Promise<boolean> => {
     onRefreshAuthStatus?.();
+    return refresh();
   }, [refresh, onRefreshAuthStatus]);
+
+  // B-2133: open chats read the models of the account that just signed in; a cancelled sign-in
+  // ends the terminal process too, and changes nothing.
+  const finishLogin = useCallback(async () => {
+    if (await recheckAll()) announceProviderAccountChanged('claude', { bypassCache: true });
+  }, [recheckAll]);
 
   const userLink: UserCredentialLink = {
     connected,
@@ -70,7 +77,7 @@ export default function ClaudeConnectionSection({
      */
     command: 'claude auth login',
     onLink: openModal,
-    onRecheck: recheckAll,
+    onRecheck: () => { void recheckAll(); },
   };
 
   return (
@@ -87,7 +94,7 @@ export default function ClaudeConnectionSection({
         isOpen={isModalOpen}
         onClose={closeModal}
         provider="claude"
-        onComplete={recheckAll}
+        onComplete={() => { void finishLogin(); }}
       />
     </>
   );

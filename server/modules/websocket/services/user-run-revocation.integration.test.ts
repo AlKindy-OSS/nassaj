@@ -223,7 +223,6 @@ const chatDependencies = {
   }),
   queryClaudeSDK: claudeLike,
   queryCodex: cliLike('codex'),
-  spawnCursor: cliLike('cursor'),
   spawnAntigravity: cliLike('antigravity'),
   spawnOpenCode: cliLike('opencode'),
   spawnKimi: cliLike('kimi'),
@@ -231,7 +230,6 @@ const chatDependencies = {
   hostedTurnSupervisor,
   abortClaudeSDKSession: async (id: string) => ({ aborted: abortBridge(id), reason: 'test', sessionId: id }),
   abortCodexSession: abortBridge,
-  abortCursorSession: abortBridge,
   abortAntigravitySession: abortBridge,
   abortOpenCodeSession: abortBridge,
   abortKimiSession: abortBridge,
@@ -698,11 +696,27 @@ test('POST /api/agent (stream=false): a collector run registered after disable i
 
 // ---- ADR-233 (T-2123, qa HIGH-2 / MEDIUM-4): admitted under 'all', registered after the switch ----
 
-/** A project the test users are NOT members of (only the owner created it). */
-function foreignProject(): string {
+const foreignMembers: { projectId: string; userId: number }[] = [];
+
+/**
+ * A project created by the owner. The test users are not in it, except `added`: a turn is only
+ * admitted for someone added to the project (ADR-282).
+ */
+function foreignProject(added?: User): string {
   const dir = fs.mkdtempSync(path.join(process.env.WORKSPACES_ROOT as string, 'foreign-'));
-  projectsDb.createProjectPath(dir, 'Foreign', owner.id);
+  const id = projectsDb.createProjectPath(dir, 'Foreign', owner.id).project?.project_id ?? '';
+  if (added) {
+    projectMembersDb.addAndRotateProjectAccess(id, added.id, 'member', owner.id);
+    foreignMembers.push({ projectId: id, userId: added.id });
+  }
   return dir;
+}
+
+/** Drops the foreign memberships without the live sweep, so only the late check can act. */
+function dropForeignMembers(): void {
+  for (const { projectId: id, userId } of foreignMembers.splice(0)) {
+    projectMembersDb.removeAndRotateProjectAccess(id, userId);
+  }
 }
 
 async function launchHeldIn(
@@ -721,12 +735,13 @@ async function launchHeldIn(
 
 test('ADR-233: turns admitted under all that register after the switch to members are stopped', async () => {
   const bob = createUser('user');
-  const foreign = foreignProject();
+  const foreign = foreignProject(bob);
   const socket = connect(bob);
   const held = [await launchHeldIn(socket, 'claude', foreign), await launchHeldIn(socket, 'codex', foreign)];
   const own = await launchHeldIn(socket, 'opencode', projectPath);
 
   setProjectVisibilityRuntimeMode('members');
+  dropForeignMembers();
   for (const sessionId of [...held, own]) releaseHeld(sessionId);
   await waitFor(() => aborted.length === 2, 'late registrations in the lost project aborted');
   assert.deepEqual([...aborted].sort(), [...held].sort());
@@ -736,16 +751,25 @@ test('ADR-233: turns admitted under all that register after the switch to member
   abortBridge(own);
 });
 
-test('ADR-233: under all a late registration is never stopped by the access check', async () => {
+test('ADR-282: under all a late registration of someone still added is not stopped', async () => {
   const bob = createUser('user');
-  const foreign = foreignProject();
-  const sessionId = await launchHeldIn(connect(bob), 'codex', foreign);
+  const sessionId = await launchHeldIn(connect(bob), 'codex', foreignProject(bob));
   releaseHeld(sessionId);
   await waitFor(() => gates.has(sessionId), 'run registered');
   await tick();
   await tick();
   assert.deepEqual(aborted, []);
   abortBridge(sessionId);
+  foreignMembers.length = 0;
+});
+
+test('ADR-282: under all a late registration of someone removed meanwhile is stopped', async () => {
+  const bob = createUser('user');
+  const sessionId = await launchHeldIn(connect(bob), 'codex', foreignProject(bob));
+  dropForeignMembers();
+  releaseHeld(sessionId);
+  await waitFor(() => aborted.length === 1, 'the late run of the removed person aborted');
+  assert.deepEqual(aborted, [sessionId]);
 });
 
 test('ADR-233: POST /api/agent collector runs that register after the switch are stopped (real path)', async () => {
@@ -778,7 +802,7 @@ test('ADR-233: POST /api/agent collector runs that register after the switch are
 
 test('ADR-233: the sweep stops a turn waiting in the pre-turn checkpoint; its provider never starts', async () => {
   const bob = createUser('user');
-  const foreign = foreignProject();
+  const foreign = foreignProject(bob);
   const socket = connect(bob);
   let release: () => void = () => undefined;
   checkpointGate = new Promise<void>((resolve) => { release = resolve; });
@@ -793,6 +817,7 @@ test('ADR-233: the sweep stops a turn waiting in the pre-turn checkpoint; its pr
     await waitFor(() => checkpointEntered.length === 1, 'turn waiting in the checkpoint');
 
     setProjectVisibilityRuntimeMode('members');
+    dropForeignMembers();
     const counts = sweepLiveAccessForVisibilityMode('members', { abortTurn: () => undefined, clients: [] });
     assert.equal(counts.pendingStartsStopped, 1);
     assert.equal(counts.stageFailures, 0);
@@ -848,7 +873,7 @@ test('B-1826a(ii): owner and admin late registrations in a project they are not 
 
 test('B-1826b: a late registration with no session row and no cwd is judged by the admitted project', async () => {
   const bob = createUser('user');
-  const foreign = foreignProject();
+  const foreign = foreignProject(bob);
   const socket = connect(bob);
   const held = [
     await launchHeldIn(socket, 'claude', foreign, { registerCwd: null }),
@@ -856,6 +881,7 @@ test('B-1826b: a late registration with no session row and no cwd is judged by t
   ];
   const own = await launchHeldIn(socket, 'opencode', projectPath, { registerCwd: null });
   setProjectVisibilityRuntimeMode('members');
+  dropForeignMembers();
   for (const sessionId of [...held, own]) releaseHeld(sessionId);
   await waitFor(() => aborted.length === 2, 'late registrations in the admitted lost project aborted');
   assert.deepEqual([...aborted].sort(), [...held].sort());
@@ -887,11 +913,12 @@ test('B-1826c: setPid re-registering after a scheduled stop sends one stop frame
 
 test('B-1826b: a supervised run bound (onSession) after the switch is judged by the admitted project', async () => {
   const bob = createUser('user');
-  const foreign = foreignProject();
+  const foreign = foreignProject(bob);
   const socket = connect(bob);
   const lost = await launchHosted(socket, true, foreign);
   const own = await launchHosted(socket, true, projectPath);
   setProjectVisibilityRuntimeMode('members');
+  dropForeignMembers();
   releaseHeld(lost);
   releaseHeld(own);
   await waitFor(() => aborted.length === 1, 'the supervised run in the lost project aborted');

@@ -35,6 +35,7 @@ export type LastRun = {
 export type RetentionSweepState = {
   v: 1;
   armedForDays: number | null;
+  armedClosedDays?: number | null;
   armedBy: number | null;
   armedAt: string | null;
   disarmReason: DisarmReason | null;
@@ -80,6 +81,8 @@ export function parseSweepState(raw: string | null): { state: RetentionSweepStat
     return { state: emptySweepState(), corrupt: true };
   }
   const valid = isObject(value) && value.v === 1 && isArmedDays(value.armedForDays) && isNullableInt(value.armedBy)
+    && (value.armedClosedDays == null || (Number.isInteger(value.armedClosedDays)
+      && Number(value.armedClosedDays) >= 1 && Number(value.armedClosedDays) <= 365))
     && isNullableString(value.armedAt) && (value.disarmReason === null || DISARM_REASONS.has(String(value.disarmReason)))
     && isLastRun(value.lastRun) && Array.isArray(value.notified) && value.notified.every((key) => typeof key === 'string');
   if (!valid) return { state: emptySweepState(), corrupt: true };

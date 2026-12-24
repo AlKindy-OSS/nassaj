@@ -24,9 +24,9 @@
  *   GET  /api/providers/:id/snapshots           → HarnessSnapshotSummary[]
  *
  * `:id` is a harness id — the provider registry id where one exists
- * (`claude`, `codex`, `antigravity`, `cursor`, `opencode`, `qwen`, `kimi`,
- * `glm`, `deepseek`). The route also accepts the aliases `agy`
- * (→ antigravity) and `cursor-agent` (→ cursor) and normalises them.
+ * (`claude`, `codex`, `antigravity`, `opencode`, `qwen`, `kimi`,
+ * `glm`, `deepseek`). The route also accepts the alias `agy`
+ * (→ antigravity) and normalises it.
  */
 
 /**
@@ -61,7 +61,7 @@ export interface HarnessVersionStatus {
   /** true only when the update button should be actionable for this harness. */
   updatable: boolean;
   /** Machine reason when not updatable / not up to date (e.g. `pinned`,
-   * `managed-external`, `no-cli`, `probe-failed`); null otherwise. */
+   * `managed-external`, `no-cli`, `probe-failed`, `new-generation`); null otherwise. */
   reason: string | null;
   /** ISO timestamp the status (esp. the latest probe) was computed. */
   checkedAt: string;
@@ -144,7 +144,7 @@ export type HarnessCrossingRefusal =
 
 /** The OpenCode 2 crossing offer (POST /api/providers/opencode/cross). */
 export interface HarnessCrossingOffer {
-  /** The pinned OpenCode 2 version the crossing installs. */
+  /** The OpenCode 2 version offered for the crossing. */
   toVersion: string;
   available: boolean;
   reason: HarnessCrossingRefusal | null;
@@ -199,8 +199,8 @@ export type HarnessActionErrorCode =
   | 'SNAPSHOT_TAMPERED'
   | 'ORIGIN_NAME_CONFLICT'
   | 'SNAPSHOT_LAYOUT_MISMATCH'
+  | 'ROLLBACK_GENERATION_CHANGED'
   | 'STORE_IN_USE'
-  | 'STORE_ACCESS_UNPROVABLE'
   | 'INSUFFICIENT_STORAGE'
   | 'SNAPSHOT_COUNT_CAP'
   | 'NOT_RESTORE_COMPATIBLE'
@@ -210,33 +210,19 @@ export type HarnessActionErrorCode =
   | 'INVALID_ROLLBACK_SCOPE'
   | 'INVALID_RECOVERY_ACTION';
 
-/**
- * Why a same-uid process stayed unchecked (B-1468 L3):
- *   - `fd_unreadable`: its open-file list is unreadable and it is not a known
- *     non-dumpable system agent;
- *   - `identity_unverified`: its name matches a known system agent, but the
- *     same process could not be confirmed across the scan (pid reused or its
- *     start time unreadable), so the allowlist was not applied.
- */
-export type HarnessUncheckedReason = 'fd_unreadable' | 'identity_unverified';
-
-/** A same-uid process whose open files could not be checked (B-1468). */
-export interface HarnessUncheckedProcess {
+/** A process seen holding a harness data store open (ADR-275 C1). */
+export interface HarnessStoreHolder {
   pid: number;
   /** Kernel `comm` (≤15 chars); never a command line. */
   comm: string;
-  /** Always set by the server; optional only for older payloads. */
-  reason?: HarnessUncheckedReason;
 }
 
 /** Generic refusal body (no path, member id or command ever appears). */
 export interface HarnessActionError {
   code: HarnessActionErrorCode | string;
   message: string;
-  /** STORE_ACCESS_UNPROVABLE only: processes that could not be checked (≤ cap). */
-  uncheckedProcesses?: HarnessUncheckedProcess[];
-  /** STORE_ACCESS_UNPROVABLE only: total unchecked count (may exceed the list). */
-  uncheckedProcessCount?: number;
+  /** STORE_IN_USE only: the programs to close, when known (capped). */
+  storeHolders?: HarnessStoreHolder[];
 }
 
 /** Acknowledgement kinds; `crossing` and `memberDataRestore` belong to the OpenCode 2 move (ADR-268). */
@@ -301,6 +287,10 @@ export interface HarnessSnapshotSummary {
   toVersion: string | null;
   state: string;
   storeCount: number;
+  /** True when a rollback "with data" applies: the snapshot has stores, or it is the OpenCode 2 crossing. */
+  dataRestorable: boolean;
+  /** ADR-275 I2: a failed OpenCode 2 crossing that holds the earlier copy of converted data; the oldest one is offered. */
+  crossingDataOffer: boolean;
   bytes: number;
   dataRestore: {
     /** From spawn facts only (a lower bound; see storesChanged). */
@@ -362,10 +352,8 @@ export interface HarnessUpdateJobError {
   message: string;
   /** Arabic rendering of the same message (UI is ar-first). */
   messageAr?: string;
-  /** STORE_ACCESS_UNPROVABLE only: processes that could not be checked (≤ cap). */
-  uncheckedProcesses?: HarnessUncheckedProcess[];
-  /** STORE_ACCESS_UNPROVABLE only: total unchecked count (may exceed the list). */
-  uncheckedProcessCount?: number;
+  /** STORE_IN_USE only: the programs to close, when known (capped). */
+  storeHolders?: HarnessStoreHolder[];
 }
 
 /** GET /update-jobs/:jobId body. */

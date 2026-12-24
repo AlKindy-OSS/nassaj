@@ -104,8 +104,8 @@ test('policy matrix through the fetch: private reach needs private_allowed; tran
 
 test('this host\'s own interface addresses are blocked under both policies', async () => {
   const deps = {
-    ...harness([{ address: '100.105.15.56', family: 4 }], () => response(200, {})).deps,
-    interfaceAddresses: () => new Set(['v4:100.105.15.56']),
+    ...harness([{ address: '100.64.15.56', family: 4 }], () => response(200, {})).deps,
+    interfaceAddresses: () => new Set(['v4:100.64.15.56']),
   };
   for (const addressPolicy of ['public', 'private_allowed'] as const) {
     await rejectsWith(pinnedFetchJson(base({ addressPolicy }), deps), 'fetch_address_blocked:own_interface');

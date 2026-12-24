@@ -68,7 +68,6 @@ function dependencies(input: {
     queryCodex: async (_command: string, _options: unknown, writer: Record<string, unknown>) =>
       input.codex(writer),
     queryClaudeSDK: unused,
-    spawnCursor: unused,
     spawnAntigravity: unused,
     spawnOpenCode: unused,
     spawnKimi: unused,

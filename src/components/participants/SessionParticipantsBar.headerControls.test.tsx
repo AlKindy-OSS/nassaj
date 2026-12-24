@@ -174,9 +174,9 @@ describe('معرّف الجلسة في الشريط العلوي', () => {
   });
 
   it('لا يعرض أسماء المشاركين بجوار صورهم', () => {
-    rosterOf([], [{ userId: 'u-1', username: 'Nawras', role: 'owner', last_seen: '2026-09-10T12:00:00Z' }]);
+    rosterOf([], [{ userId: 'u-1', username: 'Nader', role: 'owner', last_seen: '2026-09-10T12:00:00Z' }]);
     render(<SessionParticipantsBar sessionId="sess-1" />);
-    expect(screen.queryByText('Nawras')).toBeNull();
+    expect(screen.queryByText('Nader')).toBeNull();
   });
 });
 

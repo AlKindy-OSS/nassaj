@@ -210,7 +210,6 @@
     "error": "Error",
     "tool": "Tool",
     "claude": "Claude",
-    "cursor": "Cursor",
     "codex": "Codex",
     "antigravity": "Antigravity",
     "opencode": "OpenCode",
@@ -272,6 +271,13 @@
     },
     "sharedWriteLinkReplaced": "This turn wasn't saved in the shared conversation: Claude wrote it to a private copy of yours. That copy was kept aside, nothing was deleted, and the conversation is linked again for the next turn.",
     "redactionHookDrift": "Hiding secrets from the model is incomplete on this server (the protection files changed or are missing). The session continues; tell the owner.",
+    "redactionStart": {
+      "codex_transport": "The chat started, but the Codex SDK transport cannot run the check that hides secrets in tool output. Secrets may reach the model.",
+      "unprotected": "The chat started, but the check that hides secrets does not work, so secrets may reach the model. Tell the server owner.",
+      "busy": "The chat started, but the server was too busy to finish testing that secrets are hidden. If that happens during the chat, the model normally gets no tool output at all instead of a secret.",
+      "stale": "The chat started, but this server's list of saved secrets has not been updated for a while, so a newly added secret may not be hidden. Tell the server owner.",
+      "foreign_hook": "The chat started, but another hook in the Claude settings also changes tool output, so hiding secrets cannot be guaranteed. Remove that hook if you do not need it."
+    },
     "hookDetails": "Show details",
     "sessionWritesLost": {
       "ENOSPC": "The server's disk is full, so part of this session wasn't saved.",
@@ -402,6 +408,7 @@
       "bypassPermissions": "Requests execution without approval prompts. This mode alone does not grant full file or network access.",
       "plan": "Planning mode - no commands are executed"
     },
+    "autoAsksLikeDefault": "Asks for your approval like Default Mode: this tool has no automatic classifier.",
     "technicalDetails": "Technical details"
   },
   "executionLimits": {
@@ -663,6 +670,19 @@
     "buttonTitle": "Effort: {{mode}}",
     "ultracodeActive": "Ultracode effort active"
   },
+  "modelChange": {
+    "failed": "Could not save the new model or level. The previous choice is still in use.",
+    "notSent": "Message not sent: the new model or level has not been saved. Check it, then send again."
+  },
+  "modelList": {
+    "failed": "The model list for {{name}} did not load. The models shown may be out of date.",
+    "failedDefaultOnly": "The model list for {{name}} did not load. Only the default model is offered for now.",
+    "failedAnnounce": "Model lists that did not load: {{names}}",
+    "separator": ", ",
+    "retry": "Try again",
+    "retrying": "Trying again…",
+    "retryLabel": "Try again: {{name}} models"
+  },
   "providerSelection": {
     "title": "Choose Your AI Assistant",
     "description": "Select a coding agent to start a new conversation",
@@ -723,6 +743,10 @@
       "removeAriaLabel": "Remove {{model}} from favourites"
     },
     "modelSelectorTitle": "Model selector",
+    "setDefault": "Set as default",
+    "defaultHarness": "Default",
+    "setDefaultLabel": "Set {{name}} as default for new chats on this server",
+    "defaultLabel": "{{name}} is the default for new chats on this server",
     "chooseModel": "Choose a model",
     "dshDisclosure": {
       "title": "<b>DeepSeek Harness</b> is a developer preview (<b>rc</b>)",
@@ -999,6 +1023,11 @@
     "project_dir_missing": "Project folder not found on disk",
     "cli_not_installed": "CLI not installed — please install the required CLI tool",
     "spawn_failed": "Failed to start the process — check server logs for details",
+    "claude_redaction_unavailable": "Claude was not started and nothing was sent: the check that hides secrets from the model does not work here. Tell the server owner.",
+    "claude_redaction_hooks_disabled": "Claude was not started and nothing was sent: the setting disableAllHooks turns off the check that hides secrets from the model. Remove it from settings.json in your Claude settings or in this project's .claude folder, then send again.",
+    "claude_redaction_settings_env": "Claude was not started and nothing was sent: a value under env (such as HOME) in your Claude settings turns off the check that hides secrets from the model. Remove it from settings.json, then send again.",
+    "claude_redaction_claude_outdated": "Claude was not started and nothing was sent: on Windows, Nassaj needs Claude Code 2.1.295 or newer to hide secrets from the model. Update Claude Code, then send again.",
+    "claude_redaction_callbacks_not_run": "Claude was stopped. Your message was sent, but Claude did not run the check that hides secrets from the model. Update Claude Code, then send again; if it happens again, report it.",
     "session_create_failed": "Could not start a new session — please try again",
     "ENGINE_PROVIDER_UNAVAILABLE": "The selected engine could not run this message, and it was not sent to any other provider",
     "ENGINE_PIN_WRITE_FAILED": "The local server of this chat could not be recorded, so the run was stopped",
@@ -1013,7 +1042,7 @@
     "PERMISSION_EFFECTIVE_POLICY_REQUIRED": "Not started: a Claude settings file exists but cannot be read, so its permission rules cannot be applied",
     "opencode_parity_rules_invalid": "Blocked: the permission rules could not be applied, so every tool was refused",
     "opencode_parity_unavailable": "Not started: nassaj's OpenCode permission plugin is not intact",
-    "opencode_major_unsupported": "Message not sent because the OpenCode version is unknown or unsupported. Check that OpenCode 1 or OpenCode 2 is installed",
+    "opencode_major_unsupported": "Message not sent because the OpenCode version is unknown or unsupported. Check that OpenCode 2 is installed",
     "opencode_parity_not_loaded": "Not sent: OpenCode did not load nassaj's permission plugin, so nothing was sent to the model",
     "opencode_parity_selftest_failed": "Not started: the installed OpenCode does not apply nassaj's permission rules",
     "opencode_parity_selftest_unavailable": "Not started: the OpenCode permission check could not run; it will be retried shortly",
@@ -1058,8 +1087,11 @@
     "shared_write_transcript_conflict": "Not sent: your account already holds a different record under this conversation's name, so it can't be continued from your account. Branch it instead",
     "shared_write_transcript_unavailable": "Not sent: this conversation's record can't be reached right now, so it can't be continued from your account. Try again later or branch it",
     "shared_writing_forbidden": "Not sent: you don't have permission to write in this conversation",
+    "project_write_required": "Not sent: only people added to this project can write in it. Ask one of its members or the platform owner to add you",
     "turn_stop_forbidden": "Not stopped: only the member who started this reply, the project owner or an administrator can stop it now; other members can stop it once it is stuck",
-    "orphan_run_unstoppable": "This reply is still running after a server restart and cannot be stopped from here for this provider. It will appear in full when it ends"
+    "orphan_run_unstoppable": "This reply is still running after a server restart and cannot be stopped from here for this provider. It will appear in full when it ends",
+    "harness_not_ready_on_windows": "This agent does not run in Nassaj for Windows yet, because Nassaj cannot hide your secrets from it there. Nothing was sent.",
+    "credential_rejected": "The provider refused the account this chat runs on. Choose another account, or correct it in Settings."
   },
   "outbox": {
     "cardLabel": "Unsent message",
@@ -1301,7 +1333,6 @@
     },
     "models": {
       "engineLocked": "This conversation runs on the <strong>{{engine}}</strong> engine, so its replies are generated by that endpoint — not by Anthropic. The list below is {{engine}}’s own catalog, shown for reference; pinning from this panel is disabled because it can only move one axis, and a {{provider}} model id sent to {{engine}} would fail. To change model or engine mid-conversation, use the model switcher in the composer toolbar — it moves both together.",
-      "fallbackCatalog": "Could not load the live model list for {{provider}}. Showing a built-in fallback list; selecting a model still works. Try “Refresh from coding agents”.",
       "countBadge": "{{count}} models",
       "activeModel": "Active model",
       "nextResponse": "Next response: {{model}}",
@@ -1499,22 +1530,11 @@
     "bubbleAria": "Team message from {{name}}, not sent to the model"
   },
   "mentionNotifications": {
-    "title": "Mentions",
-    "bellLabelNone": "Mentions",
-    "bellLabel_one": "Mentions, {{count}} unread",
-    "bellLabel_other": "Mentions, {{count}} unread",
-    "markAllRead": "Mark all as read",
-    "close": "Close mentions",
-    "loading": "Loading mentions…",
-    "empty": "No mentions yet. When a teammate mentions you in a conversation, it appears here.",
-    "error": "Couldn't load mentions.",
-    "retry": "Try again",
     "more": "Load more",
     "moreError": "Couldn't load more mentions.",
     "mentionedYouIn": "mentioned you in {{title}}",
     "untitledSession": "a session",
     "unknownActor": "A team member",
-    "unread": "Unread",
     "announce_one": "{{count}} new mention",
     "announce_other": "{{count}} new mentions",
     "deepLink": {
@@ -1753,6 +1773,7 @@
     },
     "openSession": "Open session {{name}}",
     "unknownSession": "another session",
+    "automatic": "Automatic reply",
     "startedBy": "Started by a session message",
     "undelivered": "Not delivered yet",
     "state": {
@@ -1776,6 +1797,7 @@
       "update_maintenance_active": "Waiting for server maintenance to finish.",
       "not_started": "The delivery turn did not start; it will be retried.",
       "no_delivery_proof": "Delivery could not be confirmed.",
+      "delivery_unconfirmed": "That session's record cannot be read, so it is not known whether the message arrived, and nassaj does not send it again.",
       "turn_threw": "The delivery turn stopped with an error.",
       "target_owner_unresolved": "The target session has no single owner.",
       "target_owner_inactive": "The target session's owner is not active.",
@@ -1796,7 +1818,11 @@
       "mode_mismatch_at_delivery": "Not delivered: the target session's permission mode changed before delivery.",
       "unwritable_at_delivery": "Not delivered: the sender can no longer write in the target session's project.",
       "loop_guard": "Refused: these two sessions exchanged too many messages in a short time (loop guard).",
-      "target_queue_full": "Refused: too many messages are already waiting for the target session."
+      "target_queue_full": "Refused: too many messages are already waiting for the target session.",
+      "sender_not_in_project": "Not delivered: the sender was not added to the target session's project. They can ask to be added, then send it again.",
+      "sender_inactive": "Not delivered: the sender's nassaj account is not active.",
+      "CREDENTIAL_NOT_LINKED": "Not delivered: a message runs on its sender's account, and the sender has no account linked for this agent.",
+      "shared_writing_unsupported": "Not delivered: this conversation cannot be continued on another member's account now."
     },
     "bodyPurged": "Message removed because its session was deleted."
   },
@@ -1931,6 +1957,104 @@
   },
   "harnessDisabled": {
     "notice": "The owner turned off {{provider}} on this server. This conversation stays readable, but new messages cannot be sent in it.",
+    "windowsNotice": "{{provider}} does not run in Nassaj for Windows yet, because Nassaj cannot hide your secrets from it there. This conversation stays readable, but new messages cannot be sent in it.",
     "next": "To continue, start a new conversation with another agent."
+  },
+  "projectReadOnly": {
+    "notice": "You can read this project, but only people added to it can write in it.",
+    "next": "Ask one of its members or the platform owner to add you."
+  },
+  "credentialChoice": {
+    "title": "Account in use",
+    "label": "Account",
+    "pickerTitle": "Account & model",
+    "manage": "Manage accounts",
+    "choose": "Choose an account",
+    "chooseOther": "Choose another account",
+    "applied": "Your next message runs on {{name}}.",
+    "from": "From {{owner}}",
+    "modelUses": "Runs on {{name}}",
+    "modelNone": "Uses none of your accounts",
+    "sendBlocked": "Choose an account first, then send. Your message is kept.",
+    "activeAria": "Account: {{name}}",
+    "pay": {
+      "own": "Your account",
+      "shared": "{{owner}}'s account · they pay for the usage"
+    },
+    "group": {
+      "own": "Your accounts",
+      "shared": "Shared with you"
+    },
+    "kind": {
+      "subscription": "Subscription",
+      "api_key": "API key"
+    },
+    "source": {
+      "request": "Picked for this new chat",
+      "session": "Set for this chat",
+      "default": "Your default for new chats",
+      "own_primary": "Used unless you pick another",
+      "lost": "No longer available"
+    },
+    "reason": {
+      "delivery_unavailable": "This server cannot run it now.",
+      "grantor_not_linked": "Its owner needs to link it again.",
+      "own_not_linked": "Not linked.",
+      "grant_unavailable": "Its owner stopped sharing it.",
+      "selected_credential_unavailable": "It was deleted or has no key.",
+      "own_settings_credential": "Your own Claude settings take precedence over it.",
+      "other": "It cannot be used now."
+    },
+    "error": {
+      "generic": "The account was not changed.",
+      "notFound": "That account is no longer available. The list is up to date now."
+    },
+    "newChat": {
+      "body": "This chat stays on {{current}}. To use {{name}}, start a new chat.",
+      "start": "New chat on {{name}}",
+      "stay": "Stay here"
+    },
+    "notice": {
+      "lost": "{{lost}} is no longer available, so your next message runs on {{name}}.",
+      "next": "Your next message will run on it too.",
+      "ranOn": {
+        "grant_unavailable": "The last reply ran on {{name}} because the owner of {{lost}} stopped sharing it.",
+        "grantor_not_linked": "The last reply ran on {{name}} because {{lost}} needs to be linked again.",
+        "own_settings_credential": "The last reply ran on {{name}} because your own Claude settings take precedence over {{lost}}.",
+        "choice_changed": "The last reply ran on {{name}} because the chosen account changed while the message waited.",
+        "other": "The last reply ran on {{name}} because {{lost}} was not available."
+      },
+      "choose": "{{lost}} is no longer available. Choose another account to send your message; what you typed is kept.",
+      "noneUsable": "No account is available for this chat. Link yours or add a key in Settings; what you typed is kept.",
+      "dismiss": "Dismiss",
+      "unusable": "{{name}} cannot be used now. Choose another account to send your message; what you typed is kept.",
+      "rejected": {
+        "api_key": "The provider refused {{name}}: the key is wrong or no longer works. Correct it in Settings, or choose another account.",
+        "subscription": "The provider refused {{name}}: the sign-in is no longer valid. Link it again in Settings, or choose another account."
+      },
+      "providerWords": "The provider's answer"
+    },
+    "refused": {
+      "pinMismatch": "This chat runs on another account than the one the message was sent with.",
+      "named": "This chat runs on {{name}}, and your message was on {{other}}.",
+      "needsNewChat": "This chat stays on the account it started with.",
+      "unavailable": "The chosen account cannot be used.",
+      "undeliverable": "This message cannot run on the chosen account.",
+      "thenSend": "Choose another account, then send it.",
+      "sendHere": "Send on this chat's account",
+      "sendOn": "Send on {{name}}",
+      "sendNewChat": "Send in a new chat",
+      "sendNewChatOn": "Send in a new chat on {{name}}",
+      "changed": "This chat's account was changed to {{name}}, and your message was on {{other}}.",
+      "mustChoose": "Your default account cannot be used now.",
+      "shareEnded": "The owner of {{name}} stopped sharing it.",
+      "addOne": "Link your account or add a key in Settings, then send it."
+    },
+    "noKeyUsage": "This chat runs on an API key, which has no plan limits.",
+    "formerShare": {
+      "api_key": "the key {{owner}} shared with you",
+      "subscription": "the subscription {{owner}} shared with you",
+      "other": "the account {{owner}} shared with you"
+    }
   }
 }

@@ -25,7 +25,7 @@ type Frame = {
   code?: string;
   message?: string;
   forkedSessionId?: string;
-  credential?: unknown;
+  reason?: string; credential?: unknown;
 } | null;
 interface Props {
   sessionId: string | null;
@@ -144,6 +144,14 @@ describe('useBtwSideChannel', () => {
     expect(result.current.activeBtw?.status).toBe('error');
     expect(result.current.activeBtw?.errorCode).toBe('busy');
     expect(result.current.activeBtw?.errorMessage).toBe('مشغول');
+  });
+
+  it('T-2273: btw-error keeps the cause of a refusal, so that the overlay can name the setting', () => {
+    const { result, rerender, sendMessage } = mountHook();
+    act(() => result.current.startBtwQuery('hi'));
+    act(() => rerender({ sessionId: 's1', latestMessage: { type: 'btw-error', btwId: sentBtwId(sendMessage),
+      code: 'claude_redaction_unavailable', reason: 'hooks_disabled', message: 'x' }, sendMessage }));
+    expect(result.current.activeBtw).toMatchObject({ errorCode: 'claude_redaction_unavailable', errorReason: 'hooks_disabled' });
   });
 
   it('T-2083: btw-error CREDENTIAL_NOT_LINKED keeps the parsed refusal (and the code-only case)', () => {

@@ -10,8 +10,14 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 
+import { credentialGrantsDb, initializeDatabase, userDb } from '../../modules/database/index.js';
+
 import { NATIVE_HOOK_FILES, NATIVE_REDACT_ENTRIES, REDACTION_BUNDLE_FILES } from './claude-hook-bundle-pin.js';
+import { checkAgyProject } from './agy-project-coverage.js';
 import { nativeRedactHookShipped } from './native-redact-status.js';
+
+// The grant test writes ~/.nassaj-users and the app database: never on a real home.
+assert.notEqual(os.homedir(), os.userInfo().homedir, 'run through scripts/run-isolated-node-tests.mjs');
 
 const repo = path.resolve(import.meta.dirname, '..', '..', '..');
 const BUNDLE_SRC = path.join(repo, 'server/assets/claude-hooks/model-secret-redact');
@@ -79,6 +85,7 @@ test('agy: shipped only when the member\'s installed plugin holds the entry (M1)
   const c = core();
   const ok = agyHome(c, [group(NATIVE_REDACT_ENTRIES.agy)]);
   assert.equal(nativeRedactHookShipped('antigravity', { coreRoot: c, userId: 5, agyHomeFor: () => ok }), true);
+  assert.equal(nativeRedactHookShipped('antigravity', { coreRoot: c, userId: 5, agyHomeFor: () => ok, requireRun: true }), false);
   const none = agyHome(c, null);
   assert.equal(nativeRedactHookShipped('antigravity', { coreRoot: c, userId: 5, agyHomeFor: () => none }), false);
   const edited = agyHome(c, [group({ ...NATIVE_REDACT_ENTRIES.agy, command: `${NATIVE_REDACT_ENTRIES.agy.command} ` })]);
@@ -91,4 +98,38 @@ test('unreadable or missing core, and other providers: not shipped', () => {
   assert.equal(nativeRedactHookShipped('codex', { coreRoot: path.join(root, 'missing') }), false);
   assert.equal(nativeRedactHookShipped('codex', { coreRoot: null }), false);
   assert.equal(nativeRedactHookShipped('claude', { coreRoot: core() }), false);
+});
+
+test('B-2130 agy: the badge reads the home the run uses, the credential owner\'s under a grant', async () => {
+  await initializeDatabase();
+  const c = core();
+  const [owner, grantee] = ['b2130-owner', 'b2130-grantee'].map((name) => userDb.createUser(name, 'hash', 'user').id);
+  const home = (id) => path.join(os.homedir(), '.nassaj-users', String(id));
+  const install = (id, post) => fs.cpSync(agyHome(c, post), home(id), { recursive: true });
+  const shipped = () => nativeRedactHookShipped('antigravity', { coreRoot: c, userId: grantee, sessionId: 's' });
+  assert.equal(shipped(), false, 'no measured project yet');
+  checkAgyProject(grantee, 's', c);
+  install(grantee, [group(NATIVE_REDACT_ENTRIES.agy)]);
+  install(owner, null);
+  assert.equal(shipped(), true, 'on their own credential');
+  credentialGrantsDb.grant(owner, grantee, 'gemini');
+  assert.equal(shipped(), false, 'the owner\'s home lacks the entry');
+  install(owner, [group(NATIVE_REDACT_ENTRIES.agy)]);
+  assert.equal(shipped(), true);
+});
+
+test('Codex reports the checked run for this member even without a shared installation', async () => {
+  const { recordCodexRedaction } = await import('./codex-redaction-status.js');
+  const read = (userId, sessionId = null) => nativeRedactHookShipped('codex', { userId, sessionId, coreRoot: null });
+  assert.equal(read(81), false);
+  recordCodexRedaction(81, 'first', true);
+  assert.equal(read(81), true);
+  assert.equal(read('81', 'first'), true);
+  assert.equal(read(82, 'first'), false);
+  assert.equal(read(81, 'other'), false);
+  recordCodexRedaction(81, 'other', false);
+  assert.equal(read(81), false);
+  assert.equal(read(81, 'first'), true);
+  recordCodexRedaction(81, 'first', false);
+  assert.equal(nativeRedactHookShipped('codex', { userId: 81, sessionId: 'first', coreRoot: core() }), false);
 });

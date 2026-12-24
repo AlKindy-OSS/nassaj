@@ -19,10 +19,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { api } from '../../utils/api';
 import type { CredentialNotLinkedInfo } from '../credential-link/credentialNotLinked';
+import { announceProviderAccountChanged } from '../provider-auth/providerAccountEvents';
 import { notifyClaudeUsageTurnEnd } from '../quick-settings-panel/hooks/useClaudeUsageShared';
 
 import {
   optionOwnerId,
+  ownIsLinked,
   parseClaudeCredentialOptions,
   type ClaudeCredentialOption,
   type ClaudeCredentialOptions,
@@ -43,6 +45,7 @@ export type ClaudeCredentialSwitchController = {
   error: SwitchErrorKey | null;
   /** The chosen grant stopped working: the notice to show, or null. */
   lostNotice: CredentialNotLinkedInfo | null;
+  ownConfirmation?: { submit: () => void; pending: boolean; failed: boolean };
   /** Hides the current lost-grant notice until the selection changes. */
   dismissLost: () => void;
   open: boolean;
@@ -70,12 +73,6 @@ async function readMemberName(ownerUserId: number): Promise<string | null> {
   } catch {
     return null;
   }
-}
-
-/** The own option can run a turn: anything but "unreadable because not linked". */
-function ownIsLinked(options: ClaudeCredentialOption[]): boolean {
-  const own = options.find((option) => option.source.kind === 'own');
-  return Boolean(own) && !(own!.availability === 'unknown' && own!.code === 'CLAUDE_NOT_LINKED');
 }
 
 function buildLostNotice(state: ClaudeCredentialOptions, name: string | null): CredentialNotLinkedInfo | null {
@@ -125,7 +122,12 @@ function useOptionsSnapshot(enabled: boolean) {
     setState(EMPTY);
   }, [enabled, refresh]);
 
-  return { state, lostName, loading, refresh };
+  const clearConfirmed = (ownerId: number) => {
+    setState((current) => current.confirmableOwnerId === ownerId
+      ? { options: current.options, selectionLost: null } : current);
+  };
+
+  return { state, lostName, loading, refresh, clearConfirmed };
 }
 
 /** "Applies from the next message", shown for a few seconds after a switch. */
@@ -165,7 +167,8 @@ function useSelect(refresh: () => Promise<void>, selectionLost: boolean, applied
     try {
       const res = await api.credentialGrants.use('claude', ownerUserId);
       ok = res.ok;
-      if (!ok) setError(errorKeyFor(res.status));
+      if (ok) announceProviderAccountChanged('claude');
+      else setError(errorKeyFor(res.status));
     } catch {
       setError('generic');
     }
@@ -179,13 +182,48 @@ function useSelect(refresh: () => Promise<void>, selectionLost: boolean, applied
   return { select, switchingKey, error };
 }
 
+// A successful HTTP response is insufficient: verify an explicit saved own choice.
+async function confirmLost(ownerId: number): Promise<boolean> {
+  try {
+    const response = await api.credentialGrants.confirmLost(ownerId);
+    if (!response.ok) return false;
+    const result = await response.json();
+    const selected = result?.data?.selections?.claude;
+    return result?.success === true && selected?.ownerUserId === null && selected.lost === false;
+  } catch {
+    return false;
+  }
+}
+
+/** Confirming an existing fallback must never call /use, which also declines grants. */
+function useOwnConfirmation(
+  ownerId: number | undefined, refresh: () => Promise<void>, clearConfirmed: (ownerId: number) => void,
+) {
+  const [pending, setPending] = useState(false);
+  const [failedOwner, setFailedOwner] = useState<number | null>(null);
+  if (ownerId === undefined) return undefined;
+  const submit = async () => {
+    if (pending) return;
+    setPending(true);
+    setFailedOwner(null);
+    const saved = await confirmLost(ownerId);
+    if (saved) clearConfirmed(ownerId);
+    // A conflict can mean the share returned or a different choice was made in another tab.
+    await refresh();
+    if (!saved) setFailedOwner(ownerId);
+    setPending(false);
+  };
+  return { submit, pending, failed: failedOwner === ownerId };
+}
+
 /**
  * @param enabled  false for a non-Claude session or a signed-out user: no
  *                 request is made and the controller reports nothing.
  */
 export function useClaudeCredentialSwitch(enabled: boolean): ClaudeCredentialSwitchController {
-  const { state, lostName, loading, refresh } = useOptionsSnapshot(enabled);
+  const { state, lostName, loading, refresh, clearConfirmed } = useOptionsSnapshot(enabled);
   const appliedNote = useAppliedNote();
+  const ownConfirmation = useOwnConfirmation(state.confirmableOwnerId, refresh, clearConfirmed);
   const { select, switchingKey, error } = useSelect(refresh, state.selectionLost !== null, appliedNote);
   const [open, setOpen] = useState(false);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
@@ -205,6 +243,7 @@ export function useClaudeCredentialSwitch(enabled: boolean): ClaudeCredentialSwi
     note: appliedNote.note,
     error,
     lostNotice: visibleLost,
+    ownConfirmation,
     dismissLost,
     open,
     setOpen,

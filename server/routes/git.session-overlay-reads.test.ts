@@ -65,7 +65,6 @@ mock.module('@/modules/database/index.js', {
   },
 });
 mock.module('@/claude-sdk.js', { namedExports: { queryClaudeSDK: async () => undefined } });
-mock.module('@/cursor-cli.js', { namedExports: { spawnCursor: async () => undefined } });
 
 const gitRouter = (await import('./git.js')).default;
 const app = express();

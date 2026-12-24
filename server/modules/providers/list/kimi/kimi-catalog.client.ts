@@ -16,6 +16,6 @@ export const kimiCatalogClient = new VendorCatalogClient({
   // per-user stores it found nothing and the live catalog silently never ran.
   // B-436: عضو بلا مفتاح شخصي يُشغَّل بمفتاح المؤسسة، فيجب أن يُسرَد به أيضاً
   // — التفاوت بين المسارين كان يعرض نموذجاً واحداً بينما المزوّد يخدم ثمانية.
-  getApiKey: (identity) => resolveVendorCatalogKey(identity, 'kimi'),
+  getApiKey: (identity, credential) => resolveVendorCatalogKey(identity, 'kimi', credential),
   fallback: VENDOR_RUNTIME.kimi.fallbackModels,
 });

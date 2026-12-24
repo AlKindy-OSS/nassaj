@@ -16,8 +16,8 @@
  *   listed is unenforced.
  * Claude depends on its PostToolUse hook: enforced only while the hook check
  * (M6 `claudeHook.state`) is `ok`; not installed, drifted or unknown is unenforced.
- * Codex and agy are best_effort only while the node's nassaj-core ships their hook
- * (`nativeHookShipped`); otherwise, or when unknown, unenforced.
+ * Codex uses the member's observed transport check. Antigravity uses the installed plugin.
+ * Both are at most best_effort and default to unenforced when unknown.
  */
 
 export type RedactionCoverage = 'enforced' | 'best_effort' | 'unenforced';
@@ -37,7 +37,7 @@ export const REDACTION_COVERAGE: Readonly<Record<string, RedactionCoverage>> = O
   antigravity: 'best_effort',
 });
 
-/** Harnesses whose level depends on the node's nassaj-core shipping their redaction hook (M7). */
+/** Harnesses whose level depends on an active redaction hook (M7). */
 const NATIVE_HOOK_HARNESSES = new Set(['codex', 'antigravity']);
 
 /** Known holes named by ADR-236, shown to the owner as they are. */

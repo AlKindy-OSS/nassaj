@@ -104,7 +104,9 @@ test('actual compiled startup closes over the leaf without importing candidate b
     const source = readFileSync(path.join(ROOT, LEAF));
     assert.deepEqual(readFileSync(path.join(installed.bundleRoot, LEAF)), source);
     assert.deepEqual(readFileSync(path.join(runtime, LEAF)), source);
-    const lockFile = write(root, 'package-lock.json', readFileSync(path.join(ROOT, 'package-lock.json')));
+    // The scanner binds each lock to its own dependency root. Built-in-only entries use
+    // the generation's copy, and entries with packages use the actual install's sibling lock.
+    write(root, 'package-lock.json', readFileSync(path.join(ROOT, 'package-lock.json')));
     let lastPackage = null;
     const read = fs.readFileSync;
     const observe = t.mock.method(fs, 'readFileSync', (file, ...args) => {
@@ -116,7 +118,7 @@ test('actual compiled startup closes over the leaf without importing candidate b
     let material;
     try {
         ({ material } = collectForwardStartupMaterial(runtime, {
-            nodeModulesRoot: path.join(ROOT, 'node_modules'), packageLockFile: lockFile,
+            nodeModulesRoot: path.join(ROOT, 'node_modules'),
         }));
     } catch (error) {
         error.message += ` (last package manifest: ${lastPackage})`;
@@ -131,6 +133,10 @@ test('actual compiled startup closes over the leaf without importing candidate b
             assert.equal(file.size, bytes.length);
             assert.equal(file.sha256, createHash('sha256').update(bytes).digest('hex'));
         }
+    }
+    // B-2225: bind the Windows shape validator in the same startup manifest as its consumer.
+    for (const name of ['platform/windows-redaction.js', 'assets/claude-hooks/model-secret-redact/claude-shapes.js']) {
+        assert.ok(material.files.some(file => file.path === `dist-server/server/${name}`), name);
     }
     assert.ok(material.files.some(file => file.path === `dist-server/${LEAF}`));
     assert.ok(material.files.some(file => file.path === 'dist-server/scripts/lib/client-publication-artifacts.mjs'));

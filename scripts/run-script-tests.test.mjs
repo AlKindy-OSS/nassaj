@@ -10,14 +10,14 @@ import { fileURLToPath } from 'node:url';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RUNNER = path.join(REPO, 'scripts', 'run-script-tests.mjs');
 
-/** A file that never ends and leaves a grandchild in its process group; returns its pid file. */
+/** A file that never ends and leaves a grandchild in a process group of its own; returns its pid file. */
 function hangingFile(dir) {
     const pidFile = path.join(dir, 'grandchild.pid');
     const file = path.join(dir, 'hangs.test.mjs');
     writeFileSync(file, `
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit', detached: true });
 writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
 setInterval(() => {}, 1000);
 `);
@@ -29,7 +29,7 @@ function alive(pid) {
 }
 
 for (const width of ['1', '2']) {
-    test(`a hanging file is killed with its process group and counted failed (width ${width}, B-1440)`, (t) => {
+    test(`a hanging file is killed with its process tree and counted failed (width ${width}, B-1440, B-2172)`, (t) => {
         const dir = mkdtempSync(path.join(os.tmpdir(), 'run-script-tests-'));
         t.after(() => rmSync(dir, { recursive: true, force: true }));
         const scratch = path.join(dir, 'scratch');
@@ -45,12 +45,10 @@ for (const width of ['1', '2']) {
         assert.equal(result.status, 1, output);
         assert.match(output, /exceeded 1500ms/);
         assert.ok(Date.now() - started < 30_000);
-        // The pooled path's kill lives in lib/test-file-pool.mjs (child only); the group kill is the serial runner's.
-        if (width !== '1') { process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL'); return; }
         const grandchild = Number(readFileSync(pidFile, 'utf8'));
         const deadline = Date.now() + 5000;
         while (alive(grandchild) && Date.now() < deadline) spawnSync('sleep', ['0.1']);
         if (alive(grandchild)) process.kill(grandchild, 'SIGKILL');
-        assert.equal(alive(grandchild), false, 'the file\'s grandchild died with its process group');
+        assert.equal(alive(grandchild), false, 'the file\'s grandchild died with it, also from a process group of its own');
     });
 }

@@ -328,18 +328,28 @@ async function checkNodePty() {
 // ---------------------------------------------------------------------------
 
 /**
- * The pm2 service account that actually owns this install, read with `pm2
+ * The install a write action is for: `--project <path>`, else this checkout. The
+ * same path is what the run-context check must verify (ADR-283 §3.8): it used to
+ * look for the doctor's own checkout, so a newer checkout could never help a node.
+ */
+function targetProjectRoot() {
+  const projectFlag = process.argv.indexOf('--project');
+  return projectFlag >= 0 && process.argv[projectFlag + 1] ? path.resolve(process.argv[projectFlag + 1]) : ROOT;
+}
+
+/**
+ * The pm2 service account that actually owns the install at `appRoot`, read with `pm2
  * jlist` — a read command only. Returns null when pm2 cannot be consulted,
  * which is reported as "unverified", never as a pass.
  */
-function pm2ServiceAccount() {
+function pm2ServiceAccount(appRoot) {
   const result = spawnSync('pm2', ['jlist'], { encoding: 'utf8', timeout: 15_000, maxBuffer: 8 * 1024 * 1024 });
   if (result.status !== 0 || !result.stdout) return null;
   let apps;
   try { apps = JSON.parse(result.stdout); } catch { return null; }
   if (!Array.isArray(apps)) return null;
   const owning = apps.find((app) => {
-    try { return fs.realpathSync(app?.pm2_env?.pm_cwd || '') === fs.realpathSync(ROOT); } catch { return false; }
+    try { return fs.realpathSync(app?.pm2_env?.pm_cwd || '') === fs.realpathSync(appRoot); } catch { return false; }
   });
   if (!owning) return null;
   const account = owning.pm2_env?.USER || owning.pm2_env?.username || null;
@@ -352,9 +362,9 @@ function pm2ServiceAccount() {
  * will have, and an operator token in the environment. Both are reported before
  * any code, because a green result under either is worth nothing.
  */
-function checkPreflightRunContext() {
+function checkPreflightRunContext(appRoot = ROOT) {
   const current = os.userInfo().username;
-  const service = pm2ServiceAccount();
+  const service = pm2ServiceAccount(appRoot);
   if (!service) {
     // Unverified is NOT a pass: the whole point of this mode is to certify a
     // node before the jump, and a verdict produced by an account whose
@@ -362,14 +372,15 @@ function checkPreflightRunContext() {
     // the exit code never says "cleared" on an unverified run (م-4).
     fail(
       'service account',
-      `cannot be verified: pm2 does not report an app whose cwd is ${ROOT}. This verdict is UNTRUSTED — running as anyone but the pm2 service account is a FALSE GREEN, because discovery succeeds with your credentials while the updater's fetch fails (B-1053).`,
+      `cannot be verified: pm2 does not report an app whose cwd is ${appRoot}. This verdict is UNTRUSTED — running as anyone but the pm2 service account is a FALSE GREEN, because discovery succeeds with your credentials while the updater's fetch fails (B-1053).`,
       'pm2 jlist   # confirm the app and its USER, then re-run as that account',
     );
   } else if (service.account !== current) {
     fail(
       'service account',
       `running as "${current}" but pm2 runs "${service.name}" as "${service.account}": this result is a FALSE GREEN (B-1053).`,
-      `sudo -u ${service.account} -H npm --prefix ${ROOT} run doctor -- --update-preflight`,
+      `sudo -u ${service.account} -H ${appRoot === ROOT ? `npm --prefix ${ROOT} run doctor -- --update-preflight`
+        : `node ${path.join(ROOT, 'scripts', 'doctor.mjs')} ${process.argv.slice(2).filter((arg) => arg !== '--yes').join(' ')}`}`,
     );
   } else {
     ok('service account', `running as the pm2 service account "${current}" for "${service.name}"`);
@@ -468,13 +479,12 @@ async function reportReopenGate() {
   const { runReopenGate } = await import('./lib/doctor-reopen-gate.mjs');
   const confirmed = process.argv.includes('--yes');
   const completeSourceRollback = process.argv.includes('--complete-source-rollback');
-  const projectFlag = process.argv.indexOf('--project');
-  const appRoot = projectFlag >= 0 && process.argv[projectFlag + 1] ? path.resolve(process.argv[projectFlag + 1]) : ROOT;
+  const appRoot = targetProjectRoot();
 
   console.log(completeSourceRollback
     ? '\nnassaj doctor — complete the source rollback / إكمال تراجع المصدر\n'
     : '\nnassaj doctor — reopen maintenance gate / إعادة فتح بوابة الصيانة\n');
-  checkPreflightRunContext();
+  checkPreflightRunContext(appRoot);
   const icon = { ok: `${GREEN}✓${RESET}`, warn: `${YELLOW}!${RESET}`, fail: `${RED}✗${RESET}` };
   for (const r of results) {
     console.log(`  ${icon[r.level]} ${r.name}: ${r.detail}`);
@@ -505,6 +515,10 @@ async function reportReopenGate() {
     process.exit(contextFails > 0 ? 1 : 0);
   }
   console.log(`  بعد التنفيذ / after: state=${plan.to.state} gateClosed=${plan.to.gateClosed} degraded=${plan.to.degraded ?? 'none'}`);
+  if (plan.returnsPrevious) {
+    console.log('  يرجع الإصدار السابق: الإصدار الجديد لم يغيّر قاعدة البيانات، ولن يُستبدل شيء من بياناتك.');
+    console.log('  returns the previous release: the new one never changed the database, and no data is replaced.');
+  }
   if (plan.to.exitPath) console.log(`  مسار الخروج / exit path: ${plan.to.exitPath}`);
   if (Number.isSafeInteger(plan.paths)) console.log(`  مسارات المصدر / source paths to restore: ${plan.paths}`);
 
@@ -515,13 +529,17 @@ async function reportReopenGate() {
   if (!confirmed) {
     console.log(`\n  ${YELLOW}لم يُكتب شيء. هذه عملية إنتاج تحتاج إذناً صريحاً: أعد التشغيل بـ--yes.${RESET}`);
     console.log(`  ${YELLOW}Nothing was written. This is a production write and needs explicit permission: re-run with --yes.${RESET}`);
-    console.log(`      ${DIM}$ npm run doctor -- --reopen-gate${completeSourceRollback ? ' --complete-source-rollback' : ''} --yes${RESET}\n`);
+    console.log(`      ${DIM}$ npm run doctor -- --reopen-gate${completeSourceRollback ? ' --complete-source-rollback' : ''}${appRoot === ROOT ? '' : ` --project ${appRoot}`} --yes${RESET}\n`);
     process.exit(0);
   }
   if (!outcome.applied) {
     console.log(`\n  ${RED}✗ لم يكتمل / not applied: ${outcome.result?.reason ?? 'unknown'}${RESET}`);
   } else if (completeSourceRollback) {
     console.log(`\n  ${GREEN}✓ أُعيد المصدر وفُتحت البوابة كاملة / source rolled back, gate fully reopened${RESET}`);
+  } else if (outcome.result.returnsPrevious) {
+    console.log(`\n  ${GREEN}✓ رجع الإصدار السابق وفُتحت البوابة / previous release returned, gate reopened${RESET}`);
+    if (outcome.result.to.degraded) console.log(`  ${YELLOW}! بقي المصدر على الإصدار الجديد / the source is still the new release's: ${outcome.result.to.exitPath}${RESET}`);
+    console.log(`  ${YELLOW}أعد تشغيل الخدمة الآن بالمسار المعتمد / restart the service now, through the approved path.${RESET}`);
   } else {
     console.log(`\n  ${GREEN}✓ أُعيد فتح البوابة / gate reopened${RESET}`);
   }
@@ -534,9 +552,9 @@ async function reportReopenGate() {
 // ---------------------------------------------------------------------------
 
 /** The run context (service account, operator token) printed before any attach write. */
-function printAttachRunContext(title) {
+function printAttachRunContext(title, appRoot) {
   console.log(`\n${title}\n`);
-  checkPreflightRunContext();
+  checkPreflightRunContext(appRoot);
   const icon = { ok: `${GREEN}✓${RESET}`, warn: `${YELLOW}!${RESET}`, fail: `${RED}✗${RESET}` };
   for (const r of results) {
     console.log(`  ${icon[r.level]} ${r.name}: ${r.detail}`);
@@ -545,16 +563,11 @@ function printAttachRunContext(title) {
   return results.filter((r) => r.level === 'fail').length;
 }
 
-function attachProjectRoot() {
-  const projectFlag = process.argv.indexOf('--project');
-  return projectFlag >= 0 && process.argv[projectFlag + 1] ? path.resolve(process.argv[projectFlag + 1]) : ROOT;
-}
-
 async function reportAttachReleaseBranch() {
   const { runDoctorAttach } = await import('./lib/doctor-release-attach.mjs');
-  const appRoot = attachProjectRoot();
+  const appRoot = targetProjectRoot();
   const confirmed = process.argv.includes('--yes');
-  const contextFails = printAttachRunContext('nassaj doctor — attach the release branch / ربط فرع الإصدار');
+  const contextFails = printAttachRunContext('nassaj doctor — attach the release branch / ربط فرع الإصدار', appRoot);
   const outcome = await runDoctorAttach({ appRoot, confirmed: confirmed && contextFails === 0 });
   const { inspection } = outcome;
   console.log(`\n  ${DIM}العقدة / node: ${appRoot}${RESET}`);
@@ -574,7 +587,7 @@ async function reportAttachReleaseBranch() {
   if (!confirmed) {
     console.log(`\n  ${YELLOW}لم يُكتب شيء ولم يُجلب شيء. هذه كتابة على شجرة الإنتاج تحتاج إذناً صريحاً: أعد التشغيل بـ--yes.${RESET}`);
     console.log(`  ${YELLOW}Nothing was fetched or written. This writes refs in the production tree: re-run with --yes.${RESET}`);
-    console.log(`      ${DIM}$ npm run doctor -- --attach-release-branch --yes${RESET}\n`);
+    console.log(`      ${DIM}$ npm run doctor -- --attach-release-branch${appRoot === ROOT ? '' : ` --project ${appRoot}`} --yes${RESET}\n`);
     process.exit(0);
   }
   const { result } = outcome;
@@ -593,8 +606,8 @@ async function reportRevertReleaseAttach() {
   const { runDoctorRevert } = await import('./lib/doctor-release-attach.mjs');
   const flag = process.argv.indexOf('--revert-release-attach');
   const receiptPath = process.argv[flag + 1] && !process.argv[flag + 1].startsWith('--') ? process.argv[flag + 1] : null;
-  const appRoot = attachProjectRoot();
-  const contextFails = printAttachRunContext('nassaj doctor — revert a release-branch attach / التراجع عن ربط فرع الإصدار');
+  const appRoot = targetProjectRoot();
+  const contextFails = printAttachRunContext('nassaj doctor — revert a release-branch attach / التراجع عن ربط فرع الإصدار', appRoot);
   if (!receiptPath) {
     console.log(`\n  ${RED}✗ مرّر مسار الإيصال / pass the receipt path: --revert-release-attach <receipt> --yes${RESET}\n`);
     process.exit(1);

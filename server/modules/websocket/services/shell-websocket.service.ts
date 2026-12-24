@@ -8,15 +8,20 @@ import { WebSocket, type RawData } from 'ws';
 
 import { assertRealtimePrincipalCurrent } from '@/modules/account-wallet/index.js';
 import {
+  isChatContinuableByUser,
   isProjectPathWritableByUser,
+  projectWriteRefusal,
   readRequestUserId,
 } from '@/modules/websocket/services/chat-websocket.service.js';
+import { registerLaunchFolder } from '@/modules/projects/services/project-path-write.service.js';
 import { sessionsDb, shellOneShotRunsDb, userDb } from '@/modules/database/index.js';
 import {
   findOwningProject,
   isProjectMembershipEnforced,
   resolveWorkspaceProjectAdmission,
 } from '@/modules/database/repositories/project-access.js';
+import { codexRedactionArgs } from '@/services/permission-parity/codex-redaction-flags.js';
+import { syncAgyPluginForLaunch } from '@/services/isolation/agy-member-plugin.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
 import { assertLinkModeRunAllowed } from '@/services/isolation/link-mode-run-gate.js';
 import { localEngineSpawnRefusal } from '@/services/isolation/local-engine-pin.js';
@@ -31,15 +36,11 @@ import {
   registerManagedClaudeTerminal,
   revokeManagedClaudeTerminal,
 } from '@/services/isolation/managed-claude-launch-broker.js';
+import { usesWindowsTerminal, windowsTerminalLaunch } from '@/services/isolation/windows-terminal.js';
 import { resolveCagedLaunch } from '@/services/isolation/provider-cage-wiring.js';
 import { buildShellErrorFrame, sanitizeTerminalText } from '@/modules/websocket/services/shell-error-frame.js';
 import type { AuthenticatedWebSocketRequest } from '@/shared/types.js';
 import { parseIncomingJsonObject } from '@/shared/utils.js';
-import {
-  PROVIDER_REMOVED_CODE,
-  PROVIDER_REMOVED_MESSAGE,
-  isRetiredProvider,
-} from '../../../../shared/retiredProviders.js';
 import { beginHarnessLaunch } from '@/modules/providers/harness-update/spawn-admission.js';
 import { resolveDefaultHarness } from '@/modules/harness-availability/index.js';
 import {
@@ -52,6 +53,11 @@ import {
 } from '@/shared/codex-executable.js';
 import { assertCodexRuntimeCompatible, isCodexRuntimeIncompatible } from '@/shared/codex-runtime-compat.js';
 
+import {
+  PROVIDER_REMOVED_CODE,
+  PROVIDER_REMOVED_MESSAGE,
+  isRetiredProvider,
+} from '../../../../shared/retiredProviders.js';
 import { reportWriterLeaseRefusal, withLocalUpdateWriterLease } from '../../../services/update-writer-lease.js';
 import {
   createOneShotLimiter,
@@ -72,9 +78,13 @@ import { createOneShotCaptureStore, maskClippedCaptureText } from '../../../serv
 type IsolationProvider =
   | 'claude'
   | 'codex'
-  | 'cursor'
   | 'agy'
   | 'opencode';
+
+/** What brings the member's own home up to date before a terminal of that harness starts (ADR-278); never throws. */
+const TERMINAL_HOME_SYNC: Partial<Record<IsolationProvider, (userId: unknown) => unknown>> = {
+  agy: (userId) => syncAgyPluginForLaunch(userId),
+};
 
 type ShellIncomingMessage = {
   type?: string;
@@ -147,7 +157,6 @@ const FREE_SHELL_ALLOWED_ROLES: readonly string[] = ['owner', 'admin'];
 const PROVIDER_LOGIN_COMMAND_ALLOWLIST: ReadonlySet<string> = new Set([
   'agy',
   'claude setup-token',
-  'cursor-agent login',
   'codex login',
   'codex login --device-auth',
   'opencode auth login',
@@ -175,7 +184,6 @@ const PROVIDER_LOGIN_COMMAND_ALLOWLIST: ReadonlySet<string> = new Set([
  */
 const PROVIDER_CANONICAL_LOGIN_COMMANDS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['claude', new Set(['claude auth login', 'claude setup-token'])],
-  ['cursor', new Set(['cursor-agent login'])],
   ['codex', new Set(['codex login', 'codex login --device-auth'])],
   ['opencode', new Set(['opencode auth login'])],
   ['agy', new Set(['agy'])],
@@ -186,6 +194,51 @@ const PROVIDER_CANONICAL_LOGIN_COMMANDS: ReadonlyMap<string, ReadonlySet<string>
 const ALL_PROVIDER_LOGIN_COMMANDS: ReadonlySet<string> = new Set(
   [...PROVIDER_CANONICAL_LOGIN_COMMANDS.values()].flatMap((set) => [...set]),
 );
+
+/**
+ * ADR-282: an account link (one of the exact login commands above, never a session and never a
+ * free-form command). It concerns the member's own account, so it needs no project.
+ */
+function isAccountLink(initialCommand: string, hasSession: boolean): boolean {
+  return !hasSession && ALL_PROVIDER_LOGIN_COMMANDS.has(initialCommand.trim());
+}
+
+/**
+ * The empty private folder an account link runs in when the caller has no writable project folder.
+ * Private (0700), so nobody can plant a `node_modules/.bin` there for the login to pick up.
+ */
+function accountLinkFolder(): string {
+  const folder = path.join(os.homedir(), '.nassaj-account-link');
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  return fs.realpathSync(folder);
+}
+
+type ShellFolder = { folder: string; neutral: boolean } | { refusedFolder: string };
+
+/**
+ * ADR-282: the folder a `/shell` PTY opens in, or the folder that refused it. The named folder must
+ * pass the launch gate, and a resumed session is also judged by its OWN recorded project. An account
+ * link that fails either, or names no folder, runs in the neutral folder instead.
+ */
+function admitShellFolder(input: {
+  named: string;
+  sessionId: string | null;
+  initialCommand: string;
+  userId: string | number | null | undefined;
+}): ShellFolder {
+  const { named, sessionId, initialCommand } = input;
+  const userId = input.userId ?? null;
+  const folder = named || process.cwd();
+  const folderOpen = isProjectPathWritableByUser(folder, userId);
+  if (isAccountLink(initialCommand, sessionId !== null) && !(named && folderOpen)) {
+    return { folder: accountLinkFolder(), neutral: true };
+  }
+  if (!folderOpen) return { refusedFolder: folder };
+  if (sessionId && !isChatContinuableByUser(sessionId, userId)) {
+    return { refusedFolder: sessionsDb.getSessionById(sessionId)?.project_path ?? '' };
+  }
+  return { folder, neutral: false };
+}
 
 /**
  * Login commands that always get a fresh PTY (isProviderLoginCommand). Bare
@@ -481,35 +534,6 @@ function resolveOwningProjectId(projectPath: string): string | null {
 
 const ptySessionsMap = new Map<string, PtySessionEntry>();
 
-/**
- * ADR-172 (qa #6): ends every /shell PTY a user holds in the project (`projectId`
- * resolved at open, or literally inside `projectPath`) — closes the socket (4404), kills the PTY, revokes its managed
- * Claude terminal and releases its writer lease, the same teardown the forced
- * restart path uses. Keys are `${userId}_${projectPath}_...`, so the user part
- * comes from the JWT-derived key, never client input. Returns PTYs ended.
- */
-export function terminateShellSessionsForUserInProject(
-  userId: string | number,
-  projectPath: string,
-  projectId: string | null = null,
-): number {
-  const prefix = `${String(userId)}_`;
-  const root = projectPath.replace(/\/+$/, '');
-  let ended = 0;
-  for (const [key, entry] of ptySessionsMap) {
-    // Match on the owning project id stored at open (a PTY opened through a
-    // symlink carries the client's literal path); literal prefix as fallback.
-    const inside = (projectId !== null && entry.projectId === projectId)
-      || entry.projectPath === root || entry.projectPath.startsWith(`${root}/`);
-    if (!key.startsWith(prefix) || !inside) {
-      continue;
-    }
-    endShellSession(key, entry, 4404, 'Project access revoked');
-    ended += 1;
-  }
-  return ended;
-}
-
 /** A live /shell PTY as the ADR-233 visibility sweep sees it. */
 export type LiveShellSession = { userId: number; projectPath: string; projectId: string | null };
 
@@ -754,7 +778,6 @@ function ptyHarnessCli(id: HarnessBinaryId): string {
  */
 const PTY_LOGIN_COMMAND_HARNESS: ReadonlyMap<string, HarnessBinaryId> = new Map([
   ['agy', 'antigravity'],
-  ['cursor-agent', 'cursor'],
   ['opencode', 'opencode'],
 ]);
 
@@ -833,7 +856,8 @@ function refuseLocalCodexTerminal(ws: WebSocket, sessionId: string | null | unde
 export function buildShellCommand(
   message: ShellIncomingMessage,
   dependencies: ShellWebSocketDependencies,
-  codexIdentity: CodexLaunchIdentity | null = null
+  codexIdentity: CodexLaunchIdentity | null = null,
+  codexFlags: string[] = [],
 ): string {
   const hasSession = readBoolean(message.hasSession);
   const sessionId = readString(message.sessionId);
@@ -849,14 +873,6 @@ export function buildShellCommand(
     return materializeProviderLoginCommand(initialCommand, codexIdentity);
   }
 
-  if (provider === 'cursor') {
-    const cursor = ptyHarnessCli('cursor');
-    if (hasSession && sessionId) {
-      return `${cursor} --resume="${sessionId}"`;
-    }
-    return cursor;
-  }
-
   if (provider === 'codex') {
     if (hasSession && sessionId) {
       // Nassaj conversations are created through @openai/codex-sdk (`source:
@@ -869,9 +885,9 @@ export function buildShellCommand(
       // Fail closed instead: resume exactly the authenticated user's requested
       // thread from their isolated CODEX_HOME, or let the process error. Never
       // substitute an unrelated fresh conversation.
-      return codexShellCommand(codexIdentity, ['resume', '--include-non-interactive', sessionId]);
+      return codexShellCommand(codexIdentity, [...codexFlags, 'resume', '--include-non-interactive', sessionId]);
     }
-    return codexShellCommand(codexIdentity);
+    return codexShellCommand(codexIdentity, codexFlags);
   }
 
   if (provider === 'opencode') {
@@ -1066,7 +1082,6 @@ function readIsolationProvider(provider: string): IsolationProvider {
   if (
     provider === 'claude'
     || provider === 'codex'
-    || provider === 'cursor'
     || provider === 'opencode'
   ) {
     return provider;
@@ -1309,16 +1324,21 @@ export function handleShellConnection(
         // role may link its own account and no role may write another's tree.
 
         // B-36 / B-1411: same launch gate as chat (404-equivalent), before any
-        // reattach or spawn: visibility with the membership flag off, the
-        // containing project's write predicate with it on. A UI/API gate, not
-        // an OS boundary (one uid).
-        if (!isProjectPathWritableByUser(projectPath, userId)) {
-          ws.send(JSON.stringify({ type: 'error', message: 'Project not found' }));
+        // reattach or spawn: the containing project's write rule. A UI/API gate,
+        // not an OS boundary (one uid).
+        const admitted = admitShellFolder({
+          named: readString(data.projectPath), sessionId: hasSession ? sessionId : null, initialCommand, userId,
+        });
+        if ('refusedFolder' in admitted) {
+          const refusal = projectWriteRefusal(admitted.refusedFolder, userId ?? null);
+          ws.send(JSON.stringify({ type: 'error', code: refusal.code, message: refusal.error }));
           ws.close(4404, 'Project not found');
           return;
         }
+        projectPath = admitted.folder;
+        const neutralLink = admitted.neutral;
 
-        if (isProjectMembershipEnforced()) {
+        if (isProjectMembershipEnforced() && !neutralLink) {
           const admission = resolveWorkspaceProjectAdmission(projectPath, Number(userId));
           if (!admission.allowed || !admission.resolvedPath) {
             ws.send(JSON.stringify({ type: 'error', message: 'Project not found' }));
@@ -1394,6 +1414,7 @@ export function handleShellConnection(
           }
         }
 
+        if (usesWindowsTerminal()) ws.send(JSON.stringify({ type: 'secrets_not_hidden' }));
         const existingSession =
           isLoginCommand || forceRestart ? null : ptySessionsMap.get(ptySessionKey);
         if (existingSession?.writerLease) {
@@ -1484,14 +1505,18 @@ export function handleShellConnection(
         if (provider === 'codex' && !isPlainShell && !(await admitCodexTerminalLinkMode(ws, userId))) {
           return;
         }
+        // A fixed login is a managed launch even though the login modal uses a plain PTY.
+        const isOpenCode = provider === 'opencode';
+        const managedOpenCode = isOpenCode && (!isPlainShell || initialCommand.trim() === 'opencode auth login');
+        const openCode = managedOpenCode ? await (await import('@/modules/providers/index.js')).admitOpenCodeTerminal() : null;
+        if (openCode?.refusal) {
+          ws.send(JSON.stringify({ type: 'error', code: openCode.refusal.code, message: openCode.refusal.message }));
+          return;
+        }
         // A one-shot is built from the server-pinned shape, never the payload's.
         const launchMessage: ShellIncomingMessage = oneShot
           ? { ...data, provider, sessionId: undefined, hasSession, isPlainShell, initialCommand }
           : data;
-        const shellCommand = buildShellCommand(launchMessage, dependencies, codexIdentity);
-        const shell = os.platform() === 'win32' ? 'powershell.exe' : 'bash';
-        const shellArgs =
-          os.platform() === 'win32' ? ['-Command', shellCommand] : ['-c', shellCommand];
         const termCols = readNumber(data.cols, 80);
         const termRows = readNumber(data.rows, 24);
 
@@ -1506,13 +1531,8 @@ export function handleShellConnection(
         // T-1675: a terminal ALWAYS runs on the member's own credential, never on
         // one delegated to them — the PTY is interactive, so any login typed at
         // the prompt would otherwise land in the grantor's tree.
-        const isolatedEnv = resolveProviderEnv(
-          userId,
-          isolationProvider,
-          process.env,
-          'chat',
-          { honorGrants: false }
-        );
+        const isolatedEnv = resolveProviderEnv(userId, isolationProvider, process.env, 'chat');
+        TERMINAL_HOME_SYNC[isolationProvider]?.(userId);
         // B-90: hoist the user's npm-global binaries to the front of PATH,
         // deriving every candidate from the ISOLATED env (HOME/npm_config_prefix
         // as scoped by resolveProviderEnv) so per-user isolation is preserved and
@@ -1525,7 +1545,14 @@ export function handleShellConnection(
         // Even a general/plain project shell can invoke `claude --resume` after
         // it opens. Put the managed launcher first for every Claude-isolated
         // shell, not only the provider-specific initial command.
-        const terminalEnv = isolationProvider === 'claude'
+        // Verify the exact session hook before acquiring the writer lease. Login commands stay untouched.
+        const codexFlags = codexIdentity && !isPlainShell && !usesWindowsTerminal()
+          ? await codexRedactionArgs({ identity: codexIdentity, sessionId, userId, detectHome: true, cwd: resolvedProjectPath, env: prioritizedEnv })
+          : [];
+        const shellCommand = buildShellCommand(launchMessage, dependencies, codexIdentity, codexFlags);
+        const windows = usesWindowsTerminal() ? windowsTerminalLaunch(prioritizedEnv, shellCommand) : null;
+        const shell = windows?.cmd ?? 'bash';
+        const terminalEnv = windows?.env ?? (isolationProvider === 'claude'
           ? installManagedClaudeTerminalEnv(prioritizedEnv, {
             userId: userId!,
             mode: hasSession ? 'session-bound' : 'general',
@@ -1533,19 +1560,7 @@ export function handleShellConnection(
             // binding. Keep the general-terminal contract free of it.
             sessionId: hasSession ? sessionId : null,
           })
-          : prioritizedEnv;
-        const actorCandidate = request.user as { authenticationKind?: unknown; authorizationGeneration?: unknown } | undefined;
-        const broker = isolationProvider === 'claude' && actorCandidate
-          && typeof actorCandidate.authenticationKind === 'string'
-          && Number.isSafeInteger(actorCandidate.authorizationGeneration)
-          ? registerManagedClaudeTerminal({
-            authenticatedPrincipal: request.user,
-            userId: Number(userId), mode: hasSession ? 'session-bound' : 'general',
-            sessionId: hasSession ? sessionId : null, cwd: resolvedProjectPath,
-            realBinary: terminalEnv.NASSAJ_MANAGED_CLAUDE_REAL_BIN!, baseEnv: prioritizedEnv,
-          })
-          : null;
-
+          : prioritizedEnv);
         // T-897: cage the interactive terminal behind NASSAJ_PROVIDER_CAGE
         // (default OFF ⇒ launch returned unchanged; byte-identical to the
         // previous pty.spawn). A caged PTY runs bash inside bwrap so a terminal
@@ -1556,9 +1571,21 @@ export function handleShellConnection(
           provider: isolationProvider,
           mode: 'chat',
           cmd: shell,
-          args: shellArgs,
+          args: windows?.args ?? ['-c', shellCommand],
           cwd: resolvedProjectPath,
         });
+        // Before the broker below: a refused launch (B-2161) must leave nothing registered.
+        const actorCandidate = request.user as { authenticationKind?: unknown; authorizationGeneration?: unknown } | undefined;
+        const broker = !windows && isolationProvider === 'claude' && actorCandidate
+          && typeof actorCandidate.authenticationKind === 'string'
+          && Number.isSafeInteger(actorCandidate.authorizationGeneration)
+          ? registerManagedClaudeTerminal({
+            authenticatedPrincipal: request.user,
+            userId: Number(userId), mode: hasSession ? 'session-bound' : 'general',
+            sessionId: hasSession ? sessionId : null, cwd: resolvedProjectPath,
+            realBinary: terminalEnv.NASSAJ_MANAGED_CLAUDE_REAL_BIN!, baseEnv: prioritizedEnv,
+          })
+          : null;
 
         let writerLease: ShellWriterLease;
         try {
@@ -1607,8 +1634,13 @@ export function handleShellConnection(
           // Atomic provider admission: reserve before the actual spawn and keep
           // the reservation until node-pty reports exit. Plain operator shells
           // do not execute a governed provider harness.
-          if (!isPlainShell) releaseHarnessLaunch = beginHarnessLaunch(isolationProvider);
-          if (isProjectMembershipEnforced()) {
+          if (!isPlainShell || managedOpenCode) releaseHarnessLaunch = beginHarnessLaunch(isolationProvider);
+          if (!neutralLink && !isProjectPathWritableByUser(resolvedProjectPath, userId)) {
+            const error = new Error('project access changed before PTY spawn') as NodeJS.ErrnoException;
+            error.code = 'SESSION_WORKSPACE_FORBIDDEN';
+            throw error;
+          }
+          if (isProjectMembershipEnforced() && !neutralLink) {
             const finalAdmission = resolveWorkspaceProjectAdmission(resolvedProjectPath, Number(userId));
             if (!finalAdmission.allowed || finalAdmission.resolvedPath !== resolvedProjectPath) {
               const error = new Error('project membership changed before PTY spawn') as NodeJS.ErrnoException;
@@ -1616,6 +1648,7 @@ export function handleShellConnection(
               throw error;
             }
           }
+          if (!isPlainShell && !neutralLink) registerLaunchFolder(resolvedProjectPath, Number(userId ?? NaN));
           if (oneShot) {
             // qa high-2: brakes re-read and the start row written AND verified
             // here, after the lease and the final admission, with no await
@@ -1634,6 +1667,7 @@ export function handleShellConnection(
               throw new OneShotRefusal('audit_unavailable');
             }
           }
+          if (openCode && !openCode.current()) throw new Error('OpenCode changed before terminal launch');
           if (codexIdentity) assertCodexIdentityUnchanged(codexIdentity);
           shellProcess = pty.spawn(ptyLaunch.cmd, ptyLaunch.args, {
           name: 'xterm-256color',
@@ -1849,13 +1883,11 @@ export function handleShellConnection(
         let welcomeMsg = `\x1b[36mStarting terminal in: ${safeProjectPath}\x1b[0m\r\n`;
         if (!isPlainShell) {
           const providerName =
-            provider === 'cursor'
-              ? 'Cursor'
-              : provider === 'codex'
-                ? 'Codex'
-                : provider === 'opencode'
-                  ? 'OpenCode'
-                  : 'Claude';
+            provider === 'codex'
+              ? 'Codex'
+              : isOpenCode
+                ? 'OpenCode'
+                : 'Claude';
           welcomeMsg = hasSession
             ? `\x1b[36mResuming ${providerName} session ${safeSessionId} in: ${safeProjectPath}\x1b[0m\r\n`
             : `\x1b[36mStarting new ${providerName} session in: ${safeProjectPath}\x1b[0m\r\n`;

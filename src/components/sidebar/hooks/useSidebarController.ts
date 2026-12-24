@@ -1608,6 +1608,7 @@ export function useSidebarController({
     archiveSession,
     messageSearchSnippets,
     isMessageSearching: messageSearch.isSearching,
+    isMessageSearchUnavailable: messageSearch.isUnavailable,
     requestProjectDelete,
     confirmDeleteProject,
     requestProjectArchive,

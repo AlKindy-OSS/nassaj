@@ -7,6 +7,20 @@ import type { LLMProvider } from '@/shared/types.js';
 
 export const RETENTION_DAYS_KEY = 'session_retention_days';
 export const RETENTION_DAYS_BOUNDS = Object.freeze({ min: 7, max: 365, fallback: 30 });
+export const CLOSED_RETENTION_DAYS_KEY = 'closed_session_retention_days';
+export const CLOSED_RETENTION_DAYS_BOUNDS = Object.freeze({ min: 1, max: 365, fallback: null });
+
+/** Missing or explicitly disabled means to inherit the general policy. */
+export function parseClosedRetentionDays(raw: string | null): number | null {
+  if (raw === null || raw === 'off') return null;
+  const days = Number(raw);
+  const { min, max } = CLOSED_RETENTION_DAYS_BOUNDS;
+  if (String(days) !== raw || !Number.isInteger(days) || days < min || days > max) {
+    throw new Error('Invalid closed retention duration');
+  }
+  return days;
+}
+
 export const DAY_MS = 86_400_000;
 
 /** Only an absent key selects the default. Never coerce a corrupt value to a shorter duration. */
@@ -66,11 +80,17 @@ export function parseStoredTimestamp(raw: string | null | undefined): number | n
  * F2: the conversation's clock, `max(updated_at, created_at)`. Null (`badDate`)
  * when either stored value is present but unparseable, or neither is present.
  */
-export function sessionClockMs(row: { updated_at?: string | null; created_at?: string | null }): number | null {
+export function sessionClockMs(row: { updated_at?: string | null; created_at?: string | null; retentionClosedAt?: string | null }): number | null {
   const values = [parseStoredTimestamp(row.updated_at), parseStoredTimestamp(row.created_at)];
   if (values.some((value) => value !== null && !Number.isFinite(value))) return null;
   const present = values.filter((value): value is number => value !== null);
-  return present.length === 0 ? null : Math.max(...present);
+  if (!present.length) return null;
+  if (row.retentionClosedAt != null) {
+    const closure = parseStoredTimestamp(row.retentionClosedAt);
+    if (closure === null || !Number.isFinite(closure)) return null;
+    present.push(closure);
+  }
+  return Math.max(...present);
 }
 
 /** The instant before which a conversation is past `days` of retention. */

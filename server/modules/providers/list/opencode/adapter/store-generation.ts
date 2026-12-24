@@ -29,6 +29,9 @@ export const OPENCODE_STORE_UNSUPPORTED_CODE = 'opencode_major_unsupported';
 /** The table that marks a migrated (gen-2) store. */
 const GEN2_MARKER_TABLE = 'session_v2';
 
+/** How long a check waits for a locked store (the better-sqlite3 default). */
+const DEFAULT_LOCK_WAIT_MS = 5_000;
+
 /** The highest OpenCode major whose store this release reads. */
 const NEWEST_STORE_MAJOR = 2;
 
@@ -108,18 +111,21 @@ export function openOpenCodeStoreForMajor(dbPath: string, installedMajor: number
 /**
  * True when the database at `dbPath` holds the gen-2 marker (OpenCode 2 migrated it); false
  * when the file is absent. Opened read-only, so the check never migrates or creates a store.
- * An unreadable file answers `onUnreadable` (callers pick the safe side).
+ * An unreadable file answers `onUnreadable` (callers pick the safe side), which may judge the
+ * error itself or throw. `lockWaitMs` bounds the synchronous wait for a locked store.
  */
-export function isOpenCodeStoreMigrated(dbPath: string, onUnreadable: boolean): boolean {
+export function isOpenCodeStoreMigrated(
+  dbPath: string, onUnreadable: boolean | ((error: unknown) => boolean), lockWaitMs = DEFAULT_LOCK_WAIT_MS,
+): boolean {
   if (!fs.existsSync(dbPath)) return false;
   try {
-    const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    const db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: lockWaitMs });
     try {
       return openCodeStoreTables(db).has(GEN2_MARKER_TABLE);
     } finally {
       db.close();
     }
-  } catch {
-    return onUnreadable;
+  } catch (error) {
+    return typeof onUnreadable === 'function' ? onUnreadable(error) : onUnreadable;
   }
 }

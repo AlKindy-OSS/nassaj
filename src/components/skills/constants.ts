@@ -4,7 +4,6 @@ import type { SkillsProvider } from './types';
 export const PROVIDER_NAMES: Record<SkillsProvider, string> = {
   claude: 'Claude',
   codex: 'Codex',
-  cursor: 'Cursor',
   opencode: 'OpenCode',
   antigravity: 'Antigravity',
   deepseek: 'DeepSeek',

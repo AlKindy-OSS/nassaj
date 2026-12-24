@@ -36,11 +36,14 @@ import providerRoutes from '@/modules/providers/provider.routes.js';
 import { closeConnection, initializeDatabase } from '@/modules/database/index.js';
 import { AppError } from '@/shared/utils.js';
 
+import { installCredentialCli } from '../list/opencode/adapter/gen2/__tests__/credential-cli.js';
+
 let server: ReturnType<express.Express['listen']>;
 let baseUrl = '';
 let sandboxHome = '';
 let previousDatabasePath: string | undefined;
 const realHomedir = os.homedir;
+const previousBinary = process.env.OPENCODE_PATH;
 
 /**
  * Mirrors index.js mounting, except authenticateToken is replaced by a stub that
@@ -109,6 +112,7 @@ before(async () => {
   sandboxHome = await fs.mkdtemp(path.join(os.tmpdir(), 'provider-write-guard-'));
   (os as unknown as { homedir: () => string }).homedir = () => sandboxHome;
 
+  await installCredentialCli(sandboxHome);
   // Sandbox the DB so every write and audit row stays hermetic.
   previousDatabasePath = process.env.DATABASE_PATH;
   closeConnection();
@@ -132,6 +136,8 @@ after(async () => {
   } else {
     process.env.DATABASE_PATH = previousDatabasePath;
   }
+  if (previousBinary === undefined) delete process.env.OPENCODE_PATH;
+  else process.env.OPENCODE_PATH = previousBinary;
   await fs.rm(sandboxHome, { recursive: true, force: true });
 });
 

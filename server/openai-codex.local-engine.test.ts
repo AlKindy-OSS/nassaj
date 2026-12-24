@@ -101,6 +101,7 @@ after(() => {
 });
 
 const owner = database.userDb.createUser('codex-local-owner', 'hash', 'user');
+database.projectsDb.createProjectPath(sandboxCwd, 'Local Codex project', owner.id);
 const SERVER_KEY = ['local', 'server', 'key', 'T2107'].join('-');
 const serverId = crypto.randomUUID();
 const server = {
@@ -226,8 +227,8 @@ describe('the service gate in a cloud Codex chat (B-1790)', () => {
       nextThreadId = null;
       const { opts, ws } = await spawn({ model: 'gpt-5.5' });
       assert.equal(opts, null, 'no Codex child without the gate');
-      assert.ok(ws.sent.some((frame) => frame.includes('service guard could not be enabled') && frame.includes('hooks.json')),
-        'typed refusal naming the file reached the user');
+      assert.ok(ws.sent.some((frame) => frame.includes('Codex did not respond in time') && frame.includes('Send your message again')),
+        'the refusal and what to do reached the user');
       assert.equal(fs.readFileSync(config, 'utf8'), 'personality = "pragmatic"\n');
     } finally {
       fs.rmSync(hooks, { force: true });

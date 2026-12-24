@@ -187,6 +187,10 @@ export function prepareBridgeBaseline(baseline=captureBridgeBaseline(),{observed
     fs.copyFileSync(path.join(root,'scripts/update-lab/bridge-startup-observer.mjs'),path.join(lab,'harness/bridge-startup-observer.mjs'));
     fs.copyFileSync(path.join(root,'scripts/update-lab/bridge-action-fixture.mjs'),path.join(lab,'harness/bridge-action-fixture.mjs'));
     fs.copyFileSync(path.join(root,'scripts/prepare-local-update-bridge-config.mjs'),path.join(lab,'prepare-local-update-bridge-config.mjs'));
+    fs.mkdirSync(path.join(lab,'lib'),{recursive:true,mode:0o700});
+    for (const helper of ['atomic-exchange-capability.mjs', 'update-generation-reconciliation.mjs']) {
+        fs.copyFileSync(path.join(root, 'scripts/lib', helper), path.join(lab, 'lib', helper));
+    }
     fs.copyFileSync(path.join(root,'scripts/update-lab/bridge-source-job-fixture.mjs'),path.join(lab,'harness/bridge-source-job-fixture.mjs'));
     return {lab,entry};
 }

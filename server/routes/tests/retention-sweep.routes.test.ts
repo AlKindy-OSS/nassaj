@@ -111,3 +111,25 @@ test('a shorter period saved in Settings returns an armed sweep to dry run', asy
   assert.equal((await call('PUT', '/storage-policy', { retentionDays: 30 })).status, 200);
   assert.equal((await call('GET', '/retention-sweep')).json.mode, 'dry_run', 'raising again does not re-arm silently');
 });
+
+test('changing the closed period invalidates the prior confirmation, including when switched off', async () => {
+  const url = '/retention-sweep';
+  const confirm = '/retention-sweep/confirm';
+  const general = { count: 0, olderThanDays: 30, cutoff: (await call('GET', url)).json.cutoff,
+    confirm: 'delete 0 conversations older than 30 days' };
+  assert.equal((await call('POST', confirm, general)).status, 202);
+  await waitForRetentionSweepIdle();
+  assert.equal((await call('PUT', '/storage-policy', { closedRetentionDays: 7 })).status, 200);
+  const { json } = await call('GET', url);
+  assert.equal(json.mode, 'dry_run');
+  assert.equal(json.closedRetentionDays, 7);
+  assert.equal((await call('POST', confirm, general)).status, 409);
+  const closed = { ...general, cutoff: json.cutoff, closedRetentionDays: 7,
+    confirm: 'delete 0 conversations general 30 days closed 7 days' };
+  assert.equal((await call('POST', confirm, closed)).status, 202);
+  await waitForRetentionSweepIdle();
+  assert.equal((await call('GET', url)).json.mode, 'armed');
+  assert.equal((await call('PUT', '/storage-policy', { closedRetentionDays: null })).status, 200);
+  assert.equal((await call('GET', url)).json.mode, 'dry_run');
+  assert.equal((await call('POST', confirm, closed)).status, 409);
+});

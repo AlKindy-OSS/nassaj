@@ -48,6 +48,7 @@ import { removeClaudeResumeBridgeLinks } from '../list/claude/claude-resume-brid
 import { applyClaudeSteerInjections, projectClaudeHistoryReceipts } from '../list/claude/claude-receipt-identity.js';
 // eslint-disable-next-line boundaries/dependencies -- ADR-219: the peer history-marker leaf (relay repository only).
 import { projectPeerDeliveryMarkers } from '../../peer-relay/peer-history.js';
+import { recoverCodexTranscriptPath } from '../list/codex/codex-transcript-recovery.js';
 import { projectCodexHistoryIdentities, copyCodexHistoryIdentities } from '../list/codex/codex-receipt-identity.js';
 import { applyCodexSteerInjections } from '../list/codex/codex-steer-history.js';
 import { withCoordinationDirective } from '../../../../shared/coordinationDirectives.js';
@@ -62,6 +63,7 @@ import { probeSessionLiveness } from './session-activity.service.js';
 import { removeOpenCodeSession } from './opencode-session-delete.js';
 import {
   assertHardDeleteReady, assertSessionDeleteConfirmed, assertSessionsIdle, assertStillDeletable, assertTranscriptRemoval,
+  assertTranscriptRemovalSupported,
   mapDeleteTransactionError, type DeleteConfirmation,
 } from './session-hard-delete.service.js';
 
@@ -609,6 +611,7 @@ export type PolicyDeleteCheck = (file?: FileTimes | null) => void;
 function preflightHardDelete(session: DeletableSession, options: HardDeleteOptions): void {
   assertTranscriptRemoval(options.deletedFromDisk);
   assertHardDeleteReady();
+  assertTranscriptRemovalSupported([session]);
   assertSessionDeleteConfirmed(session, options.confirmation ?? { kind: 'phrase', value: null });
   assertSessionsIdle([session.session_id]);
 }
@@ -788,7 +791,10 @@ export const sessionsService = {
     let payload: HistoryResponse | undefined;
     let primaryFailed = false;
     try {
-      const session = assertHistorySourceAccessible(sessionId, requesterUserId, options.access ?? 'read');
+      let session = assertHistorySourceAccessible(sessionId, requesterUserId, options.access ?? 'read');
+      if (!session.jsonl_path && await recoverCodexTranscriptPath(sessionId)) {
+        session = assertHistorySourceAccessible(sessionId, requesterUserId, options.access ?? 'read');
+      }
       const authorize = () => {
         options.assertCurrent?.(true);
         const fresh = assertHistorySourceAccessible(sessionId, requesterUserId, options.access ?? 'read');
@@ -911,7 +917,8 @@ export const sessionsService = {
         source: {
           provider,
           projectPath: session.project_path,
-          jsonlPath: session.jsonl_path,
+          // Opening may have found the file of a row that had no path yet (T-2260).
+          jsonlPath: session.jsonl_path ?? sessionsDb.getHistorySource(sessionId)?.jsonl_path ?? null,
           updatedAt: session.updated_at,
         },
         pageKey: JSON.stringify([limit, offset, options.cursor ?? null]),
@@ -961,8 +968,8 @@ export const sessionsService = {
     options.historyLease?.reserveDto(result);
     const ownedResult = provider === 'claude'
       ? projectPeerHistory(projectClaudeHistoryReceipts(result, sessionId, requesterUserId, undefined, options.historyLease), sessionId)
-      : provider === 'codex' ? result
-        : projectVendorHistoryReceipts(result, provider, sessionId, requesterUserId);
+      : provider === 'codex' ? projectPeerHistory(result, sessionId)
+        : projectPeerHistory(projectVendorHistoryReceipts(result, provider, sessionId, requesterUserId), sessionId);
     let payload = payloadMode === 'light' ? projectLightHistory(ownedResult) : ownedResult;
     if (provider === 'codex') payload = projectCodexHistoryIdentities(
       copyCodexHistoryIdentities(result, payload), sessionId, requesterUserId, options.historyLease, messageCoordinationDb.readCodexVerdicts);

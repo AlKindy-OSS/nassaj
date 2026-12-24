@@ -46,7 +46,6 @@ const PROVIDER_SPAWNS = {
   deepseek: ['server/claude-sdk.js'], // engine of the Claude body; its hosted chat is tool-less HTTP
   glm: ['server/opencode-cli.js'], // agent runs go through the OpenCode carrier; chat is tool-less HTTP
   codex: ['server/openai-codex.js'],
-  cursor: ['server/cursor-cli.js'],
   antigravity: ['server/agy-cli.js', 'server/modules/providers/list/antigravity/agy-acp-runner.js'],
   opencode: ['server/opencode-cli.js'],
   dsh: ['server/modules/providers/list/dsh/dsh-launch.js'],
@@ -54,7 +53,7 @@ const PROVIDER_SPAWNS = {
 
 /** The per-spawn instruction channel of each launcher: the one runtime-instructions facade. */
 const INSTRUCTION_CHANNELS = [
-  'server/claude-sdk.js', 'server/openai-codex.js', 'server/cursor-cli.js', 'server/agy-cli.js',
+  'server/claude-sdk.js', 'server/openai-codex.js', 'server/agy-cli.js',
   'server/opencode-cli.js', 'server/modules/providers/list/dsh/dsh-acp-runtime.js',
 ];
 

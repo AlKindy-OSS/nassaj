@@ -8,7 +8,7 @@
  *   - A wrong token answers exactly what a wrong token answers today for any
  *     share, so the 410 never discloses that a hidden share exists.
  *   - No new link can be created for such a conversation.
- *   - A cursor conversation keeps sharing normally.
+ *   - A codex conversation keeps sharing normally.
  *
  * Tests marked `[guard]` pass today and must keep passing; the others fail
  * today because the hidden conversation is still served or shared.
@@ -41,7 +41,7 @@ const ORIGIN = 'https://nassaj.example';
 const SECRET = 'synthetic-test-secret-adr229-shares-only-123456789';
 const DAY = 24 * 60 * 60 * 1000;
 const OWNER = 3;
-const HIDDEN = ['kimi', 'qwen', 'hermes'];
+const HIDDEN = ['kimi', 'qwen', 'hermes', 'cursor'];
 const PAGE = { v: 2, revision: 'r'.repeat(43), running: false, stale: false, moreBefore: false, moreAfter: false,
   retryAfterMs: 3000, messages: [] };
 
@@ -56,7 +56,7 @@ function createWorld() {
   db.prepare('INSERT INTO projects VALUES (?,?,0)').run('p1', '/work/p1');
   migrateSessionShares(db);
   const sessions = new Map();
-  for (const provider of [...HIDDEN, 'cursor', 'claude']) {
+  for (const provider of [...HIDDEN, 'codex', 'claude']) {
     const id = sessionIdOf(provider);
     sessions.set(id, { session_id: id, project_path: '/work/p1', provider, custom_name: `${provider} plan` });
   }
@@ -186,11 +186,11 @@ for (const provider of HIDDEN) {
   });
 }
 
-test('[guard] a cursor conversation still shares: link created, meta served', async (t) => {
+test('[guard] a codex conversation still shares: link created, meta served', async (t) => {
   const f = await fixture(t);
-  const created = await f.createLink(sessionIdOf('cursor'));
+  const created = await f.createLink(sessionIdOf('codex'));
   assert.equal(created.status, 201, created.text);
-  const { id, token } = seed(f.world, sessionIdOf('cursor'));
+  const { id, token } = seed(f.world, sessionIdOf('codex'));
   const meta = await f.guest(`/api/share-view/${id}/meta`, token);
   assert.equal(meta.status, 200, meta.text);
 });

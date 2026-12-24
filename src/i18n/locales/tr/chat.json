@@ -100,7 +100,6 @@
     "error": "Hata",
     "tool": "Araç",
     "claude": "Claude",
-    "cursor": "Cursor",
     "codex": "Codex",
     "antigravity": "Antigravity",
     "opencode": "OpenCode",
@@ -643,11 +642,13 @@
     "abortFailed": "Durdurulamadı — bağlantı koptu. Yeniden denemek işe yarayabilir."
   },
   "serverError": {
+    "project_write_required": "Gönderilmedi: Bu projeye yalnızca eklenen kişiler yazabilir. Üyelerden birinden veya platform sahibinden sizi eklemesini isteyin",
     "project_dir_missing": "Proje klasörü diskte bulunamadı",
     "cli_not_installed": "CLI yüklü değil — lütfen gerekli CLI aracını yükle",
     "spawn_failed": "Süreç başlatılamadı — ayrıntılar için sunucu günlüklerini kontrol et",
     "session_create_failed": "Yeni oturum başlatılamadı — lütfen tekrar dene",
-    "unknown": "Beklenmeyen bir sunucu hatası oluştu"
+    "unknown": "Beklenmeyen bir sunucu hatası oluştu",
+    "credential_rejected": "Sağlayıcı bu konuşmanın hesabını reddetti. Başka bir hesap seçin veya Ayarlardan düzeltin."
   },
   "refreshChat": {
     "refreshing": "Yenileniyor…"
@@ -767,6 +768,112 @@
   },
   "harnessDisabled": {
     "notice": "Sahip, bu sunucuda {{provider}} ajanını kapattı. Bu sohbet okunabilir kalır, ancak yeni mesaj gönderilemez.",
+    "windowsNotice": "Windows için Nassaj, gizli bilgilerinizi henüz bu sağlayıcıdan gizleyemediği için {{provider}} kullanılamıyor. Bu sohbet okunabilir kalır, ancak yeni mesaj gönderilemez.",
     "next": "Devam etmek için başka bir ajanla yeni bir sohbet başlatın."
+  },
+  "projectReadOnly": {
+    "notice": "Bu projeyi okuyabilirsiniz, ancak yalnızca projeye eklenen kişiler yazabilir.",
+    "next": "Proje üyelerinden birinden veya platform sahibinden sizi eklemesini isteyin."
+  },
+  "credentialChoice": {
+    "title": "Kullanılan hesap",
+    "label": "Hesap",
+    "pickerTitle": "Hesap ve model",
+    "manage": "Hesapları yönet",
+    "choose": "Hesap seç",
+    "chooseOther": "Başka bir hesap seç",
+    "applied": "Sonraki mesajınız {{name}} ile çalışır.",
+    "from": "{{owner}} paylaştı",
+    "modelUses": "{{name}} ile çalışır",
+    "modelNone": "Hesaplarınızın hiçbirini kullanmaz",
+    "sendBlocked": "Önce bir hesap seçin, sonra gönderin. Mesajınız saklanıyor.",
+    "activeAria": "Hesap: {{name}}",
+    "pay": {
+      "own": "Sizin hesabınız",
+      "shared": "{{owner}} hesabı · kullanım ona yazılır"
+    },
+    "group": {
+      "own": "Hesaplarınız",
+      "shared": "Sizinle paylaşılan"
+    },
+    "kind": {
+      "subscription": "Abonelik",
+      "api_key": "API anahtarı"
+    },
+    "source": {
+      "request": "Bu yeni konuşma için seçildi",
+      "session": "Bu konuşma için ayarlandı",
+      "default": "Yeni konuşmalar için varsayılanınız",
+      "own_primary": "Başkasını seçene kadar kullanılır",
+      "lost": "Artık kullanılamıyor"
+    },
+    "reason": {
+      "delivery_unavailable": "Bu sunucu şu anda çalıştıramıyor.",
+      "grantor_not_linked": "Sahibinin yeniden bağlaması gerekiyor.",
+      "own_not_linked": "Bağlı değil.",
+      "grant_unavailable": "Sahibi paylaşımı durdurdu.",
+      "selected_credential_unavailable": "Silinmiş veya anahtarı yok.",
+      "own_settings_credential": "Kendi Claude ayarlarınız önceliklidir.",
+      "other": "Şu anda kullanılamaz."
+    },
+    "error": {
+      "generic": "Hesap değiştirilmedi.",
+      "notFound": "Bu hesap artık kullanılamıyor. Liste güncellendi."
+    },
+    "newChat": {
+      "body": "Bu konuşma {{current}} ile devam eder. {{name}} kullanmak için yeni bir konuşma başlatın.",
+      "start": "{{name}} ile yeni konuşma",
+      "stay": "Burada kal"
+    },
+    "notice": {
+      "lost": "{{lost}} artık kullanılamıyor, bu yüzden sonraki mesajınız {{name}} ile çalışır.",
+      "next": "Sonraki mesajınız da onunla çalışacak.",
+      "ranOn": {
+        "grant_unavailable": "{{lost}} sahibi paylaşımı durdurduğu için son yanıt {{name}} ile çalıştı.",
+        "grantor_not_linked": "{{lost}} yeniden bağlanması gerektiği için son yanıt {{name}} ile çalıştı.",
+        "own_settings_credential": "Kendi Claude ayarlarınız {{lost}} hesabından öncelikli olduğu için son yanıt {{name}} ile çalıştı.",
+        "choice_changed": "Mesaj beklerken seçilen hesap değiştiği için son yanıt {{name}} ile çalıştı.",
+        "other": "{{lost}} kullanılamadığı için son yanıt {{name}} ile çalıştı."
+      },
+      "choose": "{{lost}} artık kullanılamıyor. Mesajınızı göndermek için başka bir hesap seçin; yazdıklarınız saklanıyor.",
+      "noneUsable": "Bu konuşma için kullanılabilir hesap yok. Ayarlardan hesabınızı bağlayın veya bir anahtar ekleyin; yazdıklarınız saklanıyor.",
+      "dismiss": "Gizle",
+      "unusable": "{{name}} şu anda kullanılamıyor. Mesajınızı göndermek için başka bir hesap seçin; yazdıklarınız saklanıyor.",
+      "rejected": {
+        "api_key": "Sağlayıcı {{name}} hesabını reddetti: anahtar yanlış veya artık çalışmıyor. Ayarlardan düzeltin veya başka bir hesap seçin.",
+        "subscription": "Sağlayıcı {{name}} hesabını reddetti: oturum artık geçerli değil. Ayarlardan yeniden bağlayın veya başka bir hesap seçin."
+      },
+      "providerWords": "Sağlayıcının yanıtı"
+    },
+    "refused": {
+      "pinMismatch": "Bu konuşma, mesajın gönderildiğinden farklı bir hesapla çalışıyor.",
+      "named": "Bu konuşma {{name}} ile çalışıyor, mesajınız ise {{other}} üzerindeydi.",
+      "needsNewChat": "Bu konuşma, başladığı hesapla devam eder.",
+      "unavailable": "Seçilen hesap kullanılamıyor.",
+      "undeliverable": "Bu mesaj seçilen hesapla çalıştırılamaz.",
+      "thenSend": "Başka bir hesap seçin, sonra gönderin.",
+      "sendHere": "Bu konuşmanın hesabıyla gönder",
+      "sendOn": "{{name}} ile gönder",
+      "sendNewChat": "Yeni konuşmada gönder",
+      "sendNewChatOn": "{{name}} ile yeni konuşmada gönder",
+      "changed": "Bu konuşmanın hesabı {{name}} olarak değiştirildi, mesajınız ise {{other}} üzerindeydi.",
+      "mustChoose": "Varsayılan hesabınız şu anda kullanılamıyor.",
+      "shareEnded": "{{name}} sahibi paylaşımı durdurdu.",
+      "addOne": "Ayarlardan hesabınızı bağlayın veya bir anahtar ekleyin, sonra gönderin."
+    },
+    "noKeyUsage": "Bu konuşma bir API anahtarıyla çalışıyor; API anahtarının abonelik sınırı yoktur.",
+    "formerShare": {
+      "api_key": "{{owner}} tarafından paylaşılan anahtar",
+      "subscription": "{{owner}} tarafından paylaşılan abonelik",
+      "other": "{{owner}} tarafından paylaşılan hesap"
+    }
+  },
+  "peerRelay": {
+    "cause": {
+      "sender_not_in_project": "Teslim edilmedi: gönderen, hedef oturumun projesine eklenmemiş. Eklenmeyi isteyip mesajı yeniden gönderebilir.",
+      "sender_inactive": "Teslim edilmedi: gönderenin nassaj hesabı etkin değil.",
+      "CREDENTIAL_NOT_LINKED": "Teslim edilmedi: mesaj gönderenin hesabıyla çalışır ve gönderenin bu ajan için bağlı bir hesabı yok.",
+      "shared_writing_unsupported": "Teslim edilmedi: bu konuşma şu anda başka bir üyenin hesabıyla sürdürülemiyor."
+    }
   }
 }

@@ -70,6 +70,7 @@ function seedSessionFill(input: number) {
   sessionDbPath = SESSION_DB;
 }
 let child: FakeChild | null = null;
+let parityInput: { onQuestion?: (question: { sessionId: string | null; requestId: string }) => void } | null = null;
 
 const spawnFake = (_cmd: string, args: string[], opts: { env?: Record<string, string | undefined> } = {}) => {
   const created = Object.assign(new EventEmitter(), {
@@ -106,7 +107,8 @@ const fakeNormalize = (_provider: string, raw: Record<string, any>, sessionId: s
 const realGuard = await import(`${url('./services/isolation/opencode-baseurl-guard.js')}?real`);
 mock.module(url('./services/isolation/opencode-baseurl-guard.js'), { namedExports: realGuard });
 const realLocal = await import(`${url('./services/isolation/local-model-config.js')}?real`);
-mock.module('child_process', { namedExports: { spawn: spawnFake } });
+const { default: _default, ...childProcess } = await import('node:child_process');
+mock.module('child_process', { namedExports: { ...childProcess, spawn: spawnFake } });
 mock.module('cross-spawn', { defaultExport: spawnFake });
 mock.module(url('./modules/database/index.js'), {
   namedExports: {
@@ -115,6 +117,10 @@ mock.module(url('./modules/database/index.js'), {
     sessionsDb: { getSessionEnginePin: () => null, setSessionEnginePin: () => undefined },
     auditLogDb: { record: () => undefined },
   },
+});
+// The registry's own tables are not under test here, only what the flag turns on.
+mock.module(url('./services/isolation/multi-credentials-flag.js'), {
+  namedExports: { multiCredentialsEnabled: () => process.env.NASSAJ_MULTI_CREDENTIALS === '1', storedCredentialRequest: () => null },
 });
 mock.module(url('./modules/providers/services/sessions.service.js'), {
   namedExports: { sessionsService: { normalizeMessage: fakeNormalize } },
@@ -137,8 +143,9 @@ mock.module(url('./modules/providers/services/provider-secrets.service.js'), {
 mock.module(url('./modules/providers/list/opencode/opencode-redaction-secrets.js'), {
   namedExports: { collectOpenCodeTurnSecrets: () => [] },
 });
+const asked: Array<Record<string, unknown>> = [];
 mock.module(url('./services/notification-orchestrator.js'), {
-  namedExports: { notifyRunFailed: () => undefined, notifyRunStopped: () => undefined },
+  namedExports: { notifyRunFailed: () => undefined, notifyRunStopped: () => undefined, notifyPermissionRequired: (args: Record<string, unknown>) => { asked.push(args); } },
 });
 mock.module(url('./shared/utils.js'), {
   namedExports: {
@@ -146,6 +153,10 @@ mock.module(url('./shared/utils.js'), {
     stampCoordinatorId: (payload: object) => payload,
     resolveOpenCodeBinaryPath: () => '/fake/opencode',
   },
+});
+// ADR-280: the session relay is not under test here (its own suite: opencode-cli.peer-relay.acceptance.test.ts).
+mock.module(url('./modules/peer-relay/index.js'), {
+  namedExports: { attachRelayToRun: async () => null, readPeerDeliveryTurn: () => null, recordSessionMode: () => undefined },
 });
 mock.module(url('./shared/cwd-check.js'), {
   namedExports: { checkCwdExists: async () => ({ ok: true }), buildCwdMissingPayload: () => ({}) },
@@ -157,14 +168,14 @@ mock.module(url('./services/isolation/resolve-provider-env.js'), {
   namedExports: { resolveProviderEnv: () => ({ PATH: '/usr/bin', XDG_CONFIG_HOME: '/nonexistent-launch-stream', XDG_DATA_HOME: '/nonexistent-launch-stream-data' }) },
 });
 mock.module(url('./services/provider-run-presence.js'), {
-  namedExports: { beginProviderRun: () => ({ end: () => undefined, rekey: () => undefined, setPid: () => undefined }) },
+  namedExports: { beginProviderRun: () => ({ end: () => undefined, rekey: () => undefined, setPid: () => undefined, clearPid: () => undefined }) },
 });
 mock.module(url('./modules/providers/harness-update/spawn-admission.js'), {
   namedExports: { refuseSpawnIfHarnessUpdating: () => false },
 });
 // B-2080: the OpenCode version gate's probe; a gen-1 answer keeps the real run-command
 // (and its command-board/database imports) out of this unit's module graph.
-let installedVersion: string | null = '1.19.6';
+let installedVersion: string | null = 'opencode v2.6.4';
 mock.module(url('./modules/providers/harness-update/run-command.js'), {
   namedExports: { defaultRunVersion: async () => installedVersion },
 });
@@ -172,6 +183,7 @@ mock.module(url('./modules/providers/list/opencode/opencode-home.js'), {
   namedExports: {
     resolveOpenCodeDatabasePathForUser: () => sessionDbPath,
     isOpenCodeSessionOnlyOnGrantTree: () => false,
+    openCodeDataHomeMayHold: () => true,
   },
 });
 mock.module(url('./services/isolation/local-model-config.js'), {
@@ -209,10 +221,16 @@ const realPermissions = await import(url('./modules/providers/list/opencode/open
 mock.module(url('./modules/providers/list/opencode/opencode-run-permissions.js'), {
   namedExports: { ...realPermissions, resolveOpenCodePermissionParity: fakeOpenCodePermissionParity },
 });
-mock.module(url('./modules/providers/list/opencode/opencode-parity-runtime.js'), { namedExports: fakeOpenCodeParityRuntime });
-// Gen-1 launches never use the gen-2 engine or its database dependencies.
+mock.module(url('./modules/providers/list/opencode/opencode-parity-runtime.js'), { namedExports: {
+  ...fakeOpenCodeParityRuntime,
+  startOpenCodeParityTurn: (prepared: unknown, input: Parameters<typeof fakeOpenCodeParityRuntime.startOpenCodeParityTurn>[1] & typeof parityInput) => {
+    parityInput = input;
+    return fakeOpenCodeParityRuntime.startOpenCodeParityTurn(prepared, input);
+  },
+} });
+// The suite injects one fake child, without a separate server.
 mock.module(url('./modules/providers/list/opencode/adapter/gen2/index.js'), {
-  namedExports: { OPENCODE_GEN2_ADAPTER: { generation: 2 } },
+  namedExports: { OPENCODE_GEN2_ADAPTER: (await import('./modules/providers/list/opencode/adapter/__tests__/single-child.js')).fixtureAdapter },
 });
 const { spawnOpenCode } = await import('./opencode-cli.js');
 
@@ -222,7 +240,7 @@ after(() => {
 });
 
 beforeEach(() => {
-  installedVersion = '1.19.6';
+  installedVersion = 'opencode v2.6.4';
   spawned = []; child = null; resolvedModel = MODEL; localWindow = null;
   localTierError = null; localOutputReserve = 4096; sessionDbPath = '/nonexistent/opencode.db';
 });
@@ -240,7 +258,7 @@ async function launch(prompt: string, options: Record<string, unknown> = {}) {
   return { frames, run };
 }
 
-for (const version of [null, 'opencode v3.0.0']) {
+for (const version of [null, '1.19.6', 'opencode v3.0.0']) {
   test(`ADR-268: send refuses ${version ?? 'unknown version'} with a typed error before spawn`, { timeout: 3000 }, async () => {
     installedVersion = version;
     const { frames, run } = await launch('hello');
@@ -306,7 +324,15 @@ test('B-1753 / ADR-226: a prompt that starts with a dash is never an option (it 
 });
 
 const line = (event: object) => `${JSON.stringify({ sessionID: 'ses-ls', ...event })}\n`;
-const overflowError = (id: string) => line({ type: 'error', id, error: { name: 'APIError', data: { message: OVERFLOW_TEXT } } });
+const overflowError = (id: string) => line({ type: 'error', id, error: { type: 'provider.error', message: OVERFLOW_TEXT } });
+
+test('ADR-275 S12: a waiting question notifies the member who started the turn', { timeout: 3000 }, async () => {
+  const { run } = await launch('hello', { sessionSummary: 'My chat' });
+  parityInput?.onQuestion?.({ sessionId: 'ses-ls', requestId: 'r1' });
+  child?.emit('close', 0);
+  await run;
+  assert.deepEqual(asked, [{ userId: 7, provider: 'opencode', sessionId: 'ses-ls', sessionName: 'My chat', toolName: 'AskUserQuestion', requestId: 'r1' }]);
+});
 
 test('B-1754: a context overflow stops the child at once with exactly one clear error', { timeout: 3000 }, async () => {
   const { frames, run } = await launch('hello');
@@ -499,4 +525,30 @@ test('S4 round 1: missing agent cards refuse the turn with their own code', { ti
   assert.equal(errors.length, 1);
   assert.equal(errors[0].code, 'local_agent_cards_unavailable');
   assert.equal(errors[0].content, localTierError.message);
+});
+
+test('T-2260: only an error of the model provider itself is told as a refused account', { timeout: 5000 }, async () => {
+  const words = 'Incorrect API key provided: sk-fake***0000. You can find your API key at https://platform.openai.com/account/api-keys.';
+  const outcome = async (error: object) => {
+    spawned = [];
+    const { frames, run } = await launch('hello');
+    (child as FakeChild).stdout.write(line({ type: 'error', id: 'e1', error }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    child?.emit('close', 1);
+    const ended = await run as { providerErrorCode?: string, turnEndReported?: boolean };
+    const frame = frames.find((item) => item.kind === 'error');
+    // The chat socket adds its own error for a run that rejects, unless the turn said it all.
+    assert.equal(ended.turnEndReported === true, frame?.code === 'credential_rejected');
+    return [frame?.code, frame?.reason, ended.providerErrorCode];
+  };
+  // Captured from opencode 1.19.6 against a local server that answers 401.
+  const refused = { name: 'APIError', data: { message: words, statusCode: 401, isRetryable: false } };
+  assert.deepEqual(await outcome(refused), [undefined, undefined, undefined], 'flag off');
+  process.env.NASSAJ_MULTI_CREDENTIALS = '1';
+  try {
+    assert.deepEqual(await outcome(refused), ['credential_rejected', words, 'provider_auth_failed']);
+    assert.deepEqual(await outcome({ type: 'provider.auth', message: 'fake provider error 401', status: 401 }), ['credential_rejected', 'fake provider error 401', 'provider_auth_failed'], 'OpenCode 2');
+    assert.deepEqual(await outcome({ name: 'ProviderAuthError', data: { providerID: 'openai', message: 'no key' } }), ['credential_rejected', 'no key', 'provider_auth_failed']);
+    assert.deepEqual(await outcome({ name: 'UnknownError', data: { message: 'MCP server "github" failed: 401 Unauthorized' } }), [undefined, undefined, undefined]);
+  } finally { delete process.env.NASSAJ_MULTI_CREDENTIALS; }
 });

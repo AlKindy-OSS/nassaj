@@ -2,23 +2,19 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { initialComposerPermissionMode } from '../utils/codexPermissionMode';
 import { authenticatedFetch } from '../../../utils/api';
-import { ENGINE_VENDOR_PROVIDERS, type VendorProvider } from '../../provider-auth/vendorProviders';
+import type { VendorProvider } from '../../provider-auth/vendorProviders';
 import type { PendingPermissionRequest, PermissionMode } from '../types/types';
 import type {
   ProjectSession,
   LLMProvider,
   Project,
-  ProviderModelsCacheInfo,
   ProviderModelsDefinition,
 } from '../../../types/app';
 import {
   FALLBACK_DEFAULT_MODEL,
-  PROVIDER_FALLBACK_MODELS,
   sanitizeStoredModel,
-  type FallbackCatalogProvider,
 } from '../../../constants/providerModelFallbacks';
 import { onApplyServerPreference } from '../../../preferences/preferencesSync';
-import { filterDisabledProviders } from '../../../../shared/disabledProviders';
 import { LOCAL_ENGINE } from '../../../../shared/localEngine';
 // انعكاس المزوّد العام في متجر قراءة-فقط ليستهلكه الهيدر (وغيره) تفاعلياً بلا
 // prop-drilling؛ الكتابة تبقى هنا لا في المتجر (انظر selectedProviderStore.ts).
@@ -29,6 +25,7 @@ import { getProviderCapabilities } from '../constants/providerCapabilities';
 import { pickStoredOrCurrent } from './normalizeProviderModel';
 import { claudeSlotCatalogProvider, sanitizeClaudeSlotModel } from './claudeModelSlot';
 import { localSlotCatalog, sanitizeLocalSlotModel } from './localModelSlot';
+import { useProviderModelCatalog } from './useProviderModelCatalog';
 
 // Re-export pure engine-provider storage helpers so existing callers keep their
 // import path (from './useChatProviderState') without touching ChatInterface.tsx
@@ -65,19 +62,6 @@ interface UseChatProviderStateArgs {
   /** Bumped on every user "new chat" (useProjectsState); resets the chat-local pick. */
   newSessionTrigger?: number;
 }
-
-type ProviderModelsApiResponse = {
-  success?: boolean;
-  data?: {
-    models?: ProviderModelsDefinition;
-    cache?: ProviderModelsCacheInfo;
-    // Sent by the server when it served a stale cache entry and launched a
-    // background refresh (stale-while-revalidate). The client re-fetches this
-    // provider once after REVALIDATING_REFETCH_DELAY_MS so it picks up the
-    // refreshed catalog without the user pressing the manual refresh button.
-    revalidating?: boolean;
-  };
-};
 
 type ChangeActiveModelApiResponse = {
   success?: boolean;
@@ -141,11 +125,10 @@ export function useChatProviderState({
   const [opencodeModel, setOpenCodeModel] = useState<string>(() => {
     return sanitizeStoredModel('opencode', localStorage.getItem('opencode-model'));
   });
-  // Antigravity (agy) does not expose model selection from the UI; the real
-  // model is chosen inside agy's own settings. We still carry a tiny piece of
-  // state so the provider plugs into existing model-aware helpers uniformly.
+  // B-2133: kept as saved; the live list judges it below. The embedded list would turn a newer
+  // model into `auto` on every reload.
   const [antigravityModel, setAntigravityModel] = useState<string>(() => {
-    return sanitizeStoredModel('antigravity', localStorage.getItem('antigravity-model'));
+    return localStorage.getItem('antigravity-model') || FALLBACK_DEFAULT_MODEL.antigravity;
   });
   // Hosted vendor providers (ADR-036). Selection persists in localStorage and is
   // reconciled against the live catalog below, exactly like the CLI providers.
@@ -165,36 +148,20 @@ export function useChatProviderState({
     return sanitizeLocalSlotModel('dsh', localStorage.getItem('dsh-model'));
   });
 
-  const [providerModelCatalog, setProviderModelCatalog] = useState<
-    Partial<Record<LLMProvider, ProviderModelsDefinition>>
-  >({});
-  const [providerModelCacheCatalog, setProviderModelCacheCatalog] = useState<
-    Partial<Record<LLMProvider, ProviderModelsCacheInfo>>
-  >({});
-  const [providerModelsLoading, setProviderModelsLoading] = useState(true);
-  const [providerModelsRefreshing, setProviderModelsRefreshing] = useState(false);
-  // Set of providers whose live catalog failed to load and are currently
-  // serving the embedded fallback catalog. Empty when everything loaded live.
-  const [providerModelsFallbackProviders, setProviderModelsFallbackProviders] = useState<
-    LLMProvider[]
-  >([]);
+  const {
+    liveModelCatalog,
+    providerModelCatalog,
+    offeredModelCatalog,
+    providerModelCacheCatalog,
+    providerModelStatus,
+    providerModelsLoading,
+    providerModelsRefreshing,
+    refreshProviderModels,
+    hardRefreshProviderModels,
+    retryProviderModels,
+  } = useProviderModelCatalog();
 
   const lastProviderRef = useRef(provider);
-  const providerModelsRequestIdRef = useRef(0);
-
-  // SWR re-fetch delay: after this many ms the server's background refresh has
-  // almost certainly written a fresh cache entry, so a normal (no bypassCache)
-  // re-fetch will return the updated catalog without triggering another SWR cycle.
-  // Declared as a module-level constant-by-convention kept close to its usage site
-  // so it is readable in tests (fake timers advance by this exact value).
-  const REVALIDATING_REFETCH_DELAY_MS = 3_000;
-
-  // Tracks providers already scheduled for a SWR re-fetch in this load cycle
-  // (reset on every full load, NOT on individual SWR re-fetches).
-  const revalidatingScheduledRef = useRef<Set<LLMProvider>>(new Set());
-  // Stores the live timer handles so we can cancel them on new load or unmount.
-  const revalidatingTimersRef = useRef<Map<LLMProvider, ReturnType<typeof setTimeout>>>(new Map());
-
   // Live mirror of `engineProvider` for the once-registered ([] deps) server
   // preference subscription below, which must not close over a stale engine.
   const engineProviderRef = useRef(engineProvider);
@@ -239,6 +206,15 @@ export function useChatProviderState({
       return;
     }
 
+    // Looked up, not compared: the B-2038 guard takes no new harness-id comparison.
+    const ownSlots: Partial<Record<LLMProvider, (value: string) => void>> = { antigravity: setAntigravityModel };
+    const setOwnSlot = ownSlots[targetProvider];
+    if (setOwnSlot) {
+      setOwnSlot(model);
+      localStorage.setItem(`${targetProvider}-model`, model);
+      return;
+    }
+
     if (targetProvider === 'kimi') {
       setKimiModel(model);
       localStorage.setItem('kimi-model', model);
@@ -267,185 +243,6 @@ export function useChatProviderState({
     localStorage.setItem('opencode-model', model);
   }, []);
 
-  // Re-fetches a single provider's catalog (normal, no bypassCache) after the
-  // server has had time to complete its background revalidation. Called only from
-  // the SWR timer inside loadProviderModels — never schedules another re-fetch
-  // even if the response again carries revalidating:true (the guard in
-  // revalidatingScheduledRef prevents looping). Uses functional setState so it
-  // patches the catalog in place; the current selection is untouched.
-  const fetchSingleProviderSWR = useCallback(
-    async (p: LLMProvider, callerRequestId: number) => {
-      // Drop if a new full load superseded this cycle.
-      if (providerModelsRequestIdRef.current !== callerRequestId) return;
-      try {
-        const response = await authenticatedFetch(`/api/providers/${p}/models`);
-        // Guard again after the async gap.
-        if (providerModelsRequestIdRef.current !== callerRequestId) return;
-        const body = (await response.json()) as ProviderModelsApiResponse;
-        if (!response.ok || !body.success || !body.data?.models || !body.data?.cache) return;
-        // Intentionally ignore body.data.revalidating here — the guard in
-        // revalidatingScheduledRef already contains this provider, so a second
-        // SWR cycle would be a no-op anyway.
-        setProviderModelCatalog((prev) => ({ ...prev, [p]: body.data!.models! }));
-        setProviderModelCacheCatalog((prev) => ({ ...prev, [p]: body.data!.cache! }));
-        // If the live fetch recovered a provider that was in fallback, remove it.
-        setProviderModelsFallbackProviders((prev) => prev.filter((fp) => fp !== p));
-      } catch (error) {
-        console.warn(`SWR re-fetch failed for provider "${p}".`, error);
-      }
-    },
-    [],
-  );
-
-  const loadProviderModels = useCallback(async (options: { bypassCache?: boolean } = {}) => {
-    // Globally disabled providers (T-864) are dropped from the catalog fan-out:
-    // no /models request is made for them at all — EXCEPT where the id is still
-    // an eligible ENGINE (ADR-073). A provider can be retired as an agent system
-    // while its endpoint remains a legal engine for the Claude body (`glm`), and
-    // the "Claude engine on X" picker groups need that catalog to offer any
-    // model at all. Body axis and engine axis, unioned once, here.
-    const providers: LLMProvider[] = Array.from(new Set<LLMProvider>([
-      ...filterDisabledProviders<LLMProvider>(['claude', 'codex', 'antigravity', 'opencode']),
-      ...ENGINE_VENDOR_PROVIDERS,
-    ]));
-    const requestId = providerModelsRequestIdRef.current + 1;
-    providerModelsRequestIdRef.current = requestId;
-
-    // New full load cycle — cancel any pending SWR timers from the previous
-    // cycle (new session open, refresh button, local-models-changed event) and
-    // reset the "already scheduled" guard so providers can be re-scheduled if
-    // they are still stale in the new cycle.
-    revalidatingTimersRef.current.forEach((timer) => clearTimeout(timer));
-    revalidatingTimersRef.current.clear();
-    revalidatingScheduledRef.current.clear();
-
-    const isHardRefresh = options.bypassCache === true;
-
-    if (isHardRefresh) {
-      setProviderModelsRefreshing(true);
-    } else {
-      setProviderModelsLoading(true);
-    }
-
-    // A single provider that errors out (HTTP failure, malformed body, or a
-    // thrown fetch) must not blank the catalog for the others, and must never
-    // leave a catalog entry undefined — an undefined entry disables the
-    // self-sanitizer and lets stale values like "auto" leak to the server.
-    // Each provider therefore resolves independently and falls back to the
-    // embedded catalog on any failure.
-    const results = await Promise.all(
-      providers.map(async (p) => {
-        try {
-          const params = new URLSearchParams();
-          if (options.bypassCache) {
-            params.set('bypassCache', 'true');
-          }
-
-          const queryString = params.toString();
-          const response = await authenticatedFetch(
-            `/api/providers/${p}/models${queryString ? `?${queryString}` : ''}`,
-          );
-          const body = (await response.json()) as ProviderModelsApiResponse;
-          if (!response.ok || !body.success || !body.data?.models || !body.data?.cache) {
-            return { provider: p, data: null as ProviderModelsApiResponse['data'] | null };
-          }
-
-          return { provider: p, data: body.data };
-        } catch (error) {
-          console.warn(`Failed to load live models for provider "${p}"; using fallback catalog.`, error);
-          return { provider: p, data: null as ProviderModelsApiResponse['data'] | null };
-        }
-      }),
-    );
-
-    if (providerModelsRequestIdRef.current !== requestId) {
-      return;
-    }
-
-    const nextCatalog: Partial<Record<LLMProvider, ProviderModelsDefinition>> = {};
-    const nextCacheCatalog: Partial<Record<LLMProvider, ProviderModelsCacheInfo>> = {};
-    const fallbackProviders: LLMProvider[] = [];
-
-    results.forEach(({ provider: p, data }) => {
-      if (data?.models && data?.cache) {
-        nextCatalog[p] = data.models;
-        nextCacheCatalog[p] = data.cache;
-        return;
-      }
-
-      // Failed provider: keep the catalog populated with the embedded fallback
-      // so the sanitizer always has a valid option list to work against.
-      // `p` only ever iterates the static body list + ENGINE_VENDOR_PROVIDERS
-      // above, both subsets of FallbackCatalogProvider (T-1953).
-      nextCatalog[p] = PROVIDER_FALLBACK_MODELS[p as FallbackCatalogProvider];
-      fallbackProviders.push(p);
-    });
-
-    // T-2086/ADR-224: dsh's catalog is the static list dsh 0.2.2-rc.1 offers;
-    // there is no /api/providers/dsh/models to ask, so it is not a "fallback".
-    nextCatalog.dsh = PROVIDER_FALLBACK_MODELS.dsh;
-
-    if (fallbackProviders.length > 0) {
-      console.warn(
-        `Provider model catalog using embedded fallback for: ${fallbackProviders.join(', ')}.`,
-      );
-    }
-
-    setProviderModelCatalog(nextCatalog);
-    setProviderModelCacheCatalog(nextCacheCatalog);
-    setProviderModelsFallbackProviders(fallbackProviders);
-
-    // Schedule a single SWR re-fetch for each provider the server marked as
-    // stale-while-revalidating. We serve the old catalog immediately (above) so
-    // there is no blank flash. After REVALIDATING_REFETCH_DELAY_MS the server's
-    // background refresh has almost certainly completed, and a normal (no
-    // bypassCache) re-fetch will return the updated models.
-    //
-    // Invariants upheld here:
-    //  • One timer per provider per load cycle (revalidatingScheduledRef guards).
-    //  • We do NOT re-schedule on `degraded` alone — a degraded-but-non-expired
-    //    fallback is intentionally valid for 5 min; re-fetching it changes nothing.
-    //  • The timer self-removes from revalidatingTimersRef before calling the
-    //    fetcher, so the map stays clean if the fetcher itself errors.
-    results.forEach(({ provider: p, data }) => {
-      if (data?.revalidating && !revalidatingScheduledRef.current.has(p)) {
-        revalidatingScheduledRef.current.add(p);
-        const timer = setTimeout(() => {
-          revalidatingTimersRef.current.delete(p);
-          void fetchSingleProviderSWR(p, requestId);
-        }, REVALIDATING_REFETCH_DELAY_MS);
-        revalidatingTimersRef.current.set(p, timer);
-      }
-    });
-
-    if (providerModelsRequestIdRef.current === requestId) {
-      setProviderModelsLoading(false);
-      setProviderModelsRefreshing(false);
-    }
-  }, [fetchSingleProviderSWR]);
-
-  useEffect(() => {
-    void loadProviderModels();
-  }, [loadProviderModels]);
-
-  // Cancel any pending SWR re-fetch timers on unmount to prevent setState after
-  // unmount warnings and orphaned network requests. Capture the Map object (not
-  // .current) so the cleanup function references the same stable Map instance
-  // while avoiding the react-hooks/exhaustive-deps ref-in-cleanup lint warning.
-  useEffect(() => {
-    const timerMap = revalidatingTimersRef.current;
-    return () => {
-      timerMap.forEach((timer) => clearTimeout(timer));
-      timerMap.clear();
-    };
-  }, []);
-
-  useEffect(() => {
-    const refreshLocalModels = () => { void loadProviderModels(); };
-    window.addEventListener('local-models-changed', refreshLocalModels);
-    return () => window.removeEventListener('local-models-changed', refreshLocalModels);
-  }, [loadProviderModels]);
-
   // Reflect account-sourced model selections live after sign-in. The
   // sync layer has already written localStorage; we refresh React state and let
   // the per-provider reconcile effects above re-validate against the catalog.
@@ -464,7 +261,7 @@ export function useChatProviderState({
       setOpenCodeModel(sanitizeStoredModel('opencode', raw));
     });
     const offAntigravity = onApplyServerPreference('antigravity-model', (raw) => {
-      setAntigravityModel(sanitizeStoredModel('antigravity', raw));
+      setAntigravityModel(raw || FALLBACK_DEFAULT_MODEL.antigravity);
     });
     return () => {
       offClaude();
@@ -474,17 +271,18 @@ export function useChatProviderState({
     };
   }, []);
 
-  // Normalize a stored/current model against the authoritative catalog entry
-  // and persist the result. The catalog is always populated (live or fallback),
-  // so this runs even when the live API fails — which is what prevents a stuck
-  // "auto" value from ever reaching the server.
+  // Normalize a stored/current model against the provider's catalog. A live list decides for good
+  // and is persisted. A fallback one only keeps this run on a known id: B-2133, a saved model it
+  // does not know may simply be newer than it, so storage is left alone and the pick comes back
+  // with the next live list.
   const reconcileProviderModel = useCallback(
     (
       storageKey: string,
-      def: ProviderModelsDefinition | undefined,
+      { known, live }: { known: ProviderModelsDefinition | undefined; live: ProviderModelsDefinition | undefined },
       current: string,
       setter: (value: string) => void,
     ) => {
+      const def = live ?? known;
       if (!def) {
         return;
       }
@@ -492,7 +290,7 @@ export function useChatProviderState({
       if (next !== current) {
         setter(next);
       }
-      if (localStorage.getItem(storageKey) !== next) {
+      if (live && localStorage.getItem(storageKey) !== next) {
         localStorage.setItem(storageKey, next);
       }
     },
@@ -522,79 +320,72 @@ export function useChatProviderState({
    */
   const claudeSlotProvider = claudeSlotCatalogProvider(engineProvider);
   // ADR-227: no catalog governs a local model id, so nothing reconciles it.
-  const claudeModelCatalog = claudeSlotProvider === null ? undefined : providerModelCatalog[claudeSlotProvider];
+  const claudeKnown = claudeSlotProvider === null ? undefined : providerModelCatalog[claudeSlotProvider];
+  const claudeLive = claudeSlotProvider === null ? undefined : liveModelCatalog[claudeSlotProvider];
 
   useEffect(() => {
-    reconcileProviderModel('claude-model', claudeModelCatalog, claudeModel, setClaudeModel);
-  }, [claudeModelCatalog, claudeModel, reconcileProviderModel]);
+    reconcileProviderModel('claude-model', { known: claudeKnown, live: claudeLive }, claudeModel, setClaudeModel);
+  }, [claudeKnown, claudeLive, claudeModel, reconcileProviderModel]);
 
   // T-2107: no catalog governs a local model id, so nothing reconciles it.
-  const codexModelCatalog = localSlotCatalog(codexModel, providerModelCatalog.codex);
+  const codexKnown = localSlotCatalog(codexModel, providerModelCatalog.codex);
+  const codexLive = localSlotCatalog(codexModel, liveModelCatalog.codex);
   useEffect(() => {
-    reconcileProviderModel('codex-model', codexModelCatalog, codexModel, setCodexModel);
-  }, [codexModelCatalog, codexModel, reconcileProviderModel]);
+    reconcileProviderModel('codex-model', { known: codexKnown, live: codexLive }, codexModel, setCodexModel);
+  }, [codexKnown, codexLive, codexModel, reconcileProviderModel]);
 
   useEffect(() => {
     reconcileProviderModel(
       'opencode-model',
-      providerModelCatalog.opencode,
+      { known: providerModelCatalog.opencode, live: liveModelCatalog.opencode },
       opencodeModel,
       setOpenCodeModel,
     );
-  }, [providerModelCatalog.opencode, opencodeModel, reconcileProviderModel]);
+  }, [providerModelCatalog.opencode, liveModelCatalog.opencode, opencodeModel, reconcileProviderModel]);
+
+  // B-2133: by the live list alone. `auto` is always valid here, so the embedded list has nothing
+  // to protect a run from; it would only turn a model newer than itself into `auto`.
+  useEffect(() => {
+    reconcileProviderModel(
+      'antigravity-model',
+      { known: undefined, live: liveModelCatalog.antigravity },
+      antigravityModel,
+      setAntigravityModel,
+    );
+  }, [liveModelCatalog.antigravity, antigravityModel, reconcileProviderModel]);
 
   // T-2108: same for a local model id in the dsh slot.
   const dshModelCatalog = localSlotCatalog(dshModel, providerModelCatalog.dsh);
   useEffect(() => {
-    reconcileProviderModel('dsh-model', dshModelCatalog, dshModel, setDshModel);
+    reconcileProviderModel('dsh-model', { known: dshModelCatalog, live: dshModelCatalog }, dshModel, setDshModel);
   }, [dshModelCatalog, dshModel, reconcileProviderModel]);
 
   useEffect(() => {
-    const kimi = providerModelCatalog.kimi;
-    if (kimi) {
-      const next = pickStoredOrCurrent('kimi-model', kimiModel, kimi);
-      if (next !== kimiModel) {
-        setKimiModel(next);
-      }
-      if (localStorage.getItem('kimi-model') !== next) {
-        localStorage.setItem('kimi-model', next);
-      }
-    }
-  }, [providerModelCatalog.kimi, kimiModel]);
+    reconcileProviderModel('kimi-model', { known: providerModelCatalog.kimi, live: liveModelCatalog.kimi }, kimiModel, setKimiModel);
+  }, [providerModelCatalog.kimi, liveModelCatalog.kimi, kimiModel, reconcileProviderModel]);
 
   useEffect(() => {
-    const deepseek = providerModelCatalog.deepseek;
-    if (deepseek) {
-      const next = pickStoredOrCurrent('deepseek-model', deepseekModel, deepseek);
-      if (next !== deepseekModel) {
-        setDeepSeekModel(next);
-      }
-      if (localStorage.getItem('deepseek-model') !== next) {
-        localStorage.setItem('deepseek-model', next);
-      }
-    }
-  }, [providerModelCatalog.deepseek, deepseekModel]);
+    reconcileProviderModel('deepseek-model', { known: providerModelCatalog.deepseek, live: liveModelCatalog.deepseek }, deepseekModel, setDeepSeekModel);
+  }, [providerModelCatalog.deepseek, liveModelCatalog.deepseek, deepseekModel, reconcileProviderModel]);
 
   useEffect(() => {
-    const glm = providerModelCatalog.glm;
-    if (glm) {
-      const next = pickStoredOrCurrent('glm-model', glmModel, glm);
-      if (next !== glmModel) {
-        setGlmModel(next);
-      }
-      if (localStorage.getItem('glm-model') !== next) {
-        localStorage.setItem('glm-model', next);
-      }
-    }
-  }, [providerModelCatalog.glm, glmModel]);
+    reconcileProviderModel('glm-model', { known: providerModelCatalog.glm, live: liveModelCatalog.glm }, glmModel, setGlmModel);
+  }, [providerModelCatalog.glm, liveModelCatalog.glm, glmModel, reconcileProviderModel]);
 
   // T-2236: opening a new chat (no session) drops the previous chat's pick, so
   // every new chat starts on the server default. A new chat that never sent
   // keeps the session id undefined and the view is not remounted, so the
   // trigger and the project are what tell a fresh new chat began (M1).
   const projectKey = selectedProject?.fullPath ?? selectedProject?.name ?? null;
+  // ADR-273: "new chat on this credential" is the one new chat that opens on a named harness.
+  const nextChatRef = useRef<{ trigger: number; provider: LLMProvider } | null>(null);
+  const keepProviderForNextChat = useCallback((next: LLMProvider) => {
+    nextChatRef.current = { trigger: newSessionTrigger + 1, provider: next };
+  }, [newSessionTrigger]);
   useEffect(() => {
-    if (!selectedSession?.id) setProvider(null);
+    if (selectedSession?.id) return;
+    const next = nextChatRef.current;
+    setProvider(next?.trigger === newSessionTrigger ? next.provider : null);
   }, [selectedSession?.id, newSessionTrigger, projectKey]);
 
   useEffect(() => {
@@ -687,6 +478,7 @@ export function useChatProviderState({
     targetProvider: LLMProvider,
     model: string,
     sessionId?: string | null,
+    signal?: AbortSignal,
   ) => {
     const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
     if (!normalizedSessionId) {
@@ -703,6 +495,7 @@ export function useChatProviderState({
       {
         method: 'POST',
         body: JSON.stringify({ model }),
+        signal,
       },
     );
 
@@ -789,6 +582,7 @@ export function useChatProviderState({
   return {
     provider,
     setProvider,
+    keepProviderForNextChat,
     engineProvider,
     setEngineProvider: persistEngineProvider,
     selectClaudeEngineProvider,
@@ -814,16 +608,17 @@ export function useChatProviderState({
     setPendingPermissionRequests,
     cyclePermissionMode,
     providerModelCatalog,
+    offeredModelCatalog,
     providerModelCacheCatalog,
+    providerModelStatus,
     providerModelsLoading,
     providerModelsRefreshing,
-    providerModelsFallbackProviders,
-    providerModelsHasError: providerModelsFallbackProviders.length > 0,
     // عادي (بلا bypassCache): يرجع من الكاش إن كان صالحاً، وإلا خدم الخادم
     // المدخل القديم فوراً وأعاد تحميله خلفياً (stale-while-revalidate).
     // يُستدعى عند فتح منتقي النماذج لضمان عرض قائمة محدَّثة بلا ثمن باهظ.
-    refreshProviderModels: () => loadProviderModels(),
-    hardRefreshProviderModels: () => loadProviderModels({ bypassCache: true }),
+    refreshProviderModels,
+    hardRefreshProviderModels,
+    retryProviderModels,
     selectProviderModel,
     restampSessionEngine,
     clearSessionModel,

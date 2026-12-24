@@ -5,9 +5,11 @@
  * scheduled wake-up or a background task) keeps the credential it was spawned
  * on. When the grant behind it is revoked, declined or its owner disabled, the
  * next turn would still run on the former grantor's credential. Such a process
- * registers here with the principal it was spawned on; at every turn admission
- * (and on every grant change) the principal is resolved again, and a process
- * whose principal no longer matches is terminated before the turn.
+ * registers here with the CREDENTIAL ID it was admitted on (ADR-273 H4); at every
+ * turn admission (and on every grant change) the PURE resolve
+ * (`resolveCredentialChoice`, pin-aware for the entry's own session; no audit, no
+ * refusal, no termination, M-R2-3) answers again, and a process whose credential
+ * id no longer matches is terminated before the turn.
  *
  * ADR-248 Decision 7 (qa r1 H1): a process spawned with a grantor's access token in
  * its env also registers that token's expiry and an `expire` handle. Expiry NEVER
@@ -24,13 +26,13 @@
  */
 
 import { GRANT_EXPIRY_LEAD_MS, effectiveGrantMarginMs } from './claude-grant-own-dir.js';
-import { resolveCredentialPrincipal } from './credential-principal.js';
+import { resolveCredentialChoice } from './credential-choice.js';
 
 /**
  * A warm process, recorded with the credential UNIT it was admitted under (a
  * Claude run on the glm engine is unit 'glm', own key only) — so a turn on
  * another unit never recomputes it on the wrong one (qa M3).
- * @typedef {{ userId: number, unit: string, ownOnly: boolean, principalId: number,
+ * @typedef {{ userId: number, unit: string, ownOnly: boolean, credentialId: string,
  *   expiresAt: number|null, sessionKey: (() => string|null), expiring: boolean,
  *   timer: NodeJS.Timeout|null, expire: (() => void)|null,
  *   terminate: (reason: string) => void }} WarmProcess
@@ -39,7 +41,7 @@ import { resolveCredentialPrincipal } from './credential-principal.js';
 /** @type {Map<symbol, WarmProcess>} */
 const warmProcesses = new Map();
 
-/** The reason handed to `terminate` when the principal changed. */
+/** The reason handed to `terminate` when the credential changed. */
 export const WARM_PRINCIPAL_CHANGED = 'credential-principal-changed';
 
 /** The reason a process without an `expire` handle is closed with when its bearer expires. */
@@ -58,7 +60,7 @@ function safely(entry, what, fn) {
   }
 }
 
-/** Drops one entry and calls its terminate (principal change). */
+/** Drops one entry and calls its terminate (credential change). */
 function endWarmProcess(token, entry, reason) {
   warmProcesses.delete(token);
   if (entry.timer) clearTimeout(entry.timer);
@@ -97,10 +99,10 @@ function sessionGetter(key) {
 }
 
 /**
- * Registers a warm process from its admission (credential-gate.js
- * assertCredentialLinked: principalId, unit, ownOnly). Returns its unregister
+ * Registers a warm process from its admission handle (credential-gate.js
+ * assertCredentialLinked: credentialId, unit, ownOnly). Returns its unregister
  * function (idempotent).
- * @param {{ userId: number, unit: string, ownOnly?: boolean, principalId: number,
+ * @param {{ userId: number, unit: string, ownOnly?: boolean, credentialId: string,
  *   expiresAt?: number|null, sessionKey?: string|(() => string|null)|null,
  *   expire?: () => void, terminate: (reason: string) => void }} entry `expiresAt`:
  *   the grant bearer's access-token expiry (ms epoch); `expire` closes the process
@@ -113,7 +115,7 @@ export function registerWarmCredentialProcess(entry) {
     userId: Number(entry.userId),
     unit: entry.unit,
     ownOnly: entry.ownOnly === true,
-    principalId: Number(entry.principalId),
+    credentialId: String(entry.credentialId),
     expiresAt: Number.isFinite(entry.expiresAt) ? Number(entry.expiresAt) : null,
     sessionKey: sessionGetter(entry.sessionKey ?? null),
     expiring: false,
@@ -129,12 +131,12 @@ export function registerWarmCredentialProcess(entry) {
   };
 }
 
-/** True when the entry's principal no longer matches the one resolved now. */
-function principalChanged(entry) {
-  const current = entry.ownOnly
-    ? entry.userId
-    : Number(resolveCredentialPrincipal(entry.userId, entry.unit).principalId);
-  return current !== entry.principalId;
+/** True when the entry's credential no longer matches the one the pure resolve gives now. */
+function credentialChanged(entry) {
+  const current = resolveCredentialChoice({
+    user: entry.userId, unit: entry.unit, sessionId: entry.sessionKey(), ownOnly: entry.ownOnly,
+  });
+  return current?.credentialId !== entry.credentialId;
 }
 
 /** True when the entry serves `sessionId` and its bearer has less than the margin left. */
@@ -146,7 +148,7 @@ function expiresBeforeTurn(entry, sessionId) {
 /**
  * At a turn admission (and on every grant change): terminates every warm process
  * (optionally of one member and/or credential unit) whose freshly resolved
- * principal differs from the one it runs on, and asks the process serving the
+ * credential differs from the one it runs on, and asks the process serving the
  * admitted `sessionId` to expire when its grant bearer is below the margin.
  * An own-key-only process is recomputed as its own member. Never throws.
  * @param {{ userId?: number|string|null, unit?: string|null, sessionId?: string|null }} [filter]
@@ -158,12 +160,27 @@ export function terminateStaleWarmProcesses(filter = {}) {
   for (const [token, entry] of [...warmProcesses]) {
     if (userId !== null && entry.userId !== userId) continue;
     if (filter.unit && entry.unit !== filter.unit) continue;
-    if (principalChanged(entry)) {
+    if (credentialChanged(entry)) {
       affected += 1;
       endWarmProcess(token, entry, WARM_PRINCIPAL_CHANGED);
     } else if (expiresBeforeTurn(entry, filter.sessionId ?? null) && expireWarmProcess(token, entry)) {
       affected += 1;
     }
+  }
+  return affected;
+}
+
+/**
+ * After the KEY of a credential was replaced: its id is unchanged, so no process reads as stale,
+ * yet each still holds the old key. Every process on it, whoever runs it, closes when idle or
+ * after its next result (never mid-turn, B-117).
+ * @param {string} credentialId
+ * @returns {number} how many processes were asked to expire
+ */
+export function expireWarmProcessesOfCredential(credentialId) {
+  let affected = 0;
+  for (const [token, entry] of [...warmProcesses]) {
+    if (entry.credentialId === credentialId && expireWarmProcess(token, entry)) affected += 1;
   }
   return affected;
 }

@@ -11,7 +11,7 @@ import path from 'path';
 
 import { AGY_BRAIN_UNDER_HOME } from './agy-brain-layout.js';
 import { requireMemberActor } from '../../../../services/isolation/credential-actor.js';
-import { credentialPrincipalId } from '../../../../services/isolation/credential-principal.js';
+import { credentialOwnerId } from '../../../../services/isolation/credential-choice.js';
 import { userConfigDir } from '../../../../services/isolation/provision-user-dirs.js';
 
 /**
@@ -23,5 +23,5 @@ export function getAgyBrainDir(userId) {
     const member = requireMemberActor(userId);
     // T-1675: under a credential grant the brain lives in the OWNER's tree, the
     // same root resolveProviderEnv sets HOME to for this user.
-    return path.join(userConfigDir(credentialPrincipalId(member, 'agy'), ''), AGY_BRAIN_UNDER_HOME);
+    return path.join(userConfigDir(credentialOwnerId(member, 'agy'), ''), AGY_BRAIN_UNDER_HOME);
 }

@@ -20,6 +20,8 @@ export type TerminalSummary = {
   lastActivityAt: string;
   attached: boolean;
   hasInitialCommand: boolean;
+  /** An agent typed here sends secrets to the model unmasked (Windows only). */
+  secretsNotHidden?: true;
 };
 
 // ── REST envelopes ────────────────────────────────────────────────────────

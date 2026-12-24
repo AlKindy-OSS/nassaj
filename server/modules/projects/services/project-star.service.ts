@@ -33,14 +33,18 @@ function uniqueProjectIds(projectIds: string[]): string[] {
  * Applies legacy `localStorage` stars keyed by DB `projectId` onto `projects.isStarred`.
  *
  * The operation is idempotent: already-starred projects are ignored, unknown ids are skipped.
+ * The star is shared by everyone, so projects the caller may not write in are skipped too (ADR-282).
  */
-export function applyLegacyStarredProjectIds(projectIds: string[]): ApplyLegacyStarredProjectIdsResult {
+export function applyLegacyStarredProjectIds(
+  projectIds: string[],
+  userId: number | null,
+): ApplyLegacyStarredProjectIdsResult {
   const normalizedProjectIds = uniqueProjectIds(projectIds);
   let updated = 0;
 
   for (const projectId of normalizedProjectIds) {
     const project = projectsDb.getProjectById(projectId);
-    if (!project) {
+    if (!project || !projectsDb.isProjectWritableByUser(projectId, userId)) {
       continue;
     }
 

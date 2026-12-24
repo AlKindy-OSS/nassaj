@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react';
+
 import type { DeclaredProgress } from '../hooks/declaredProgress';
 import type { Project, ProjectSession, LLMProvider } from '../../../types/app';
 import type { NormalizedMessage } from '../../../stores/useSessionStore';
@@ -58,7 +60,7 @@ export interface TurnCheckpointEvent {
 
 export interface ChatMessage {
   /** Untranslated server classification; rendered only through the safe formatter. */
-  serverError?: { code?: unknown; error?: unknown };
+  serverError?: { code?: unknown; error?: unknown; reason?: unknown };
   type: string;
   /**
    * The immutable UUID of this row in the provider transcript. Unlike a UI
@@ -339,6 +341,8 @@ export interface ChatInterfaceProps {
   autoScrollToBottom?: boolean;
   externalMessageUpdate?: number;
   newSessionTrigger?: number;
+  /** One line above the model picker of a new chat (ADR-281: opened from a reminder). */
+  newChatNotice?: ReactNode;
   /** يُستدعى من تنبيه خمول الجلسة (ساعة بلا رسائل) ليبدأ محادثة جديدة. */
   onNewSession?: () => void;
   /** Immediately mirror a close/reopen into the app's selected-session state. */

@@ -219,9 +219,9 @@
       "usingProvidedToken": "Angegebener Token wird verwendet",
       "noAuthentication": "Keine Authentifizierung",
       "sshKey": "SSH-Schlüssel",
-      "existingInfo": "Der Arbeitsbereich wird zur Projektliste hinzugefügt und steht für Claude/Cursor-Sitzungen zur Verfügung.",
+      "existingInfo": "Der Arbeitsbereich wird zur Projektliste hinzugefügt und steht für Claude-Sitzungen zur Verfügung.",
       "newWithClone": "Das Repository wird aus diesem Ordner geklont.",
-      "newEmpty": "Der Arbeitsbereich wird zur Projektliste hinzugefügt und steht für Claude/Cursor-Sitzungen zur Verfügung.",
+      "newEmpty": "Der Arbeitsbereich wird zur Projektliste hinzugefügt und steht für Claude-Sitzungen zur Verfügung.",
       "cloningRepository": "Repository wird geklont..."
     },
     "buttons": {
@@ -270,6 +270,13 @@
     }
   },
   "versionUpdate": {
+    "automaticReturn": {
+      "both": "Version {{failed}} konnte auf diesem Gerät nicht starten. Nassaj ist von selbst zu Version {{returned}} zurückgekehrt. Ihre Daten sind unversehrt.",
+      "unknownFailed": "Die neue Version konnte auf diesem Gerät nicht starten. Nassaj ist von selbst zu Version {{returned}} zurückgekehrt. Ihre Daten sind unversehrt.",
+      "unknownPrevious": "Version {{failed}} konnte auf diesem Gerät nicht starten. Nassaj ist von selbst zur vorherigen Version zurückgekehrt. Ihre Daten sind unversehrt.",
+      "unknown": "Die neue Version konnte auf diesem Gerät nicht starten. Nassaj ist von selbst zur vorherigen Version zurückgekehrt. Ihre Daten sind unversehrt.",
+      "dismiss": "Hinweis schließen"
+    },
     "title": "Update verfügbar",
     "newVersionReady": "Eine neue Version ist verfügbar",
     "currentVersion": "Aktuelle Version",
@@ -340,5 +347,31 @@
     "zoom": "Diagramm vergrößern",
     "zoomedAria": "Vergrößertes Mermaid-Diagramm",
     "close": "Schließen"
+  },
+  "notificationCenter": {
+    "title": "Benachrichtigungen",
+    "bellLabel_one": "Benachrichtigungen, {{count}} ungelesen",
+    "bellLabel_other": "Benachrichtigungen, {{count}} ungelesen",
+    "mentions": "Erwähnungen",
+    "markAllRead": "Alle als gelesen markieren",
+    "close": "Benachrichtigungen schließen",
+    "loading": "Benachrichtigungen werden geladen…",
+    "empty": "Noch keine Benachrichtigungen. Deine Erinnerungen und Erwähnungen durch Teammitglieder erscheinen hier.",
+    "error": "Benachrichtigungen konnten nicht geladen werden.",
+    "retry": "Erneut versuchen",
+    "unread": "Ungelesen"
+  },
+  "reminders": {
+    "title": "Erinnerungen",
+    "announce": "Erinnerung: {{text}}",
+    "open": "Öffnen",
+    "dismiss": "Erinnerung ausblenden",
+    "projectLabel": "Erinnerung · Projekt",
+    "projectMissing": "Das Projekt dieser Erinnerung ist nicht verfügbar. Dieser Chat ist in einem anderen Projekt.",
+    "storageFull": "Der Browserspeicher ist voll, daher konnte der Erinnerungstext nicht gespeichert werden."
+  },
+  "chatNotice": {
+    "agyConversationUnidentified": "Die Antigravity-Unterhaltung, die hier geantwortet hat, konnte nicht ermittelt werden. Deshalb lässt sich dieser Chat nicht fortsetzen. Die Antwort selbst ist in Ordnung. Senden Sie Ihre nächste Nachricht in einem neuen Chat; er kennt den bisherigen Verlauf nicht.",
+    "agyUncheckedSubagent": "Dies ist der Chat eines Antigravity-Subagenten, der ohne die Berechtigungsprüfung gestartet wurde. Er lässt sich deshalb nicht fortsetzen, und Ihre Nachricht wurde nicht gesendet. Starten Sie einen neuen Chat; er kennt den bisherigen Verlauf nicht."
   }
 }

@@ -4,9 +4,14 @@ import type { ScheduledMessageStatus } from '@/modules/database/index.js';
 import type { ScheduledMessagesService } from '@/modules/scheduled-messages/scheduled-messages.service.js';
 import { ScheduledMessageError } from '@/modules/scheduled-messages/scheduled-messages.service.js';
 
+import { multiCredentialsEnabled } from '../../services/isolation/multi-credentials-flag.js';
+
 const STATUSES = new Set<ScheduledMessageStatus>(['pending', 'running', 'sent', 'failed', 'cancelled']);
 const CREATE_FIELDS = new Set(['sessionId', 'content', 'scheduledFor', 'options']);
 const UPDATE_FIELDS = new Set(['content', 'scheduledFor', 'options']);
+/** ADR-273: the credential of a scheduled NEW chat; accepted only while the feature is on. */
+const fieldsNow = (fields: ReadonlySet<string>): ReadonlySet<string> =>
+  (multiCredentialsEnabled() ? new Set([...fields, 'credentialId']) : fields);
 const DEFAULT_PAGE_LIMIT = 200;
 const MAX_PAGE_LIMIT = 200;
 const MAX_PAGE_OFFSET = 10_000;
@@ -83,11 +88,11 @@ export function createScheduledMessagesRouter(service: ScheduledMessagesService)
     } catch (error) { return sendError(res, error); }
   });
   router.post('/', (req, res) => {
-    try { return res.status(201).json({ message: service.create(userId(req), body(req, CREATE_FIELDS)) }); }
+    try { return res.status(201).json({ message: service.create(userId(req), body(req, fieldsNow(CREATE_FIELDS))) }); }
     catch (error) { return sendError(res, error); }
   });
   router.patch('/:id', (req, res) => {
-    try { return res.json({ message: service.update(userId(req), messageId(req.params.id), body(req, UPDATE_FIELDS)) }); }
+    try { return res.json({ message: service.update(userId(req), messageId(req.params.id), body(req, fieldsNow(UPDATE_FIELDS))) }); }
     catch (error) { return sendError(res, error); }
   });
   router.delete('/:id', (req, res) => {

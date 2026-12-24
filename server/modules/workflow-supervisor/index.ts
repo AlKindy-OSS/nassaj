@@ -15,7 +15,8 @@ export type { UserUnitProbe } from '@/modules/workflow-supervisor/systemd.js';
 // ADR-219 S1 (T-2072): the shared delivery ledger, the pinned transcript proof scan and
 // the session's own permission mode, for the cross-session relay (side-effect free).
 export {
-  ledgerHasDelivery, readLedger, readSessionPermissionMode, scanJsonlForProofFrom,
-  transcriptByteSize, writeDeliveryLedgerEntries,
+  findJsonlProof, ledgerHasDelivery, readLedger, readSessionPermissionMode, scanJsonlAfterProof,
+  scanJsonlForProofFrom,
+  transcriptByteSize, writeDeliveryLedgerEntries, type ProofState,
 } from '@/modules/workflow-supervisor/handoff.js';
 export type { DeliveryKind } from '@/modules/workflow-supervisor/handoff.js';

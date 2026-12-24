@@ -1,5 +1,5 @@
 /**
- * ADR-229 S5 (client): the Kimi, Qwen Code and Hermes BODIES are gone from the
+ * ADR-229 S5 (client): the Kimi, Qwen Code, Hermes and (2026-12-22) Cursor BODIES are gone from the
  * client — no name tile, billing link, MCP/skills panel, progress row, body
  * dispatch, ready prompt or login title. What stays: the Kimi engine inside
  * Claude (`kimi` engine slot + Moonshot key), and `qwen-plan/*` models with the
@@ -22,13 +22,14 @@ import { readSettingsDestination } from '../settings/settingsUrl';
 import { PROVIDER_NAMES } from '../skills/constants';
 import { PROVIDER_FALLBACK_MODELS as FALLBACK_MODELS } from '../../constants/providerModelFallbacks';
 
-const REMOVED = ['kimi', 'qwen', 'hermes'] as const;
+const REMOVED = ['kimi', 'qwen', 'hermes', 'cursor'] as const;
 const LOCALES = path.resolve(process.cwd(), 'src/i18n/locales');
 const BODY_ONLY_KEYS: Record<string, string[]> = {
-  'chat.json': ['messageTypes.kimi', 'providerSelection.readyPrompt.kimi'],
+  'chat.json': ['messageTypes.kimi', 'messageTypes.cursor', 'providerSelection.readyPrompt.kimi'],
   'settings.json': [
     'agents.instructionSources.mechanism.kimi-agents',
-    'providerLogin.title.kimi', 'providerLogin.title.hermes', 'providerLogin.title.qwen',
+    'providerLogin.title.kimi', 'providerLogin.title.hermes', 'providerLogin.title.qwen', 'providerLogin.title.cursor',
+    'agents.account.cursor', 'engines.cell.cursorClosed', 'mcpServers.description.cursor',
   ],
 };
 const ENGINE_KEYS: Record<string, string[]> = {

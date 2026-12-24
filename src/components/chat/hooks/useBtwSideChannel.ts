@@ -72,6 +72,8 @@ export interface BtwState {
   errorCode?: string;
   /** رسالة الخطأ الخام من الخادم (تُعرض حين لا مفتاح i18n مطابق للكود). */
   errorMessage?: string;
+  /** T-2273: the refusal's cause code (which of the member's own settings), when it has one. */
+  errorReason?: string;
   /** T-2083: the refusal's fields when `errorCode` is CREDENTIAL_NOT_LINKED. */
   errorCredential?: CredentialNotLinkedInfo;
 }
@@ -399,10 +401,11 @@ export function useBtwSideChannel({
         typeof latestMessage.code === 'string' && latestMessage.code ? latestMessage.code : 'sdk_error';
       const errorMessage =
         typeof latestMessage.message === 'string' ? latestMessage.message : undefined;
+      const errorReason = typeof latestMessage.reason === 'string' ? latestMessage.reason : undefined;
       const errorCredential = readCredentialNotLinked(latestMessage) ?? undefined;
       setActiveBtw((prev) =>
         prev && prev.btwId === btwId
-          ? { ...prev, status: 'error', errorCode, errorMessage, errorCredential }
+          ? { ...prev, status: 'error', errorCode, errorMessage, errorReason, errorCredential }
           : prev,
       );
     }

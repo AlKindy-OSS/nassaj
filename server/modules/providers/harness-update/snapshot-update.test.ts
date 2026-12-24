@@ -21,7 +21,6 @@ import { HarnessBinaryUnresolvedError, tryResolveHarnessBinary } from '@/shared/
 import { HARNESS_UPDATE_DESCRIPTORS } from './descriptors.js';
 import { _resetHarnessLeases, isHarnessLeased } from './lease.js';
 import { loadManifest } from './snapshot/manifest.js';
-import { snapshotError } from './snapshot/errors.js';
 import { removeFixture, writeFixtureFile } from './snapshot/__tests__/fixtures.js';
 import { currentBootId, processStartToken } from './harness-lock.js';
 import { runHarnessUpdateCommand } from './run-command.js';
@@ -56,7 +55,7 @@ beforeEach(() => {
   _resetHarnessLeases();
   _resetHarnessJobs();
   _resetHarnessLaunches();
-  for (const id of ['claude', 'codex', 'antigravity', 'cursor', 'opencode']) clearHarnessRecoveryBlocked(id);
+  for (const id of ['claude', 'codex', 'antigravity', 'opencode']) clearHarnessRecoveryBlocked(id);
   w = makeWorld();
   worlds.push(w);
   _setSnapshotRuntimeOverrides(w.rt);
@@ -104,7 +103,7 @@ function codexWithStores(): { member: string; host: string } {
   return { member, host };
 }
 
-test('codex success: snapshot + store backup, succeeded, ledger recorded, fence cleared', async () => {
+test('codex success: program snapshot only, succeeded, ledger recorded, fence cleared', async () => {
   const stores = codexWithStores();
   w.updater = codexInstaller(w, '2.0.0', 0, () => fs.appendFileSync(stores.member, '-migrated'));
   const { final, jobDir } = await run('codex');
@@ -115,8 +114,8 @@ test('codex success: snapshot + store backup, succeeded, ledger recorded, fence 
   const m = loadManifest(jobDir);
   assert.equal(m.state, 'succeeded');
   assert.equal(m.counted, true);
-  assert.equal(m.stores?.sets.length, 2, 'host + member set');
-  assert.notEqual(m.stores?.postFingerprint, m.stores?.preFingerprint);
+  assert.equal(m.stores, null, 'ADR-275: conversations are not copied');
+  assert.equal(fs.readFileSync(stores.member, 'utf8'), 'member-v1-migrated');
   assert.deepEqual(w.ledger.spawnFactsSince('codex', final.jobId), { firstSpawnAt: null, count: 0, unknown: false });
   assert.equal(isHarnessRecoveryBlocked('codex'), false);
   assert.equal(isHarnessLeased('codex'), false);
@@ -136,14 +135,14 @@ test('noop: exit 0 with the same version and bytes discards the snapshot', async
   assert.equal(isHarnessRecoveryBlocked('codex'), false);
 });
 
-test('failed updater → auto rollback: binary links, bytes and changed stores restored', async () => {
+test('failed updater → auto rollback: binary links and bytes restored, newer data kept', async () => {
   const stores = codexWithStores();
-  w.updater = codexInstaller(w, '2.0.0', 1, () => fs.writeFileSync(stores.member, 'corrupted-by-updater'));
+  w.updater = codexInstaller(w, '2.0.0', 1, () => fs.writeFileSync(stores.member, 'written-meanwhile'));
   const { final, jobDir } = await run('codex');
   assert.equal(final.status, 'rolled_back');
   assert.equal(final.error?.code, 'update_failed');
   assert.equal(liveVersion(launcher()), '1.0.0');
-  assert.equal(fs.readFileSync(stores.member, 'utf8'), 'member-v1');
+  assert.equal(fs.readFileSync(stores.member, 'utf8'), 'written-meanwhile');
   assert.equal(fs.readFileSync(`${stores.member}-wal`, 'utf8'), 'member-wal-v1');
   assert.equal(loadManifest(jobDir).state, 'rolled_back');
   assert.equal(isHarnessRecoveryBlocked('codex'), false);
@@ -207,43 +206,16 @@ test('an unquiesced timeout never restores under a live writer: rollback_failed 
   assert.equal(isHarnessRecoveryBlocked('codex'), true);
 });
 
-test('preflight refusals: 507 disk (97.1 %), 507 count cap, 423 store in use — nothing written', async () => {
+test('preflight refusals: 507 disk (97.1 %), 507 count cap — nothing written', async () => {
   codexWithStores();
-  const statfs = () => ({ blocks: 1000, bfree: 30, bsize: 1 });
+  const statfs = () => ({ blocks: 1000, bfree: 29, bsize: 1 });
   _setSnapshotRuntimeOverrides({ ...w.rt, statfs });
   await assert.rejects(() => startHarnessUpdate('codex', { userId: 1 }), codeOf('INSUFFICIENT_STORAGE'));
-  _setSnapshotRuntimeOverrides({ ...w.rt, assertNoHolders: () => { throw new AppError('x', { code: 'STORE_IN_USE', statusCode: 423 }); } });
-  await assert.rejects(() => startHarnessUpdate('codex', { userId: 1 }), codeOf('STORE_IN_USE'));
   _setSnapshotRuntimeOverrides(w.rt);
   for (const id of ['a1', 'a2', 'a3', 'a4']) fs.mkdirSync(path.join(w.snapshotRoot, 'codex', id, 'binary'), { recursive: true });
   await assert.rejects(() => startHarnessUpdate('codex', { userId: 1 }), codeOf('SNAPSHOT_COUNT_CAP'));
   assert.equal(w.commands.length, 0);
   assert.equal(isHarnessLeased('codex'), false, 'lease released on every refusal');
-});
-
-test('B-1468: STORE_ACCESS_UNPROVABLE during the store backup names unchecked processes on the job', async () => {
-  codexWithStores();
-  let calls = 0;
-  const unchecked = [{ pid: 21, comm: 'node', reason: 'fd_unreadable', cmdline: 'never' }];
-  _setSnapshotRuntimeOverrides({
-    ...w.rt,
-    assertNoHolders: () => {
-      calls += 1;
-      if (calls > 1) {
-        throw snapshotError('STORE_ACCESS_UNPROVABLE', { uncheckedProcesses: unchecked, uncheckedProcessCount: 30 });
-      }
-    },
-  });
-  const { final } = await run('codex');
-  assert.equal(final.status, 'failed');
-  assert.equal(final.error?.code, 'STORE_ACCESS_UNPROVABLE');
-  const shown = [{ pid: 21, comm: 'node', reason: 'fd_unreadable' }];
-  assert.deepEqual(final.error?.uncheckedProcesses, shown);
-  assert.equal(final.error?.uncheckedProcessCount, 30);
-  assert.equal(w.commands.length, 0, 'the updater never ran');
-  final.error!.uncheckedProcesses![0].comm = 'mutated';
-  final.error!.uncheckedProcesses!.push({ pid: 1, comm: 'x' });
-  assert.deepEqual(getHarnessUpdateJob(final.jobId)!.error?.uncheckedProcesses, shown);
 });
 
 test('a launcher that is not the measured layout is refused before any change', async () => {
@@ -276,24 +248,19 @@ test('claude versioned-file layout: hard-link snapshot, failed update restores t
   assert.ok(!fs.readlinkSync(bin).includes('harness-snapshots'), 'never linked into the snapshot root');
 });
 
-test('owner decision 2026-09-29: opencode updates past its pinned release with no ack', async () => {
+test('owner decision 2026-09-29: a legacy OpenCode installation needs the migration even with the pin off', async () => {
   const pinsBefore = structuredClone(PINNED_VENDOR_DIGESTS);
-  const file = installSingleFile(w, '.opencode/bin/opencode', 'opencode 1.18.32');
+  installSingleFile(w, '.opencode/bin/opencode', 'opencode 1.18.32');
   writeStore(path.join(w.home, '.local', 'share', 'opencode', 'opencode.db'), 'db');
   _setSnapshotRuntimeOverrides({ ...w.rt, pinArmed: () => false, latestVersion: async () => '1.18.40' });
-  w.updater = () => {
-    fs.writeFileSync(file, 'opencode 1.18.40');
-    return ok();
-  };
-  const accepted = await startHarnessUpdate('opencode', { userId: 1 });
-  await _awaitHarnessJob(accepted.jobId);
-  assert.equal(getHarnessUpdateJob(accepted.jobId)!.status, 'succeeded');
+  await assert.rejects(startHarnessUpdate('opencode', { userId: 1 }), codeOf('CROSSING_UNAVAILABLE'));
+  assert.equal(w.commands.length, 0);
   assert.deepEqual(PINNED_VENDOR_DIGESTS, pinsBefore);
 });
 
 test('pinBreak: with the opt-in pin armed, leaving the opencode pin needs a server-built ack', async () => {
   const pinsBefore = structuredClone(PINNED_VENDOR_DIGESTS);
-  const file = installSingleFile(w, '.opencode/bin/opencode', 'opencode 1.17.18');
+  installSingleFile(w, '.opencode/bin/opencode', 'opencode 1.17.18');
   writeStore(path.join(w.home, '.local', 'share', 'opencode', 'opencode.db'), 'db');
   _setSnapshotRuntimeOverrides({ ...w.rt, pinArmed: () => true, latestVersion: async () => '1.18.40' });
   let required: { kind: string; token: string; textEn: string; textAr: string }[] = [];
@@ -309,13 +276,8 @@ test('pinBreak: with the opt-in pin armed, leaving the opencode pin needs a serv
   const tampered = [{ kind: 'pinBreak', token: `${required[0].token}x` }];
   await assert.rejects(() => startHarnessUpdate('opencode', { userId: 1, acks: tampered }), codeOf('CONFIRMATION_REQUIRED'));
   const again = await startHarnessUpdate('opencode', { userId: 1 }).catch((e: AppError) => e.details as { required: typeof required });
-  w.updater = () => {
-    fs.writeFileSync(file, 'opencode 1.18.40');
-    return ok();
-  };
-  const accepted = await startHarnessUpdate('opencode', { userId: 1, acks: [{ kind: 'pinBreak', token: (again as { required: typeof required }).required[0].token }] });
-  await _awaitHarnessJob(accepted.jobId);
-  assert.equal(getHarnessUpdateJob(accepted.jobId)!.status, 'succeeded');
+  await assert.rejects(startHarnessUpdate('opencode', { userId: 1, acks: [{ kind: 'pinBreak', token: (again as { required: typeof required }).required[0].token }] }), codeOf('CROSSING_UNAVAILABLE'));
+  assert.equal(w.commands.length, 0);
   assert.deepEqual(PINNED_VENDOR_DIGESTS, pinsBefore);
 });
 
