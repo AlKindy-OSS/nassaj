@@ -706,6 +706,7 @@
     "version": {
       "updateAvailable": "アップデートあり: v{{version}}",
       "upToDate": "最新バージョンです",
+      "selfUpdating": "このエディションは自動的に更新されます",
       "upToDateAt": "最新です — {{time}} に確認",
       "lastChecked": "最終確認 {{time}}",
       "checked": "アップデート確認が完了しました",

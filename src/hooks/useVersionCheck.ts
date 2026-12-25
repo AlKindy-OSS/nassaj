@@ -449,6 +449,8 @@ export const useVersionCheck = () => {
     sourceAheadOfRuntime: isSourceAheadOfRuntime(runtimeVersion, sourceVersion),
     releaseInfo,
     installMode,
+    /** The desktop edition is updated by its own application, never from this page (ADR-276 D8). */
+    selfUpdating: updateMode === 'desktop',
     restartRequired,
     hasPendingActions,
     bulkLifecycleActions,

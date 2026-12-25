@@ -54,6 +54,13 @@ describe('T-2273: Claude was not started because secrets would not be hidden', (
     expect(say(ar, outdated)).toMatch(/لم يُرسَل شيء.*حدّث/);
   });
 
+  it('tells the member to install a Claude Code that is not there, not to update it', () => {
+    const missing = { ...broken, reason: 'claude_not_found' };
+    expect(say(en, missing)).toMatch(/nothing was sent.*not found.*Install/);
+    expect(say(ar, missing)).toMatch(/لم يُرسَل شيء.*ثبّت/);
+    expect(say(en, missing)).not.toMatch(/Update/);
+  });
+
   it('does not say that nothing was sent when Claude had started without its check', () => {
     const stopped = { ...broken, reason: 'callbacks_not_run' };
     expect(say(en, stopped)).toMatch(/was stopped.*message was sent.*Update/);

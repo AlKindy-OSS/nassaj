@@ -40,7 +40,7 @@ const PROGRAMS = {
 };
 
 /** A file; an `.exe` must also start as a Windows program does. npm leaves a text file there when its setup did not run. */
-function isProgramFile(file) {
+export function isProgramFile(file) {
     let handle;
     try {
         if (!fs.statSync(file).isFile()) return false;

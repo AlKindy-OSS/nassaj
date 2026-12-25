@@ -6,7 +6,7 @@ import test, { after } from 'node:test';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // Pure shared resolver and its test fixture, outside the module graph.
 import { acquireCodexLaunchIdentity } from '../../shared/codex-executable.js';
@@ -18,6 +18,7 @@ import { evaluateParity } from './parity.js';
 import {
   PERMISSION_CAPABILITY_ARTIFACT_DIGEST,
   PERMISSION_UNAVAILABLE_BODIES,
+  installedPackageVersion,
   resolveInstalledAgyBuildFingerprint,
   resolveInstalledClaudeBuildFingerprint,
   resolveInstalledCodexBuildFingerprint,
@@ -193,4 +194,14 @@ test('same-version release file mutation changes the registry build fingerprint'
   const after = resolveInstalledCodexBuildFingerprint(machineIdentity());
   assert.equal(after.cliFingerprint, before.cliFingerprint);
   assert.notEqual(after.buildFingerprint, before.buildFingerprint);
+});
+
+test('a package version is found when the installation folder has a space or Arabic letters in its name', (t) => {
+  const installation = fs.mkdtempSync(path.join(os.tmpdir(), 'registry مجلد with space '));
+  t.after(() => fs.rmSync(installation, { recursive: true, force: true }));
+  const packageFolder = path.join(installation, 'node_modules', '@example', 'sdk');
+  fs.mkdirSync(packageFolder, { recursive: true });
+  fs.writeFileSync(path.join(packageFolder, 'package.json'), JSON.stringify({ name: '@example/sdk', version: '1.2.3' }));
+  const moduleUrl = pathToFileURL(path.join(installation, 'dist-server', 'server', 'module.js')).href;
+  assert.equal(installedPackageVersion('@example/sdk', moduleUrl), '1.2.3');
 });

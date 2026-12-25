@@ -18,7 +18,9 @@ const SPAWN_MARKER = /\bquery\(\{|resolveHarnessBinary(?:WithOverride)?\('claude
 
 /** Wired sites and the evidence that the relay policy reaches every spawn in them. */
 const WIRED: Record<string, { evidence: RegExp; spawns: number }> = {
-  'server/platform/windows-redaction.js': { evidence: /execFile\(resolveHarnessBinary\('claude'\), \['--version'\]/u, spawns: 1 },
+  'server/platform/windows-redaction.js': {
+    evidence: /\n {4}const program = resolveHarnessBinary\('claude'\);[\s\S]*\n {8}execFile\(program, \['--version'\],/u, spawns: 1,
+  },
   // run (applyPeerRelayOptions, both query() attempts), command probe and /btw side query.
   'server/claude-sdk.js': { evidence: /\n {4}applyPeerRelayOptions\(sdkOptions, peerRun, peerDelivery\);/u, spawns: 7 },
   'server/modules/providers/list/claude/claude-catalog.client.ts': { evidence: /\.\.\.relaySdkSpawnOptions\(\)/u, spawns: 3 }, // incl. one in a comment

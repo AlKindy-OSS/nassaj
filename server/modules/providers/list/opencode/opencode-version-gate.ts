@@ -19,9 +19,13 @@ export const OPENCODE_MAJOR_UNSUPPORTED_CODE = 'opencode_major_unsupported';
 export const OPENCODE_MAJOR_UNSUPPORTED_TEXT =
   'لم تُرسَل الرسالة لأن إصدار OpenCode غير معروف أو غير مدعوم. حدّث OpenCode من مركز التحديث';
 
+/** Windows: no OpenCode on PATH or where its installers put it. */
+export const OPENCODE_NOT_FOUND_CODE = 'opencode_not_found';
+const OPENCODE_NOT_FOUND_TEXT = 'لم تُرسَل الرسالة لأن OpenCode غير موجود على هذا الجهاز. ثبّت OpenCode 2 من صفحته الرسمية';
+
 /** The refusal thrown into the spawn's pre-launch refusal path. */
 export interface OpenCodeMajorUnsupportedError extends Error {
-  code: typeof OPENCODE_MAJOR_UNSUPPORTED_CODE;
+  code: typeof OPENCODE_MAJOR_UNSUPPORTED_CODE | typeof OPENCODE_NOT_FOUND_CODE;
   installedVersion: string | null;
 }
 
@@ -33,6 +37,7 @@ export interface OpenCodeVersionGateDeps {
   runVersion: (cmd: string, args: string[]) => Promise<string | null>;
   /** On-disk identity of the binary (null when it cannot be read). */
   fileKey?: (binaryPath: string) => string | null;
+  platform?: NodeJS.Platform;
 }
 
 /** Parsed version per `<path>|<identity>`; process-wide by default (shared with store readers). */
@@ -98,6 +103,15 @@ export type OpenCodeAdmission =
   | { adapter: OpenCodeAdapter; refusal: null }
   | { adapter: null; refusal: OpenCodeMajorUnsupportedError };
 
+function isMissing({ resolveBinary }: OpenCodeVersionGateDeps): boolean {
+  try {
+    resolveBinary();
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /** Return a typed refusal when no supported launch plan can be identified. */
 export async function resolveOpenCodeAdapter(
   deps: OpenCodeVersionGateDeps,
@@ -106,8 +120,9 @@ export async function resolveOpenCodeAdapter(
   const version = await readInstalledVersion(deps, cache);
   const adapter = openCodeAdapterFor(openCodeMajorOf(version));
   if (adapter) return { adapter, refusal: null };
-  const refusal = Object.assign(new Error(OPENCODE_MAJOR_UNSUPPORTED_TEXT), {
-    code: OPENCODE_MAJOR_UNSUPPORTED_CODE,
+  const isNotFound = (deps.platform ?? process.platform) === 'win32' && isMissing(deps);
+  const refusal = Object.assign(new Error(isNotFound ? OPENCODE_NOT_FOUND_TEXT : OPENCODE_MAJOR_UNSUPPORTED_TEXT), {
+    code: isNotFound ? OPENCODE_NOT_FOUND_CODE : OPENCODE_MAJOR_UNSUPPORTED_CODE,
     installedVersion: version,
   }) as OpenCodeMajorUnsupportedError;
   return { adapter: null, refusal };

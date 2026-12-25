@@ -151,6 +151,8 @@ const OPENCODE_AGENTS_FILENAME = 'AGENTS.md';
 // run once per user per server lifetime, even under concurrent spawns.
 const provisioned = new Set();
 
+const CLAUDE_INSTRUCTION_FILES = Object.freeze(['CLAUDE.md', 'NASSAJ.md']);
+
 /**
  * Applies one engine's governance decision for this user (owner decision
  * 2026-08-08). Called once per engine on each provisioning pass.
@@ -269,11 +271,11 @@ function ensureDir(dir) {
  */
 function ensureSymlink(target, link) {
   try {
-    if (!fs.existsSync(target)) {
-      return;
-    }
     if (process.platform === 'win32') {
       shareEntryOnWindows(target, link);
+      return;
+    }
+    if (!fs.existsSync(target)) {
       return;
     }
     if (fs.existsSync(link) || isSymlink(link)) {
@@ -287,6 +289,13 @@ function ensureSymlink(target, link) {
       link,
       error: err?.message || String(err),
     });
+  }
+}
+
+/** Shows a member the operator's instruction files (a link, or on Windows a copy). */
+function shareClaudeInstructions(claudeDir) {
+  for (const name of CLAUDE_INSTRUCTION_FILES) {
+    ensureSymlink(path.join(os.homedir(), '.claude', name), path.join(claudeDir, name));
   }
 }
 
@@ -513,6 +522,10 @@ export function provisionUserDirs(userId) {
 
   const key = String(userId);
   if (provisioned.has(key)) {
+    // A link follows its file; the copies of Windows are compared before every run instead.
+    if (process.platform === 'win32' && !listGovernanceExemptions(userId).has('claude')) {
+      shareClaudeInstructions(userConfigDir(userId, '.claude'));
+    }
     return;
   }
 
@@ -543,11 +556,8 @@ export function provisionUserDirs(userId) {
     reconcileEngineGovernance(
       exemptions,
       'claude',
-      [path.join(claudeDir, 'CLAUDE.md'), path.join(claudeDir, 'NASSAJ.md')],
-      () => {
-        ensureSymlink(path.join(home, '.claude', 'CLAUDE.md'), path.join(claudeDir, 'CLAUDE.md'));
-        ensureSymlink(path.join(home, '.claude', 'NASSAJ.md'), path.join(claudeDir, 'NASSAJ.md'));
-      },
+      CLAUDE_INSTRUCTION_FILES.map((name) => path.join(claudeDir, name)),
+      () => shareClaudeInstructions(claudeDir),
     );
 
     // Agent cards and skills are SHARED for ALL users (ADR-023 Decision 3:

@@ -99,6 +99,10 @@ const DENY_EXACT = new Set([
     'scripts/lib/release-public-assets.mjs',
     'scripts/release-public-assets.test.mjs',
     'scripts/lib/public-git-env.mjs',
+    // T-2255: the Windows files of a release; every importer of these is private too.
+    'scripts/lib/release-windows-files.mjs',
+    'scripts/release-windows-files.test.mjs',
+    'scripts/fixtures/public-release-fixture.mjs',
 ]);
 
 // Directory trees that must not ship even though they sit under an allowed prefix.
@@ -116,6 +120,7 @@ const DENY_EXACT = new Set([
 //   - the public installer's builder modules and acceptance harness follow their private
 //     builder; the script, its Node half and the PM2 lockfile beside them ship (T-2267).
 const DENY_PREFIXES = [
+    'desktop/windows-vm/', // T-2255: runs the private windows-desktop.yml on one of our computers.
     'scripts/lib/public-installer/',
     'scripts/public-installer/acceptance/',
     'scripts/proofs/',

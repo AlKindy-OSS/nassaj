@@ -31,6 +31,8 @@ const STATUS_BY_CODE = {
   ASSET_ENTRY_NAME_MISMATCH: 502,
   ASSET_VERSION_MISMATCH: 502,
   ASSET_DOWNLOAD_TIMEOUT: 504,
+  /** A first install found a program at its place that it did not put there. */
+  ASSET_PLACE_TAKEN: 409,
   PREFLIGHT_CHANGED: 409,
   NOT_RESTORE_COMPATIBLE: 404,
   SNAPSHOT_NOT_FOUND: 404,

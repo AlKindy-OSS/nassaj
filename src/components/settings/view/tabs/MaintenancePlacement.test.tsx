@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { offersFor } from '../../../../hooks/__fixtures__/harnessInstallOffers';
 import { SettingsNavigationProvider } from '../SettingsNavigationContext';
 
 import HarnessUpdatesSection from './HarnessUpdatesSection';
@@ -27,7 +28,7 @@ vi.mock('./agents-settings/sections/AgentSelectorSection', () => ({default: () =
 vi.mock('./agents-settings/sections/AgentCategoryTabsSection', () => ({default: () => null}));
 vi.mock('./agents-settings/sections/AgentCategoryContentSection', () => ({default: () => null}));
 vi.mock('./agents-settings/sections/content/DelegationModeSection', () => ({default: () => <span>delegation</span>}));
-vi.mock('../../../../utils/api', () => ({authenticatedFetch:async () => Response.json({
+vi.mock('../../../../utils/api', () => ({authenticatedFetch:async (url:string) => Response.json(url.endsWith('/install-offers') ? offersFor('linux') : {
   provider:'codex',state:'updatable',installedVersion:'1.2.3',latestVersion:'1.3.0',upToDate:false,updatable:true,
 })}));
 afterEach(cleanup);

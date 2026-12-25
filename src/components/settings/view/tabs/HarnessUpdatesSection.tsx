@@ -4,7 +4,9 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { batchSkipReason, type HarnessBatchRow, type HarnessUpdateBatch } from '../../../../../shared/harness-update-batch';
+import { isInstallableHarness } from '../../../../../shared/harness-install.contract';
 import type { HarnessVersionStatus } from '../../../../../shared/harness-update.contract';
+import { useHarnessInstallOffers, type HarnessOffersState } from '../../../../hooks/useHarnessInstallOffers';
 import { Badge, Button } from '../../../../shared/view/ui';
 import { useAuth } from '../../../auth';
 import { getIdentityBarrierSnapshot, subscribeIdentityBarrier } from '../../../auth/accountIdentityBarrier';
@@ -94,7 +96,14 @@ function RowDetails({ version, enabled }: { version: HarnessVersionStatus; enabl
   );
 }
 
+/** True when this computer's offer says that Nassaj itself cannot update the agent (ADR-276 D10 point 8). */
+function isUpdatedElsewhere(offers: HarnessOffersState, provider: string): boolean {
+  return offers.status === 'ready' && isInstallableHarness(provider)
+    && offers.offers.harnesses[provider].update.state !== 'button';
+}
+
 type RowProps = {
+  updatedElsewhere: boolean;
   viewerRole: string;
   enabled: boolean;
   version: HarnessVersionStatus;
@@ -118,9 +127,11 @@ function BatchRowLine({ row }: { row: HarnessBatchRow }) {
   );
 }
 
-function rowControls({ viewerRole, version, enabled, row, disabled, expanded, toggle }: RowProps, t: TFunction<'settings'>) {
+function rowControls({ updatedElsewhere, viewerRole, version, enabled, row, disabled, expanded, toggle }: RowProps, t: TFunction<'settings'>) {
   const provider = version.provider;
-  const status = batchSkipReason(version) ?? (provider !== 'dsh' && version.latestVersion ? 'available' : 'native');
+  const skipped = batchSkipReason(version);
+  const status = updatedElsewhere && (skipped === 'not_updatable' || skipped === null) ? 'outside'
+    : skipped ?? (provider !== 'dsh' && version.latestVersion ? 'available' : 'native');
   const label = row?.status === 'confirmation_required' ? 'review' : 'options';
   return {
     name: names[provider],
@@ -154,6 +165,7 @@ function rowControls({ viewerRole, version, enabled, row, disabled, expanded, to
 function Updates({ owner, viewerRole, initialAgent }: { owner: string; viewerRole: string; initialAgent?: string }) {
   const { t } = useTranslation('settings');
   const info = useHarnessBatch(owner);
+  const offers = useHarnessInstallOffers(true);
   const [open, setOpen] = useState<string | null>(initialAgent ?? null);
   const { loading, batch, versions, problem, running, busy } = info;
   useEffect(() => {
@@ -163,13 +175,20 @@ function Updates({ owner, viewerRole, initialAgent }: { owner: string; viewerRol
     target.scrollIntoView?.({ block: 'nearest' });
     target.focus({ preventScroll: true });
   }, [open, loading]);
-  const count = versions.filter(status => batchSkipReason(status) === null).length;
-  const blocked = Boolean(problem || loading || running || busy || open);
+  const updatable = versions.filter(status => !isUpdatedElsewhere(offers, status.provider));
+  const count = updatable.filter(status => batchSkipReason(status) === null).length;
+  /** Nassaj updates no agent on this computer, so there is nothing to start for all of them. */
+  const noneHere = versions.length > 0 && updatable.length === 0;
+  const checkAll = () => {
+    if (offers.status === 'failed') offers.reload();
+    void info.refresh();
+  };
+  const blocked = Boolean(offers.status !== 'ready' || problem || loading || running || busy || open);
   const retry = batch?.status === 'finished' && batch.rows.some(row => row.status === 'failed' && row.retryable);
   return (
-    <SettingsSection boxed icon={PackageCheck} title={t('harnessBatch.title')} description={t('harnessBatch.description')}>
+    <SettingsSection boxed icon={PackageCheck} title={t('harnessBatch.title')} description={t(noneHere ? 'harnessBatch.noneHere' : 'harnessBatch.description')}>
       <div className="space-y-3 text-sm text-foreground">
-        <details data-testid="harness-batch-notes" className="text-[13px] text-muted-foreground">
+        {!noneHere && <details data-testid="harness-batch-notes" className="text-[13px] text-muted-foreground">
           <summary className={disclosureSummary}>
             <Info className="h-3.5 w-3.5" aria-hidden="true" />{t('harnessBatch.notes.summary')}
           </summary>
@@ -178,19 +197,20 @@ function Updates({ owner, viewerRole, initialAgent }: { owner: string; viewerRol
             <p>{t('harnessBatch.notes.rollback')}</p>
             {viewerRole === 'owner' && <p>{t('harnessAvailability.description')}</p>}
           </div>
-        </details>
+        </details>}
         <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" size="lg" onClick={() => void info.refresh()}
+          <Button type="button" variant="outline" size="lg" onClick={checkAll}
             disabled={loading || running && !problem || !!open}>{t(problem ? 'harnessBatch.recheck' : 'harnessBatch.check')}</Button>
-          <Button type="button" size="lg" disabled={blocked || !count}
-            onClick={() => void info.start()}>{t('harnessBatch.update', { number: count })}</Button>
-          {retry && <Button type="button" variant="outline" disabled={blocked} size="lg"
+          {!noneHere && <Button type="button" size="lg" disabled={blocked || !count}
+            onClick={() => void info.start()}>{t('harnessBatch.update', { number: count })}</Button>}
+          {retry && !noneHere && <Button type="button" variant="outline" disabled={blocked} size="lg"
             onClick={() => void info.start(batch.batchId)}>{t('harnessBatch.retry')}</Button>}
         </div>
         <div role="status" aria-atomic="true">
           {loading ? t('harnessBatch.loading') : !problem && batch && <BatchSummary batch={batch} />}
-          {!loading && !problem && !count && !running && t('harnessBatch.none')}
+          {!loading && !problem && !count && !running && !noneHere && t('harnessBatch.none')}
         </div>
+        {offers.status === 'failed' && !problem && !loading && <p role="alert">{t('harnessBatch.offersFailed')}</p>}
         {problem && <div role="alert" className="space-y-2 text-danger">
           <p>{t('harnessBatch.error.' + problem)}</p>
           {problem === 'lost' && <Button variant="outline" type="button" onClick={info.dismissLost}>{t('harnessBatch.dismiss')}</Button>}
@@ -199,7 +219,7 @@ function Updates({ owner, viewerRole, initialAgent }: { owner: string; viewerRol
           const version = versions.find(entry => entry.provider === id);
           if (!version) return undefined;
           return rowControls({
-            version, enabled, viewerRole,
+            version, enabled, viewerRole, updatedElsewhere: isUpdatedElsewhere(offers, id),
             row: !problem ? batch?.rows.find(row => row.provider === id) : undefined,
             expanded: open === id,
             disabled: Boolean(loading || problem || running || busy || (open && open !== id)),

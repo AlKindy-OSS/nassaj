@@ -5,13 +5,16 @@ import { useTranslation } from 'react-i18next';
 import type { AgentProvider } from '../../../../types/types';
 import { useOptionalAuth } from '../../../../../auth/context/AuthContext';
 import { isolateBidi } from '../../../../../quick-settings-panel/subscriptionHelpers';
+import { isInstallableHarness, type HarnessUpdateOffer } from '../../../../../../../shared/harness-install.contract';
 import type { HarnessSnapshotSummary, HarnessStoreHolder } from '../../../../../../../shared/harness-update.contract';
-import { mayRetryAfterFreshStatus } from '../../../../../../hooks/harnessVersionMapping';
+import { mayRetryAfterFreshStatus, normalizeHarnessProvider } from '../../../../../../hooks/harnessVersionMapping';
+import { useHarnessInstallOffers, type HarnessOffersState } from '../../../../../../hooks/useHarnessInstallOffers';
 import { useHarnessVersion } from '../../../../../../hooks/useHarnessVersion';
 import { Button } from '../../../../../../shared/view/ui';
 import { useSettingsNavigation } from '../../../SettingsNavigationContext';
 import SettingsCard from '../../../SettingsCard';
 
+import HarnessCommandLine from './content/HarnessCommandLine';
 import HarnessIntegrationUpdateLine from './HarnessIntegrationUpdateLine';
 import HarnessUpdateConfirmDialog from './HarnessUpdateConfirmDialog';
 
@@ -57,6 +60,28 @@ function HarnessWarningLine({ testId, children }: { testId: string; children: Re
   );
 }
 
+/** How this computer updates the agent, where the answer is not Nassaj's own button (ADR-276 D10 point 8). */
+function UpdateOfferLine({ offers, offer }: { offers: HarnessOffersState & { reload: () => void }; offer: HarnessUpdateOffer | undefined }) {
+  const { t } = useTranslation('settings');
+  if (offers.status === 'failed') {
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <p role="alert" className="text-[13px] leading-relaxed text-foreground">{t('harnessVersion.offer.failed')}</p>
+        <Button type="button" size="sm" variant="outline" onClick={offers.reload}>
+          <RefreshCw className="me-2 h-4 w-4" aria-hidden />{t('harnessInstall.retry')}
+        </Button>
+      </div>
+    );
+  }
+  if (!offer || offer.state === 'button') return null;
+  return (
+    <div className="space-y-2">
+      <p className="text-[13px] leading-relaxed text-foreground">{t(`harnessVersion.offer.${offer.state}`)}</p>
+      {offer.state === 'terminal' && <HarnessCommandLine command={offer.command} />}
+    </div>
+  );
+}
+
 export default function HarnessVersionSection({ agent, viewerRole }: {
   agent: AgentProvider; viewerRole?: string;
 }) {
@@ -65,8 +90,17 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
   const role = viewerRole ?? auth?.user?.role;
   const canMaintain = role === 'owner' || role === 'admin';
   const navigation = useSettingsNavigation();
-  const openCenter = canMaintain && !viewerRole ? navigation?.openHarnessUpdates : undefined;
-  const isOwner = canMaintain && !openCenter;
+  const carrierOnly = agent === 'glm';
+  const provider = normalizeHarnessProvider(agent);
+  const offeredId = !carrierOnly && isInstallableHarness(provider) ? provider : null;
+  const offers = useHarnessInstallOffers(canMaintain && offeredId !== null);
+  const updateOffer = offeredId ? offers.offers?.harnesses[offeredId].update : undefined;
+  const isUpdatedElsewhere = updateOffer !== undefined && updateOffer.state !== 'button';
+  const centerLink = canMaintain && !viewerRole ? navigation?.openHarnessUpdates : undefined;
+  const openCenter = isUpdatedElsewhere ? undefined : centerLink;
+  const isOwner = canMaintain && !centerLink;
+  /** Update, restore, rollback and the OpenCode 2 move all need the update capability of this computer. */
+  const canAct = isOwner && (offeredId === null || updateOffer?.state === 'button');
   const {
     state, checkNow, startUpdate,
     confirmation, confirmPending, refreshConfirmation, cancelConfirmation,
@@ -83,9 +117,8 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
       ? t(`harnessVersion.phase.${state.phase}`, { defaultValue: `مرحلة التحديث: ${state.phase}` }) : '';
   useEffect(() => { previousAnnouncement.current = announcement; }, [announcement]);
 
-  const carrierOnly = agent === 'glm';
   const lockReference = agent === 'dsh' && (state.status === 'current' || state.status === 'update-available');
-  const canStart = !carrierOnly && isOwner && (lockReference || state.status === 'update-available' || state.status === 'unverified' || mayRetryAfterFreshStatus(state));
+  const canStart = !carrierOnly && canAct && (lockReference || state.status === 'update-available' || state.status === 'unverified' || mayRetryAfterFreshStatus(state));
   const newGeneration = state.reason === 'new-generation' && (state.status === 'unverified' || state.status === 'new-generation');
   const needsOperator = state.reason === 'recovery_failed';
   const noRollback = state.reason === 'rollback-unavailable' || state.reason === 'rollback_unavailable';
@@ -106,7 +139,7 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
     });
   };
 
-  const crossing = isOwner && !carrierOnly ? state.crossing : undefined;
+  const crossing = canAct && !carrierOnly ? state.crossing : undefined;
   const crossingWaitReason = crossing && !crossing.available && crossing.reason ? CROSSING_REASON_DEFAULTS[crossing.reason] : undefined;
 
   // ADR-275 I2: a failed move's copy is its own choice. The oldest one is offered: a later copy may hold converted data.
@@ -129,7 +162,7 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
     ? storeInUseText(t, state.holders)
     : '';
   // ADR-275 I2: the move failed, but a member's data was already converted. Its copy goes back only on the owner's word.
-  const crossingDataOffered = isOwner && state.status === 'rolled-back' && state.reason === 'CROSSING_DATA_RESTORE_OFFERED';
+  const crossingDataOffered = canAct && state.status === 'rolled-back' && state.reason === 'CROSSING_DATA_RESTORE_OFFERED';
 
   return (
     <SettingsCard>
@@ -141,7 +174,7 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
               {state.status === 'checking' && t('harnessVersion.checking', { defaultValue: 'جارٍ التحقق من الإصدار…' })}
               {state.status === 'unknown' && t('harnessVersion.unknown', { defaultValue: 'تعذّر التحقق من الإصدار.' })}
               {state.status === 'no-cli' && t('harnessVersion.noCli', { defaultValue: 'لا توجد أداة سطر أوامر لهذا الوكيل البرمجي.' })}
-              {state.status === 'managed-external' && (noRollback
+              {state.status === 'managed-external' && !isUpdatedElsewhere && (noRollback
                 ? t('harnessVersion.rollbackUnavailableStatus', { defaultValue: 'التحديث غير متاح لأن الأداة لا تدعم الاسترجاع الآمن.' })
                 : t('harnessVersion.managedExternal', { defaultValue: 'تُدار هذه الأداة من خارج نسّاج.' }))}
               {lockReference && t('harnessBatch.state.native')}
@@ -169,6 +202,8 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
           </div>
         </div>
 
+        {canMaintain && <UpdateOfferLine offers={offers} offer={state.version ? updateOffer : undefined} />}
+
         <HarnessIntegrationUpdateLine update={state.integrationUpdate} isOwner={isOwner} onCleared={checkNow} />
 
         {busy.has(state.status) && <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={state.progressPercent ?? 0} aria-label={t('harnessVersion.progress', { defaultValue: 'تقدّم التحديث' })} className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-primary transition-[width] motion-reduce:transition-none" style={{ width: `${state.progressPercent ?? 0}%` }} /></div>}
@@ -185,7 +220,7 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
         )}
 
         {/* Same warning-line pattern as drift above (no separate boxed callout). */}
-        {isOwner && !carrierOnly && state.notices?.dataNotBackedUp && (
+        {canAct && !carrierOnly && state.notices?.dataNotBackedUp && (
           <HarnessWarningLine testId="harness-notice-dataNotBackedUp">
             {t('harnessVersion.notices.dataNotBackedUp', { defaultValue: 'لا تُنسخ بيانات هذه الأداة احتياطياً قبل التحديث.' })}
           </HarnessWarningLine>
@@ -206,7 +241,7 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
           {(state.status === 'unknown' || state.status === 'unverified' || newGeneration || needsFreshCheck) && <Button type="button" size="sm" variant="outline" onClick={checkNow}><RefreshCw className="me-2 h-4 w-4" aria-hidden />{t('harnessVersion.recheck', { defaultValue: 'إعادة التحقق' })}</Button>}
           {openCenter && <Button type="button" onClick={() => openCenter(agent)}>{t('maintenance.openUpdates')}</Button>}
           {canStart && <Button type="button" size="sm" onClick={() => void startUpdate()} disabled={submitting}>{t(mayRetryAfterFreshStatus(state) ? 'harnessVersion.retry' : 'harnessVersion.update', { defaultValue: mayRetryAfterFreshStatus(state) ? 'إعادة المحاولة' : 'تحديث' })}</Button>}
-          {isOwner && !carrierOnly && state.restoreCompatible && (
+          {canAct && !carrierOnly && state.restoreCompatible && (
             <Button type="button" size="sm" variant="outline" onClick={() => void startRestoreCompatible()} disabled={submitting}>
               {t('harnessVersion.restoreCompatible.button', { defaultValue: `استرجاع الإصدار ${state.restoreCompatible.version}`, version: state.restoreCompatible.version })}
             </Button>
@@ -216,7 +251,7 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
               {t('harnessVersion.crossing.button', { defaultValue: `الانتقال إلى OpenCode ${crossing.toVersion}`, version: crossing.toVersion })}
             </Button>
           )}
-          {isOwner && !carrierOnly && (state.status === 'rollback-failed' || needsOperator) && (
+          {canAct && !carrierOnly && (state.status === 'rollback-failed' || needsOperator) && (
             <>
               <Button type="button" size="sm" variant="outline" onClick={() => void startRecovery('retry')} disabled={submitting}>
                 {t('harnessVersion.recovery.retry', { defaultValue: 'إعادة محاولة الاسترجاع' })}
@@ -226,14 +261,14 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
               </Button>
             </>
           )}
-          {isOwner && !carrierOnly && (
+          {canAct && !carrierOnly && (
             <Button type="button" size="sm" variant="ghost" aria-expanded={rollbackPanelOpen} onClick={toggleRollbackPanel}>
               {t('harnessVersion.rollback.panelToggle', { defaultValue: 'خيارات الاسترجاع' })}
             </Button>
           )}
         </div>
 
-        {isOwner && !carrierOnly && state.restoreCompatible && !state.restoreCompatible.verified && (
+        {canAct && !carrierOnly && state.restoreCompatible && !state.restoreCompatible.verified && (
           <p className="text-[12px] leading-snug text-muted-foreground">
             {t('harnessVersion.restoreCompatible.unverified', { defaultValue: 'لم يُجرَّب هذا الاسترجاع على هذا الخادم بعد.' })}
           </p>
@@ -246,7 +281,7 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
           </p>
         )}
 
-        {isOwner && !carrierOnly && rollbackPanelOpen && (
+        {canAct && !carrierOnly && rollbackPanelOpen && (
           snapshots === null
             ? <p className="text-[13px] text-muted-foreground">{t('harnessVersion.rollback.loading', { defaultValue: 'جارٍ تحميل نسخ الاسترجاع…' })}</p>
             : latestSnapshot
@@ -277,7 +312,7 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
               : !crossingOffer && <p className="text-[13px] text-muted-foreground">{t('harnessVersion.rollback.none', { defaultValue: 'لا توجد نسخة استرجاع لهذه الأداة.' })}</p>
         )}
 
-        {isOwner && !carrierOnly && rollbackPanelOpen && crossingOffer && (
+        {canAct && !carrierOnly && rollbackPanelOpen && crossingOffer && (
           <div className="flex flex-wrap items-center gap-2" data-testid="harness-crossing-offer">
             <Button
               type="button"
@@ -306,7 +341,7 @@ export default function HarnessVersionSection({ agent, viewerRole }: {
         <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement !== previousAnnouncement.current ? announcement : ''}</span>
         {carrierOnly && <p className="text-[13px] leading-relaxed text-foreground">{t('harnessVersion.glmManagedNote', { defaultValue: 'يعمل GLM عبر OpenCode ويُحدَّث معه.' })}</p>}
         {!canMaintain && <p className="text-[13px] text-foreground">{t('harnessVersion.ownerOnly', { defaultValue: 'التحديث متاح للمالك ومدير النظام.' })}</p>}
-        {isOwner && state.manualOnly && <p className="text-[13px] text-muted-foreground">{t('harnessVersion.manualOnlyNote', { defaultValue: 'لا يشملها التحديث التلقائي؛ تُحدَّث يدوياً.' })}</p>}
+        {canAct && state.manualOnly && <p className="text-[13px] text-muted-foreground">{t('harnessVersion.manualOnlyNote', { defaultValue: 'لا يشملها التحديث التلقائي؛ تُحدَّث يدوياً.' })}</p>}
       </div>
       {confirmation && (
         <HarnessUpdateConfirmDialog

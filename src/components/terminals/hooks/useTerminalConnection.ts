@@ -12,6 +12,7 @@ import {
   TERMINAL_RESIZE_DELAY_MS,
 } from '../../shell/constants/constants';
 import { useTerminalTheme } from '../../shell/hooks/useTerminalTheme';
+import { createKeyboardPaste } from '../../shell/utils/keyboardPaste';
 import { enableXtermArabic, ensureXtermFocusStyles } from '../../shell/utils/terminalStyles';
 import i18n from '../../../i18n/config.js';
 import { alertDialog } from '../../../shared/dialogs/dialogService';
@@ -136,8 +137,27 @@ export function useTerminalConnection({
     const disableArabicSupport = enableXtermArabic(term);
     term.options.disableStdin = initialStatus !== 'running';
 
-    // Copy on Ctrl/Cmd+C when a selection exists; intercept Ctrl/Cmd+V so pasted
-    // text is injected via the socket only after the async clipboard read.
+    const canSend = (socket: WebSocket | null) =>
+      canInputRef.current && socket === wsRef.current && socket?.readyState === WebSocket.OPEN;
+    const reportPaste = (sent: boolean) => {
+      if (!sent && terminalRef.current === term) void alertDialog(i18n.t('terminals:pasteFailed'));
+    };
+    const sendPaste = (socket: WebSocket | null, text: string) => {
+      if (!canSend(socket)) return false;
+      sendTerminalMessage(socket, { type: 'input', data: text });
+      return true;
+    };
+    const keyboardPaste = createKeyboardPaste({
+      container: terminalContainerRef.current,
+      send: (text) => reportPaste(sendPaste(wsRef.current, text)),
+      readClipboard: () => {
+        const socket = wsRef.current;
+        void pasteTerminalText(navigator.clipboard?.readText?.bind(navigator.clipboard),
+          (text) => sendPaste(socket, text)).then(reportPaste);
+      },
+    });
+
+    // Copy on Ctrl/Cmd+C when a selection exists.
     const copySelection = async (): Promise<boolean> => {
       const selection = term.getSelection();
       if (!selection) {
@@ -184,17 +204,8 @@ export function useTerminalConnection({
         (event.ctrlKey || event.metaKey) &&
         event.key?.toLowerCase() === 'v'
       ) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (!canInputRef.current) return false;
-        const socket = wsRef.current;
-        void pasteTerminalText(navigator.clipboard?.readText?.bind(navigator.clipboard), (text) => {
-          if (!canInputRef.current || socket !== wsRef.current || socket?.readyState !== WebSocket.OPEN) return false;
-          sendTerminalMessage(socket, { type: 'input', data: text });
-          return true;
-        }).then(sent => {
-          if (!sent && terminalRef.current === term) void alertDialog(i18n.t('terminals:pasteFailed'));
-        });
+        if (canInputRef.current) keyboardPaste.onShortcut(event);
+        else event.preventDefault();
         return false;
       }
 
@@ -473,6 +484,7 @@ export function useTerminalConnection({
       window.removeEventListener('auth:identity-changing', closeForIdentityChange);
       window.removeEventListener('auth:identity-barrier', resumeAfterIdentityChange);
       container?.removeEventListener('copy', handleTerminalCopy);
+      keyboardPaste.dispose();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       resizeObserver.disconnect();
       if (resizeTimeoutRef.current !== null) {

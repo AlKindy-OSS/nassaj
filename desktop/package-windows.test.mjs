@@ -1,11 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 
+import { desktopVersion } from './desktop-version.cjs';
 import {
-  allowFile, assertHost, assertInputs, assertPacked, assertWindowsBinary, desktopVersion, fusesFor, isForeignPrebuild, verifyDigest,
+  allowFile, assertHost, assertInputs, assertWindowsBinary, isForeignPrebuild, verifyDigest,
 } from './package-windows.mjs';
 
 const host = { platform: 'win32', arch: 'x64', versions: { node: '24.18.1', modules: '137' } };
@@ -59,17 +57,6 @@ test('prebuilt files of other systems are left out', () => {
   assert.equal(isForeignPrebuild('node-pty/lib/linux-x64'), false);
 });
 
-test('a staged file that the packer left out stops the build', (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nassaj-packed-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  for (const file of ['staged/index.js', 'staged/node_modules/pty.node', 'packed/index.js']) {
-    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
-    fs.writeFileSync(path.join(root, file), '');
-  }
-  assert.throws(() => assertPacked(path.join(root, 'staged'), path.join(root, 'packed')), /node_modules\/pty\.node was not packed/);
-  assertPacked(path.join(root, 'packed'), path.join(root, 'staged'));
-});
-
 test('a download that is not the pinned file stops the build', () => {
   const pinned = '2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae';
   assert.equal(verifyDigest('foo', Buffer.from('foo'), pinned).toString(), 'foo');
@@ -80,10 +67,4 @@ test('the four-part version maps to an increasing three-part version or stops', 
   assert.equal(desktopVersion('2.4.0.7'), '2.4.7');
   assert.equal(desktopVersion('2.4.64.999'), '2.4.64999');
   for (const version of ['2.4.65.0', '2.4.0.1000', '2.4.0', 'x']) assert.throws(() => desktopVersion(version), /version/);
-});
-
-test('Electron never acts as Node, and only the test build can be inspected', () => {
-  const closed = { runAsNode: false, enableNodeOptionsEnvironmentVariable: false, enableNodeCliInspectArguments: false };
-  assert.deepEqual(fusesFor({ testBuild: false }), closed);
-  assert.deepEqual(fusesFor({ testBuild: true }), { ...closed, enableNodeCliInspectArguments: true });
 });

@@ -38,9 +38,9 @@ describe('G1 harness capability matrix', () => {
     assert.deepEqual(providers.filter(id => declaredCapabilitiesOf(id)?.sharedResumeGrant === 'codex_transcript'), ['codex']);
   });
 
-  it('only Claude is verified on Windows (ADR-276, T-2255)', () => {
+  it('only Claude and OpenCode are verified on Windows (ADR-276, T-2255)', () => {
     const providers = [...BODY_AXIS_IDS, ...Object.keys(RUN_ID_CAPABILITY_OVERLAYS), 'agy', 'constructor', null];
-    assert.deepEqual(providers.filter(id => declaredCapabilitiesOf(id)?.windows === 'verified'), ['claude']);
+    assert.deepEqual(providers.filter(id => declaredCapabilitiesOf(id)?.windows === 'verified'), ['claude', 'opencode']);
   });
 
   it('account traits (ADR-273): who follows an engine, spends another provider, or offers no choice', () => {

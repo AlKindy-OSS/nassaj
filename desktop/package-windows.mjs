@@ -1,6 +1,7 @@
 /**
- * The Windows stager (ADR-276 D4): a clean commit in, an unsigned Nassaj-win32-x64 zip out.
- * It compiles nothing native: every binary is a pinned or lock-file download, checked before use.
+ * The Windows stager (ADR-276 D4): a clean commit in, the folder of the application without its window
+ * out, also as a zip. It compiles nothing native: every binary is a pinned or lock-file download, checked
+ * before use. The window is compiled on Windows and added by window-folder.mjs.
  *
  *   npm run stage:win [-- --test-build]     (root and desktop packages installed with `npm ci`)
  */
@@ -8,19 +9,32 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
+import { externalPackagesFromLock } from '../scripts/build-release-generation.mjs';
+import { loadExclusionPolicy } from '../scripts/lib/release-generation/production-closure.mjs';
 import { isPublicExportPath } from '../scripts/operator-gate/export-allow-paths.mjs';
+import { applyCodexSdkImageOnly } from '../scripts/patch-codex-sdk-image-only.mjs';
+
+import { desktopVersion } from './desktop-version.cjs';
+import {
+  ABSENT_BY_NAME, importedPackages, keepPackages, missingImports, missingPackages, NOT_SHIPPED, runtimePackages,
+  SERVER_CODE,
+} from './runtime-packages.mjs';
+import { copyScreenAssets, SCREEN_ASSETS } from './screen-assets.mjs';
+import { writeSettings } from './settings.cjs';
+import { assertInstalledSize } from './size-gate.mjs';
+import { createIcon } from './windows-icon.mjs';
 
 const DESKTOP = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.dirname(DESKTOP);
 const NODE_ABI = '137';
+const WINDOWS = { os: 'win32', cpu: 'x64' };
 const PE_X64 = 0x8664;
-const VERSION_LIMITS = [Infinity, Infinity, 64, 999];
 /** What the installed server reads beside `dist` and `dist-server`: tracked files of the public export only. */
-const RUNTIME_SOURCES = ['package.json', 'package-lock.json', 'LICENSE', 'NOTICE', 'server', 'shared', 'scripts',
-  'public/api-docs.html', 'public/modelConstants.js'];
+const RUNTIME_FILES = ['package.json', 'LICENSE', 'NOTICE', 'server/assets', 'server/governance', 'server/harness-locks',
+  'server/bin', 'public/api-docs.html', 'public/modelConstants.js'];
 const PUBLIC_REPOSITORY = 'https://github.com/AlKindy-OSS/nassaj';
 const PINNED = {
   node: {
@@ -72,21 +86,6 @@ export function verifyDigest(name, bytes, sha256) {
   return bytes;
 }
 
-/** ADR-276 D6: `A.B.C.D` becomes `A.B.(C*1000+D)`, which Windows and the updater can order. */
-export function desktopVersion(version) {
-  const parts = /^\d+(\.\d+){3}$/.test(version) ? version.split('.').map(Number) : [];
-  if (!parts.length || parts.some((part, index) => part > VERSION_LIMITS[index])) {
-    throw new Error(`The version ${version} has no Windows form`);
-  }
-  const [major, minor, patch, build] = parts;
-  return `${major}.${minor}.${patch * 1000 + build}`;
-}
-
-/** The smoke runner attaches to the test build only; a user never receives it. */
-export function fusesFor({ testBuild }) {
-  return { runAsNode: false, enableNodeOptionsEnvironmentVariable: false, enableNodeCliInspectArguments: testBuild };
-}
-
 const git = (...args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 
 function readCleanCommit() {
@@ -115,14 +114,10 @@ async function buildApplication({ version, commit }, scratch, runtime) {
   const candidate = path.join(scratch, 'candidate');
   await buildReleaseCandidate({ sourceRoot: ROOT, candidateRoot: candidate, version, commit });
   const provenance = (artifact) => JSON.parse(fs.readFileSync(path.join(candidate, artifact, 'BUILD_PROVENANCE.json'), 'utf8'));
-  const client = provenance('client');
-  assertInputs(client, provenance('server'), version, commit);
+  assertInputs(provenance('client'), provenance('server'), version, commit);
   fs.mkdirSync(runtime);
   fs.renameSync(path.join(candidate, 'client'), path.join(runtime, 'dist'));
   fs.renameSync(path.join(candidate, 'server'), path.join(runtime, 'dist-server'));
-  // The page names its files below /assets/generations/, which the server reads from this second copy.
-  const { seedServedClientGeneration } = await import('../scripts/lib/release-generation/generation-build-steps.mjs');
-  seedServedClientGeneration(runtime, { sourceOid: commit, buildId: client.buildId });
   // The build constant that alone selects the desktop profile (C1).
   fs.writeFileSync(path.join(runtime, 'dist-server', 'server', 'bootstrap-release-profile.js'),
     "export const ROOT_ADMISSION_REQUIRED = false;\nexport const PROFILE_ID = 'desktop';\n");
@@ -134,8 +129,8 @@ export function sourceNotice({ version, commit }) {
     + `Source: ${PUBLIC_REPOSITORY}/tree/v${version}\nVersion: ${version}\nBuild commit: ${commit}\n`;
 }
 
-function copySources(source, runtime) {
-  for (const file of git('ls-files', '-z', '--', ...RUNTIME_SOURCES).split('\0').filter(Boolean)) {
+function copyRuntimeFiles(source, runtime) {
+  for (const file of git('ls-files', '-z', '--', ...RUNTIME_FILES).split('\0').filter(Boolean)) {
     if (/(^|\/)(__tests__|__fixtures__)\/|\.test\.[cm]?[jt]sx?$/.test(file) || !isPublicExportPath(file)) continue;
     fs.mkdirSync(path.dirname(path.join(runtime, file)), { recursive: true });
     fs.copyFileSync(path.join(ROOT, file), path.join(runtime, file));
@@ -143,26 +138,31 @@ function copySources(source, runtime) {
   fs.writeFileSync(path.join(runtime, 'SOURCE.txt'), sourceNotice(source));
 }
 
-/** Production packages for Windows from the lock file; no install script runs on this machine. */
+const readRoot = (file) => JSON.parse(fs.readFileSync(path.join(ROOT, file), 'utf8'));
+
+/** The packages of the lock file that the server loads on Windows, for Windows; no install script runs on this machine. */
 async function installPackages(runtime) {
   const npm = process.env.npm_execpath;
   if (!npm) throw new Error('Start the stager with: npm run stage:win');
+  const lockFile = path.join(runtime, 'package-lock.json');
+  fs.copyFileSync(path.join(ROOT, 'package-lock.json'), lockFile);
   execFileSync(process.execPath, [npm, 'ci', '--omit=dev', '--os=win32', '--cpu=x64', '--ignore-scripts', '--no-audit', '--no-fund'],
     { cwd: runtime, stdio: 'inherit' });
-  execFileSync(process.execPath, [path.join(runtime, 'scripts', 'patch-codex-sdk-image-only.mjs'), '--apply'], { stdio: 'inherit' });
-  await leaveOutExcludedPackages(runtime);
+  fs.rmSync(lockFile);
+  await applyCodexSdkImageOnly(runtime);
+  const lock = readRoot('package-lock.json');
+  const exclusions = loadExclusionPolicy(readRoot('scripts/release-excluded-packages.json'));
+  const packages = await neededPackages(runtime, lock, exclusions);
+  keepPackages(runtime, packages);
+  // The release's exclusion policy: such a package is never shipped, the launcher fetches the pinned version.
+  fs.writeFileSync(path.join(runtime, 'EXTERNAL_PACKAGES.json'), `${JSON.stringify(externalPackagesFromLock(lock, exclusions), null, 2)}\n`);
+  return packages;
 }
 
-/** The release's exclusion policy: such a package is never shipped, the launcher fetches the pinned version. */
-async function leaveOutExcludedPackages(runtime) {
-  const read = (file) => JSON.parse(fs.readFileSync(path.join(ROOT, file), 'utf8'));
-  const { loadExclusionPolicy } = await import('../scripts/lib/release-generation/production-closure.mjs');
-  const { removeExcludedPackages } = await import('../scripts/lib/release-generation/generation-build-steps.mjs');
-  const { externalPackagesFromLock } = await import('../scripts/build-release-generation.mjs');
-  const exclusions = loadExclusionPolicy(read('scripts/release-excluded-packages.json'));
-  removeExcludedPackages(runtime, exclusions);
-  fs.writeFileSync(path.join(runtime, 'EXTERNAL_PACKAGES.json'),
-    `${JSON.stringify(externalPackagesFromLock(read('package-lock.json'), exclusions), null, 2)}\n`);
+/** The lock paths of what the compiled server of `runtime` needs on Windows. */
+export async function neededPackages(runtime, lock, { isExcluded }) {
+  const names = [...(await importedPackages(runtime, SERVER_CODE)).keys()].filter((name) => name !== NOT_SHIPPED);
+  return runtimePackages(lock, names, { isExcluded, platform: WINDOWS });
 }
 
 async function addPinnedBinaries(scratch, runtime) {
@@ -189,33 +189,50 @@ function sealRuntime(runtime) {
   }
 }
 
-/** The packer has its own exclusion rules; a file it leaves out would fail only on the user's machine. */
-export function assertPacked(staged, packed) {
-  for (const { name, entry } of walk(staged)) {
-    if (entry.isFile() && !fs.existsSync(path.join(packed, name))) throw new Error(`${name} was not packed`);
+/** Z1 and Z5 of ADR-276 on the finished folder: nothing needed is missing, and nothing large came back. */
+export async function assertRuntime(runtime, packages) {
+  const assertNone = (missing) => { if (missing.length) throw new Error(`The runtime lacks:\n${missing.join('\n')}`); };
+  assertNone(missingPackages(runtime, packages));
+  assertNone(await missingImports(runtime, SERVER_CODE, { allowed: ABSENT_BY_NAME }));
+  return assertInstalledSize(runtime);
+}
+
+/** What is in git of the launcher, without its tests: `*.cjs` of this folder and its page. */
+function copyLauncher(launcher) {
+  copyScreenAssets();
+  const own = git('ls-files', '-z', '--', 'desktop/*.cjs', 'desktop/screen').split(' ')
+    .filter((file) => /^desktop\/([^/]+\.cjs|screen\/.+)$/.test(file) && !/\.(test|fixture)\.cjs$/.test(file))
+    .map((file) => file.slice('desktop/'.length));
+  for (const file of [...own, ...Object.keys(SCREEN_ASSETS).map((name) => `screen/assets/${name}`)]) {
+    fs.mkdirSync(path.dirname(path.join(launcher, file)), { recursive: true });
+    fs.copyFileSync(path.join(DESKTOP, file), path.join(launcher, file));
   }
 }
 
-async function packElectron({ version }, runtime, testBuild) {
-  const { Arch, Platform, build } = await import('electron-builder');
+/** Lay out the application folder of PROTOCOL.md around the finished runtime; returns that folder. */
+async function assemble({ version }, runtime, testBuild) {
   const output = path.join(DESKTOP, 'release', testBuild ? 'test' : 'user');
+  const stage = path.join(output, 'win-unpacked');
+  const resources = path.join(stage, 'resources');
   fs.rmSync(output, { recursive: true, force: true });
-  await build({
-    projectDir: DESKTOP, publish: 'never', targets: Platform.WINDOWS.createTarget(['zip'], Arch.x64),
-    config: {
-      appId: 'tech.alkindy.nassaj', productName: 'Nassaj', npmRebuild: false,
-      electronDownload: { checksums: createRequire(import.meta.url)('electron/checksums.json') },
-      artifactName: `Nassaj-win32-x64${testBuild ? '-test' : ''}.\${ext}`,
-      directories: { output }, extraMetadata: { version: desktopVersion(version) },
-      files: ['*.cjs', '!*.test.cjs', 'screen/**'],
-      // electron-builder drops a `node_modules` at the root of `from`, so the parent folder is given.
-      extraResources: [{ from: path.dirname(runtime), to: '.', filter: [`${path.basename(runtime)}/**/*`] }],
-      win: { icon: path.join(ROOT, 'public', 'logo-256.png') },
-      electronFuses: fusesFor({ testBuild }),
-    },
-  });
-  assertPacked(runtime, path.join(output, 'win-unpacked', 'resources', 'runtime'));
-  return output;
+  fs.mkdirSync(resources, { recursive: true });
+  fs.renameSync(runtime, path.join(resources, 'runtime'));
+  copyLauncher(path.join(resources, 'launcher'));
+  // The installer is built elsewhere, from this folder alone.
+  writeSettings(resources, { version, testBuild });
+  fs.writeFileSync(path.join(resources, 'nassaj.ico'), await createIcon(path.join(ROOT, 'public', 'logo.svg')));
+  assertInstalledSize(stage);
+  return stage;
+}
+
+/** The staged folder as one file, for the machine that adds the window and builds the installer. */
+async function zip(stage, testBuild) {
+  const { default: JSZip } = await import('jszip');
+  const archive = new JSZip();
+  for (const { name, entry } of walk(stage)) if (entry.isFile()) archive.file(name, fs.readFileSync(path.join(stage, name)));
+  const file = path.join(path.dirname(stage), `Nassaj-win32-x64${testBuild ? '-test' : ''}.zip`);
+  await pipeline(archive.generateNodeStream({ streamFiles: true, compression: 'DEFLATE', compressionOptions: { level: 1 } }), fs.createWriteStream(file));
+  return file;
 }
 
 async function main(argv) {
@@ -229,11 +246,14 @@ async function main(argv) {
   try {
     const runtime = path.join(scratch, 'runtime');
     await buildApplication(source, scratch, runtime);
-    copySources(source, runtime);
-    await installPackages(runtime);
+    copyRuntimeFiles(source, runtime);
+    const packages = await installPackages(runtime);
     await addPinnedBinaries(scratch, runtime);
     sealRuntime(runtime);
-    console.log(`Staged ${source.version} (${source.commit}) in ${await packElectron(source, runtime, argv.includes('--test-build'))}`);
+    console.log(`${packages.length} packages, ${await assertRuntime(runtime, packages)} bytes in the runtime folder`);
+    const testBuild = argv.includes('--test-build');
+    const stage = await assemble(source, runtime, testBuild);
+    console.log(`Staged ${source.version} (${source.commit}) in ${stage}, without the window; ${await zip(stage, testBuild)}`);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }

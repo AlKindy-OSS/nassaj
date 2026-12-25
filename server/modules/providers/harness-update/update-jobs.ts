@@ -60,6 +60,8 @@ export interface RunResult {
   timedOut: boolean;
   /** False only when a timed-out POSIX process group could not be proven dead. */
   quiesced?: boolean;
+  /** Why the system did not start the program (`EACCES`, `ENOENT` …); absent once it started. */
+  spawnError?: string;
 }
 
 export interface InternalJob extends HarnessUpdateJob {
@@ -243,6 +245,7 @@ const FAILURE_MESSAGES_AR: Readonly<Record<string, string>> = Object.freeze({
   SNAPSHOT_LAYOUT_MISMATCH: 'بنية التثبيت لا تطابق المتوقَّع، فرُفض التحديث.',
   install_failed: 'فشل تثبيت أداة التشغيل.',
   install_timeout: 'تجاوز التثبيت المهلة المحدّدة فأُوقف.',
+  HARNESS_ALREADY_INSTALLED: 'ثُبّتت الأداة بطريقة أخرى أثناء التنزيل، فلم نغيّرها.',
   script_rejected: 'رُفض ملف التثبيت المنزَّل فلم يُشغَّل.',
   insufficient_space: 'المساحة الحرّة في مجلد المستخدم لا تكفي للتثبيت.',
   verifier_unavailable: 'أداة التحقق من التوقيع (gpgv) غير مثبّتة على الخادم، فلم يُثبَّت شيء.',

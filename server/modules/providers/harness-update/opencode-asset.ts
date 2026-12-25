@@ -24,7 +24,10 @@ import zlib from 'node:zlib';
 
 import { PINNED_VENDOR_DIGESTS } from '@/services/isolation/vendor-binary-integrity.js';
 
-import { copyFileHashed, fsyncPath, hashFile } from './snapshot/durable-fs.js';
+import { fsyncPath, isOwnerOnly, ownerUid } from '../../../platform/owner-only.js';
+
+import { isHeldFile, removeTree, whileHeld } from '../../../platform/held-files.js';
+import { copyFileHashed, hashFile } from './snapshot/durable-fs.js';
 import { snapshotError } from './snapshot/errors.js';
 import { assertJobId, restoreTempPath } from './snapshot/paths.js';
 
@@ -44,6 +47,8 @@ export interface ReleaseAssetSpec {
   entryName: string;
   /** Other regular entries the archive may carry (`any`: whatever they are named); read past, never written. */
   skipEntries?: readonly string[] | 'any';
+  /** The archive may list its folders; they are read past, never created. */
+  skipFolders?: true;
   binarySha256?: string;
   version: string;
   maxUncompressedBytes: number;
@@ -70,6 +75,8 @@ export const OPENCODE_COMPAT_ASSET: PinnedAssetSpec = Object.freeze({
 export interface AssetInstallOptions {
   jobId: string;
   destPath: string;
+  /** Given for a first install: a file at `destPath` is refused (ASSET_PLACE_TAKEN), and this is called once ours is there. */
+  onFirstPlaced?: () => void;
   readVersion: (binaryPath: string) => string | null | Promise<string | null>;
   spec?: ReleaseAssetSpec;
   fetchImpl?: typeof fetch;
@@ -126,18 +133,29 @@ function assertAllowedUrl(raw: string, spec: AllowedFetchSpec): void {
   if (!ok) throw snapshotError('ASSET_HOST_NOT_ALLOWED');
 }
 
-/** Follows at most `maxRedirects` redirects, every hop on the allowlist; returns the 200. */
+/** One request with a deadline for its answer. The body that follows has the caller's deadline alone, however slow it is. */
+async function fetchHop(url: string, fetchImpl: typeof fetch, signal: AbortSignal, hopTimeoutMs: number): Promise<Response> {
+  const waiting = new AbortController();
+  const timer = setTimeout(() => waiting.abort(), hopTimeoutMs);
+  const hopSignal = AbortSignal.any([waiting.signal, signal]);
+  try {
+    return await withAbort(fetchImpl(url, { redirect: 'manual', signal: hopSignal }), hopSignal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Follows at most `maxRedirects` redirects, every hop on the allowlist; returns the 200. `signal` also ends its body. */
 export async function fetchAllowed(
   spec: AllowedFetchSpec,
   fetchImpl: typeof fetch,
-  signal?: AbortSignal,
+  signal: AbortSignal,
   hopTimeoutMs: number = FETCH_HOP_TIMEOUT_MS,
 ): Promise<Response> {
   let url = spec.url;
   for (let hop = 0; ; hop += 1) {
     assertAllowedUrl(url, spec);
-    const hopSignal = AbortSignal.any([AbortSignal.timeout(hopTimeoutMs), ...(signal ? [signal] : [])]);
-    const res = await withAbort(fetchImpl(url, { redirect: 'manual', signal: hopSignal }), hopSignal);
+    const res = await fetchHop(url, fetchImpl, signal, hopTimeoutMs);
     if (!REDIRECT_STATUSES.has(res.status)) {
       if (res.status !== 200) throw snapshotError('ASSET_HTTP_STATUS');
       return res;
@@ -205,18 +223,22 @@ function octal(buf: Buffer, start: number, end: number): number {
   return parseInt(text, 8);
 }
 
-/** Parsed and validated ustar header: only a regular file with a safe name passes. */
-export function parseTarHeader(block: Buffer): { name: string; size: number } {
+const FOLDER = '5';
+
+/** Parsed and validated ustar header: only a regular file with a safe name passes, or an empty folder entry. */
+export function parseTarHeader(block: Buffer): { name: string; size: number; isFolder: boolean } {
   let sum = 0;
   for (let i = 0; i < BLOCK; i += 1) sum += i >= 148 && i < 156 ? 0x20 : block[i];
   if (sum !== octal(block, 148, 156)) throw snapshotError('ASSET_ARCHIVE_INVALID');
   const type = String.fromCharCode(block[156]);
-  if (type !== '0' && type !== '\0') throw snapshotError('ASSET_ENTRY_UNSAFE');
+  if (type !== '0' && type !== '\0' && type !== FOLDER) throw snapshotError('ASSET_ENTRY_UNSAFE');
   const base = cString(block, 0, 100);
   const prefix = cString(block, 257, 262) === 'ustar' ? cString(block, 345, 500) : '';
   const name = prefix ? `${prefix}/${base}` : base;
   if (!name || path.isAbsolute(name) || name.split('/').includes('..')) throw snapshotError('ASSET_ENTRY_UNSAFE');
-  return { name, size: octal(block, 124, 136) };
+  const size = octal(block, 124, 136);
+  if (type === FOLDER && size > 0) throw snapshotError('ASSET_ENTRY_UNSAFE');
+  return { name, size, isFolder: type === FOLDER };
 }
 
 /** Writable tar consumer that extracts the single expected entry to `outFile`. */
@@ -288,8 +310,12 @@ class SingleEntryExtractor extends Writable {
       this.state = 'end';
       return;
     }
-    const { name, size } = parseTarHeader(block);
-    const { entryName, skipEntries } = this.spec;
+    const { name, size, isFolder } = parseTarHeader(block);
+    const { entryName, skipEntries, skipFolders } = this.spec;
+    if (isFolder) {
+      if (!skipFolders) throw snapshotError('ASSET_ENTRY_UNSAFE');
+      return; // The next header follows at once.
+    }
     const skipped = name !== entryName && (skipEntries === 'any' || (skipEntries?.includes(name) ?? false));
     if (name !== entryName && !skipped) throw snapshotError('ASSET_ENTRY_NAME_MISMATCH');
     if (this.seen.has(name)) throw snapshotError('ASSET_ENTRY_DUPLICATE');
@@ -332,7 +358,10 @@ function makeStagingDir(parent: string, jobId: string): string {
   const dir = path.join(parent, `nassaj-harness-${jobId}`);
   fs.mkdirSync(dir, { mode: 0o700 });
   const st = fs.lstatSync(dir);
-  if (!st.isDirectory() || st.uid !== process.getuid?.() || (st.mode & 0o077) !== 0) {
+  const isPrivate = process.platform === 'win32'
+    ? isOwnerOnly(dir, st, { uid: ownerUid(), mode: 0o700 })
+    : st.uid === process.getuid?.() && (st.mode & 0o077) === 0;
+  if (!st.isDirectory() || !isPrivate) {
     throw new Error('staging directory is not private');
   }
   return dir;
@@ -346,14 +375,28 @@ async function verifyExtracted(bin: string, spec: ReleaseAssetSpec, readVersion:
   return sha256;
 }
 
-function installOver(bin: string, dest: string, jobId: string, sha: string): void {
+/** Moves `tmp` to `dest` only when nothing is there: a hard link never replaces a file. */
+function moveToEmptyPlace(tmp: string, dest: string): void {
+  try {
+    fs.linkSync(tmp, dest);
+    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw snapshotError('ASSET_PLACE_TAKEN');
+  }
+  // A drive without hard links: look, then rename.
+  if (fs.lstatSync(dest, { throwIfNoEntry: false })) throw snapshotError('ASSET_PLACE_TAKEN');
+  fs.renameSync(tmp, dest);
+}
+
+async function installOver(bin: string, sha: string, { destPath: dest, jobId, onFirstPlaced }: AssetInstallOptions): Promise<void> {
   const tmp = restoreTempPath(dest, jobId);
   fs.rmSync(tmp, { force: true });
   try {
     if (copyFileHashed(bin, tmp, INSTALLED_MODE).sha256 !== sha) throw snapshotError('ASSET_DIGEST_MISMATCH');
-    fs.renameSync(tmp, dest);
+    await whileHeld(() => (onFirstPlaced ? moveToEmptyPlace(tmp, dest) : fs.renameSync(tmp, dest)));
+    onFirstPlaced?.();
   } finally {
-    fs.rmSync(tmp, { force: true });
+    await whileHeld(() => fs.rmSync(tmp, { force: true }));
   }
   fsyncPath(path.dirname(dest));
 }
@@ -374,8 +417,9 @@ export async function installCompatAsset(opts: AssetInstallOptions): Promise<voi
     const bin = path.join(staging, path.basename(spec.entryName));
     await extractSingleEntry(tarball, bin, spec);
     const sha256 = await verifyExtracted(bin, spec, opts.readVersion);
-    installOver(bin, opts.destPath, opts.jobId, sha256);
+    await installOver(bin, sha256, opts);
   } finally {
-    fs.rmSync(staging, { recursive: true, force: true });
+    // What another program still holds on Windows goes at the next start; the result of the install stands.
+    await removeTree(staging).catch((error: unknown) => { if (!isHeldFile(error)) throw error; });
   }
 }

@@ -32,24 +32,11 @@ async function describePage(page, secrets) {
   return `window ${page.url()} ${JSON.stringify(facts)}\n${redact(text ?? '', secrets).slice(0, PAGE_TEXT)}`;
 }
 
-/** The windows of the application itself; one whose page never answered is missing from the browser tools. */
-const windowStates = ({ BrowserWindow }) => BrowserWindow.getAllWindows().map((window) => ({
-  url: window.webContents.getURL(), loading: window.webContents.isLoading(), visible: window.isVisible(),
-}));
-
-async function describeWindows(app) {
-  const late = new Promise((resolve) => { setTimeout(resolve, PAGE_TIMEOUT_MS, 'the application does not answer').unref(); });
-  const states = app.evaluate(windowStates).catch((error) => error.message);
-  return `application windows ${JSON.stringify(await Promise.race([states, late]))}`;
-}
-
-/** Record what every window of `app` reports from now on; `pages()` adds what is open at that moment. */
-export function watchApplication(app, secrets) {
+/** Record what every page of `context` reports from now on; `pages()` adds what is open at that moment. */
+export function watchPages(context, secrets) {
   const events = [];
-  const output = [];
   const started = Date.now();
   const note = (text) => { if (events.length < MAX_EVENTS) events.push(`+${Date.now() - started} ms ${text}`); };
-  const context = app.context();
   const watchPage = (page) => {
     page.on('crash', () => note(`page crashed: ${page.url()}`));
     page.on('websocket', (socket) => socket.on('socketerror', (error) => note(`socket error: ${socket.url()} ${error}`)));
@@ -62,11 +49,9 @@ export function watchApplication(app, secrets) {
   context.on('response', (response) => {
     if (response.status() >= 400) note(`answer ${response.status()}: ${response.request().method()} ${response.url()}`);
   });
-  for (const stream of [app.process().stdout, app.process().stderr]) stream?.on('data', (chunk) => output.push(String(chunk)));
   return {
-    pages: async () => (await Promise.all([describeWindows(app), ...app.windows().map((page) => describePage(page, secrets))])).join('\n'),
+    pages: async () => (await Promise.all(context.pages().map((page) => describePage(page, secrets)))).join('\n') || 'no page is open',
     events: () => events.join('\n') || 'none',
-    output: () => output.join('') || 'empty',
   };
 }
 

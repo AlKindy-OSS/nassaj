@@ -45,7 +45,7 @@ on by an administrator.
 
 ## Requirements
 
-- A Linux server. The project is built and tested on Linux.
+- A Linux server, or a Windows computer (beta, see [Windows](#windows-beta)).
 - Node.js 22 or 24, as declared in [package.json](package.json). The installer brings its own copy.
   DeepSeek Harness needs 24.9 or later.
 - Git.
@@ -83,6 +83,16 @@ ssh -L 3001:127.0.0.1:3001 you@your-server
 
 You can [read the script](https://github.com/AlKindy-OSS/nassaj/releases/latest/download/install.sh)
 first. It checks every download against a checksum fixed in the release.
+
+## Windows (beta)
+
+For 64-bit Windows 10 (1809 or later) and Windows 11, without a server. Releases that include it list the file
+`Nassaj-Setup-x64.exe`; not every release does. Take it from the newest one that lists it, on the
+[releases page](https://github.com/AlKindy-OSS/nassaj/releases). It needs no administrator rights and updates itself.
+Claude Code and OpenCode work in it; the other agents do not yet.
+
+The installer is not signed, so Windows shows a warning: choose **More info**, then **Run anyway**. Some computers,
+for example with Smart App Control, block it completely.
 
 ## First run
 

@@ -15,6 +15,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { offersFor } from '../../../../../../hooks/__fixtures__/harnessInstallOffers';
 import type { HarnessSnapshotSummary, HarnessVersionStatus as WireStatus } from '../../../../../../../shared/harness-update.contract';
 
 vi.mock('react-i18next', () => ({
@@ -30,7 +31,9 @@ vi.mock('react-i18next', () => ({
 
 const fetchMock = vi.fn();
 vi.mock('../../../../../../utils/api', () => ({
-  authenticatedFetch: (...args: unknown[]) => fetchMock(...args),
+  authenticatedFetch: (url: string, ...rest: unknown[]) => (url.endsWith('/install-offers')
+    ? Promise.resolve({ ok: true, status: 200, json: async () => offersFor('linux') })
+    : fetchMock(url, ...rest)),
 }));
 
 import HarnessVersionSection from './HarnessVersionSection';

@@ -393,7 +393,8 @@ test('B-1394: index.js wires the drain to the soft pause, the drain\'s own count
   assert.match(index, /scheduled: scheduledMessagesService\.drainBlockingDeliveries\(\)/);
   assert.match(index, /scheduledMessagesService\.guardTurnLaunch\(/);
   // The drain's own count (ghost-detach aware) feeds both the wait and the blocker probe.
-  assert.match(index, /countActiveSessionsByProvider: \(\) => \(\{\s*\.\.\.drainSessionCounts\(\),/);
+  assert.match(index, /countDrainBlockers = \(\) => \(\{\s*\.\.\.drainSessionCounts\(\),/);
+  assert.match(index, /countActiveSessionsByProvider: countDrainBlockers,/);
 });
 
 test('B-1132: index.js starts the background-hold proof after the prestage step and before the ADR-257 mark', () => {

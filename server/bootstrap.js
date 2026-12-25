@@ -217,7 +217,7 @@ export async function bootstrapServer(options = {}) {
         return import('./application.js');
     }
     loadBootstrapConfiguration(projectPath);
-    desktop?.activate();
+    await desktop?.activate();
     const moduleDirectory = path.dirname(fileURLToPath(import.meta.url));
     const hasReleaseApplication = fs.existsSync(path.join(moduleDirectory, 'application.js'));
     const applicationPath = path.join(moduleDirectory, hasReleaseApplication ? 'application.js' : 'index.js');

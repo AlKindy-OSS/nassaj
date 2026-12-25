@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { offersFor } from '../../../../hooks/__fixtures__/harnessInstallOffers';
 import arSettings from '../../../../i18n/locales/ar/settings.json';
 
 type Dict = Record<string, unknown>;
@@ -22,7 +23,13 @@ vi.mock('../../../auth/context/AuthContext', () => ({
 }));
 
 const fetchMock = vi.fn();
-vi.mock('../../../../utils/api', () => ({ authenticatedFetch: (...args: unknown[]) => fetchMock(...args) }));
+/** The offers of this computer; null = the request fails. */
+let offers: unknown = null;
+vi.mock('../../../../utils/api', () => ({
+  authenticatedFetch: async (url: string, ...rest: unknown[]) => (url.endsWith('/install-offers')
+    ? { ok: Boolean(offers), status: offers ? 200 : 500, json: async () => offers }
+    : fetchMock(url, ...rest)),
+}));
 
 vi.mock('../../../auth', () => ({ useAuth: () => ({ user: { role, id: 4 } }) }));
 vi.mock('./PeerRelayBudgetSection', () => ({ default: () => null }));
@@ -64,7 +71,7 @@ const all = () => screen.findByRole('button', { name: 'تحديث الكل (3)' 
 let current: unknown = null;
 beforeEach(() => {
   sessionStorage.clear();
-  current = null; role = 'owner';
+  current = null; role = 'owner'; offers = offersFor('linux');
   fetchMock.mockReset().mockImplementation(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/codex/version-status')) return reply(version('codex'));
     if (url.endsWith('/codex/update')) return { ...reply({}), status: 403, ok: false };
@@ -271,5 +278,32 @@ describe('Section caveats (nothing removed)', () => {
     expect(arSettings.harnessBatch.notes.rollback).toContain('نسخة');
     expect(arSettings.harnessBatch.description).not.toContain('بدوره');
     expect(arSettings.harnessBatch.error.unknown).toContain('دون إعادة تشغيله');
+  });
+});
+
+describe('update all follows the update offer (ADR-276 D10)', () => {
+  it('Windows: no update-all button; the rows say that Nassaj does not update them', async () => {
+    offers = offersFor('windows');
+    render(<SystemSettingsTab />);
+    expect(await screen.findByText(arSettings.harnessBatch.noneHere)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /تحديث الكل/ })).toBeNull();
+    expect(screen.queryByText(arSettings.harnessBatch.none)).toBeNull();
+    expect(calls()).toHaveLength(0);
+  });
+
+  it('counts only the agents that Nassaj can update here', async () => {
+    offers = offersFor('linux', { claude: { update: { state: 'unavailable' } } });
+    render(<SystemSettingsTab />);
+    expect(await screen.findByRole('button', { name: 'تحديث الكل (2)' })).toBeTruthy();
+  });
+
+  it('offers not readable: update all stays off, says why, and "check all" reads them again', async () => {
+    offers = null;
+    render(<SystemSettingsTab />);
+    expect(await screen.findByText(arSettings.harnessBatch.offersFailed)).toBeTruthy();
+    expect((screen.getByRole('button', { name: /تحديث الكل/ }) as HTMLButtonElement).disabled).toBe(true);
+    offers = offersFor('linux');
+    fireEvent.click(screen.getByRole('button', { name: 'فحص الكل' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'تحديث الكل (3)' }) as HTMLButtonElement).disabled).toBe(false));
   });
 });

@@ -24,6 +24,7 @@
 import os from 'node:os';
 import path from 'node:path';
 
+import { terminalProgram } from '../platform/terminal-command.js';
 import { findWindowsProgram } from '../platform/windows-programs.js';
 
 import {
@@ -253,12 +254,12 @@ export function tryResolveHarnessBinary(idOrAlias: string): string | null {
   }
 }
 
-/** POSIX single-quote for a PTY command line (`'…'`, embedded `'` escaped). */
+/** The program at `filePath` as the beginning of a PTY command line (bash, or PowerShell on Windows). */
 export function shellQuoteBinary(filePath: string): string {
-  return `'${filePath.replace(/'/g, `'\\''`)}'`;
+  return terminalProgram(filePath);
 }
 
-/** The shell-quoted resolved path, for PTY command lines. Throws when unresolved. */
+/** The resolved path as the beginning of a PTY command line. Throws when unresolved. */
 export function quotedHarnessBinary(idOrAlias: string): string {
   return shellQuoteBinary(resolveHarnessBinary(idOrAlias));
 }

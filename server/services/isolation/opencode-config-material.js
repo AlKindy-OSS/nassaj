@@ -32,6 +32,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { renameOverReadOnly } from '../../platform/replace-read-only.js';
+
 import { localModelProviderBlocks } from './local-model-config.js';
 import {
   LOCAL_INSTRUCTION_TIER,
@@ -406,7 +408,7 @@ function materializeOpenCodeConfigUnlocked(configDir, options = {}) {
     // before rename, so there is no writable final-path window.
     fs.writeFileSync(tmpPath, expected, { mode: 0o600, flag: 'wx' });
     fs.chmodSync(tmpPath, mode);
-    fs.renameSync(tmpPath, targetPath);
+    renameOverReadOnly(tmpPath, targetPath);
   } catch (err) {
     if (tmpPath) {
       try { fs.rmSync(tmpPath, { force: true }); } catch { /* best effort */ }

@@ -7,6 +7,7 @@
 // B-1349: FIRST import — HOME becomes a /var/tmp sandbox before anything reads it.
 import { SANDBOX_HOME } from '@/shared/__tests__/sandbox-home.js';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, test } from 'node:test';
@@ -15,6 +16,7 @@ import { HarnessBinaryUnresolvedError } from '@/shared/harness-binaries.js';
 
 import { HARNESS_INSTALL_INFO } from '../../../../shared/harness-install.contract.js';
 
+import { tarGz } from './__tests__/release-tarball.js';
 import { HARNESS_INSTALL_SOURCES, type ScriptInstallSource } from './install-sources.js';
 import {
   _setInstallTestDeps,
@@ -314,7 +316,7 @@ test('C3/C8: refusals happen before any job, download or lease', () => {
   assert.throws(() => startHarnessInstall('codex', { userId: 1 }), { code: 'PLATFORM_MODE_UNSUPPORTED', statusCode: 403 });
   setDeps({});
   assert.throws(() => startHarnessInstall('glm', { userId: 1 }), { code: 'HARNESS_NOT_INSTALLABLE' });
-  acquireHarnessLease('codex', 'other-job');
+  acquireHarnessLease('codex', 'other-job', 'harness-update');
   assert.throws(() => startHarnessInstall('codex', { userId: 1 }),
     (e: { code?: string; details?: { activeJobId?: string } }) =>
       e.code === 'HARNESS_UPDATE_IN_PROGRESS' && e.details?.activeJobId === 'other-job');
@@ -402,4 +404,77 @@ test('I-2: a nonzero installer exit still audits the downloaded script sha256', 
   assert.equal(failed?.metadata.cause, 'nonzero_exit');
   assert.equal(failed?.metadata.exitCode, 3);
   assert.match(String(failed?.metadata.sha256), /^[0-9a-f]{64}$/u);
+});
+
+test('T-2255: a codex that the user installed during the download stays, and the script never runs', async () => {
+  const mine = path.join(SANDBOX_HOME, '.local', 'bin', 'codex');
+  let ran = false;
+  const script = scriptFetch(SCRIPT);
+  setDeps({
+    fetchImpl: (async (url: string | URL) => {
+      fs.mkdirSync(path.dirname(mine), { recursive: true });
+      fs.writeFileSync(mine, 'mine');
+      return script(url);
+    }) as typeof fetch,
+    runCommand: async () => { ran = true; return { code: 0, stdout: '', stderr: '', timedOut: false }; },
+  });
+  const job = startHarnessInstall('codex', { userId: 1 });
+  await job.done;
+  assert.equal(getHarnessUpdateJob(job.jobId)?.error?.code, 'HARNESS_ALREADY_INSTALLED');
+  assert.equal(ran, false);
+  assert.equal(fs.readFileSync(mine, 'utf8'), 'mine');
+});
+
+const OPENCODE = path.join(SANDBOX_HOME, '.opencode', 'bin', 'opencode');
+
+/** One real asset install; `beforePlacing` runs after the last check of the download. */
+async function installAsset(beforePlacing: () => void) {
+  const program = Buffer.from('opencode program');
+  const archive = tarGz([{ name: 'opencode', data: program }]);
+  const digest = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+  setDeps({
+    installCompatAsset,
+    newestOpenCodeAsset: async () => ({ ...OPENCODE_COMPAT_ASSET, size: archive.length,
+      tarballSha256: digest(archive), binarySha256: digest(program) }),
+    fetchImpl: (async () => new Response(new Uint8Array(archive), { headers: { 'content-length': String(archive.length) } })) as typeof fetch,
+    runVersion: async () => { beforePlacing(); return OPENCODE_COMPAT_ASSET.version; },
+  });
+  const job = startHarnessInstall('opencode', { userId: 1 });
+  await job.done;
+  return getHarnessUpdateJob(job.jobId)!;
+}
+
+for (const canLink of [true, false]) {
+  test(`T-2255: an opencode installed by hand just before ours stays (hard links: ${canLink})`, async (t) => {
+    if (!canLink) t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('no links'), { code: 'ENOTSUP' }); });
+    assert.equal((await installAsset(() => {})).status, 'succeeded');
+    assert.deepEqual(fs.readdirSync(path.dirname(OPENCODE)), ['opencode']);
+    assert.equal(fs.statSync(OPENCODE).nlink, 1);
+    fs.rmSync(OPENCODE);
+
+    const { status, error } = await installAsset(() => fs.writeFileSync(OPENCODE, 'mine'));
+    assert.deepEqual([status, error?.code], ['failed', 'HARNESS_ALREADY_INSTALLED']);
+    assert.equal(fs.readFileSync(OPENCODE, 'utf8'), 'mine');
+    assert.deepEqual(fs.readdirSync(path.dirname(OPENCODE)), ['opencode']);
+  });
+}
+
+test('T-2255: a second press for the same harness names the running job, whatever is on disk by then', async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let isPlaced = false;
+  setDeps({
+    installCompatAsset: async () => { isPlaced = true; await gate; },
+    resolveBinary: (id) => (isPlaced ? '/x/opencode' : notInstalled(id)()),
+  });
+  const first = startHarnessInstall('opencode', { userId: 1 });
+  const again = (id: string) => () => startHarnessInstall(id, { userId: 1 });
+  assert.throws(again('opencode'), { code: 'HARNESS_UPDATE_IN_PROGRESS', details: { activeJobId: first.jobId } });
+  await new Promise(setImmediate);
+  assert.equal(isPlaced, true);
+  assert.throws(again('opencode'), { code: 'HARNESS_UPDATE_IN_PROGRESS', details: { activeJobId: first.jobId } });
+  isPlaced = false;
+  assert.throws(again('codex'), { code: 'HARNESS_INSTALL_SLOT_BUSY', details: { activeJobId: first.jobId } });
+  release();
+  await first.done;
 });

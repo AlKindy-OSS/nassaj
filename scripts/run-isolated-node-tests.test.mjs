@@ -93,6 +93,6 @@ test('every test that compiles and boots the packaged server runs alone (B-2172)
   const folder = 'server/platform/__tests__';
   const packaged = readdirSync(folder).filter(name => /\.test\.[jt]s$/.test(name)
     && readFileSync(path.join(folder, name), 'utf8').includes('buildPackagedLayout')).map(name => `${folder}/${name}`);
-  assert.equal(packaged.length, 5);
+  assert.equal(packaged.length, 6);
   assert.deepEqual(packaged.filter(file => !mustRunAlone(file, serialFileSet({}))), []);
 });

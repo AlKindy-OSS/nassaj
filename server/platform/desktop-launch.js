@@ -6,8 +6,8 @@ import Database from 'better-sqlite3';
 
 import { resolveDatabaseFilePath } from '../modules/database/database-path.js';
 
-import { prepareDesktopDatabase } from './desktop-database-guard.js';
-import { connectLauncherChannel } from './desktop-launcher-channel.js';
+import { markDatabasePreparation, needsDatabasePreparation, prepareDesktopDatabase } from './desktop-database-guard.js';
+import { announceDesktopPreparation, connectLauncherChannel } from './desktop-launcher-channel.js';
 import { activateDesktopProfile, assertDesktopEnvironment, assertDesktopLaunch } from './desktop-profile.js';
 
 const LOCK_FILE = 'desktop-instance.lock';
@@ -39,13 +39,17 @@ export function beginDesktopLaunch({ projectPath, env = process.env }) {
     // Read before `.env`: only the launcher can say that the user confirmed a rollback.
     const restore = env.NASSAJ_DESKTOP_RESTORE_DATABASE === '1';
     return {
-        activate() {
+        async activate() {
             assertDesktopEnvironment(env);
             const databasePath = resolveDatabaseFilePath(env);
             activateDesktopProfile({ dataLock: lockDataDirectory(path.dirname(databasePath)) });
             connectLauncherChannel();
             const { version } = JSON.parse(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8'));
-            prepareDesktopDatabase({ databasePath, appVersion: version, restore });
+            const request = { databasePath, appVersion: version, restore };
+            if (needsDatabasePreparation(request)) {
+                await announceDesktopPreparation({ finished: markDatabasePreparation(databasePath) });
+            }
+            prepareDesktopDatabase(request);
         },
     };
 }

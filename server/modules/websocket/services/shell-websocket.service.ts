@@ -771,14 +771,21 @@ function ptyHarnessCli(id: HarnessBinaryId): string {
 }
 
 /**
- * Leading command token → registry harness for the fixed provider-login
- * commands. claude is absent on purpose: a claude PTY's bare `claude` is the
+ * T-2255: OpenCode's background service has one fixed port for the whole computer and outlives its
+ * command, so the first member's service stops every other member's sign-in and terminal. With this
+ * flag the command has a server of its own, on a free port, that ends with it.
+ */
+const OPENCODE_OWN_SERVER = '--standalone';
+
+/**
+ * Leading command token → registry harness (and the flags its terminal always
+ * gets) for the fixed provider-login commands. claude is absent on purpose: a claude PTY's bare `claude` is the
  * managed launcher shim (installManagedClaudeTerminalEnv), which execs the
  * registry-resolved real binary. codex runs its frozen launch identity.
  */
-const PTY_LOGIN_COMMAND_HARNESS: ReadonlyMap<string, HarnessBinaryId> = new Map([
-  ['agy', 'antigravity'],
-  ['opencode', 'opencode'],
+const PTY_LOGIN_COMMAND_HARNESS: ReadonlyMap<string, Readonly<{ harness: HarnessBinaryId; flags: readonly string[] }>> = new Map([
+  ['agy', { harness: 'antigravity', flags: [] }],
+  ['opencode', { harness: 'opencode', flags: [OPENCODE_OWN_SERVER] }],
 ]);
 
 type CodexLaunchIdentity = ReturnType<typeof acquireCodexLaunchIdentity>;
@@ -792,8 +799,8 @@ export function isCodexLoginCommand(command: string): boolean {
  * THE one place a fixed provider-login command (already validated against
  * PROVIDER_LOGIN_COMMAND_ALLOWLIST by the caller) becomes a PTY command line:
  * its leading harness token is replaced by the quoted registry path, or — for
- * codex — by the frozen launch identity's executable (T-1872). Any other
- * command is returned unchanged.
+ * codex — by the frozen launch identity's executable (T-1872); opencode gets a
+ * server of its own. Any other command is returned unchanged.
  */
 export function materializeProviderLoginCommand(
   command: string,
@@ -802,8 +809,8 @@ export function materializeProviderLoginCommand(
   if (!ALL_PROVIDER_LOGIN_COMMANDS.has(command.trim())) return command;
   const [head, ...rest] = command.trim().split(' ');
   if (head === 'codex') return codexShellCommand(codexIdentity, rest);
-  const harness = PTY_LOGIN_COMMAND_HARNESS.get(head);
-  return harness ? [ptyHarnessCli(harness), ...rest].join(' ') : command;
+  const login = PTY_LOGIN_COMMAND_HARNESS.get(head);
+  return login ? [ptyHarnessCli(login.harness), ...rest, ...login.flags].join(' ') : command;
 }
 
 const LINK_MODE_REFUSAL_CODES = new Set(['LINK_MODE_KEY_MISSING', 'LINK_MODE_RECORD_UNREADABLE']);
@@ -847,6 +854,10 @@ function refuseLocalCodexTerminal(ws: WebSocket, sessionId: string | null | unde
   ws.send(JSON.stringify({ type: 'error', code: refusal.code, message: refusal.message }));
   return true;
 }
+
+/** Runs `fresh` when `resume` fails; the PowerShell of Windows does not know `||`. */
+const orElse = (resume: string, fresh: string): string =>
+  (usesWindowsTerminal() ? `${resume}; if ($LASTEXITCODE -ne 0) { ${fresh} }` : `${resume} || ${fresh}`);
 
 /**
  * Resolves provider command line for plain shell and agent-backed shell modes.
@@ -894,7 +905,7 @@ export function buildShellCommand(
     if (initialCommand) {
       return materializeProviderLoginCommand(initialCommand);
     }
-    const opencode = ptyHarnessCli('opencode');
+    const opencode = `${ptyHarnessCli('opencode')} ${OPENCODE_OWN_SERVER}`;
     if (hasSession && sessionId) {
       return `${opencode} --session "${sessionId}"`;
     }
@@ -912,17 +923,14 @@ export function buildShellCommand(
     }
     const agy = ptyHarnessCli('antigravity');
     if (hasSession && sessionId) {
-      return `${agy} --conversation "${sessionId}" || ${agy}`;
+      return orElse(`${agy} --conversation "${sessionId}"`, agy);
     }
     return agy;
   }
 
   // The Claude harness PTY (also any id without a PTY branch of its own).
   if (hasSession && sessionId) {
-    if (os.platform() === 'win32') {
-      return `claude --resume "${sessionId}"; if ($LASTEXITCODE -ne 0) { claude }`;
-    }
-    return `claude --resume "${sessionId}" || claude`;
+    return orElse(`claude --resume "${sessionId}"`, 'claude');
   }
   return initialCommand ? initialCommand : 'claude';
 }

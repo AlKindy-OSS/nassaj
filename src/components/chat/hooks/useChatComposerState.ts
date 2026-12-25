@@ -97,7 +97,7 @@ import {
 } from '../utils/btwCommand';
 import { isArabicCodexSideAlias, normalizeArabicSlashCommand } from '../utils/commandLocalization';
 import { clearPendingCodexPermissionStamp, writePendingCodexPermissionStamp } from '../utils/codexPermissionMode';
-import { isReservedSteerCommand, parseSteerText } from '../utils/steerCommand';
+import { isReservedSteerCommand, isSameSteerDraft, parseSteerText } from '../utils/steerCommand';
 import { getImageLimits, subscribeStoragePolicy } from '../../../utils/storagePolicy';
 
 import { resolveStickyEffortMode } from './stickyEffortMode';
@@ -1935,7 +1935,7 @@ export function useChatComposerState({
         // Only what was sent leaves: attachments added or text typed meanwhile stay.
         if (sentImages.length > 0) setAttachedImages((prev) => prev.filter((file) => !sentImages.includes(file)));
         if (sentFiles.length > 0) setAttachedFiles((prev) => prev.filter((file) => !sentFiles.includes(file)));
-        if (inputValueRef.current === sentInput) clearComposerInput();
+        if (isSameSteerDraft(inputValueRef.current, sentInput)) clearComposerInput();
         return;
       }
 

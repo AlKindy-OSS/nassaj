@@ -10,7 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { installComponents, missingComponents } = require('./component.cjs');
+const { agreeToComponents, installComponents, isComponentAgreed, missingComponents } = require('./component.cjs');
 
 const NAME = '@fixture/component';
 
@@ -38,7 +38,7 @@ async function workspace(t, { served = (archive) => archive, version = '1.2.3' }
     tarballUrl: `http://127.0.0.1:${server.address().port}/component.tgz`, installPath: `node_modules/${NAME}`,
   }]));
   const target = path.join(runtime, 'node_modules', NAME);
-  return { runtime, target, server, leftovers: () => fs.existsSync(path.dirname(target)) ? fs.readdirSync(path.dirname(target)) : [] };
+  return { root, runtime, target, server, requests: () => requests, leftovers: () => fs.existsSync(path.dirname(target)) ? fs.readdirSync(path.dirname(target)) : [] };
 }
 
 test('the missing package is named, installed once, and not asked for again', async (t) => {
@@ -95,4 +95,48 @@ test('offline, a refusing registry and a read-only folder each have their own re
 
 test('a source checkout has no list and asks for nothing', () => {
   assert.deepEqual(missingComponents(path.join(os.tmpdir(), 'nassaj-none')), []);
+});
+
+test('the agreement is remembered for a package and its source, whatever its version', async (t) => {
+  const { root, runtime } = await workspace(t);
+  const kept = path.join(root, 'kept');
+  assert.equal(isComponentAgreed(runtime, kept), false);
+  agreeToComponents(runtime, kept);
+  assert.equal(isComponentAgreed(runtime, kept), true);
+  const list = path.join(runtime, 'EXTERNAL_PACKAGES.json');
+  const [component] = JSON.parse(fs.readFileSync(list, 'utf8'));
+  const next = (change) => {
+    fs.writeFileSync(list, JSON.stringify([{ ...component, ...change }]));
+    return isComponentAgreed(runtime, kept);
+  };
+  assert.equal(next({ version: '9.9.9', integrity: 'sha512-other' }), true);
+  assert.equal(next({ tarballUrl: 'https://elsewhere.example/component.tgz' }), false);
+  assert.equal(next({ name: '@fixture/another' }), false);
+  fs.writeFileSync(path.join(kept, 'agreement.json'), 'damaged');
+  assert.equal(next({}), false);
+});
+
+test('an update puts the kept archive back offline, and another version replaces it', async (t) => {
+  const { root, runtime, target, server, requests } = await workspace(t);
+  const kept = path.join(root, 'kept');
+  let downloads = 0;
+  const install = () => installComponents(runtime, { fetch, kept, onDownload: () => { downloads += 1; } });
+  fs.mkdirSync(kept);
+  fs.writeFileSync(path.join(kept, 'older.tgz'), 'of the last version');
+  await install();
+  assert.deepEqual([downloads, requests()], [1, 1]);
+  const archives = fs.readdirSync(kept).filter((name) => name.endsWith('.tgz'));
+  assert.equal(archives.length, 1);
+  assert.notEqual(archives[0], 'older.tgz');
+
+  fs.rmSync(target, { recursive: true });
+  await new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
+  await install();
+  assert.equal(fs.readFileSync(path.join(target, 'lib', 'index.js'), 'utf8'), 'fixture');
+  assert.deepEqual([downloads, requests()], [1, 1]);
+
+  fs.rmSync(target, { recursive: true });
+  fs.appendFileSync(path.join(kept, archives[0]), 'x');
+  await assert.rejects(install(), /^Error: desktop_component_unreachable$/, 'a changed archive must not be unpacked');
+  assert.equal(downloads, 2);
 });

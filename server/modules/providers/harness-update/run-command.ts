@@ -3,15 +3,20 @@
  * moved out of update.service.ts for T-1871 so the snapshot flows share it).
  * A hard timeout SIGKILLs the whole POSIX process group, and the result is
  * resolved only once the group is proven dead (`quiesced`) — rollback must
- * never start while an updater child can still write the install.
+ * never start while an updater child can still write the install. Windows has no process
+ * group: there the tree is ended by taskkill, and only its success counts (ADR-276 D10).
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 
 // eslint-disable-next-line boundaries/no-unknown -- the root command service owns the canonical secret-stripping environment.
 import { cleanSpawnEnv } from '@/services/command-board-custom.js';
 import { ALL_HARNESS_UPDATERS_OFF_ENV } from '@/shared/harness-updater-switches.js';
 import { probeUserWorkflowUnits, type UserUnitProbe } from '@/modules/workflow-supervisor/index.js';
+
+import { killWindowsTree } from '../../../platform/kill-tree.js';
 
 import { hasLiveHarnessLaunch } from './spawn-admission.js';
 import type { RunResult } from './update-jobs.js';
@@ -97,9 +102,44 @@ function recordSpawn(groupId: number, onSpawn: (pid: number) => void): void {
   }
 }
 
+/** How long a program that taskkill ended may take to be gone. */
+const WINDOWS_EXIT_WAIT_MS = 10_000;
+
+/** Ends `child` with its children on Windows; true only when taskkill succeeded and all of them let go of its output. */
+async function endWindowsTree(child: ChildProcess): Promise<boolean> {
+  const closed = once(child, 'close').then(() => true, () => true);
+  const isRunning = child.exitCode === null && child.signalCode === null;
+  if (isRunning && !(await killWindowsTree(child.pid))) return false;
+  return Promise.race([closed, delay(WINDOWS_EXIT_WAIT_MS, false, { ref: false })]);
+}
+
 /** Hard cap on a single update child process. */
 export const UPDATE_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_CAPTURE_BYTES = 64 * 1024;
+
+/** `current` with `chunk` added, cut at MAX_CAPTURE_BYTES. */
+function appendBounded(current: string, chunk: unknown): string {
+  const marker = '\n[output truncated]';
+  const contentLimit = MAX_CAPTURE_BYTES - marker.length;
+  if (current.length >= contentLimit) {
+    return current.endsWith(marker) ? current : `${current.slice(0, contentLimit)}${marker}`;
+  }
+  const next = `${current}${String(chunk)}`;
+  return next.length <= contentLimit ? next : `${next.slice(0, contentLimit)}${marker}`;
+}
+
+/** Waits up to 2 seconds for a killed POSIX group to be gone. */
+async function waitForGroupDeath(groupId: number): Promise<boolean> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    try {
+      process.kill(-groupId, 0);
+    } catch {
+      return true;
+    }
+    await delay(20);
+  }
+  return false;
+}
 
 /** Default bounded command runner (spawn + hard timeout + SIGKILL). */
 export function runHarnessUpdateCommand(
@@ -114,44 +154,31 @@ export function runHarnessUpdateCommand(
     let stderr = '';
     let child: ReturnType<typeof spawn> | null = null;
     let groupId: number | null = null;
-    const appendBounded = (current: string, chunk: unknown) => {
-      const marker = '\n[output truncated]';
-      const contentLimit = MAX_CAPTURE_BYTES - marker.length;
-      if (current.length >= contentLimit) {
-        return current.endsWith(marker) ? current : `${current.slice(0, contentLimit)}${marker}`;
-      }
-      const next = `${current}${String(chunk)}`;
-      return next.length <= contentLimit
-        ? next
-        : `${next.slice(0, contentLimit)}${marker}`;
-    };
     const newSplitter = makeLineSplitter(opts.onLine);
     const outLines = newSplitter();
     const errLines = newSplitter();
+    let spawnError: string | undefined;
+    const notStarted = (err: unknown) => {
+      stderr = appendBounded(stderr, err instanceof Error ? err.message : String(err));
+      if (!child?.pid) spawnError = String((err as NodeJS.ErrnoException | null)?.code ?? 'unknown');
+      finish(null);
+    };
     const finish = (code: number | null, quiesced = true) => {
       if (settled) return;
       settled = true;
       outLines.flush();
       errLines.flush();
       clearTimeout(timer);
-      resolve({ code, stdout, stderr, timedOut, quiesced });
-    };
-    const waitForGroupDeath = async () => {
-      if (!timedOut || groupId === null || process.platform === 'win32') return true;
-      for (let attempt = 0; attempt < 100; attempt += 1) {
-        try {
-          process.kill(-groupId, 0);
-        } catch {
-          return true;
-        }
-        await new Promise((done) => setTimeout(done, 20));
-      }
-      return false;
+      resolve({ code, stdout, stderr, timedOut, quiesced, ...(spawnError ? { spawnError } : {}) });
     };
     const timer = setTimeout(() => {
       timedOut = true;
+      if (child?.pid && process.platform === 'win32') {
+        void endWindowsTree(child).then((ended) => finish(null, ended));
+        return;
+      }
       try {
-        if (child?.pid && process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL');
+        if (child?.pid) process.kill(-child.pid, 'SIGKILL');
         else child?.kill('SIGKILL');
       } catch {
         /* already gone */
@@ -164,12 +191,12 @@ export function runHarnessUpdateCommand(
         cwd: opts.cwd,
         env: opts.env,
         detached: process.platform !== 'win32',
+        windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       groupId = child.pid ?? null;
     } catch (err) {
-      stderr = appendBounded(stderr, err instanceof Error ? err.message : String(err));
-      finish(null);
+      notStarted(err);
       return;
     }
     if (groupId !== null && opts.onSpawn) recordSpawn(groupId, opts.onSpawn);
@@ -181,12 +208,12 @@ export function runHarnessUpdateCommand(
       stderr = appendBounded(stderr, b.toString());
       errLines.push(b.toString());
     });
-    child.on('error', (err) => {
-      stderr = appendBounded(stderr, err instanceof Error ? err.message : String(err));
-      finish(null);
-    });
+    child.on('error', notStarted);
     child.on('close', (code) => {
-      void waitForGroupDeath().then((quiesced) => finish(code, quiesced));
+      // Past the time limit on Windows, endWindowsTree above has the answer.
+      if (timedOut && process.platform === 'win32') return;
+      const ended = timedOut && groupId !== null ? waitForGroupDeath(groupId) : Promise.resolve(true);
+      void ended.then((quiesced) => finish(code, quiesced));
     });
   });
 }

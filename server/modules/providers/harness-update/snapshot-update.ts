@@ -105,7 +105,7 @@ export interface HarnessHold {
 
 /** Takes the in-process lease and the cross-process lock or throws 409 HARNESS_UPDATE_IN_PROGRESS. */
 export function holdHarness(rt: SnapshotRuntime, harness: string, jobId: string): HarnessHold {
-  const lease = acquireHarnessLease(harness, jobId, rt.now);
+  const lease = acquireHarnessLease(harness, jobId, 'harness-update', rt.now);
   if ('conflict' in lease) throw inProgress(harness, lease.conflict);
   let other: string | null;
   try {

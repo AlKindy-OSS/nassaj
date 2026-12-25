@@ -96,6 +96,29 @@ test('resolveClaudeCodeExecutablePath falls back to the configured command when 
   assert.equal(resolved, 'claude');
 });
 
+test('T-2255: on Windows a Claude missing from PATH is found where its installers put it', () => {
+  const official = 'C:\\Users\\op\\.local\\bin\\claude.exe';
+  const npm = 'C:\\Users\\op\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe';
+  const winget = 'C:\\Users\\op\\AppData\\Local\\Microsoft\\WinGet\\Links\\claude.exe';
+  const resolve = (runnable: string[], onPath = '', configured = 'claude') => resolveClaudeCodeExecutablePath(configured, {
+    platform: 'win32',
+    homedir: () => 'C:\\Users\\op',
+    env: { APPDATA: 'C:\\Users\\op\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\op\\AppData\\Local' },
+    execFileSync: (() => {
+      if (!onPath) throw new Error('INFO: Could not find files for the given pattern(s).');
+      return `${onPath}\r\n`;
+    }) as unknown as ResolveClaudeCodeExecutablePathDependencies['execFileSync'],
+    ...fsSeam({ runnable }),
+  });
+
+  assert.equal(resolve([official, npm, winget]), official);
+  assert.equal(resolve([npm, winget]), npm);
+  assert.equal(resolve([winget]), winget);
+  assert.equal(resolve([]), 'claude');
+  assert.equal(resolve([official], 'D:\\tools\\claude.exe'), 'D:\\tools\\claude.exe');
+  assert.equal(resolve([official], '', 'D:\\missing\\claude.exe'), 'D:\\missing\\claude.exe');
+});
+
 test('B-1091: a bare command absent from the process PATH resolves to ~/.local/bin/claude', () => {
   const localBin = '/home/op/.local/bin/claude';
 

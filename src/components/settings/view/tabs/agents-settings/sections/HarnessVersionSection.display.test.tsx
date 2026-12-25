@@ -11,6 +11,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { offersFor } from '../../../../../../hooks/__fixtures__/harnessInstallOffers';
 import type { HarnessVersionStatus as WireStatus } from '../../../../../../../shared/harness-update.contract';
 
 vi.mock('react-i18next', () => ({
@@ -45,7 +46,9 @@ const baseWire: WireStatus = {
 };
 
 function respond(body: unknown) {
-  fetchMock.mockImplementation(() => Promise.resolve({ ok: true, status: 200, json: async () => body } as Response));
+  fetchMock.mockImplementation((url: string) => Promise.resolve({
+    ok: true, status: 200, json: async () => (url.endsWith('/install-offers') ? offersFor('linux') : body),
+  } as Response));
 }
 
 async function renderSection(wire: WireStatus, viewerRole = 'member') {

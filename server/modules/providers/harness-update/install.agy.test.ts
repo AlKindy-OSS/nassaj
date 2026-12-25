@@ -263,7 +263,9 @@ test('F2: a timeout whose process group is not quiesced skips cleanup and keeps 
   assert.equal(isHarnessLeased('antigravity'), true, 'lease retained');
   assert.equal(fs.readdirSync(staging).length, 1, 'script dir kept for boot reconcile');
   setDeps({});
-  assert.throws(() => startHarnessInstall('codex', { userId: 1 }), { code: 'HARNESS_INSTALL_SLOT_BUSY' });
+  for (const id of ['codex', 'antigravity']) {
+    assert.throws(() => startHarnessInstall(id, { userId: 1 }), { code: 'HARNESS_INSTALL_STUCK', statusCode: 409 }, id);
+  }
 });
 
 test('ش4: free space below the minimum, or unreadable, fails insufficient_space before any download', async () => {
@@ -327,4 +329,17 @@ test('C4: the real launch resolver plus --version proves agy; an unreadable vers
   } finally {
     if (saved !== undefined) process.env.AGY_PATH = saved;
   }
+});
+
+test('T-2255: an agy that the user installed during the download stays, and the script never runs', async () => {
+  let ran = false;
+  const script = agyFetch();
+  setDeps({
+    fetchImpl: (async (url: string | URL) => { writeFile(BIN, 'mine'); return script(url); }) as typeof fetch,
+    runCommand: async () => { ran = true; return placeAgy()(); },
+  });
+  const done = await runAgy();
+  assert.equal(done.error?.code, 'HARNESS_ALREADY_INSTALLED');
+  assert.equal(ran, false);
+  assert.equal(fs.readFileSync(BIN, 'utf8'), 'mine');
 });

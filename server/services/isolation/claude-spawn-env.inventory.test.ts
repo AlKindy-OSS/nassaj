@@ -94,7 +94,8 @@ test('the Windows redaction check only probes Claude version and runs its own No
   const source = read('platform/windows-redaction.js');
   assert.deepEqual(source.match(new RegExp(SPAWNS, 'g')), ['spawn(', 'execFile(']);
   assert.ok(source.includes('spawn(process.execPath, [hookFile],'));
-  assert.ok(source.includes("execFile(resolveHarnessBinary('claude'), ['--version'],"));
+  assert.ok(source.includes("const program = resolveHarnessBinary('claude');"));
+  assert.ok(source.includes("execFile(program, ['--version'],"));
 });
 
 test('the raw-env detector catches both raw forms and ignores a guarded copy', () => {

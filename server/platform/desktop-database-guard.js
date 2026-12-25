@@ -22,6 +22,8 @@ import {
 import { fsyncPath } from './owner-only.js';
 
 export const DATABASE_BACKUPS = 'database-backups';
+/** Exists from the start of a preparation until its migrations are done, so an interrupted one is known. */
+const PREPARATION_MARK = 'desktop-preparing';
 const BACKUPS_KEPT = 3;
 const ERROR_PREFIX = 'desktop_database_backup';
 /** Bits of each version part; C <= 64 and D <= 999 are the ADR-276 D6 limits. The sum fits `user_version`. */
@@ -153,6 +155,28 @@ function restore(databasePath, appVersion, newerVersion) {
     fsyncPath(path.dirname(databasePath));
     fs.renameSync(incoming, databasePath);
     fsyncPath(path.dirname(databasePath));
+}
+
+const preparationMark = (databasePath) => path.join(path.dirname(databasePath), PREPARATION_MARK);
+
+/**
+ * True when this start copies or migrates the database, which can take longer than a start may:
+ * another version stamped it, or the last preparation did not finish. A start that will be refused
+ * prepares nothing.
+ */
+export function needsDatabasePreparation({ databasePath, appVersion, restore: restoreConfirmed = false }) {
+    if (!fs.existsSync(databasePath)) return false;
+    const current = readStamp(databasePath);
+    const stamp = encodeVersion(appVersion);
+    if (current > stamp) return restoreConfirmed;
+    return current < stamp || fs.existsSync(preparationMark(databasePath));
+}
+
+/** Note the preparation on the disk; the returned function removes the note once it is done. */
+export function markDatabasePreparation(databasePath) {
+    const mark = preparationMark(databasePath);
+    fs.writeFileSync(mark, '');
+    return () => fs.rmSync(mark, { force: true });
 }
 
 /**

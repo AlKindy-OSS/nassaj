@@ -157,7 +157,6 @@ describe('ClaudeStatus — starter vs viewer', () => {
         useSessionSteer({
           sessionId: SESSION_ID,
           currentUserId: 2, // viewer, not the starter (starterUserId: 1)
-          latestMessage: null,
           controlEvents,
           controlFrames,
           sendMessage: vi.fn(),
@@ -306,7 +305,6 @@ describe('ClaudeStatus — /steer hint on a second turn (T-1956 + B-1470)', () =
         useSessionSteer({
           sessionId: SESSION_ID,
           currentUserId: 1, // the starter
-          latestMessage: null,
           controlEvents,
           controlFrames,
           sendMessage: vi.fn(),

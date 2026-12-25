@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // Pure machine-release identity utility; does not import a runtime or database module.
 import { codexFingerprintFields } from '../../shared/codex-executable.js';
@@ -35,8 +36,9 @@ const digest = (value: unknown): string => `sha256:${crypto.createHash('sha256')
 const orderedDigest = (value: unknown): string => `sha256:${crypto.createHash('sha256')
   .update(JSON.stringify(value)).digest('hex')}`;
 
-const installedPackageVersion = (packageName: string): string => {
-  let directory = path.dirname(new URL(import.meta.url).pathname);
+/** The version of a package as the module at `moduleUrl` would load it. */
+export const installedPackageVersion = (packageName: string, moduleUrl: string = import.meta.url): string => {
+  let directory = path.dirname(fileURLToPath(moduleUrl));
   for (;;) {
     const packageFile = path.join(directory, 'node_modules', ...packageName.split('/'), 'package.json');
     if (fs.existsSync(packageFile)) {

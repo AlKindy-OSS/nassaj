@@ -953,23 +953,23 @@ describe('(4) PTY command lines start with the quoted registry path', async () =
   const q = (id: string) => registry.quotedHarnessBinary(id);
 
   test('provider login commands', () => {
-    const cases: Array<[string, string, string]> = [
-      ['opencode', 'opencode auth login', 'opencode'],
+    const cases: Array<[string, string, string, ...string[]]> = [
+      ['opencode', 'opencode auth login', 'opencode', '--standalone'],
       ['agy', 'agy', 'antigravity'],
     ];
-    for (const [provider, initialCommand, id] of cases) {
+    for (const [provider, initialCommand, id, ...added] of cases) {
       const command = build({ provider, initialCommand });
       assert.ok(command.startsWith(`${q(id)}`), `${initialCommand} → ${command}`);
-      assert.equal(command, [q(id), ...initialCommand.split(' ').slice(1)].join(' '));
+      assert.equal(command, [q(id), ...initialCommand.split(' ').slice(1), ...added].join(' '));
     }
   });
 
   test('interactive and resume commands', () => {
-    const cases: Array<[string, string]> = [
-      ['opencode', 'opencode'], ['agy', 'antigravity'], ['antigravity', 'antigravity'],
+    const cases: Array<[string, string, string]> = [
+      ['opencode', 'opencode', ' --standalone'], ['agy', 'antigravity', ''], ['antigravity', 'antigravity', ''],
     ];
-    for (const [provider, id] of cases) {
-      assert.equal(build({ provider }), q(id), provider);
+    for (const [provider, id, added] of cases) {
+      assert.equal(build({ provider }), `${q(id)}${added}`, provider);
       const resumed = build({ provider, hasSession: true, sessionId: 'abc-1' });
       assert.ok(resumed.startsWith(q(id)), resumed);
       assert.ok(!/(^|\|\| )(agy|opencode)\b/.test(resumed), `bare fallback in: ${resumed}`);

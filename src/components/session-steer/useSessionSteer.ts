@@ -23,8 +23,9 @@ import { readServerErrorCode } from '../chat/utils/serverErrorMessage';
  * WebSocketContext.tsx. اختبار مستخدمَين حقيقي (T-1903/1904 e2e) أثبت هذا
  * حرفياً: الخادم أرسل `steerable:true` ولم يظهر زرّ التوجيه للمشاهد إطلاقاً.
  *
- * `session-steer-result` يبقى على `latestMessage`: ردٌّ فرديٌّ لمُرسله فور
- * فعلٍ يُطلقه هو بنفسه (لا يتزاحم مع بثّ الدور نفسه بنفس الطريقة).
+ * B-2237 — `session-steer-result` يُستهلَك من السجلّ نفسه أيضاً: كان على
+ * `latestMessage` فابتلعه إطار بثٍّ لاحق في نفس الدفعة، فبقي النصّ المُرسَل في
+ * صندوق الكتابة حتى انتهاء مهلة الانتظار.
  */
 
 export type SteerSendOutcome =
@@ -48,7 +49,6 @@ export interface ControlFrameMapLike {
 export interface UseSessionSteerArgs {
   sessionId: string | null;
   currentUserId: number | null;
-  latestMessage: { type?: string; [key: string]: unknown } | null;
   controlEvents: ControlEventLogLike;
   /**
    * B-1449 — إطار `session-status` الأحدث لكل جلسة (حالة، لا حدثاً؛ نفس ما
@@ -205,6 +205,15 @@ function steerOutcome(result: SessionSteerResult, resent: boolean): SteerSendOut
   return { ok: false, code: result.code ?? 'internal_error', status: result.status };
 }
 
+/** Resolves the send waiting for this result; a replayed or foreign result is ignored. */
+function settleSteer(pending: Map<string, PendingSteer>, result: SessionSteerResult): void {
+  const waiting = pending.get(result.clientMsgId);
+  if (!waiting) return;
+  clearTimeout(waiting.timer);
+  pending.delete(result.clientMsgId);
+  waiting.resolve(steerOutcome(result, waiting.resent));
+}
+
 /**
  * T-1904 e2e (bug 3) — رموز رفضٍ تعني «الميزة أُطفئت أثناء الدور نفسه»، لا
  * فشلاً عابراً (سرعة مثلاً). عند وصول أيٍّ منها من `session-steer-result`
@@ -231,7 +240,6 @@ function generateClientMsgId(): string {
 export function useSessionSteer({
   sessionId,
   currentUserId,
-  latestMessage,
   controlEvents,
   controlFrames,
   sendMessage,
@@ -242,7 +250,6 @@ export function useSessionSteer({
   // تعطيل الميزة — تلقائياً بلا أثر لأي دورٍ لاحق (turnId مختلف).
   const [locallyDisabledForTurnId, setLocallyDisabledForTurnId] = useState<string | null>(null);
   const [events, setEvents] = useState<SteerEvent[]>([]);
-  const lastProcessedRef = useRef<unknown>(null);
   const lastEventSeqRef = useRef<number | null>(null);
   // B-1470 — `seq` of the steer-turn-state entry that set `turnState`. The
   // control-events log and `controlFrames` share one monotonic counter
@@ -281,6 +288,15 @@ export function useSessionSteer({
     for (const entry of allEvents) {
       if (entry.seq <= cursor) continue;
       cursor = entry.seq;
+      const result = entry.frame as SessionSteerResult | null;
+      if (result?.type === 'session-steer-result') {
+        // Matched by clientMsgId, not session: a malformed request is answered with sessionId ''.
+        settleSteer(pendingRef.current, result);
+        if (!result.ok && result.code && result.turnId && POLICY_DISABLED_REJECT_CODES.has(result.code)) {
+          setLocallyDisabledForTurnId(result.turnId);
+        }
+        continue;
+      }
       const action = classifySteerLogEntry(entry.frame, sessionId, currentUserId);
       if (action?.kind === 'turn-ended') {
         turnStateSeqRef.current = null;
@@ -322,32 +338,6 @@ export function useSessionSteer({
       setEvents([]);
     }
   }, [controlFrames, sessionId, turnState]);
-
-  // session-steer-result يبقى على latestMessage (انظر التعليق أعلى الملف).
-  useEffect(() => {
-    if (!latestMessage || latestMessage === lastProcessedRef.current) {
-      return;
-    }
-    lastProcessedRef.current = latestMessage;
-    const data = latestMessage as { type?: string; sessionId?: string };
-    if (data.type !== 'session-steer-result') {
-      return;
-    }
-
-    const result = data as unknown as SessionSteerResult;
-    // T-1904 e2e (bug 3) — رفضٌ يُخبر أن التوجيه أُطفئ (سياسة الخادم العامة
-    // تحوّلت إلى off، أو الموافقة الشخصية أُلغيت) يُخفي زرّ التوجيه لهذا
-    // الدور فوراً محلياً — لا ننتظر steer-turn-state تالياً قد لا يصل قبل
-    // انتهاء الدور نفسه.
-    if (!result.ok && result.code && POLICY_DISABLED_REJECT_CODES.has(result.code) && turnState?.turnId) {
-      setLocallyDisabledForTurnId(turnState.turnId);
-    }
-    const pending = pendingRef.current.get(result.clientMsgId);
-    if (!pending) return;
-    clearTimeout(pending.timer);
-    pendingRef.current.delete(result.clientMsgId);
-    pending.resolve(steerOutcome(result, pending.resent));
-  }, [latestMessage, turnState]);
 
   useEffect(() => () => {
     pendingRef.current.forEach(({ timer }) => clearTimeout(timer));

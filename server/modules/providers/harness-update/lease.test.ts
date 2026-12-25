@@ -13,26 +13,26 @@ import {
 
 test('single-flight: a second acquire for the same harness conflicts', () => {
   _resetHarnessLeases();
-  const first = acquireHarnessLease('kimi', 'job-1');
+  const first = acquireHarnessLease('kimi', 'job-1', 'harness-update');
   assert.ok('lease' in first);
   assert.equal(isHarnessLeased('kimi'), true);
   assert.equal(activeHarnessJobId('kimi'), 'job-1');
 
-  const second = acquireHarnessLease('kimi', 'job-2');
+  const second = acquireHarnessLease('kimi', 'job-2', 'harness-update');
   assert.deepEqual(second, { conflict: 'job-1' });
 });
 
 test('different harnesses hold independent leases', () => {
   _resetHarnessLeases();
-  assert.ok('lease' in acquireHarnessLease('kimi', 'a'));
-  assert.ok('lease' in acquireHarnessLease('qwen', 'b'));
+  assert.ok('lease' in acquireHarnessLease('kimi', 'a', 'harness-update'));
+  assert.ok('lease' in acquireHarnessLease('qwen', 'b', 'harness-update'));
   assert.equal(isHarnessLeased('kimi'), true);
   assert.equal(isHarnessLeased('qwen'), true);
 });
 
 test('release only frees when the holder matches (idempotent)', () => {
   _resetHarnessLeases();
-  acquireHarnessLease('antigravity', 'owner');
+  acquireHarnessLease('antigravity', 'owner', 'harness-update');
   releaseHarnessLease('antigravity', 'someone-else');
   assert.equal(isHarnessLeased('antigravity'), true); // not released by a non-owner
   releaseHarnessLease('antigravity', 'owner');

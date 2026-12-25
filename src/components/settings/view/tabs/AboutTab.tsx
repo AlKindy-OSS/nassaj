@@ -120,6 +120,7 @@ export default function AboutTab() {
     checkHttpStatus,
     lastCheckedAt,
     recheck,
+    selfUpdating,
   } = useVersionCheck();
   const repoName = SOURCE_LABEL.split('/').pop() ?? SOURCE_LABEL;
 
@@ -171,6 +172,9 @@ export default function AboutTab() {
             updateAvailable={updateAvailable}
             onRetry={() => void recheck()}
           />
+          {selfUpdating && (
+            <p className="mt-1 text-[13px] text-muted-foreground">{t('apiKeys.version.selfUpdating')}</p>
+          )}
         </div>
       </div>
 

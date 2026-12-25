@@ -4,6 +4,7 @@ import { test } from 'node:test';
 
 import {
   OPENCODE_MAJOR_UNSUPPORTED_CODE,
+  OPENCODE_NOT_FOUND_CODE,
   openCodeMajorOf,
   resolveOpenCodeAdapter,
   type OpenCodeVersionGateDeps,
@@ -68,6 +69,16 @@ test('a future OpenCode major is refused with the typed code and Arabic text', a
 test('OpenCode 1.x requires an upgrade', async () => {
   assert.ok(await openCodeMajorRefusal(deps('1.18.32').value, new Map()));
   assert.ok(await openCodeMajorRefusal(deps('1.19.6').value, new Map()));
+});
+
+test('T-2255: on Windows an OpenCode that is not there is refused as not found; elsewhere as before', async () => {
+  const missing = deps(null, { resolveBinary: () => { throw new Error('not installed'); } }).value;
+  const onWindows = (await resolveOpenCodeAdapter({ ...missing, platform: 'win32' }, new Map())).refusal;
+  assert.equal(onWindows?.code, OPENCODE_NOT_FOUND_CODE);
+  assert.match(onWindows?.message ?? '', /غير موجود/u);
+  assert.equal((await resolveOpenCodeAdapter({ ...missing, platform: 'linux' }, new Map())).refusal?.code, OPENCODE_MAJOR_UNSUPPORTED_CODE);
+  assert.equal((await resolveOpenCodeAdapter({ ...deps('1.19.6').value, platform: 'win32' }, new Map())).refusal?.code,
+    OPENCODE_MAJOR_UNSUPPORTED_CODE);
 });
 
 test('an unreadable or unresolvable version refuses launch', async () => {

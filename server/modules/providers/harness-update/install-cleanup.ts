@@ -13,6 +13,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { ownerUid } from '../../../platform/owner-only.js';
+
 import type { OwnedPath } from './install-sources.js';
 
 /**
@@ -94,7 +96,7 @@ function refusal(entry: OwnedPath, home: string, sinceMs: number): string | null
   } else if (entry.symlinkTo || !st.isFile()) {
     return 'not-a-file';
   }
-  if (st.uid !== process.getuid?.()) return 'foreign-owner';
+  if (st.uid !== ownerUid()) return 'foreign-owner';
   // Appeared during this job (1 s clock slack). ctime, not mtime: tar and cp -p
   // keep the archive's mtime, but the inode change time is set at creation.
   if (st.ctimeMs < sinceMs - 1000) return 'older-than-job';

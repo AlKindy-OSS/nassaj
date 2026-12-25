@@ -212,6 +212,18 @@ describe('T-2255: the check before Claude starts on Windows', () => {
         for (const version of [MIN_WINDOWS_CLAUDE, '2.2.0', '3.0.0']) assert.ok((await start({ claudeVersion: async () => version })).hooks);
     });
 
+    test('a Claude that is not on this computer is refused as not found, not as outdated', async () => {
+        await assert.rejects(start({ claudeVersion: async () => undefined }), refusedWith('claude_not_found', 'claude_not_found'));
+        const before = process.env.CLAUDE_CLI_PATH;
+        process.env.CLAUDE_CLI_PATH = path.join(folder, 'missing.exe');
+        try {
+            await assert.rejects(start({ claudeVersion: undefined }), refusedWith('claude_not_found', 'claude_not_found'));
+        } finally {
+            if (before === undefined) delete process.env.CLAUDE_CLI_PATH;
+            else process.env.CLAUDE_CLI_PATH = before;
+        }
+    });
+
     test('a check that does not mask is refused every time, never only warned about', async () => {
         for (const hookFile of [engine('process.exit(1)'), engine(`process.stdout.write('nassaj-model-redact:ok:v1')`)]) {
             await assert.rejects(start({ hookFile }), refusedWith('self_test:masking', undefined));

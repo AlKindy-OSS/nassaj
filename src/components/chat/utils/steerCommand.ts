@@ -46,6 +46,15 @@ export function withSteerPrefix(input: string): string {
 }
 
 /**
+ * Whether the composer still holds the steer that was sent (B-2237). While the
+ * server answers, a phone keyboard may commit a trailing space, or the turn may
+ * end and strip the automatic prefix; neither is a new draft.
+ */
+export function isSameSteerDraft(current: string, sent: string): boolean {
+  return stripSteerPrefix(current).trim() === stripSteerPrefix(sent).trim();
+}
+
+/**
  * عكس `withSteerPrefix`: يُزيل رمز «/steer» (والفراغ الواحد الذي يليه) من
  * بداية الإدخال ويُبقي بقية النصّ كما هي؛ إدخال لا يبدأ بالرمز يُعاد كما هو.
  */

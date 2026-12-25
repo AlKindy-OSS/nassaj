@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { createChecks, printable, redact, watchApplication } from './windows-diagnostics.mjs';
+import { createChecks, printable, redact, watchPages } from './windows-diagnostics.mjs';
 
 test('tokens and passwords never reach the printed report', () => {
   const token = 'eyJhbGciOi.eyJ1c2VyIjoxfQ.c2lnbmF0dXJl';
@@ -17,17 +17,8 @@ test('a secret that crosses the cut is removed before the text is shortened', as
     assert.ok(!shown.includes(token.slice(-kept) + '..'), `kept ${kept}`);
   }
   const page = { url: () => 'http://127.0.0.1/', evaluate: async () => ({ title: 'Nassaj', text: `${'.'.repeat(495)}password-1` }) };
-  const quiet = { on() {} };
-  const watched = watchApplication({ evaluate: async () => [], windows: () => [page], context: () => ({ ...quiet, pages: () => [] }), process: () => ({}) }, ['password-1']);
+  const watched = watchPages({ on() {}, pages: () => [{ on() {}, ...page }] }, ['password-1']);
   assert.ok(!(await watched.pages()).includes('passw'));
-});
-
-test('a window that the browser tools cannot see is still reported', async () => {
-  const app = {
-    windows: () => [], context: () => ({ on() {}, pages: () => [] }), process: () => ({}),
-    evaluate: async () => [{ url: '', loading: true, visible: false }],
-  };
-  assert.match(await watchApplication(app, []).pages(), /"loading":true/);
 });
 
 test('later checks run after a failed one, and the end names every failure', async () => {

@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>launcher page of the tests</title>
+<body style="background: #0f1729; color: #fff"><h1 id="name"></h1>
+<script>
+  window.states = [];
+  chrome.webview.addEventListener('message', ({ data }) => {
+    window.states.push(data);
+    document.querySelector('#name').textContent = data.state.name;
+  });
+  chrome.webview.postMessage({ type: 'ready' });
+</script>

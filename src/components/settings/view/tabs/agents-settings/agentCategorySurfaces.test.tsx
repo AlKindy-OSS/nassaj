@@ -47,9 +47,9 @@ vi.mock('../../../../auth/context/AuthContext', () => ({
 }));
 
 vi.mock('../../../../../utils/api', () => ({
-  authenticatedFetch: vi.fn(async () => ({
+  authenticatedFetch: vi.fn(async (url: string) => ({
     ok: true,
-    json: async () => ({ success: true, data: {} }),
+    json: async () => (url.endsWith('/install-offers') ? offersFor('linux') : { success: true, data: {} }),
   })),
 }));
 
@@ -66,6 +66,7 @@ vi.mock('../../../../skills', () => ({
   ProviderSkills: () => <div>skills-panel</div>,
 }));
 
+import { offersFor } from '../../../../../hooks/__fixtures__/harnessInstallOffers';
 import { ThemeProvider } from '../../../../../contexts/ThemeContext';
 import type { AgentProvider } from '../../../types/types';
 

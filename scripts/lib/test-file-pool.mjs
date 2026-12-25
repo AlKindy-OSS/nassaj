@@ -65,6 +65,7 @@ export const SERIAL_TEST_FILES = Object.freeze([
     'server/platform/__tests__/packaged-default.acceptance.test.js',
     'server/platform/__tests__/packaged-desktop.acceptance.test.js',
     'server/platform/__tests__/packaged-desktop.recovery.acceptance.test.js',
+    'server/platform/__tests__/packaged-desktop.updates.acceptance.test.js',
     'server/platform/__tests__/packaged-desktop.versions.acceptance.test.js',
     'server/platform/__tests__/packaged-desktop.windows-terminal.acceptance.test.js',
 ]);

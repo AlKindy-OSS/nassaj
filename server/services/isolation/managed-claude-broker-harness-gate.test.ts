@@ -80,7 +80,7 @@ function envFor(registration: { selector: string; socketPath: string }): NodeJS.
 
 test('B-1832: broker authorize refuses while the claude harness is mid-update', async () => {
   const registration = registerBound();
-  const acquired = lease.acquireHarnessLease('claude', 'job-b1832');
+  const acquired = lease.acquireHarnessLease('claude', 'job-b1832', 'harness-update');
   assert.ok('lease' in acquired);
   try {
     await assert.rejects(

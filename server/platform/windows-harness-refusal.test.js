@@ -18,13 +18,12 @@ import { spawnDsh } from '../modules/providers/list/dsh/dsh-acp-runtime.js';
 import { dispatchAuthorizedProviderCommand } from '../modules/websocket/services/chat-websocket.permission-test-helper.js';
 import { dispatchProviderCommand } from '../modules/websocket/services/chat-websocket.service.js';
 import { queryCodex } from '../openai-codex.js';
-import { spawnOpenCode } from '../opencode-cli.js';
 
 import { onSimulatedWindows } from './__tests__/simulated-windows.js';
 
 const CODE = 'harness_not_ready_on_windows';
 const REFUSED = ['complete', CODE, false, true];
-const LAUNCHERS = { codex: queryCodex, opencode: spawnOpenCode, antigravity: spawnAntigravity, dsh: spawnDsh };
+const LAUNCHERS = { codex: queryCodex, antigravity: spawnAntigravity, dsh: spawnDsh };
 const HARNESSES = Object.keys(LAUNCHERS);
 
 const processes = [];
@@ -54,7 +53,7 @@ for (const harness of HARNESSES) {
     test(`${harness} is refused on Windows by the chat gateway and starts no process`, async () => {
         processes.length = 0;
         const { sent, writer } = recorder();
-        const dependencies = { queryCodex, spawnOpenCode, spawnAntigravity, spawnDsh, getSessionProvider: () => null,
+        const dependencies = { queryCodex, spawnAntigravity, spawnDsh, getSessionProvider: () => null,
             hostedTurnSupervisor: { enabled: () => false, supports: () => false } };
         await onSimulatedWindows(() => dispatch(`${harness}-command`, { command: 'hello', options: { clientMsgId: 'c1', cwd: SANDBOX_HOME } },
             writer, dependencies, 77));
@@ -83,3 +82,7 @@ test('the answer to the client names the harnesses that are not ready, on Window
     });
     assert.equal(admissionRefusal('codex'), null);
 });
+
+test('OpenCode is proven on Windows and may start there', () => onSimulatedWindows(() => {
+    assert.equal(admissionRefusal('opencode'), null);
+}));

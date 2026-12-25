@@ -1,9 +1,10 @@
 /**
- * ADR-276 S1 on the staged Windows folder, without Electron. Run it with the bundled Node:
+ * ADR-276 S1 on the staged Windows folder, without its window. Run it with the bundled Node:
  *
- *   <stage>\resources\runtime\node.exe desktop\windows-probe.mjs modules|server <stage>
+ *   <stage>\resources\runtime\node.exe desktop\windows-probe.mjs modules|rare|server <stage>
  *
  * `modules` (S1a) uses each native module and loads every server module, and lists each failure.
+ * `rare` uses the parts that no ordinary start touches (windows-rare-paths.mjs), and lists each failure.
  * `server` (S1b) starts the server the way the launcher does, loads every file of its page, prints
  * what it reports as unsupported and checks that a secret file is refused under its other names.
  * Importing server code writes to the user profile, so it runs only with a disposable one.
@@ -18,6 +19,7 @@ import { installComponents } from './component.cjs';
 import { buildEnvironment, logPath, packagedRuntime, startHost } from './host.cjs';
 import { printable, readLog } from './windows-diagnostics.mjs';
 import { assertSecretNamesRefused } from './windows-name-check.mjs';
+import { rarePaths } from './windows-rare-paths.mjs';
 import { assertClientLoads } from './windows-smoke.mjs';
 
 /** Entries that start a process when loaded; `server` covers the application itself. */
@@ -56,6 +58,12 @@ function serverModules(root) {
     .filter((file) => !ENTRY_POINTS.test(file) && !TESTS.test(file)).sort();
 }
 
+/** Several modules read the database while they load; the launcher always names one. */
+function useDisposableData() {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'nassaj probe '));
+  Object.assign(process.env, buildEnvironment(userData, 0, process.env));
+}
+
 async function probeModules(runtime) {
   const failures = [];
   const programs = [];
@@ -69,9 +77,7 @@ async function probeModules(runtime) {
   process.on('unhandledRejection', (error) => failures.push(`later: ${error?.stack ?? error}`));
   const native = nativeChecks(createRequire(path.join(runtime, 'package.json')));
   for (const [name, check] of Object.entries(native)) await attempt(name, check);
-  // Several modules read the database while they load; the launcher always names one.
-  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'nassaj probe '));
-  Object.assign(process.env, buildEnvironment(userData, 0, process.env));
+  useDisposableData();
   const root = path.join(runtime, 'dist-server', 'server');
   const modules = serverModules(root);
   for (const file of modules) await attempt(file, () => import(pathToFileURL(path.join(root, file))));
@@ -79,6 +85,23 @@ async function probeModules(runtime) {
   console.log(`Command-line programs, not loaded further: ${programs.join(', ')}`);
   for (const failure of failures) console.error(failure);
   exit(failures.length ? 1 : 0);
+}
+
+async function probeRarePaths(runtime) {
+  useDisposableData();
+  const { initializeDatabase } = await import(pathToFileURL(path.join(runtime, 'dist-server/server/modules/database/index.js')));
+  await initializeDatabase();
+  const failures = [];
+  for (const [name, use] of Object.entries(rarePaths(runtime))) {
+    try {
+      await use();
+      console.log(`${name}: works`);
+    } catch (error) {
+      failures.push(name);
+      console.error(`${name}: ${error?.stack ?? error}`);
+    }
+  }
+  process.exit(failures.length ? 1 : 0);
 }
 
 async function probeServer(runtime) {
@@ -104,4 +127,4 @@ const [what, stage] = process.argv.slice(2);
 if (process.env.NASSAJ_DISPOSABLE_PROFILE !== '1') throw new Error('Set NASSAJ_DISPOSABLE_PROFILE=1 on a disposable machine');
 const runtime = path.resolve(stage, 'resources', 'runtime');
 await installComponents(runtime, { fetch });
-await { modules: probeModules, server: probeServer }[what](runtime);
+await { modules: probeModules, rare: probeRarePaths, server: probeServer }[what](runtime);

@@ -788,7 +788,6 @@ function ChatInterface({
   } = useSessionSteer({
     sessionId: currentSessionId ?? selectedSession?.id ?? null,
     currentUserId: typeof currentAuthUser?.id === 'number' ? currentAuthUser.id : null,
-    latestMessage,
     controlEvents,
     controlFrames,
     sendMessage,

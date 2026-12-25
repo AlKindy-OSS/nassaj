@@ -68,7 +68,7 @@ test('a held lease blocks a spawn of that harness and sends a retryable frame', 
     assert.equal(sent.length, 0);
 
     // Blocked while the harness lease is held.
-    acquireHarnessLease(harnessId, 'job-1');
+    acquireHarnessLease(harnessId, 'job-1', 'harness-update');
     assert.equal(isSpawnBlockedForRunProvider(runProvider), true, runProvider);
     assert.equal(refuseSpawnIfHarnessUpdating(runProvider, writer, { sessionId: 's1' }), true);
     assert.equal(sent.length, 1, runProvider);
@@ -85,7 +85,7 @@ test('a held lease blocks a spawn of that harness and sends a retryable frame', 
 
 test('glm rides the opencode lease; pure-HTTP vendors are never blocked', () => {
   _resetHarnessLeases();
-  acquireHarnessLease('opencode', 'job-oc');
+  acquireHarnessLease('opencode', 'job-oc', 'harness-update');
   assert.equal(isSpawnBlockedForRunProvider('glm'), true, 'glm via opencode carrier is blocked');
   assert.equal(isSpawnBlockedForRunProvider('opencode'), true);
   releaseHarnessLease('opencode', 'job-oc');
@@ -98,7 +98,7 @@ test('T-2086 S4: an in-progress dsh update refuses dsh launches (both admission 
   _resetHarnessLeases();
   _resetHarnessLaunches();
   assert.equal(RUN_PROVIDER_TO_HARNESS.dsh, 'dsh');
-  acquireHarnessLease('dsh', 'job-dsh');
+  acquireHarnessLease('dsh', 'job-dsh', 'harness-update');
   const sent: Array<Record<string, unknown>> = [];
   assert.equal(refuseSpawnIfHarnessUpdating('dsh', { send: (m: Record<string, unknown>) => sent.push(m) }, { sessionId: 'd1' }), true);
   assert.equal(sent[0]?.code, 'harness_updating');
@@ -166,7 +166,7 @@ test('every writer-less provider spawn site consults the harness-update guard', 
 test('assertHarnessNotUpdating throws a retryable harness_updating error while leased', () => {
   _resetHarnessLeases();
   assert.doesNotThrow(() => assertHarnessNotUpdating('claude'));
-  acquireHarnessLease('claude', 'job-assert');
+  acquireHarnessLease('claude', 'job-assert', 'harness-update');
   assert.throws(
     () => assertHarnessNotUpdating('claude'),
     (error: Error & { code?: string; retryable?: boolean }) =>
@@ -181,7 +181,7 @@ test('assertHarnessNotUpdating throws a retryable harness_updating error while l
 test('beginHarnessLaunch atomically refuses a child after an update lease wins', () => {
   _resetHarnessLeases();
   _resetHarnessLaunches();
-  acquireHarnessLease('opencode', 'job-before-child');
+  acquireHarnessLease('opencode', 'job-before-child', 'harness-update');
   assert.throws(() => beginHarnessLaunch('opencode'), (error: Error & { code?: string }) =>
     error.code === 'harness_updating');
   releaseHarnessLease('opencode', 'job-before-child');
@@ -246,7 +246,7 @@ for (const harnessId of OWNER_TOGGLEABLE_HARNESS_IDS) {
   test(`${harnessId} turned off and mid-update: the availability refusal wins over the lease`, () => {
     _resetHarnessLeases();
     storeAvailability(disabling(harnessId));
-    acquireHarnessLease(harnessId, 'job-disabled');
+    acquireHarnessLease(harnessId, 'job-disabled', 'harness-update');
     try {
       assert.equal(admissionRefusal(harnessId)?.code, 'harness_disabled');
     } finally {

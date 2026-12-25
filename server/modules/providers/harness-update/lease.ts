@@ -29,18 +29,23 @@ export interface HarnessLease {
   acquiredAt: number;
 }
 
+/** What the holder does; a platform can support one without the other (ADR-276 D10). */
+export type HarnessLeaseCapability = 'harness-install' | 'harness-update';
+
 const leases = new Map<string, HarnessLease>();
 
 /**
  * Acquires the single-flight lease for `provider`. Returns the new lease, or
- * `{ conflict: <existing jobId> }` when one is already held. Never throws.
+ * `{ conflict: <existing jobId> }` when one is already held. Throws
+ * only when this platform does not support `capability`.
  */
 export function acquireHarnessLease(
   provider: string,
   jobId: string,
+  capability: HarnessLeaseCapability,
   now: () => number = Date.now,
 ): { lease: HarnessLease } | { conflict: string } {
-  requirePlatformCapability('harness-install');
+  requirePlatformCapability(capability);
   const existing = leases.get(provider);
   if (existing) {
     return { conflict: existing.jobId };

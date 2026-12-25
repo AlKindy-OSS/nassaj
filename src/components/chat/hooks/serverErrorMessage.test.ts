@@ -237,6 +237,15 @@ describe('ADR-268 an unsupported OpenCode version is refused', () => {
   });
 });
 
+describe('T-2255 an OpenCode that is not installed is not called unsupported', () => {
+  it.each([['ar', ar], ['en', en]] as const)('maps opencode_not_found in %s', (_name, locale) => {
+    const text = (locale.serverError as Record<string, string>).opencode_not_found;
+    expect(text).toMatch(/OpenCode/u);
+    expect(text).toMatch(/not found|غير موجود/u);
+    expect(resolveServerErrorMessage({ kind: 'error', code: 'opencode_not_found' } as never, translate(locale))).toContain(text);
+  });
+});
+
 describe('B-1374 / B-1367 pre-run refusals name their own cause', () => {
   it.each([['ar', ar], ['en', en]] as const)('maps attachment and project-config refusals in %s', (_name, locale) => {
     for (const code of ['attachment_rejected', 'opencode_project_config_refused'] as const) {

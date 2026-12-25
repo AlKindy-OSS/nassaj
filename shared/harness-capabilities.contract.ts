@@ -83,6 +83,11 @@ export interface HarnessCapabilities {
   pendingModelStamp?: 'confirmed_session';
   /** ADR-276: proven in the Windows desktop edition; a harness without it does not start there. */
   windows?: 'verified';
+  /**
+   * ADR-276 D10, on a Mac: `button` = Nassaj's own install works there; `command` = only the
+   * vendor's command, by hand; absent = neither.
+   */
+  macosInstall?: 'button' | 'command';
   /** ADR-273; absent = no account of this harness can be chosen. The server still decides each choice. */
   accounts?: Readonly<HarnessAccountTraits>;
 }
@@ -109,6 +114,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<BodyAxisId, Readonly<HarnessC
     sharedWriting: 'supported',
     relay: { receive: 'native' },
     windows: 'verified',
+    macosInstall: 'command',
     accounts: { followsEngine: true, usageRoute: 'usage', ownDirGrants: true },
   }),
   opencode: cell({
@@ -123,6 +129,8 @@ export const HARNESS_CAPABILITIES: Readonly<Record<BodyAxisId, Readonly<HarnessC
     progress: { plan: 'live', subagents: 'turn' },
     sharedWriting: 'creator_only',
     relay: { receive: 'cross_harness' },
+    windows: 'verified',
+    macosInstall: 'command',
     accounts: {},
   }),
   codex: cell({
@@ -136,6 +144,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<BodyAxisId, Readonly<HarnessC
     progress: { plan: 'live', subagents: 'live' },
     sharedWriting: 'supported',
     relay: { receive: 'cross_harness' },
+    macosInstall: 'button',
     accounts: {},
   }),
   antigravity: cell({
@@ -146,6 +155,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<BodyAxisId, Readonly<HarnessC
     progress: { plan: 'turn', subagents: 'turn' },
     sharedWriting: 'creator_only',
     relay: { receive: 'cross_harness' },
+    macosInstall: 'button',
   }),
   dsh: cell({
     steer: { midTurn: 'none' },

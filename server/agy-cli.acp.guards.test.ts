@@ -175,7 +175,7 @@ test('update in progress: drain kills the idle process, the turn is refused, not
   const { brain } = await newConversation();
   const pid = agyAcpPool.get(runner.agyAcpPoolKey(7, brain))?.handle.pid;
   assert.ok(pid);
-  acquireHarnessLease('antigravity', 'job-guards');
+  acquireHarnessLease('antigravity', 'job-guards', 'harness-update');
   try {
     assert.equal(agyAcpPool.get(runner.agyAcpPoolKey(7, brain)), null, 'drained under the lease');
     const count = spawns.length;

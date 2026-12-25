@@ -44,8 +44,23 @@ function run(command, args, cwd) {
 }
 
 /** Use this host's installed packages, native modules included, for a packaged application. */
-export function linkHostPackages(app) {
+function linkHostPackages(app) {
     fs.symlinkSync(NODE_MODULES, path.join(app, 'node_modules'));
+}
+
+/** The folders of the packages with programs of their own, which a staged Windows runtime has for Windows. */
+const NATIVE_FOLDERS = ['better-sqlite3/build', 'node-pty/prebuilds', 'bcrypt/prebuilds', 'argon2/prebuilds'];
+/** What the launcher downloads after the user agreed (EXTERNAL_PACKAGES.json). */
+const CLAUDE_COMPONENT = '@anthropic-ai/claude-agent-sdk';
+
+/** Copy a staged Windows runtime to `app` and let it run here: its own packages, this host's programs, the Claude component. */
+export function copyStagedRuntime(runtime, app) {
+    fs.cpSync(runtime, app, { recursive: true });
+    for (const folder of [...NATIVE_FOLDERS, CLAUDE_COMPONENT]) {
+        const target = path.join(app, 'node_modules', folder);
+        fs.rmSync(target, { recursive: true, force: true });
+        fs.cpSync(path.join(NODE_MODULES, folder), target, { recursive: true });
+    }
 }
 
 /** Compile the server into `<scratch>/app` the way a release does, without git beside it. */
@@ -108,15 +123,31 @@ export function launcherEnvironment(profile, port, overrides = {}) {
     return Object.fromEntries(Object.entries(env).filter(([, value]) => value !== undefined));
 }
 
-/** Start the packaged server in the sandbox with an IPC channel, like the launcher does. */
-export function startPackagedServer({ scratch, app }, env, { writableApp = false } = {}) {
+/** Node in the sandbox with `script` as its arguments; `readable` folders of the checkout stay visible. */
+export function sandboxedCommand({ scratch, app }, script, readable = [], { writableApp = false } = {}) {
+    // An empty folder of the disk hides the others, because Claude's hooks refuse a project below a tmpfs.
+    const empty = path.join(scratch, '.empty');
+    fs.mkdirSync(empty, { recursive: true });
     const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/run',
-        '--tmpfs', os.userInfo().homedir, '--ro-bind', NODE_MODULES, NODE_MODULES,
-        '--tmpfs', SCRATCH_PARENT, '--bind', scratch, scratch,
+        // The packages last: a worktree below a hidden folder keeps its copy there.
+        '--tmpfs', os.userInfo().homedir, '--bind', empty, SCRATCH_PARENT,
+        ...[NODE_MODULES, ...readable].flatMap((folder) => ['--ro-bind', folder, folder]),
+        '--bind', scratch, scratch,
         // The install directory is never a data directory (ADR-276 D1).
         ...(writableApp ? [] : ['--ro-bind', app, app]), '--unshare-pid', '--die-with-parent',
-        '--chdir', app, process.execPath, path.join(app, 'dist-server/server/bootstrap.js')];
-    const child = spawn(resolveBwrapPath(), args, { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+        '--chdir', app, process.execPath, ...script];
+    return { command: resolveBwrapPath(), args, cwd: app };
+}
+
+/** The packaged server in the sandbox, as a command that a launcher may start; `nodeOptions` go before the script. */
+export function sandboxedServer(layout, { writableApp = false, nodeOptions = [] } = {}) {
+    return sandboxedCommand(layout, [...nodeOptions, path.join(layout.app, 'dist-server/server/bootstrap.js')], [], { writableApp });
+}
+
+/** Start the packaged server in the sandbox with an IPC channel, like the launcher does. */
+export function startPackagedServer(layout, env, options) {
+    const { command, args } = sandboxedServer(layout, options);
+    const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
     let output = '';
     for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output += chunk; });
     // `exit`, not `close`: a closed IPC channel can hold `close` back. The pause drains the last output.

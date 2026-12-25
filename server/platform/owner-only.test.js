@@ -7,9 +7,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { initializeDatabase } from '../modules/database/index.js';
+import { governanceExemptionsDb, initializeDatabase, userDb } from '../modules/database/index.js';
 import { assertSecureBackupDirectory, assertSecureBackupFile, currentOwnerUid } from '../modules/database/sqlite-backup-core.js';
 import { loadProviderSecretsKeyFile } from '../services/isolation/provider-secrets-key-manager.js';
+import { materializeGrantHome, sweepGrantHomes } from '../services/isolation/grant-home.js';
 import { invalidateProvisioned, provisionUserDirs, userConfigDir } from '../services/isolation/provision-user-dirs.js';
 
 import { onSimulatedWindows } from './__tests__/simulated-windows.js';
@@ -72,4 +73,56 @@ test('shared Claude directories are linked, files are copied and refreshed, a fa
         invalidateProvisioned(5);
         assert.throws(() => provisionUserDirs(5), /platform_shared_copy_failed/);
     });
+});
+
+test('every run of a running server gets the rules as they are now', async () => {
+    const [shared, member] = [path.join(SANDBOX_HOME, '.claude'), path.join(userConfigDir(8), '.claude')];
+    const rules = path.join(shared, 'CLAUDE.md');
+    const copy = path.join(member, 'CLAUDE.md');
+    fs.mkdirSync(shared, { recursive: true });
+    fs.writeFileSync(rules, 'first');
+    await onSimulatedWindows(() => {
+        provisionUserDirs(8);
+        fs.writeFileSync(rules, 'second');
+        provisionUserDirs(8);
+        assert.deepEqual([fs.readFileSync(copy, 'utf8'), fs.statSync(copy).mode & 0o222], ['second', 0]);
+        const written = fs.statSync(copy).ino;
+        provisionUserDirs(8);
+        assert.equal(fs.statSync(copy).ino, written, 'the same rules are not written again');
+
+        fs.rmSync(rules);
+        provisionUserDirs(8);
+        assert.equal(fs.existsSync(copy), false, 'removed rules are not read any longer');
+        fs.writeFileSync(copy, 'of the member');
+        provisionUserDirs(8);
+        assert.equal(fs.readFileSync(copy, 'utf8'), 'of the member');
+
+        fs.writeFileSync(rules, 'third');
+        const exempt = userDb.createUser('without-rules', 'hash', 'owner').id;
+        provisionUserDirs(exempt);
+        fs.rmSync(path.join(userConfigDir(exempt), '.claude', 'CLAUDE.md'));
+        governanceExemptionsDb.grant(exempt, 'claude', exempt, new Date(Date.now() + 3_600_000).toISOString());
+        provisionUserDirs(exempt);
+        assert.equal(fs.existsSync(path.join(userConfigDir(exempt), '.claude', 'CLAUDE.md')), false, 'an exempt member does not get them back');
+    });
+});
+
+test('a shared OpenCode login is reached through a folder link, and taken back without touching its owner', async () => {
+    const [owner, member] = [userConfigDir(6, ''), userConfigDir(7, '')];
+    const data = path.join('.local', 'share', 'opencode');
+    for (const [home, login] of [[owner, 'owner'], [member, 'member']]) {
+        fs.mkdirSync(path.join(home, data), { recursive: true });
+        fs.writeFileSync(path.join(home, data, 'auth.json'), login);
+        fs.writeFileSync(path.join(home, 'secret.txt'), login);
+    }
+    await onSimulatedWindows(() => {
+        const home = materializeGrantHome(7, 6, ['opencode']);
+        assert.equal(materializeGrantHome(7, 6, ['opencode']), home);
+        fs.writeFileSync(path.join(home, data, 'auth.json'), 'owner, refreshed');
+        assert.equal(fs.readFileSync(path.join(owner, data, 'auth.json'), 'utf8'), 'owner, refreshed');
+        assert.equal(fs.existsSync(path.join(home, 'secret.txt')), false, 'a file gets no second copy');
+        sweepGrantHomes(7, []);
+        assert.equal(fs.existsSync(home), false);
+    });
+    assert.deepEqual([owner, member].map((home) => fs.readFileSync(path.join(home, data, 'auth.json'), 'utf8')), ['owner, refreshed', 'member']);
 });

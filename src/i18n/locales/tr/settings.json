@@ -707,6 +707,7 @@
     "version": {
       "updateAvailable": "Güncelleme mevcut: v{{version}}",
       "upToDate": "En son sürümü kullanıyorsunuz",
+      "selfUpdating": "Bu sürüm kendini günceller",
       "upToDateAt": "Güncel — {{time}} tarihinde kontrol edildi",
       "lastChecked": "Son kontrol {{time}}",
       "checked": "Güncelleme kontrolü tamamlandı",

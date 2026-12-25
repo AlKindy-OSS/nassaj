@@ -271,6 +271,22 @@ describe('/steer interception (steerAvailable=false)', () => {
     expect(view.result.current.input).toBe('next thought');
   });
 
+  it.each([
+    ['the phone keyboard commits a trailing space', '/steer first '],
+    ['the turn ends and the auto prefix is stripped', 'first'],
+  ])('B-2237: still clears the sent text when %s during the wait', async (_label, changed) => {
+    let accept: (ok: boolean) => void = () => {};
+    const onSteerSend = vi.fn(() => new Promise<boolean>((resolve) => { accept = resolve; }));
+    const view = renderComposer({ isLoading: true, onSteerSend });
+
+    act(() => view.result.current.setInput('/steer first'));
+    let submitted: Promise<void> = Promise.resolve();
+    await act(async () => { submitted = view.result.current.handleSubmit(fakeSubmitEvent) as Promise<void>; });
+    act(() => view.result.current.setInput(changed));
+    await act(async () => { accept(true); await submitted; });
+    expect(view.result.current.input).toBe('');
+  });
+
   it('a failed file upload sends nothing and keeps the file and the text', async () => {
     failAttachmentUpload = true;
     const view = renderComposer({ isLoading: true });

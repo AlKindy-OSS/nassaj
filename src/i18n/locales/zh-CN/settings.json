@@ -706,6 +706,7 @@
     "version": {
       "updateAvailable": "有可用更新：v{{version}}",
       "upToDate": "当前已是最新版本",
+      "selfUpdating": "此版本会自动更新",
       "upToDateAt": "已是最新版本 — {{time}} 检查",
       "lastChecked": "上次检查 {{time}}",
       "checked": "更新检查已完成",

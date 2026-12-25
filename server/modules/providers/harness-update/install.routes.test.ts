@@ -132,7 +132,7 @@ test('C3: installed / invalid install / override set each answer 409 with their 
 });
 
 test('C8: a held lease answers 409 HARNESS_UPDATE_IN_PROGRESS with activeJobId', async () => {
-  acquireHarnessLease('opencode', 'update-job-1');
+  acquireHarnessLease('opencode', 'update-job-1', 'harness-update');
   const res = await post('/api/providers/opencode/install', OWNER);
   assert.equal(res.status, 409);
   assert.equal(res.json.code, 'HARNESS_UPDATE_IN_PROGRESS');

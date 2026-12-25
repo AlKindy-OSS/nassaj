@@ -707,6 +707,7 @@
     "version": {
       "updateAvailable": "Update verfügbar: v{{version}}",
       "upToDate": "Sie verwenden die neueste Version",
+      "selfUpdating": "Diese Ausgabe aktualisiert sich selbst",
       "upToDateAt": "Aktuell — geprüft um {{time}}",
       "lastChecked": "Zuletzt geprüft um {{time}}",
       "checked": "Updateprüfung abgeschlossen",

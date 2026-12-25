@@ -269,7 +269,7 @@ test('a harness already updating answers 409 with { activeJobId }', async () => 
     installSingleFile(w, '.local/bin/agy', 'agy 1.2.11');
     _setSnapshotRuntimeOverrides(w.rt);
     _resetHarnessLeases();
-    acquireHarnessLease('antigravity', 'job-held-by-another-run');
+    acquireHarnessLease('antigravity', 'job-held-by-another-run', 'harness-update');
     const res = await call('POST', '/api/providers/antigravity/update', { id: 1, role: 'owner' });
     assert.equal(res.status, 409);
     assert.deepEqual(res.json, {

@@ -24,7 +24,7 @@ test('acquiring the antigravity lease kills idle pooled agy processes before it 
   const pool = createAcpProcessPool({ provider: 'antigravity', capacity: () => 12 });
   const idle = pool.acquire({ key: 'a', userId: 1, fingerprint: 'f', cwd: '/p', spawn: handle });
   pool.release(idle.entry);
-  const got = acquireHarnessLease('antigravity', 'job-1');
+  const got = acquireHarnessLease('antigravity', 'job-1', 'harness-update');
   assert.ok('lease' in got);
   assert.equal((idle.entry.handle as any).killed, 1, 'killed synchronously, before the updater continues');
   assert.equal(pool.size(), 0);
@@ -35,7 +35,7 @@ test('race: a turn admitted before the lease keeps running (and blocks the updat
   const pool = createAcpProcessPool({ provider: 'antigravity', capacity: () => 12 });
   const releaseLaunch = beginHarnessLaunch('antigravity');
   const busy = pool.acquire({ key: 'b', userId: 1, fingerprint: 'f', cwd: '/p', spawn: handle });
-  acquireHarnessLease('antigravity', 'job-2');
+  acquireHarnessLease('antigravity', 'job-2', 'harness-update');
   assert.equal((busy.entry.handle as any).killed, 0, 'the live turn is not killed');
   assert.throws(() => beginHarnessLaunch('antigravity'), /updat/i, 'no new turn during the update');
   pool.release(busy.entry);
@@ -47,10 +47,10 @@ test('race: a turn admitted before the lease keeps running (and blocks the updat
 
 test('a lease conflict does not drain; other harnesses do not drain antigravity', () => {
   const pool = createAcpProcessPool({ provider: 'antigravity', capacity: () => 12 });
-  acquireHarnessLease('codex', 'job-3');
+  acquireHarnessLease('codex', 'job-3', 'harness-update');
   const idle = pool.acquire({ key: 'c', userId: 1, fingerprint: 'f', cwd: '/p', spawn: handle });
   pool.release(idle.entry);
-  acquireHarnessLease('codex', 'job-4');
+  acquireHarnessLease('codex', 'job-4', 'harness-update');
   assert.equal((idle.entry.handle as any).killed, 0);
   pool.shutdown();
 });

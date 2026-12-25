@@ -496,7 +496,7 @@ test('I1: a busy lease or slot refuses without consuming the owner\'s confirmati
     return required.length === 1;
   });
   const acks = required.map((r) => ({ kind: r.kind, token: r.token }));
-  acquireHarnessLease('claude', 'other-job');
+  acquireHarnessLease('claude', 'other-job', 'harness-update');
   assert.throws(() => startHarnessInstall('claude', { userId: 1, acks }), { code: 'HARNESS_UPDATE_IN_PROGRESS' });
   releaseHarnessLease('claude', 'other-job');
   const holder = startHarnessInstall('opencode', { userId: 1 });
@@ -518,3 +518,13 @@ test('I2/I5: only the claude install step gets CLAUDE_CODE_DISABLE_NONESSENTIAL_
   assert.equal(SOURCE.timeoutMs, 10 * 60 * 1000);
 });
 
+
+test('T-2255: a claude that the user installed during the download stays, and the vendor step never runs', async () => {
+  const mine = () => { fs.mkdirSync(path.dirname(LAUNCHER), { recursive: true }); fs.writeFileSync(LAUNCHER, 'mine'); };
+  setDeps({ fetchImpl: releaseFetch({ [`/${V}/linux-x64/claude`]: () => { mine(); return respond(200, BIN); } }) });
+  const done = await runClaude();
+  assert.equal(done.error?.code, 'HARNESS_ALREADY_INSTALLED');
+  assert.equal(installs.length, 0);
+  assert.equal(fs.readFileSync(LAUNCHER, 'utf8'), 'mine');
+  assert.deepEqual(fs.readdirSync(staging), []);
+});

@@ -148,7 +148,7 @@ export default tseslint.config(
         { type: "backend-test-fixture", pattern: ["server/shared/tests/*"], mode: "file" },
         { type: "backend-isolation-service", pattern: "server/services/isolation/*", mode: "file" },
         { type: "backend-permission-parity", pattern: "server/services/permission-parity/*", mode: "file" },
-        { type: "backend-service-shared", pattern: ["server/services/provider-sharing.js","server/services/agent-sse-ticket.service.js","server/services/system-resource-sampler.service.ts","server/services/update-maintenance-gate.js","server/services/update-writer-lease.js","server/platform/desktop-profile.js","server/platform/desktop-update-gate.js","server/platform/capabilities.js","server/platform/path-checked-open.js","server/platform/owner-only.js","server/platform/shared-entry.js","server/platform/windows-paths.js","server/platform/windows-programs.js","server/platform/windows-opencode.js","server/platform/windows-process-identity.js","server/platform/policy-channel.js","server/platform/kill-tree.js"], mode: "file" },
+        { type: "backend-service-shared", pattern: ["server/services/provider-sharing.js","server/services/agent-sse-ticket.service.js","server/services/system-resource-sampler.service.ts","server/services/update-maintenance-gate.js","server/services/update-writer-lease.js","server/platform/desktop-profile.js","server/platform/desktop-update-gate.js","server/platform/capabilities.js","server/platform/path-checked-open.js","server/platform/owner-only.js","server/platform/shared-entry.js","server/platform/windows-paths.js","server/platform/windows-programs.js","server/platform/windows-opencode.js","server/platform/windows-process-identity.js","server/platform/policy-channel.js","server/platform/kill-tree.js","server/platform/terminal-command.js","server/platform/replace-read-only.js","server/platform/held-files.js"], mode: "file" },
         { type: "backend-legacy-runtime", pattern: ["server/projects.js","server/sessionManager.js","server/utils/runtime-paths.js"], mode: "file" },
         { type: "backend-module", pattern: "server/modules/*", mode: "folder", capture: ["moduleName"] },
       ],
@@ -175,7 +175,7 @@ export default tseslint.config(
     },
   },
   {
-    // T-2255: the Windows launcher. Its screen runs in a browser page, the rest in Electron or Node.
+    // T-2255: the Windows launcher. Its screen runs in a browser page, the rest in Node.
     files: ["desktop/**/*.{js,cjs,mjs}"],
     extends: [js.configs.recommended],
     plugins: { "import-x": importX, "unused-imports": unusedImports },

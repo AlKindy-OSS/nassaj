@@ -364,7 +364,7 @@ import { sendFailedUpdatePage } from './services/failed-update-page.js';
 import { resolveDegraded } from './services/health-degraded.js';
 import { readRuntimeIdentity } from './services/runtime-identity.js';
 import { assertLegacyTransitionAllowed, requireStartupAdmission, confirmStartupServing } from './bootstrap-startup-context.js';
-import { onDesktopStop, reportDesktopRefusal } from './platform/desktop-launcher-channel.js';
+import { finishDesktopPreparation, onDesktopStop, reportDesktopRefusal, serveDesktopActivity } from './platform/desktop-launcher-channel.js';
 import { boundDesktopDrain, desktopHealthFields, desktopHostMiddleware, desktopProfileActive, isDesktopHostAccepted, refuseDesktopServiceAction, refuseDesktopUpdate } from './platform/desktop-profile.js';
 import { platformHealthFields, unsupportedCapabilities } from './platform/capabilities.js';
 import { createUpdateMaintenanceGate } from './services/update-maintenance-gate.js';
@@ -375,7 +375,7 @@ import {
     publicUpdateWriters, readUpdateWriters, startSourceUpdateWriters, startWhenUpdateWritersEnabled,
     updateWritersRefusal,
 } from './services/source-update-writer-guard.js';
-import { acquireApplicationWriterLease, applicationWriterLeaseMiddleware, installLocalUpdateRouteLeases, onWriterActivity, runOutsideWriterContext, summarizeOpenTerminals, withLocalUpdateWriterLease } from './services/update-writer-lease.js';
+import { acquireApplicationWriterLease, applicationWriterLeaseMiddleware, installLocalUpdateRouteLeases, onWriterActivity, runOutsideWriterContext, summarizeOpenTerminals, TERMINAL_WRITER_KINDS, withLocalUpdateWriterLease } from './services/update-writer-lease.js';
 import { createClientPublicationStaticMiddleware, createClientManifestHandler } from './services/client-publication-static.js';
 import { createSharePageRouter, publicAssetCors } from './services/share-page.js';
 import { resolveHostUpdateMode, setLocalUpdateRuntimeIdentity, localUpdateActivationJobs, ensureLocalUpdateAction,
@@ -4795,6 +4795,8 @@ async function startServer() {
         await startupTimer.step('initialize_database', async () => {
             await initializeDatabase({ step: (name, fn) => startupTimer.step(`db_${name}`, fn) });
         });
+        // ADR-276 D8: the launcher of the desktop edition waits this long for a new version.
+        finishDesktopPreparation();
         // B-2161: before any chat can start, remember which folder holds the database.
         recordCageDatabase();
         // ADR-233: the owner's persisted project visibility mode (env still wins).
@@ -5181,6 +5183,43 @@ async function startServer() {
             updateDeferralScheduler?.start();
         }
 
+        // The sessions the drain waits for, by id. B-1394 compares these ids with the
+        // scheduled queue's own turns to decide whether anything else holds the drain.
+        const drainSessionIdsByProvider = () => ({
+            // ADR-042 (B-80c): behind CLAUDE_GHOST_DETACH the drain stops
+            // counting detached ghost sessions (lost every listener past the
+            // grace period — still running + writing jsonl, just not blocking
+            // restart). Flag OFF ⇒ byte-for-byte the previous behaviour
+            // (every active session counts). Only the drain count changes;
+            // getActiveClaudeSDKSessions() stays the display/WS-DIAG source.
+            claude: ghostDetachEnabled() ? getDrainBlockingClaudeSessions() : getActiveClaudeSDKSessions(),
+            codex: getActiveCodexSessions().map((session) => session.id),
+            antigravity: getActiveAntigravitySessions(),
+            opencode: getActiveOpenCodeSessions(),
+            // B-143: count the hosted-vendor runs too, so a restart DRAINS
+            // (waits for) in-flight glm sessions instead of
+            // killing them. Same shape as the CLI providers above.
+            glm: getActiveGlmSessions(),
+            dsh: getActiveDshSessions(),
+        });
+        const drainSessionCounts = () => ({
+            ...Object.fromEntries(Object.entries(drainSessionIdsByProvider()).map(([provider, ids]) => [provider, ids.length])),
+            // Every live Codex and dsh run, including one whose session id is not known yet.
+            codex: countCodexRuns(),
+            dsh: countDshRuns(),
+        });
+        const countDrainBlockers = () => ({
+            ...drainSessionCounts(),
+            // B-1394 (H1): a claimed scheduled delivery is not a session until its
+            // provider starts, so the drain counts it until it is accepted.
+            scheduled: scheduledMessagesService.drainBlockingDeliveries(),
+        });
+        // ADR-276 D8: before listening, so a launcher that sees the server can also ask it.
+        serveDesktopActivity({
+            terminalKinds: TERMINAL_WRITER_KINDS,
+            countSessions: () => Object.values(countDrainBlockers()).reduce((sum, count) => sum + count, 0),
+        });
+
         installLocalUpdateRouteLeases(app);
         await startupTimer.step('listen', () => listenWithGuard({
             server,
@@ -5255,31 +5294,6 @@ async function startServer() {
         // bind it; fork mode starts the successor only after we exit, so that
         // opened a listener-less window for the whole drain.) Full semantics
         // and the measured evidence are in shutdown-drain.service.ts.
-        // The sessions the drain waits for, by id. B-1394 compares these ids with the
-        // scheduled queue's own turns to decide whether anything else holds the drain.
-        const drainSessionIdsByProvider = () => ({
-            // ADR-042 (B-80c): behind CLAUDE_GHOST_DETACH the drain stops
-            // counting detached ghost sessions (lost every listener past the
-            // grace period — still running + writing jsonl, just not blocking
-            // restart). Flag OFF ⇒ byte-for-byte the previous behaviour
-            // (every active session counts). Only the drain count changes;
-            // getActiveClaudeSDKSessions() stays the display/WS-DIAG source.
-            claude: ghostDetachEnabled() ? getDrainBlockingClaudeSessions() : getActiveClaudeSDKSessions(),
-            codex: getActiveCodexSessions().map((session) => session.id),
-            antigravity: getActiveAntigravitySessions(),
-            opencode: getActiveOpenCodeSessions(),
-            // B-143: count the hosted-vendor runs too, so a restart DRAINS
-            // (waits for) in-flight glm sessions instead of
-            // killing them. Same shape as the CLI providers above.
-            glm: getActiveGlmSessions(),
-            dsh: getActiveDshSessions(),
-        });
-        const drainSessionCounts = () => ({
-            ...Object.fromEntries(Object.entries(drainSessionIdsByProvider()).map(([provider, ids]) => [provider, ids.length])),
-            // Every live Codex and dsh run, including one whose session id is not known yet.
-            codex: countCodexRuns(),
-            dsh: countDshRuns(),
-        });
         const drainBlockingSessions = () => {
             const byProvider = drainSessionIdsByProvider();
             return {
@@ -5292,12 +5306,7 @@ async function startServer() {
         const drainThenShutdown = createShutdownDrain({
             server,
             wss,
-            countActiveSessionsByProvider: () => ({
-                ...drainSessionCounts(),
-                // B-1394 (H1): a claimed scheduled delivery is not a session until its
-                // provider starts, so the drain counts it until it is accepted.
-                scheduled: scheduledMessagesService.drainBlockingDeliveries(),
-            }),
+            countActiveSessionsByProvider: countDrainBlockers,
             finalCleanup: async () => {
                 // T-2094: no long-lived agy ACP process outlives the server.
                 shutdownAgyAcp();

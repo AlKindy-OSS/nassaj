@@ -56,8 +56,10 @@ function mapInstallJob(job: HarnessUpdateJob): HarnessInstallState {
  * then the shared job poller. A 409 HARNESS_UPDATE_IN_PROGRESS with an
  * `activeJobId` resumes that job instead of failing. `onInstalled` fires once
  * per succeeded job; the install also tells version/model views to refetch.
+ * With `resumes`, an install of this agent that already runs is picked up when
+ * the card opens, from the `activeJobId` of its version status.
  */
-export function useHarnessInstall(provider: InstallableHarnessId | null, onInstalled?: () => void) {
+export function useHarnessInstall(provider: InstallableHarnessId | null, onInstalled?: () => void, resumes = false) {
   const [state, setState] = useState<HarnessInstallState>(IDLE);
   const epoch = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -69,15 +71,20 @@ export function useHarnessInstall(provider: InstallableHarnessId | null, onInsta
 
   const clearTimer = useCallback(() => { if (timer.current) clearTimeout(timer.current); timer.current = null; }, []);
 
-  const follow = useCallback((jobId: string) => {
+  /** `quiet`: nobody pressed, so a job that is not this install leaves the card as it was. */
+  const follow = useCallback((jobId: string, quiet = false) => {
     clearTimer();
     const request = ++epoch.current; const identity = identityKey();
-    setState(previous => ({ ...previous, status: 'running' }));
+    if (!quiet) setState(previous => ({ ...previous, status: 'running' }));
     pollHarnessJob(jobId, {
       isValid: () => epoch.current === request && identityKey() === identity,
       onJob: (job) => {
         // A 409 can point at an update/rollback job: never report it as an install.
-        if (job.kind !== 'install') { epoch.current += 1; clearTimer(); setState({ ...IDLE, status: 'busy-other' }); return; }
+        if (job.kind !== 'install' || job.provider !== provider) {
+          epoch.current += 1; clearTimer();
+          setState(quiet ? IDLE : { ...IDLE, status: 'busy-other' });
+          return;
+        }
         const next = mapInstallJob(job);
         setState(next);
         if (next.status !== 'succeeded' || notified.current === jobId) return;
@@ -86,7 +93,7 @@ export function useHarnessInstall(provider: InstallableHarnessId | null, onInsta
         window.dispatchEvent(new Event('local-models-changed'));
         onInstalledRef.current?.();
       },
-      onHttpError: (status) => setState(previous => ({ ...previous, status: 'failed', errorCode: `http_${status}` })),
+      onHttpError: (status) => setState(previous => (previous.status === 'idle' ? previous : { ...previous, status: 'failed', errorCode: `http_${status}` })),
       setTimer: (next) => { timer.current = next; },
     });
   }, [clearTimer, provider]);
@@ -125,6 +132,22 @@ export function useHarnessInstall(provider: InstallableHarnessId | null, onInsta
     reset();
     return subscribeIdentityBarrier(reset);
   }, [clearTimer, provider]);
+
+  useEffect(() => {
+    if (!provider || !resumes) return;
+    const request = epoch.current; const identity = identityKey();
+    void (async () => {
+      try {
+        const response = await authenticatedFetch(`/api/providers/${encodeURIComponent(provider)}/version-status`);
+        const body = response.ok ? await response.json() as { updating?: unknown; activeJobId?: unknown } : {};
+        const jobId = text(body.activeJobId);
+        // A press, another agent or another account in the meantime wins.
+        if (body.updating === true && jobId && epoch.current === request && identityKey() === identity) follow(jobId, true);
+      } catch {
+        // Nothing to resume is known; a press still finds the running job by its 409.
+      }
+    })();
+  }, [follow, provider, resumes]);
 
   const cancel = useCallback(() => { epoch.current += 1; inFlight.current = null; clearTimer(); setState(IDLE); }, [clearTimer]);
 

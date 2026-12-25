@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import { quoteTerminalWord, terminalProgram } from '../platform/terminal-command.js';
 import { findWindowsProgram } from '../platform/windows-programs.js';
 
 import { CODEX_UPDATER_OFF_ARGS } from './harness-updater-switches.js';
@@ -345,18 +346,16 @@ export function codexLaunchOptions(env, identity) {
   } };
 }
 
-/** POSIX single-quote a word for a `bash -c` command line. */
-export const shellQuote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
-
 /**
- * Build a shell command that runs this identity's executable (never a PATH `codex`), which never
+ * Build a terminal command that runs this identity's executable (never a PATH `codex`), which never
  * updates itself there (ADR-275 S5).
  * @param {{ executablePath: string } | null} identity
  * @param {readonly string[]} [args]
  */
 export const codexShellCommand = (identity, args = []) => {
   if (!identity?.executablePath) throw codexError('PERMISSION_CODEX_IDENTITY_REQUIRED');
-  return [identity.executablePath, ...CODEX_UPDATER_OFF_ARGS, ...args].map(shellQuote).join(' ');
+  const words = [...CODEX_UPDATER_OFF_ARGS, ...args].map(quoteTerminalWord);
+  return [terminalProgram(identity.executablePath), ...words].join(' ');
 };
 
 /** Reject wrappers even when placed at a familiar native-package pathname. */

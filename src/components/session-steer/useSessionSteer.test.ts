@@ -34,7 +34,7 @@ describe('useSessionSteer', () => {
     // ADR-190 (تحديث): البادئ نفسه مؤهَّل لتوجيه دوره الجاري — الخادم يقبل
     // sender === starter مباشرةً بلا موافقة وبلا موجّه أدوات.
     const starter = renderHook(({ controlEvents }) =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 1, latestMessage: null, controlEvents, sendMessage: vi.fn() }),
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 1, controlEvents, sendMessage: vi.fn() }),
       { initialProps: { controlEvents: EMPTY_LOG } },
     );
     starter.rerender({ controlEvents: logOf(turnState()) });
@@ -42,7 +42,7 @@ describe('useSessionSteer', () => {
     expect(starter.result.current.isStarter).toBe(true);
 
     const viewer = renderHook(({ controlEvents }) =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage: null, controlEvents, sendMessage: vi.fn() }),
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, controlEvents, sendMessage: vi.fn() }),
       { initialProps: { controlEvents: EMPTY_LOG } },
     );
     viewer.rerender({ controlEvents: logOf(turnState()) });
@@ -55,7 +55,7 @@ describe('useSessionSteer', () => {
     // steerable تعني «غيري قد يوجّه» فقط؛ starterSteerable هي مصدر أهلية
     // البادئ نفسه، حتى حين steerable=false (لا موافقة على عضوٍ آخر).
     const starter = renderHook(({ controlEvents }) =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 1, latestMessage: null, controlEvents, sendMessage: vi.fn() }),
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 1, controlEvents, sendMessage: vi.fn() }),
       { initialProps: { controlEvents: EMPTY_LOG } },
     );
     starter.rerender({
@@ -65,7 +65,7 @@ describe('useSessionSteer', () => {
     expect(starter.result.current.canSteer).toBe(true);
 
     const viewer = renderHook(({ controlEvents }) =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage: null, controlEvents, sendMessage: vi.fn() }),
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, controlEvents, sendMessage: vi.fn() }),
       { initialProps: { controlEvents: EMPTY_LOG } },
     );
     viewer.rerender({
@@ -81,7 +81,7 @@ describe('useSessionSteer', () => {
     // entirely for a viewer who is the starter (another member's eligibility).
     const { starterSteerable: _omit, ...frameWithoutStarterSteerable } = turnState({ steerable: true });
     const starter = renderHook(({ controlEvents }) =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 1, latestMessage: null, controlEvents, sendMessage: vi.fn() }),
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 1, controlEvents, sendMessage: vi.fn() }),
       { initialProps: { controlEvents: EMPTY_LOG } },
     );
     starter.rerender({ controlEvents: logOf(frameWithoutStarterSteerable) });
@@ -91,7 +91,7 @@ describe('useSessionSteer', () => {
 
   it('canSteer is false when steer-turn-state is absent (no capability signal)', () => {
     const view = renderHook(() =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage: null, controlEvents: EMPTY_LOG, sendMessage: vi.fn() }),
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, controlEvents: EMPTY_LOG, sendMessage: vi.fn() }),
     );
     expect(view.result.current.canSteer).toBe(false);
   });
@@ -107,7 +107,7 @@ describe('useSessionSteer', () => {
    */
   it('does not drop steer-turn-state when another control event lands in the same batch', () => {
     const view = renderHook(({ controlEvents }) =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage: null, controlEvents, sendMessage: vi.fn() }),
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, controlEvents, sendMessage: vi.fn() }),
       { initialProps: { controlEvents: EMPTY_LOG } },
     );
     // One re-render carries BOTH events at once — exactly what a same-tick
@@ -126,7 +126,7 @@ describe('useSessionSteer', () => {
 
   it('only processes each control-log entry once across re-renders (no duplicate events)', () => {
     const view = renderHook(({ controlEvents }) =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage: null, controlEvents, sendMessage: vi.fn() }),
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, controlEvents, sendMessage: vi.fn() }),
       { initialProps: { controlEvents: EMPTY_LOG } },
     );
     const queued = {
@@ -161,7 +161,7 @@ describe('useSessionSteer', () => {
       text: 'hi',
     };
     const view = renderHook(({ controlEvents }) =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage: null, controlEvents, sendMessage: vi.fn() }),
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, controlEvents, sendMessage: vi.fn() }),
       { initialProps: { controlEvents: EMPTY_LOG } },
     );
     act(() => view.rerender({ controlEvents: logOf(event) }));
@@ -174,9 +174,9 @@ describe('useSessionSteer', () => {
 
   it('sendSteer resolves with the matched session-steer-result (accept)', async () => {
     const sendMessage = vi.fn((_msg: unknown) => ({ ok: true }));
-    const view = renderHook(({ latestMessage }) =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage, controlEvents: logOf(turnState()), sendMessage }),
-      { initialProps: { latestMessage: null as any } },
+    const view = renderHook(({ controlEvents }) =>
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, controlEvents, sendMessage }),
+      { initialProps: { controlEvents: logOf(turnState()) } },
     );
 
     let outcomePromise: ReturnType<typeof view.result.current.sendSteer>;
@@ -190,7 +190,7 @@ describe('useSessionSteer', () => {
 
     act(() => {
       view.rerender({
-        latestMessage: {
+        controlEvents: logOf(turnState(), {
           type: 'session-steer-result',
           sessionId: SESSION_ID,
           turnId: 't1',
@@ -198,7 +198,7 @@ describe('useSessionSteer', () => {
           ok: true,
           status: 202,
           deliveryStatus: 'queued',
-        } as any,
+        }),
       });
     });
 
@@ -207,9 +207,9 @@ describe('useSessionSteer', () => {
 
   it('sendSteer resolves with a reject code (409 turn_not_active)', async () => {
     const sendMessage = vi.fn((_msg: unknown) => ({ ok: true }));
-    const view = renderHook(({ latestMessage }) =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage, controlEvents: logOf(turnState()), sendMessage }),
-      { initialProps: { latestMessage: null as any } },
+    const view = renderHook(({ controlEvents }) =>
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, controlEvents, sendMessage }),
+      { initialProps: { controlEvents: logOf(turnState()) } },
     );
 
     let outcomePromise: ReturnType<typeof view.result.current.sendSteer>;
@@ -220,7 +220,7 @@ describe('useSessionSteer', () => {
 
     act(() => {
       view.rerender({
-        latestMessage: {
+        controlEvents: logOf(turnState(), {
           type: 'session-steer-result',
           sessionId: SESSION_ID,
           turnId: 't1',
@@ -228,7 +228,7 @@ describe('useSessionSteer', () => {
           ok: false,
           status: 409,
           code: 'turn_not_active',
-        } as any,
+        }),
       });
     });
 
@@ -238,7 +238,7 @@ describe('useSessionSteer', () => {
   it('rejects immediately with "disconnected" when the socket send fails synchronously', async () => {
     const sendMessage = vi.fn(() => ({ ok: false, reason: 'closed' }));
     const view = renderHook(() =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage: null, controlEvents: logOf(turnState()), sendMessage }),
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, controlEvents: logOf(turnState()), sendMessage }),
     );
     const outcome = await view.result.current.sendSteer('hi');
     expect(outcome).toEqual({ ok: false, code: 'disconnected' });
@@ -247,7 +247,7 @@ describe('useSessionSteer', () => {
   it('rejects with text_empty for blank text without hitting the network', async () => {
     const sendMessage = vi.fn();
     const view = renderHook(() =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage: null, controlEvents: logOf(turnState()), sendMessage }),
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, controlEvents: logOf(turnState()), sendMessage }),
     );
     const outcome = await view.result.current.sendSteer('   ');
     expect(outcome).toEqual({ ok: false, code: 'text_empty' });
@@ -257,7 +257,7 @@ describe('useSessionSteer', () => {
   it('sends a file-only steer with each file reduced to its inbox name', () => {
     const sendMessage = vi.fn(() => ({ ok: true }));
     const view = renderHook(() =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage: null, controlEvents: logOf(turnState()), sendMessage }),
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, controlEvents: logOf(turnState()), sendMessage }),
     );
     void view.result.current.sendSteer('', [], [{ name: 'report.pdf' }]);
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'session-steer', text: '', files: [{ name: 'report.pdf' }] }));
@@ -267,7 +267,7 @@ describe('useSessionSteer', () => {
   it('sends an image-only steer with empty text', () => {
     const sendMessage = vi.fn(() => ({ ok: true }));
     const view = renderHook(() =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage: null, controlEvents: logOf(turnState()), sendMessage }),
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, controlEvents: logOf(turnState()), sendMessage }),
     );
     const image = { name: 'shot.png', data: 'data:image/png;base64,AAAA' };
     void view.result.current.sendSteer('  ', [image]);
@@ -284,7 +284,6 @@ describe('useSessionSteer', () => {
       useSessionSteer({
         sessionId: SESSION_ID,
         currentUserId: 2,
-        latestMessage: null,
         controlEvents: logOf(turnState({ turnId: null, steerable: false })),
         sendMessage,
       }),
@@ -296,7 +295,7 @@ describe('useSessionSteer', () => {
 
   it('ignores a steer-turn-state frame targeted at a different viewer (forViewerUserId)', () => {
     const view = renderHook(({ controlEvents }) =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage: null, controlEvents, sendMessage: vi.fn() }),
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, controlEvents, sendMessage: vi.fn() }),
       { initialProps: { controlEvents: EMPTY_LOG } },
     );
     act(() => view.rerender({ controlEvents: logOf(turnState({ forViewerUserId: 999 })) }));
@@ -306,7 +305,7 @@ describe('useSessionSteer', () => {
 
   it('applies a broadcast steer-turn-state (forViewerUserId: null) to every viewer', () => {
     const view = renderHook(({ controlEvents }) =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage: null, controlEvents, sendMessage: vi.fn() }),
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, controlEvents, sendMessage: vi.fn() }),
       { initialProps: { controlEvents: EMPTY_LOG } },
     );
     act(() => view.rerender({ controlEvents: logOf(turnState({ forViewerUserId: null })) }));
@@ -321,9 +320,9 @@ describe('useSessionSteer', () => {
    */
   it('hides canSteer for the rest of the turn after a steer_not_consented rejection', async () => {
     const sendMessage = vi.fn((_msg: unknown) => ({ ok: true }));
-    const view = renderHook(({ latestMessage }) =>
-      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage, controlEvents: logOf(turnState()), sendMessage }),
-      { initialProps: { latestMessage: null as any } },
+    const view = renderHook(({ controlEvents }) =>
+      useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, controlEvents, sendMessage }),
+      { initialProps: { controlEvents: logOf(turnState()) } },
     );
     expect(view.result.current.canSteer).toBe(true);
 
@@ -335,7 +334,7 @@ describe('useSessionSteer', () => {
 
     act(() => {
       view.rerender({
-        latestMessage: {
+        controlEvents: logOf(turnState(), {
           type: 'session-steer-result',
           sessionId: SESSION_ID,
           turnId: 't1',
@@ -343,7 +342,7 @@ describe('useSessionSteer', () => {
           ok: false,
           status: 403,
           code: 'steer_not_consented',
-        } as any,
+        }),
       });
     });
     await outcomePromise!;
@@ -366,7 +365,6 @@ describe('useSessionSteer', () => {
         useSessionSteer({
           sessionId: SESSION_ID,
           currentUserId: 2,
-          latestMessage: null,
           controlEvents,
           controlFrames,
           sendMessage: vi.fn(),
@@ -405,7 +403,6 @@ describe('useSessionSteer', () => {
         useSessionSteer({
           sessionId: SESSION_ID,
           currentUserId: 2,
-          latestMessage: null,
           controlEvents,
           controlFrames,
           sendMessage: vi.fn(),
@@ -437,7 +434,6 @@ describe('useSessionSteer', () => {
         useSessionSteer({
           sessionId: SESSION_ID,
           currentUserId: 2,
-          latestMessage: null,
           controlEvents,
           controlFrames,
           sendMessage: vi.fn(),
@@ -467,7 +463,7 @@ describe('useSessionSteer', () => {
   it('still resets turnState on session switch (B-1449 regression guard)', () => {
     const view = renderHook(
       ({ sessionId, controlEvents }) =>
-        useSessionSteer({ sessionId, currentUserId: 2, latestMessage: null, controlEvents, sendMessage: vi.fn() }),
+        useSessionSteer({ sessionId, currentUserId: 2, controlEvents, sendMessage: vi.fn() }),
       { initialProps: { sessionId: SESSION_ID, controlEvents: logOf(turnState()) } },
     );
     expect(view.result.current.turnState?.turnId).toBe('t1');
@@ -489,7 +485,6 @@ describe('useSessionSteer', () => {
         useSessionSteer({
           sessionId: SESSION_ID,
           currentUserId: 1, // the starter (turnState().starterUserId === 1)
-          latestMessage: null,
           controlEvents,
           controlFrames,
           sendMessage: vi.fn(),
@@ -638,7 +633,7 @@ describe('useSessionSteer', () => {
   it('a viewer (non-starter) who receives complete is cleared too', () => {
     const view = renderHook(
       ({ controlEvents }) =>
-        useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage: null, controlEvents, sendMessage: vi.fn() }),
+        useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, controlEvents, sendMessage: vi.fn() }),
       { initialProps: { controlEvents: logAt([5, turnState()]) } },
     );
     expect(view.result.current.isStarter).toBe(false);
@@ -652,7 +647,7 @@ describe('useSessionSteer', () => {
 it('reports oversized image frames as an attachment refusal, without reconnecting', async () => {
   const sendMessage = vi.fn(() => ({ ok: false, reason: 'message_too_large' }));
   const view = renderHook(() =>
-    useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, latestMessage: null, controlEvents: logOf(turnState()), sendMessage }),
+    useSessionSteer({ sessionId: SESSION_ID, currentUserId: 2, controlEvents: logOf(turnState()), sendMessage }),
   );
   expect(await view.result.current.sendSteer('hi', [{ data: 'image' }])).toEqual({ ok: false, code: 'attachments_too_long' });
 });

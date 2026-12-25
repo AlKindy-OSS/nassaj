@@ -117,7 +117,7 @@ async function startNpmLockJob(
   mutate: (ctx: NpmLockContext) => Promise<NpmLockSwitch>,
 ): Promise<HarnessUpdateJob> {
   const jobId = randomUUID();
-  const lease = acquireHarnessLease(d.id, jobId, rt.now);
+  const lease = acquireHarnessLease(d.id, jobId, 'harness-update', rt.now);
   if ('conflict' in lease) {
     throw new AppError(`An update for "${d.id}" is already running.`, {
       code: 'HARNESS_UPDATE_IN_PROGRESS', statusCode: 409, details: { activeJobId: lease.conflict },

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy"
-    content="default-src 'none'; script-src 'self'; style-src 'self'; img-src file:; font-src file:; base-uri 'none'; form-action 'none'">
+    content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Nassaj</title>
   <link rel="stylesheet" href="screen.css">
@@ -11,7 +11,7 @@
 <body>
   <main hidden>
     <header>
-      <img id="logo" alt="Nassaj">
+      <img src="assets/nassaj-logo-on-dark.svg" alt="Nassaj">
       <button type="button" id="language" class="quiet"></button>
     </header>
 
@@ -20,9 +20,15 @@
       <p data-text="startingBody"></p>
     </section>
 
+    <section data-screen="preparing" role="status" hidden>
+      <h1 data-text="preparingTitle"></h1>
+      <p data-text="preparingBody"></p>
+    </section>
+
     <section data-screen="component" hidden>
       <h1 data-text="componentTitle"></h1>
       <p data-text="componentBody"></p>
+      <p data-text="componentLater"></p>
       <dl data-component></dl>
       <p class="hint" data-text="componentOnce"></p>
       <p id="component-problem" class="problem" role="alert"></p>
@@ -67,11 +73,17 @@
     <section data-screen="error" role="alert" hidden>
       <h1 data-text="errorTitle"></h1>
       <p id="reason"></p>
-      <p class="hint" data-text="logLabel"></p>
-      <p class="path"><bdi dir="ltr" id="log"></bdi></p>
+      <div id="log-place">
+        <p class="hint" data-text="logLabel"></p>
+        <p class="path"><bdi dir="ltr" id="log"></bdi></p>
+      </div>
       <div class="actions">
         <button type="button" class="main" id="retry" data-text="retry"></button>
         <button type="button" class="quiet" id="show-log" data-text="showLog"></button>
+      </div>
+      <div id="offer">
+        <p id="offer-text"></p>
+        <div class="actions"><button type="button" class="quiet" id="open-update"></button></div>
       </div>
     </section>
   </main>

@@ -216,8 +216,10 @@ function recordState(userId, { result, problems }, logger) {
 
 /** The refusal on Windows, with a reason where the general text of the client would be wrong or useless. */
 function windowsRefusal(problems) {
-  const reason = ['claude_outdated', 'callbacks_not_run'].find((problem) => problems.includes(problem));
+  const reason = ['claude_not_found', 'claude_outdated', 'callbacks_not_run'].find((problem) => problems.includes(problem));
   const texts = {
+    claude_not_found: 'Claude was not started and nothing was sent: Claude Code was not found on this computer. Install it from its official page, then send again. '
+      + 'لم يبدأ Claude ولم يُرسَل شيء: لم نجد Claude Code على هذا الجهاز. ثبّته من صفحته الرسمية ثم أعد الإرسال.',
     claude_outdated: `Claude was not started and nothing was sent: on Windows, Nassaj needs Claude Code ${MIN_WINDOWS_CLAUDE} or newer. Update it, then send again. `
       + `لم يبدأ Claude ولم يُرسَل شيء: يحتاج نسّاج على ويندوز إلى Claude Code ${MIN_WINDOWS_CLAUDE} أو أحدث. حدّثه ثم أعد الإرسال.`,
     callbacks_not_run: 'Claude was stopped. Your message was sent, but Claude did not run the check that hides secrets from the model. '

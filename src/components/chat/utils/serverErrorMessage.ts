@@ -73,6 +73,8 @@ export const SERVER_ERROR_CODE_KEYS: Record<string, string> = {
   opencode_parity_not_loaded: 'serverError.opencode_parity_not_loaded',
   // B-2078: the installed OpenCode is major 2, which this nassaj release cannot run.
   opencode_major_unsupported: 'serverError.opencode_major_unsupported',
+  // T-2255: Windows only; there is no OpenCode where its installers put it.
+  opencode_not_found: 'serverError.opencode_not_found',
   opencode_parity_selftest_failed: 'serverError.opencode_parity_selftest_failed',
   opencode_parity_selftest_unavailable: 'serverError.opencode_parity_selftest_unavailable',
   // B-1776 (ADR-226): runtime refusals of a running OpenCode turn and the parity broker.
@@ -107,6 +109,7 @@ const REASON_KEYS: Record<string, Record<string, string>> = {
   claude_redaction_unavailable: {
     hooks_disabled: 'serverError.claude_redaction_hooks_disabled',
     settings_env: 'serverError.claude_redaction_settings_env',
+    claude_not_found: 'serverError.claude_redaction_claude_not_found',
     claude_outdated: 'serverError.claude_redaction_claude_outdated',
     callbacks_not_run: 'serverError.claude_redaction_callbacks_not_run',
   },

@@ -140,6 +140,22 @@ function resolveClaudeWrapperBinary(
   return null;
 }
 
+/**
+ * Where the vendor's Windows installers put Claude, for a server whose PATH lacks the folder: the native
+ * installer (code.claude.com/docs/en/setup), npm and WinGet. The native one is first, as on other systems.
+ */
+function findInstalledOnWindows(deps: Required<ResolveClaudeCodeExecutablePathDependencies>): string | null {
+  const { join } = path.win32;
+  const { APPDATA, LOCALAPPDATA } = deps.env;
+  const home = deps.homedir();
+  const candidates = [
+    home && join(home, '.local', 'bin', 'claude.exe'),
+    APPDATA && join(APPDATA, 'npm', ...CLAUDE_WRAPPER_SEGMENTS),
+    LOCALAPPDATA && join(LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links', 'claude.exe'),
+  ];
+  return candidates.find((candidate) => candidate && isRunnableClaudeExecutable(candidate, deps)) || null;
+}
+
 function resolveWindowsClaudeExecutablePath(
   configuredPath: string,
   deps: Required<ResolveClaudeCodeExecutablePathDependencies>,
@@ -184,10 +200,10 @@ function resolveWindowsClaudeExecutablePath(
       }
     }
   } catch {
-    return configuredPath;
+    // where.exe fails when PATH has no such program.
   }
 
-  return configuredPath;
+  return (configuredPath === DEFAULT_CLAUDE_COMMAND && findInstalledOnWindows(deps)) || configuredPath;
 }
 
 /**

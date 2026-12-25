@@ -96,7 +96,7 @@ describe('useHarnessInstall', () => {
   it('resumes polling the active job on 409 HARNESS_UPDATE_IN_PROGRESS', async () => {
     fetchMock.mockImplementation((url: string, init?: RequestInit) => {
       if (init?.method === 'POST') return response({ code: 'HARNESS_UPDATE_IN_PROGRESS', message: 'busy', activeJobId: 'job-active' }, 409);
-      return response(job({ jobId: 'job-active', phase: 'verifying', percent: 90 }));
+      return response(job({ jobId: 'job-active', provider: 'opencode', phase: 'verifying', percent: 90 }));
     });
     const { result } = renderHook(() => useHarnessInstall('opencode'));
     await act(async () => result.current.start());
@@ -144,5 +144,62 @@ describe('useHarnessInstall', () => {
     const { result } = renderHook(() => useHarnessInstall('codex'));
     await act(async () => result.current.start());
     expect(result.current.state).toMatchObject({ status: 'failed', errorCode: 'HARNESS_OVERRIDE_SET' });
+  });
+});
+
+describe('useHarnessInstall picks up a running install (ADR-276 D10, finding I4)', () => {
+  beforeEach(() => { fetchMock.mockReset(); });
+  afterEach(cleanup);
+  const status = (over: Record<string, unknown> = {}) => ({ provider: 'claude', updating: true, activeJobId: 'job-1', ...over });
+  const serve = (version: unknown, running: unknown, jobStatus = 200) => fetchMock.mockImplementation((url: string) => (
+    url.endsWith('/version-status') ? response(version) : response(running, jobStatus)));
+  const urls = () => fetchMock.mock.calls.map(([url]) => url as string);
+
+  it('shows the progress again when the card reopens, without a press', async () => {
+    serve(status(), job({ provider: 'claude', percent: 42 }));
+    const { result } = renderHook(() => useHarnessInstall('claude', undefined, true));
+    await waitFor(() => expect(result.current.state).toMatchObject({ status: 'running', percent: 42 }));
+    expect(urls().slice(0, 2)).toEqual(['/api/providers/claude/version-status', '/api/providers/update-jobs/job-1']);
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  });
+
+  it.each([
+    ['nothing runs', status({ updating: false, activeJobId: null }), job({ provider: 'claude' }), 200],
+    ['an update runs', status(), job({ provider: 'claude', kind: 'update' }), 200],
+    ['the job belongs to another agent', status(), job({ provider: 'codex' }), 200],
+    ['the job is gone', status(), {}, 404],
+  ])('stays idle on its own when %s', async (_name, version, running, code) => {
+    serve(version, running, code);
+    const { result } = renderHook(() => useHarnessInstall('claude', undefined, true));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(result.current.state.status).toBe('idle');
+  });
+
+  it('asks nothing for someone who may not install', () => {
+    renderHook(() => useHarnessInstall('claude', undefined, false));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('a press wins over a slow look for a running job', async () => {
+    let answerStatus: (value: Response) => void = () => {};
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.endsWith('/version-status')) return new Promise<Response>((resolve) => { answerStatus = resolve; });
+      if (init?.method === 'POST') return response({ code: 'HARNESS_INSTALL_STUCK' }, 409);
+      return response(job({ provider: 'claude' }));
+    });
+    const { result } = renderHook(() => useHarnessInstall('claude', undefined, true));
+    await act(async () => result.current.start());
+    await act(async () => { answerStatus(await response(status())); });
+    expect(result.current.state).toMatchObject({ status: 'failed', errorCode: 'HARNESS_INSTALL_STUCK' });
+  });
+
+  it('a press that meets a running install of this agent follows it', async () => {
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => (init?.method === 'POST'
+      ? response({ code: 'HARNESS_UPDATE_IN_PROGRESS', activeJobId: 'job-1' }, 409)
+      : response(job({ provider: 'claude', percent: 60 }))));
+    const { result } = renderHook(() => useHarnessInstall('claude'));
+    await act(async () => result.current.start());
+    await waitFor(() => expect(result.current.state).toMatchObject({ status: 'running', percent: 60 }));
   });
 });

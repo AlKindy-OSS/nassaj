@@ -11,10 +11,13 @@ const WINDOWS_UNSUPPORTED = Object.freeze({
     'process-identity': 'no /proc; a process started earlier cannot be identified, resource panels are off',
     'harness-home-isolation': 'agy, qwen and dsh isolate a member through HOME, which Windows tools ignore',
     'harness-unverified': 'this harness has not passed its Windows secret-hiding test',
-    'harness-install': 'vendor installers are shell scripts; install Claude Code by its official method',
+    'harness-update': 'replacing an installed harness needs links, process groups and /proc; run its own update command '
+        + 'in the terminal',
     'service-manager': 'no PM2 or systemd; the Nassaj launcher starts and stops the server',
     'provider-cage': 'bubblewrap exists only on Linux',
 });
+/** Named by their callers like the others, and enforced on every platform. */
+const SUPPORTED_EVERYWHERE = Object.freeze(['harness-install']);
 const WINDOWS_FILE_TRUST = Object.freeze({ everydayReads: 'path-checked', ownerOnlyFiles: 'profile-acl' });
 
 /** A feature refused because this platform lacks a control it depends on. */
@@ -29,6 +32,7 @@ export class PlatformCapabilityError extends Error {
 
 /** True when this platform enforces `capability`; an unknown name is a programming error. */
 export function platformSupports(capability) {
+    if (SUPPORTED_EVERYWHERE.includes(capability)) return true;
     if (!Object.hasOwn(WINDOWS_UNSUPPORTED, capability)) throw new Error(`platform_capability_unknown: ${capability}`);
     return process.platform !== 'win32';
 }

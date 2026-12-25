@@ -21,6 +21,11 @@
  * cross-process lock dir), then re-read and verified. Any failure refuses the
  * spawn: leaking is never the fallback. Values are never logged.
  *
+ * On Windows an ordinary user may make no symbolic link (ADR-276 D3): there a shared
+ * directory is a junction, the instruction files are read-only copies refreshed before
+ * every run, and `history.jsonl` stays the run's own, because Claude appends to it on
+ * both sides and a copy would split it.
+ *
  * Managed, project and local settings are not rewritten here; the B-1541 guard
  * still runs on the final env and refuses when they hold a credential.
  */
@@ -29,6 +34,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+import { linkLeadsTo, refreshReadOnlyCopy } from '../../platform/shared-entry.js';
 
 import { applyOperatorPolicy } from './claude-managed-settings.js';
 import {
@@ -52,6 +59,9 @@ export const LINKED_ENTRIES = Object.freeze([
   'projects', 'CLAUDE.md', 'NASSAJ.md', 'AGENTS.md', 'agents', 'skills', 'plugins', 'commands',
   'output-styles', 'todos', 'file-history', 'plans', 'shell-snapshots', 'session-env', 'history.jsonl',
 ]);
+
+/** Shared by a link only. Windows has none for a file, so there the derived dir keeps its own. */
+const APPENDED_BY_BOTH_SIDES = 'history.jsonl';
 
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
@@ -178,14 +188,19 @@ function writeJsonAtomic(file, value) {
 }
 
 /**
- * Points `dest` at `src` with a symlink, replacing a stale link. A real entry
- * the CLI created earlier is left alone, except `projects`, which must be the
- * link (else the pinned and unpinned turns would write different transcripts).
+ * Points `dest` at `src` with a symlink (on Windows a junction, or a read-only copy of
+ * a file), replacing a stale link. A real entry the CLI created earlier is left alone,
+ * except `projects`, which must be the link (else the pinned and unpinned turns would
+ * write different transcripts).
  * @param {string} src
  * @param {string} dest
  * @param {string} name
  */
 export function linkEntry(src, dest, name) {
+  if (process.platform === 'win32' && !fs.statSync(src).isDirectory()) {
+    refreshReadOnlyCopy(src, dest);
+    return;
+  }
   let stat = null;
   try {
     stat = fs.lstatSync(dest);
@@ -198,9 +213,9 @@ export function linkEntry(src, dest, name) {
     }
     return;
   }
-  if (stat && fs.readlinkSync(dest) === src) return;
+  if (stat && linkLeadsTo(dest, src)) return;
   if (stat) fs.unlinkSync(dest);
-  fs.symlinkSync(src, dest);
+  fs.symlinkSync(src, dest, 'junction'); // the type matters only on Windows
 }
 
 /**
@@ -230,9 +245,11 @@ function linkSharedEntries(sourceDir, derivedDir, privateEntries = []) {
   for (const name of privateEntries) ensurePrivateEntry(derivedDir, name);
   for (const name of LINKED_ENTRIES) {
     if (privateEntries.includes(name)) continue;
+    if (process.platform === 'win32' && name === APPENDED_BY_BOTH_SIDES) continue;
     const src = path.join(sourceDir, name);
-    if (!fs.existsSync(src)) continue;
-    linkEntry(src, path.join(derivedDir, name), name);
+    const dest = path.join(derivedDir, name);
+    if (fs.existsSync(src)) linkEntry(src, dest, name);
+    else if (process.platform === 'win32') refreshReadOnlyCopy(src, dest); // takes back an old copy
   }
   const same = fs.realpathSync(path.join(derivedDir, 'projects')) === fs.realpathSync(sourceProjects);
   if (!same) throw refusal(ENGINE_PIN_RESUME_CONTINUITY_CODE, 'derived projects/ resolves elsewhere');

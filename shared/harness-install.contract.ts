@@ -64,6 +64,43 @@ export function isInstallableHarness(id: string): id is InstallableHarnessId {
   return Object.prototype.hasOwnProperty.call(HARNESS_INSTALL_INFO, id);
 }
 
+/** Why a harness has no Install button on this computer (ADR-276 D10). */
+export type HarnessUnavailableReason =
+  | 'not_ready_on_windows'
+  | 'not_supported_on_macos'
+  | 'no_build_for_processor';
+
+/** What this computer can do for a missing harness. Who may press it is decided elsewhere. */
+export type HarnessInstallOffer =
+  | {
+    readonly state: 'button';
+    /** The vendor's own command for this system, for a manual install. */
+    readonly command: string;
+    /** Fallback text; the page translates by harness and `system`. */
+    readonly note: string;
+    /** Shown after success, for a terminal outside Nassaj; null where none is needed. */
+    readonly pathCommand: string | null;
+  }
+  | {
+    readonly state: 'unavailable';
+    readonly reason: HarnessUnavailableReason;
+    /** The vendor's manual command, only where it works although Nassaj has no button. */
+    readonly command?: string;
+  };
+
+/** How an installed harness is updated on this computer. */
+export type HarnessUpdateOffer =
+  | { readonly state: 'button' }
+  | { readonly state: 'terminal'; readonly command: string }
+  | { readonly state: 'unavailable' };
+
+/** 200 body of GET /api/providers/install-offers (any signed-in member, `no-store`). */
+export interface HarnessInstallOffers {
+  readonly system: 'linux' | 'windows' | 'macos';
+  readonly harnesses: Readonly<Record<InstallableHarnessId,
+    { readonly install: HarnessInstallOffer; readonly update: HarnessUpdateOffer }>>;
+}
+
 /** POST /:id/install 202 body (the job is then polled at /update-jobs/:jobId). */
 export interface HarnessInstallStarted {
   jobId: string;
@@ -75,13 +112,17 @@ export interface HarnessInstallStarted {
 export type HarnessInstallRefusalCode =
   | 'UNKNOWN_HARNESS'
   | 'HARNESS_NOT_INSTALLABLE'
+  /** ADR-276 D10: the offer of this computer is `unavailable`. */
+  | 'HARNESS_INSTALL_UNAVAILABLE'
   | 'PLATFORM_MODE_UNSUPPORTED'
   | 'HARNESS_ALREADY_INSTALLED'
   | 'HARNESS_INSTALL_INVALID'
   | 'HARNESS_OVERRIDE_SET'
   | 'HARNESS_UPDATE_IN_PROGRESS'
   /** ADR-215 §3.6: one install at a time across all harnesses. */
-  | 'HARNESS_INSTALL_SLOT_BUSY';
+  | 'HARNESS_INSTALL_SLOT_BUSY'
+  /** An earlier installer could not be ended: every install waits until Nassaj is started again. */
+  | 'HARNESS_INSTALL_STUCK';
 
 /** Failure codes an install job can end with (`job.error.code`). */
 export type HarnessInstallJobErrorCode =
@@ -98,4 +139,25 @@ export type HarnessInstallJobErrorCode =
   /** T-2086 S4: the reviewed pin files are missing, inconsistent or for another platform. */
   | 'pin_invalid'
   /** T-2086 S4: the new version failed its check and the previous one could not be proven back. */
-  | 'recovery_failed';
+  | 'recovery_failed'
+  // ADR-276 D10. The server sends these with a ready sentence in both languages.
+  /** The application was closing when the job began; nothing was downloaded. */
+  | 'application_closing'
+  /** The installer could not be stopped, now or by an earlier run. */
+  | 'installer_still_running'
+  /** The same code as the refusal: the program was installed by hand while the job downloaded; it was not touched. */
+  | 'HARNESS_ALREADY_INSTALLED'
+  /** Windows: the vendor could not be reached or the download was cut. */
+  | 'download_failed'
+  /** Windows: the downloaded file is not the one the vendor published. */
+  | 'digest_mismatch'
+  /** Windows: the file is unsigned, or signed by someone else. */
+  | 'signature_rejected'
+  /** Windows: another program (often an antivirus) kept holding a file. */
+  | 'file_held'
+  /** Windows: the vendor's version is below the floor Nassaj can run safely. */
+  | 'version_too_old'
+  /** Windows: a policy or antivirus did not let the program start. */
+  | 'program_blocked'
+  /** The processor lacks an instruction set the vendor's build needs (AVX2). */
+  | 'processor_unsupported';

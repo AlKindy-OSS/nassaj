@@ -30,7 +30,9 @@ import { queryCodex } from '../openai-codex.js';
 import { spawnOpenCode } from '../opencode-cli.js';
 import { providerModelsService } from '../modules/providers/services/provider-models.service.js';
 import { IS_PLATFORM } from '../constants/config.js';
+import { desktopProfileActive } from '../platform/desktop-profile.js';
 import { requireExternalApiEnabled } from '../services/external-api-config.js';
+import { acquireApplicationWriterLease, reportWriterLeaseRefusal } from '../services/update-writer-lease.js';
 import {
   bindConsumedAgentSsePrincipal,
   consumeAgentSseTicket,
@@ -1385,7 +1387,30 @@ function sendAvailabilityRefusal(res, refusal) {
   });
 }
 
-router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey, parseAuthenticatedBody, async (req, res) => {
+/**
+ * The desktop edition updates only while nothing runs (ADR-276 D8), so it counts a run from its
+ * first step to its last, also when the client leaves. Other editions wait for its session as before.
+ */
+function countedAsTurn(run) {
+  return async (req, res) => {
+    if (!desktopProfileActive()) return run(req, res);
+    let lease;
+    try {
+      lease = await acquireApplicationWriterLease('provider-turn');
+    } catch (error) {
+      const { gateDenial, code } = reportWriterLeaseRefusal('Agent run rejected: writer lease', error);
+      const message = gateDenial ? 'Nassaj is closing for an update.' : 'The run could not start.';
+      return res.status(gateDenial ? 409 : 500).json({ error: message, code, notStarted: true });
+    }
+    try {
+      return await run(req, res);
+    } finally {
+      lease.release();
+    }
+  };
+}
+
+router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey, parseAuthenticatedBody, countedAsTurn(async (req, res) => {
   const { githubUrl, projectPath, message, model, effort, githubToken, branchName, sessionId } = req.body;
 
   // Parse stream and cleanup as booleans (handle string "true"/"false" from curl)
@@ -2175,6 +2200,6 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
       });
     }
   }
-});
+}));
 
 export default router;

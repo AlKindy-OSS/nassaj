@@ -5,6 +5,7 @@
  *
  *   GET  /:id/version-status      (any authenticated user)
  *   GET  /version-status          (any authenticated user)
+ *   GET  /install-offers          (any authenticated user) what this computer can install (ADR-276 D10)
  *   POST /update-batches          (owner/admin, rate-limited) {requestId, retryOf?}
  *   GET  /update-batches/current  (owner/admin)
  *   POST /:id/update              (owner/admin, rate-limited) {acks?}
@@ -16,11 +17,14 @@
  *   POST /:id/integration-hold/clear (owner/admin, rate-limited) {version?} — dsh only (T-2091)
  *   GET  /:id/snapshots           (owner/admin, rate-limited)
  *   GET  /update-jobs/:jobId      (owner/admin)
+ *
+ * Where the platform cannot replace an installed harness, every POST but the install answers
+ * 409 `platform_feature_unsupported`.
  */
 
 import os from 'node:os';
 
-import express, { type Request, type Response } from 'express';
+import express, { type Request, type RequestHandler, type Response } from 'express';
 
 // eslint-disable-next-line boundaries/no-unknown -- shared HTTP rate limiting protects this public module route.
 import { createRateLimiter } from '@/middleware/rate-limit.js';
@@ -30,6 +34,7 @@ import { auditLogDb } from '@/modules/database/index.js';
 import { AppError, asyncHandler } from '@/shared/utils.js';
 
 import type { HarnessVersionStatus } from '../../../../shared/harness-update.contract.js';
+import { PlatformCapabilityError, requirePlatformCapability } from '../../../platform/capabilities.js';
 
 import { harnessBatches } from './update-batch-runtime.js';
 import { getHarnessDescriptor, resolveHarnessId } from './descriptors.js';
@@ -38,6 +43,7 @@ import {
   getHarnessVersionStatus,
 } from './version-status.service.js';
 import { getHarnessUpdateJob, startHarnessUpdate } from './update.service.js';
+import { installOffers } from './install-offer.js';
 import { startHarnessInstall } from './install.service.js';
 import { clearDshUpdateHold } from './npm-lock/dsh-pipeline-update.js';
 import { startOpenCodeCrossing } from './opencode-crossing/crossing.service.js';
@@ -94,12 +100,16 @@ const HARNESS_ACTION_CODES: ReadonlySet<string> = new Set([
   'HARNESS_UPDATE_IN_PROGRESS', 'HARNESS_RECOVERY_FAILED', 'HARNESS_MANUAL_ONLY',
   'HARNESS_NOT_UPDATABLE', 'UNKNOWN_HARNESS',
   // T-2062 install refusals.
-  'HARNESS_NOT_INSTALLABLE', 'PLATFORM_MODE_UNSUPPORTED', 'HARNESS_ALREADY_INSTALLED',
-  'HARNESS_INSTALL_INVALID', 'HARNESS_OVERRIDE_SET', 'HARNESS_INSTALL_SLOT_BUSY',
+  'HARNESS_NOT_INSTALLABLE', 'HARNESS_INSTALL_UNAVAILABLE', 'PLATFORM_MODE_UNSUPPORTED', 'HARNESS_ALREADY_INSTALLED',
+  'HARNESS_INSTALL_INVALID', 'HARNESS_OVERRIDE_SET', 'HARNESS_INSTALL_SLOT_BUSY', 'HARNESS_INSTALL_STUCK',
 ]);
 
 /** Writes the harness action body for a known refusal; false when `err` is not one. */
 function sendActionError(res: Response, err: unknown): boolean {
+  if (err instanceof PlatformCapabilityError) {
+    res.status(409).json({ code: err.code, capability: err.capability, message: 'Not available on this system.' });
+    return true;
+  }
   if (!(err instanceof AppError) || !HARNESS_ACTION_CODES.has(err.code)) return false;
   const details = (err.details ?? {}) as { required?: unknown; activeJobId?: unknown };
   const body: Record<string, unknown> = { code: err.code, message: `Harness action refused (${err.code}).` };
@@ -123,6 +133,17 @@ function actionHandler(fn: (req: Request, res: Response) => Promise<void>) {
     }
   });
 }
+
+/** Everything that replaces an installed harness; refused by name where the platform cannot do it. */
+const requireHarnessUpdates: RequestHandler = (_req, res, next) => {
+  try {
+    requirePlatformCapability('harness-update');
+  } catch (err) {
+    if (!sendActionError(res, err)) throw err;
+    return;
+  }
+  next();
+};
 
 /** Canonical harness id of the route param, else 404 UNKNOWN_HARNESS. */
 function requireHarnessId(req: Request): string {
@@ -155,6 +176,11 @@ router.get(
   }),
 );
 
+// GET what this computer can install and update; a pure answer without a process or a file.
+router.get('/install-offers', (_req: Request, res: Response) => {
+  res.set('Cache-Control', 'no-store').json(installOffers());
+});
+
 // GET one harness status.
 router.get(
   '/:id/version-status',
@@ -184,7 +210,7 @@ router.get(
 );
 
 router.post(
-  '/update-batches', requireRole('owner', 'admin'), maintenanceActionLimiter,
+  '/update-batches', requireRole('owner', 'admin'), maintenanceActionLimiter, requireHarnessUpdates,
   actionHandler(async (req, res) => {
     const batch = harnessBatches.start(batchOwner(req), req.body);
     res.set('Cache-Control', 'no-store').status(202).json(batch);
@@ -196,6 +222,7 @@ router.post(
   '/:id/update',
   requireRole('owner', 'admin'),
   maintenanceActionLimiter,
+  requireHarnessUpdates,
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
     const job = await harnessBatches.individual(() =>
@@ -222,6 +249,7 @@ router.post(
   '/:id/restore-compatible',
   requireRole('owner', 'admin'),
   maintenanceActionLimiter,
+  requireHarnessUpdates,
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
     const job = await harnessBatches.individual(() =>
@@ -238,6 +266,7 @@ router.post(
   '/:id/cross',
   requireRole('owner', 'admin'),
   maintenanceActionLimiter,
+  requireHarnessUpdates,
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
     if (getHarnessDescriptor(id)?.majorCrossing !== 'opencode-2') {
@@ -253,6 +282,7 @@ router.post(
   '/:id/rollback',
   requireRole('owner', 'admin'),
   maintenanceActionLimiter,
+  requireHarnessUpdates,
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
     const body = bodyOf(req);
@@ -268,6 +298,7 @@ router.post(
   '/:id/recovery',
   requireRole('owner', 'admin'),
   maintenanceActionLimiter,
+  requireHarnessUpdates,
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
     const result = await harnessBatches.individual(() =>
@@ -285,6 +316,7 @@ router.post(
   '/:id/integration-hold/clear',
   requireRole('owner', 'admin'),
   maintenanceActionLimiter,
+  requireHarnessUpdates,
   actionHandler(async (req: Request, res: Response) => {
     const id = requireHarnessId(req);
     if (id !== 'dsh') throw new AppError('No integration hold for this harness.', { code: 'UNKNOWN_HARNESS', statusCode: 404 });

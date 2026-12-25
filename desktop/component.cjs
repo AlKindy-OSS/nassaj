@@ -3,6 +3,8 @@
 /**
  * Packages whose licence does not let us ship them (scripts/release-excluded-packages.json): the user's
  * machine fetches the exact version from its publisher's registry, checked against the pinned SHA-512.
+ * An update replaces the installation folder, so the user's agreement and the checked archive stay in
+ * a folder of the user data, `kept` below, and the component is put back without a question (D8).
  */
 const { spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
@@ -10,6 +12,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const LIST = 'EXTERNAL_PACKAGES.json';
+const AGREEMENT = 'agreement.json';
+const ARCHIVE = '.tgz';
 const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 const FOLDER_LOCKED = new Set(['EACCES', 'EPERM', 'EROFS', 'EBUSY']);
 
@@ -21,12 +25,71 @@ function installedVersion(directory) {
   }
 }
 
-/** The packages the stager left out that this runtime does not have in the pinned version yet. */
-function missingComponents(runtime) {
+/** The packages the stager left out of this runtime. */
+function listComponents(runtime) {
   const list = path.join(runtime, LIST);
-  if (!fs.existsSync(list)) return [];
-  return JSON.parse(fs.readFileSync(list, 'utf8'))
+  return fs.existsSync(list) ? JSON.parse(fs.readFileSync(list, 'utf8')) : [];
+}
+
+/** Those that this runtime does not have in the pinned version yet. */
+function missingComponents(runtime) {
+  return listComponents(runtime)
     .filter(({ installPath, version }) => installedVersion(path.join(runtime, installPath)) !== version);
+}
+
+/** What the user agrees to: a package from a source, in any version. */
+const agreementOf = ({ name, tarballUrl }) => `${name} ${new URL(tarballUrl).host}`;
+
+function readAgreements(kept) {
+  try {
+    const agreements = JSON.parse(fs.readFileSync(path.join(kept, AGREEMENT), 'utf8'));
+    return Array.isArray(agreements) ? agreements : [];
+  } catch {
+    return []; // Never agreed, or not readable: the user is asked.
+  }
+}
+
+/** True when the user agreed before to every package that is missing now, from the same source. */
+function isComponentAgreed(runtime, kept) {
+  const agreements = readAgreements(kept);
+  return missingComponents(runtime).every((component) => agreements.includes(agreementOf(component)));
+}
+
+/** Remember the user's agreement to the packages that are missing now. */
+function agreeToComponents(runtime, kept) {
+  const agreements = new Set([...readAgreements(kept), ...missingComponents(runtime).map(agreementOf)]);
+  fs.mkdirSync(kept, { recursive: true });
+  replaceFile(path.join(kept, AGREEMENT), JSON.stringify([...agreements]));
+}
+
+function replaceFile(file, content) {
+  fs.writeFileSync(`${file}.new`, content);
+  fs.renameSync(`${file}.new`, file);
+}
+
+const integrityOf = (bytes) => `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
+/** Named after its content, so two versions never share a file. */
+const archiveName = ({ integrity }) => createHash('sha256').update(integrity).digest('hex') + ARCHIVE;
+
+/** The archive kept from an earlier download, or null when there is none or its bytes changed. */
+function readKept(component, kept) {
+  try {
+    const bytes = fs.readFileSync(path.join(kept, archiveName(component)));
+    return integrityOf(bytes) === component.integrity ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Keep the new archives and drop those of packages no longer listed. Without them the next update downloads again. */
+function keepArchives(archives, wanted, kept) {
+  try {
+    fs.mkdirSync(kept, { recursive: true });
+    for (const [name, bytes] of archives) replaceFile(path.join(kept, name), bytes);
+    for (const name of fs.readdirSync(kept)) if (name.endsWith(ARCHIVE) && !wanted.includes(name)) fs.rmSync(path.join(kept, name));
+  } catch (error) {
+    console.error('[COMPONENT] the archive could not be kept:', error.message);
+  }
 }
 
 async function download({ tarballUrl, integrity }, { fetch, signal }) {
@@ -38,7 +101,7 @@ async function download({ tarballUrl, integrity }, { fetch, signal }) {
   } catch (cause) {
     throw new Error('desktop_component_unreachable', { cause });
   }
-  if (`sha512-${createHash('sha512').update(bytes).digest('base64')}` !== integrity) throw new Error('desktop_component_damaged');
+  if (integrityOf(bytes) !== integrity) throw new Error('desktop_component_damaged');
   return bytes;
 }
 
@@ -89,11 +152,22 @@ async function place(archive, target) {
   }
 }
 
-/** Install every missing package; `fetch` is Electron's, which follows the system proxy. */
-async function installComponents(runtime, { fetch, signal = new AbortController().signal }) {
+/**
+ * Install every missing package, from its kept archive when that is intact. `fetch` is that of Node,
+ * which follows HTTPS_PROXY as Nassaj.exe starts it (R3); `onDownload` tells that the network is needed.
+ */
+async function installComponents(runtime, { fetch, kept = null, onDownload = () => {}, signal = new AbortController().signal }) {
+  const archives = new Map();
   for (const component of missingComponents(runtime)) {
-    await place(await download(component, { fetch, signal }), path.join(runtime, component.installPath));
+    let archive = kept && readKept(component, kept);
+    if (!archive) {
+      onDownload();
+      archive = await download(component, { fetch, signal });
+    }
+    await place(archive, path.join(runtime, component.installPath));
+    archives.set(archiveName(component), archive);
   }
+  if (kept && archives.size > 0) keepArchives(archives, listComponents(runtime).map(archiveName), kept);
 }
 
-module.exports = { installComponents, missingComponents };
+module.exports = { agreeToComponents, installComponents, isComponentAgreed, missingComponents };

@@ -28,8 +28,10 @@ export interface SignedManifestSource {
   maxRedirects: number;
   keyFingerprint: string;
   keyringBase64: string;
-  /** Oldest release with a published manifest signature (2.1.89). */
+  /** Oldest release accepted: the first with a published manifest signature (2.1.89), or a later floor. */
   minSignedVersion: string;
+  /** File name of the program in the bucket. */
+  programName: string;
   /** Cap of `latest`, the manifest and the signature (ش3: ≤ 64 KB). */
   smallCapBytes: number;
   /** Cap of the platform binary (manifest `size` must also fit). */
@@ -199,9 +201,22 @@ export async function resolveSignedRelease(
   return parseVerifiedManifest(manifest, version, input.platform, source.binaryCapBytes);
 }
 
+/**
+ * The latest release for `platform` without the manifest's PGP signature: Windows has no `gpgv`, and there
+ * the signature of the program itself is the proof of origin (os-signature.ts), read before its first run.
+ */
+export async function resolvePublishedRelease(
+  source: SignedManifestSource,
+  input: { platform: string; fetchImpl: typeof fetch; signal: AbortSignal },
+): Promise<VerifiedRelease> {
+  const version = await fetchLatestVersion(source, input.fetchImpl, input.signal);
+  const manifest = await fetchSmall(source, `${source.baseUrl}/${version}/manifest.json`, input.fetchImpl, input.signal);
+  return parseVerifiedManifest(manifest, version, input.platform, source.binaryCapBytes);
+}
+
 /** The binary URL of a verified release. */
 export function binaryUrl(source: SignedManifestSource, release: VerifiedRelease): string {
-  return `${source.baseUrl}/${release.version}/${release.platform}/claude`;
+  return `${source.baseUrl}/${release.version}/${release.platform}/${source.programName}`;
 }
 
 /** Absolute gpgv from fixed locations only (never a PATH lookup); null when absent. */

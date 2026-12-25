@@ -1,19 +1,11 @@
 'use strict';
 
-const launcher = window.nassajLauncher;
+/** Nassaj.exe is on the other side (window/PROTOCOL.md); it takes only this page's own actions. */
+const host = window.chrome.webview;
+const act = (type, fields) => host.postMessage({ type, ...fields });
 const element = (id) => document.getElementById(id);
 let language = null;
 let state = null;
-
-/** The application's own interface font, from the files it ships. */
-async function loadFonts(folder) {
-  const faces = ['arabic', 'latin'].flatMap((script) => ['400', '600'].map((weight) => new FontFace(
-    'IBM Plex Sans Arabic', `url("${folder}/ibm-plex-sans-arabic-${script}-${weight}-normal.woff2")`,
-    { weight, unicodeRange: script === 'latin' ? 'U+0000-024F, U+2000-206F' : 'U+0600-06FF, U+FB50-FEFF' },
-  )));
-  for (const face of faces) document.fonts.add(face);
-  await Promise.allSettled(faces.map((face) => face.load()));
-}
 
 /** Fill a list with `[label, value]` pairs; values are names and paths, so they read left to right. */
 function renderList(selector, pairs) {
@@ -30,7 +22,7 @@ function renderList(selector, pairs) {
 }
 
 function renderComponent(texts) {
-  renderList('[data-component]', state.component.flatMap((item) => [[texts.componentPackage, item.package], [texts.componentFrom, item.from]]));
+  renderList('[data-component]', (state.component ?? []).flatMap((item) => [[texts.componentPackage, item.package], [texts.componentFrom, item.from]]));
   element('component-problem').textContent = state.name === 'component' && state.code ? texts.reasons[state.code] ?? texts.reasons.other : '';
   element('install-component').textContent = state.code ? texts.retry : texts.componentInstall;
 }
@@ -45,6 +37,20 @@ function renderProblems(texts) {
   showProblem('password', state.code === 'desktop_owner_password_short' ? texts.passwordProblem : '');
 }
 
+/** After the launcher itself ended, the log and the offer are unknown and have nobody to open them. */
+function renderError(texts) {
+  const isAlone = state.code === 'desktop_launcher_stopped';
+  element('reason').textContent = texts.reasons[state.code] ?? texts.reasons.other;
+  element('log').textContent = state.log ?? '';
+  element('log-place').hidden = !state.log;
+  element('show-log').hidden = isAlone || !state.log;
+  const offer = isAlone ? null : state.offer;
+  element('offer').hidden = !offer;
+  if (!offer) return;
+  element('offer-text').textContent = (offer.manual ? texts.offerManual : texts.offerReady).replace('{version}', offer.version);
+  element('open-update').textContent = offer.manual ? texts.offerDownload : texts.offerInstall;
+}
+
 function render() {
   const texts = globalThis.launcherTexts[language];
   document.documentElement.lang = language;
@@ -53,9 +59,8 @@ function render() {
   for (const section of document.querySelectorAll('[data-screen]')) section.hidden = section.dataset.screen !== state.name;
   element('language').textContent = texts.otherLanguage;
   element('language').lang = language === 'ar' ? 'en' : 'ar';
-  element('log').textContent = state.log;
-  element('reason').textContent = texts.reasons[state.code] ?? texts.reasons.other;
-  renderList('[data-places]', Object.entries(state.places).map(([name, location]) => [texts.places[name], location]));
+  renderError(texts);
+  renderList('[data-places]', Object.entries(state.places ?? {}).map(([name, location]) => [texts.places[name], location]));
   renderComponent(texts);
   renderProblems(texts);
   document.querySelector('main').hidden = false;
@@ -73,22 +78,16 @@ function show(next) {
 
 element('setup').addEventListener('submit', (event) => {
   event.preventDefault();
-  void launcher.createOwner({ username: element('username').value, password: element('password').value });
+  act('create-owner', { username: element('username').value, password: element('password').value });
 });
 element('reveal').addEventListener('change', (event) => { element('password').type = event.target.checked ? 'text' : 'password'; });
 element('language').addEventListener('click', () => {
   language = language === 'ar' ? 'en' : 'ar';
   render();
 });
-element('install-component').addEventListener('click', () => void launcher.installComponent());
-element('restore').addEventListener('click', () => void launcher.restoreDatabase());
-element('retry').addEventListener('click', () => void launcher.retry());
-element('show-log').addEventListener('click', () => void launcher.showLog());
+element('install-component').addEventListener('click', () => act('install-component'));
+element('restore').addEventListener('click', () => act('restore-database'));
+for (const name of ['retry', 'show-log', 'open-update']) element(name).addEventListener('click', () => act(name));
 
-launcher.onScreen(show);
-void launcher.state().then(async (first) => {
-  element('logo').src = first.logo;
-  await loadFonts(first.fonts);
-  // A newer page may have arrived while the fonts loaded.
-  if (!state) show(first);
-});
+host.addEventListener('message', ({ data }) => { if (data?.type === 'screen') show(data.state); });
+act('ready');

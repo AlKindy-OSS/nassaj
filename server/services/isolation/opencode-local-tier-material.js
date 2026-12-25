@@ -25,6 +25,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { renameOverReadOnly } from '../../platform/replace-read-only.js';
+
 /** The compact tier a local turn runs (nassaj-core build-agents TIERS). */
 export const LOCAL_INSTRUCTION_TIER = 'local32';
 
@@ -486,7 +488,7 @@ function writeReadOnly(file, content) {
   const tmp = `${file}.tmp-${process.pid}-${crypto.randomUUID()}`;
   fs.writeFileSync(tmp, content, { mode: 0o600, flag: 'wx' });
   fs.chmodSync(tmp, CARD_MODE);
-  fs.renameSync(tmp, file);
+  renameOverReadOnly(tmp, file);
 }
 
 /**

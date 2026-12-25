@@ -9,7 +9,7 @@ import zlib from 'node:zlib';
 
 import { PINNED_VENDOR_DIGESTS } from '@/services/isolation/vendor-binary-integrity.js';
 
-import { installCompatAsset, OPENCODE_COMPAT_ASSET, type ReleaseAssetSpec } from './opencode-asset.js';
+import { fetchAllowed, installCompatAsset, OPENCODE_COMPAT_ASSET, type ReleaseAssetSpec } from './opencode-asset.js';
 import { hasErrorCode, type SnapshotErrorCode } from './snapshot/errors.js';
 import { fakeFetch, tarGz } from './__tests__/release-tarball.js';
 import { makeFixtureRoot, modeOf, removeFixture, writeFixtureFile } from './snapshot/__tests__/fixtures.js';
@@ -167,4 +167,18 @@ test('ADR-268 S6: the vendor sha512 fingerprint must match when the spec carries
   const sha512 = createHash('sha512').update(gz).digest('base64');
   await (await run(gz, { spec: { tarballSha512: sha512 } })).promise;
   await refused('ASSET_DIGEST_MISMATCH', gz, { spec: { tarballSha512: createHash('sha512').update('x').digest('base64') } });
+});
+
+test('a slow download is not cut by the deadline of its answer (T-2255)', async () => {
+  const slow = (async (_url: string, { signal }: RequestInit) => new Response(new ReadableStream({
+    start(stream) {
+      signal!.addEventListener('abort', () => stream.error(signal!.reason));
+      setTimeout(() => { stream.enqueue(BIN); stream.close(); }, 120);
+    },
+  }))) as typeof fetch;
+  const spec = { url: START, allowedHosts: ['github.com'], maxRedirects: 0 };
+  const answer = await fetchAllowed(spec, slow, new AbortController().signal, 30);
+  assert.deepEqual(Buffer.from(await answer.arrayBuffer()), BIN);
+  const silent = (() => new Promise(() => {})) as typeof fetch;
+  await assert.rejects(fetchAllowed(spec, silent, new AbortController().signal, 30), (e) => hasErrorCode(e, 'ASSET_DOWNLOAD_TIMEOUT'));
 });

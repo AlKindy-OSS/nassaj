@@ -20,7 +20,10 @@
  * for the owner's. Rebuilt on every spawn from the live grant set, so a revoked
  * provider's link disappears on the next spawn and a newly granted one appears.
  * Only symlinks are ever created or removed here; a real file or directory
- * found in the way is left alone and logged.
+ * found in the way is left alone and logged. On Windows the links are junctions
+ * (ADR-276 D3), which exist for directories only: a file is left out, never
+ * copied (it may hold a login), and OpenCode, the only one of the three that
+ * runs there, looks for nothing but directories in a grant home.
  *
  * agy's grant is stored under the credential unit named after its `~/.gemini`
  * home (see credential-principal.js); listDelegatedProvidersFromOwner hands the
@@ -29,6 +32,8 @@
 
 import fs from 'fs';
 import path from 'path';
+
+import { linkLeadsTo } from '../../platform/shared-entry.js';
 
 import { userConfigDir } from './provision-user-dirs.js';
 import { SYSTEM_ACTOR_DIRNAME } from './credential-actor.js';
@@ -72,18 +77,19 @@ function ensureDir(dir) {
 
 /** Makes `link` a symlink to `target`, replacing a symlink with another target. */
 function ensureLink(link, target) {
+  if (process.platform === 'win32' && !fs.statSync(target, { throwIfNoEntry: false })?.isDirectory()) return;
   const stat = lstatOrNull(link);
   if (stat) {
     if (!stat.isSymbolicLink()) {
       console.error('[grant-home] real entry in the way of a link; left untouched', { link });
       return;
     }
-    if (fs.readlinkSync(link) === target) {
+    if (linkLeadsTo(link, target)) {
       return;
     }
     fs.unlinkSync(link);
   }
-  fs.symlinkSync(target, link);
+  fs.symlinkSync(target, link, 'junction'); // the type matters only on Windows
 }
 
 function listEntries(dir) {

@@ -26,6 +26,8 @@
 import path from 'node:path';
 
 import type { InstallableHarnessId } from '../../../../shared/harness-install.contract.js';
+// eslint-disable-next-line boundaries/no-unknown -- the Windows launch gate owns the oldest Claude it accepts.
+import { MIN_WINDOWS_CLAUDE } from '../../../platform/windows-redaction.js';
 
 import { DSH_NPM_LOCK_SOURCE, type NpmLockInstallSource } from './npm-lock/pins.js';
 import { CLAUDE_KEY, type SignedManifestSource } from './signed-manifest.js';
@@ -72,7 +74,18 @@ export interface AssetInstallSource {
   kind: 'asset';
 }
 
-export type HarnessInstallSource = ScriptInstallSource | AssetInstallSource | SignedManifestSource | NpmLockInstallSource;
+/**
+ * How a harness is installed on Windows (ADR-276 D10): the same download as elsewhere, the place of the
+ * program with its `.exe`, and the free space asked for first.
+ */
+export type WindowsInstallSource = (AssetInstallSource | SignedManifestSource) & {
+  /** Where the program must end up, below the user's home; nothing may be there before. */
+  finalPath: (home: string) => string;
+  minFreeBytes: number;
+};
+
+export type HarnessInstallSource =
+  | ScriptInstallSource | AssetInstallSource | SignedManifestSource | NpmLockInstallSource | WindowsInstallSource;
 
 export type { NpmLockInstallSource };
 
@@ -107,7 +120,19 @@ function claudeOwnedPaths(home: string, version: string): readonly OwnedPath[] {
   ]);
 }
 
-/** The install source of every installable harness. */
+/** Free space asked for on Windows: the download, its unpacked copy and the installed program. */
+const WINDOWS_MIN_FREE_BYTES = 1536 * 1024 * 1024;
+
+const claudeOnWindows = (home: string): string => path.join(home, '.local', 'bin', 'claude.exe');
+
+function claudeWindowsOwnedPaths(home: string, version: string): readonly OwnedPath[] {
+  return Object.freeze([
+    { path: claudeOnWindows(home), staging: false },
+    { path: path.join(home, '.local', 'share', 'claude', 'versions', version), staging: false },
+  ]);
+}
+
+/** The install source of every installable harness on Linux and macOS. */
 export const HARNESS_INSTALL_SOURCES: Readonly<Record<InstallableHarnessId, HarnessInstallSource>> = Object.freeze({
   codex: Object.freeze({
     kind: 'script',
@@ -146,6 +171,7 @@ export const HARNESS_INSTALL_SOURCES: Readonly<Record<InstallableHarnessId, Harn
     keyFingerprint: CLAUDE_KEY.fingerprint,
     keyringBase64: CLAUDE_KEY.keyringBase64,
     minSignedVersion: '2.1.89',
+    programName: 'claude',
     smallCapBytes: 64 * 1024,
     binaryCapBytes: 400 * 1024 * 1024,
     // qa I5: `claude install` contacts the vendor too; same 10 min as agy.
@@ -157,4 +183,25 @@ export const HARNESS_INSTALL_SOURCES: Readonly<Record<InstallableHarnessId, Harn
   // T-2086 S4 (ADR-224): `npm ci` of the committed reviewed lockfile, verified
   // against the committed full-tree manifest (npm-lock/pins.ts).
   dsh: DSH_NPM_LOCK_SOURCE,
+});
+
+/**
+ * The harnesses Nassaj can install on Windows. A new one gets its button by its entry here and by its
+ * `windows: 'verified'` in the capabilities table (install-offer.ts asks for both).
+ */
+export const WINDOWS_INSTALL_SOURCES: Readonly<Partial<Record<InstallableHarnessId, WindowsInstallSource>>> = Object.freeze({
+  claude: Object.freeze({
+    ...(HARNESS_INSTALL_SOURCES.claude as SignedManifestSource),
+    // An older Claude is refused before its download: its chats would be refused as well.
+    minSignedVersion: MIN_WINDOWS_CLAUDE,
+    programName: 'claude.exe',
+    ownedPaths: claudeWindowsOwnedPaths,
+    finalPath: claudeOnWindows,
+    minFreeBytes: WINDOWS_MIN_FREE_BYTES,
+  }),
+  opencode: Object.freeze({
+    kind: 'asset',
+    finalPath: (home: string) => path.join(home, '.opencode', 'bin', 'opencode.exe'),
+    minFreeBytes: WINDOWS_MIN_FREE_BYTES,
+  }),
 });

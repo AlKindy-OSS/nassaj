@@ -48,7 +48,6 @@ function useChatSteerBubbles(addMessage: (m: unknown) => void, tracked: Map<stri
   const { events } = useSessionSteer({
     sessionId: SESSION_ID,
     currentUserId: 1,
-    latestMessage: null,
     controlEvents: LIVE_RUN_LOG,
     sendMessage: () => ({ ok: true }),
   });
@@ -179,7 +178,7 @@ describe('B-1989: steers seen after switching back to the session', () => {
 
   function useViewer(sessionId: string, addMessage: (m: unknown) => void, applyDeliveryStatus = vi.fn()) {
     const { events } = useSessionSteer({
-      sessionId, currentUserId: 2, latestMessage: null, controlEvents: LOG, sendMessage: () => ({ ok: true }),
+      sessionId, currentUserId: 2, controlEvents: LOG, sendMessage: () => ({ ok: true }),
     });
     useSteerQueuedInsertion({
       events, sessionId, addMessage, trackedInjections: new Map(), applyDeliveryStatus,

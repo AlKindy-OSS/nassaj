@@ -62,6 +62,8 @@ export interface NpmLockContext {
   onLine?: (line: string) => void;
   /** The owner pressed update (manual trigger with a user): the dsh 72 h age hold is skipped (ADR-269). */
   ownerExplicit?: boolean;
+  /** Nothing was installed when the job began: a launcher that appeared since is refused, never replaced. */
+  isFirstInstall?: boolean;
 }
 
 /** Result of a version switch. */
@@ -169,10 +171,24 @@ async function placePin(source: NpmLockInstallSource, ctx: NpmLockContext, versi
   }
 }
 
+/** Creates the launcher link; an existing file there stays. */
+function linkFirstLauncher(entry: string, launcher: string): void {
+  try {
+    fs.symlinkSync(entry, launcher);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    throw new NpmLockError('HARNESS_ALREADY_INSTALLED', 'place_taken');
+  }
+}
+
 /** Atomically points the launcher at `version`'s entry (absolute symlink). */
-function switchLauncher(source: NpmLockInstallSource, home: string, version: string): void {
+function switchLauncher(source: NpmLockInstallSource, { home, isFirstInstall }: NpmLockContext, version: string): void {
   const launcher = source.launcher(home);
   ensureOwnedDir(path.dirname(launcher));
+  if (isFirstInstall) {
+    linkFirstLauncher(entryPath(source, home, version), launcher);
+    return;
+  }
   const tmp = `${launcher}.nassaj-${process.pid}-${Date.now()}`;
   fs.symlinkSync(entryPath(source, home, version), tmp);
   fs.renameSync(tmp, launcher);
@@ -188,12 +204,12 @@ async function assertActive(source: NpmLockInstallSource, ctx: NpmLockContext, v
 /** Switches to `version` and proves it; on failure restores `previous` (or removes the link). */
 async function activate(source: NpmLockInstallSource, ctx: NpmLockContext, version: string): Promise<NpmLockSwitch> {
   const previous = currentVersion(source, ctx.home);
-  switchLauncher(source, ctx.home, version);
+  switchLauncher(source, ctx, version);
   try {
     await assertActive(source, ctx, version);
   } catch (error) {
     if (previous) {
-      switchLauncher(source, ctx.home, previous);
+      switchLauncher(source, ctx, previous);
       await assertActive(source, ctx, previous).catch(() => {
         throw new NpmLockError('recovery_failed', 'previous_unverified');
       });

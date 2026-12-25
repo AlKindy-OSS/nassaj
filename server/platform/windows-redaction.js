@@ -6,6 +6,7 @@
  */
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -190,10 +191,12 @@ async function guardsItsFolder() {
     return output.hookSpecificOutput?.permissionDecision === 'deny';
 }
 
-/** The version the installed Claude reports, or null when it reports none. */
-function installedClaudeVersion() {
+/** The version the installed Claude reports, null when it reports none, or undefined when there is no Claude. */
+async function installedClaudeVersion() {
+    const program = resolveHarnessBinary('claude');
+    if (!path.isAbsolute(program) || !fs.existsSync(program)) return undefined;
     return new Promise((resolve) => {
-        execFile(resolveHarnessBinary('claude'), ['--version'], { timeout: 10_000, windowsHide: true },
+        execFile(program, ['--version'], { timeout: 10_000, windowsHide: true },
             (error, stdout) => resolve(error ? null : /\d+\.\d+\.\d+/.exec(stdout)?.[0] ?? null));
     });
 }
@@ -214,7 +217,9 @@ function isSupportedClaude(version) {
  * @returns {Promise<string[]>} problem codes
  */
 export async function windowsRedactionProblems({ redactionOn, claudeVersion = installedClaudeVersion, ...engine }) {
-    if (!isSupportedClaude(await claudeVersion())) return ['claude_outdated'];
+    const version = await claudeVersion();
+    if (version === undefined) return ['claude_not_found'];
+    if (!isSupportedClaude(version)) return ['claude_outdated'];
     if (!redactionOn) return [];
     const problems = [];
     if (!await guardsItsFolder()) problems.push('self_test:write_check');

@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -8,7 +9,8 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { buildEnvironment, choosePort, isLocalTarget, packagedRuntime, startHost } = require('./host.cjs');
+const SERVER = require('./host.fixture.cjs');
+const { buildEnvironment, choosePort, packagedRuntime, startHost } = require('./host.cjs');
 
 const profile = path.resolve('desktop', 'fixture profile');
 const port = 51272;
@@ -18,27 +20,9 @@ const fixture = {
   NODE_OPTIONS: '--inspect', JWT_SECRET: 'fixture', DATABASE_PATH: 'external.db',
   IS_PLATFORM: 'true', npm_config_user_agent: 'fixture', NASSAJ_DEPLOY_ROOT: 'production',
   CLAUDE_CODE_GIT_BASH_PATH: 'bash.exe', NODE_EXTRA_CA_CERTS: 'company.pem', ALL_PROXY: 'socks5://proxy',
-  NASSAJ_DESKTOP_RESTORE_DATABASE: '1', ELECTRON_RUN_AS_NODE: '1', ANTHROPIC_API_KEY: 'fixture',
+  NASSAJ_DESKTOP_RESTORE_DATABASE: '1', ANTHROPIC_API_KEY: 'fixture',
 };
 const owner = { username: 'localtest', password: 'example-password-1' };
-
-/** A stand-in server that speaks the launcher channel; `mode` picks how it misbehaves. */
-const SERVER = `
-const http = require('node:http'); const { createHash } = require('node:crypto');
-const mode = process.argv[2]; let digest = null;
-if (mode === 'refuse') { process.send({ type: 'refused', code: 'desktop_owner_required' }, () => process.exit(1)); }
-if (mode === 'die') { console.error('fixture failure'); process.exit(3); }
-process.on('message', (message) => {
-  if (message.type === 'identity') {
-    digest = createHash('sha256').update(mode === 'impostor' ? 'other' : message.nonce).digest('hex');
-    process.send({ type: 'identity', nonce: mode === 'liar' ? 'x'.repeat(43) : message.nonce });
-  } else if (message.type === 'shutdown' && mode !== 'stuck') { console.log('drained'); process.exit(0); }
-});
-if (mode !== 'refuse' && mode !== 'die') http.createServer((request, response) => {
-  if (mode === 'redirect') { response.writeHead(302, { Location: 'http://127.0.0.1:1/' }); return response.end(); }
-  response.end(JSON.stringify({ desktopIdentitySha256: digest }));
-}).listen(Number(process.env.SERVER_PORT), process.env.HOST);
-`;
 
 function workspace(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nassaj host '));
@@ -53,7 +37,7 @@ function workspace(t) {
     t.after(() => host.stop());
     return host;
   };
-  return { userData, start };
+  return { userData, script, start };
 }
 
 test('local feasibility runtime inherits only selected settings and uses a dedicated database', () => {
@@ -68,7 +52,7 @@ test('local feasibility runtime inherits only selected settings and uses a dedic
   assert.ok(Number(env.DRAIN_TIMEOUT_MS) > 0);
   for (const key of ['CLAUDE_CODE_GIT_BASH_PATH', 'NODE_EXTRA_CA_CERTS', 'ALL_PROXY']) assert.equal(env[key], fixture[key], key);
   for (const key of ['JWT_SECRET', 'NASSAJ_DEPLOY_ROOT', 'NODE_OPTIONS', 'IS_PLATFORM', 'npm_config_user_agent',
-    'BOOTSTRAP_OWNER_PASSWORD', 'NASSAJ_DESKTOP_RESTORE_DATABASE', 'ELECTRON_RUN_AS_NODE', 'ANTHROPIC_API_KEY']) {
+    'BOOTSTRAP_OWNER_PASSWORD', 'NASSAJ_DESKTOP_RESTORE_DATABASE', 'ANTHROPIC_API_KEY']) {
     assert.equal(env[key], undefined, key);
   }
 });
@@ -88,14 +72,31 @@ test('a database restore is requested only by an explicit choice', () => {
   assert.equal(buildEnvironment(profile, port, fixture, { restore: true }).NASSAJ_DESKTOP_RESTORE_DATABASE, '1');
 });
 
-test('a renderer can only access the exact local application and its socket', () => {
-  const origin = 'http://127.0.0.1:51272';
-  assert.ok(isLocalTarget(origin, origin + '/'));
-  assert.ok(isLocalTarget(origin, 'ws://127.0.0.1:51272/ws'));
-  for (const value of ['http://127.0.0.1:51273', 'https://127.0.0.1:51272', 'http://localhost:51272', 'file:///a',
-    'https://invalid', origin + '@evil.example', 'http://user@127.0.0.1:51272/', 'blob:' + origin + '/x', 'javascript:bad()', 'bad']) {
-    assert.equal(isLocalTarget(origin, value), false, value);
-  }
+test('a proxy of Windows is for the launcher alone, and one of the user stays as it is', () => {
+  const proxy = 'http://proxy.example:8080';
+  const local = 'localhost,127.0.0.1,::1';
+  const proxies = (source) => {
+    const env = buildEnvironment(profile, port, source);
+    assert.equal(env.NASSAJ_WINDOWS_PROXY, undefined);
+    return Object.fromEntries(Object.entries(env).filter(([name]) => /proxy/i.test(name)));
+  };
+  assert.deepEqual(proxies({ NASSAJ_WINDOWS_PROXY: proxy, HTTPS_PROXY: proxy, NO_PROXY: local }), {});
+  assert.deepEqual(proxies({ NASSAJ_WINDOWS_PROXY: proxy, HTTPS_PROXY: proxy, no_proxy: `.example,${local}` }), { no_proxy: '.example' });
+  for (const own of [
+    { HTTPS_PROXY: proxy }, { HTTPS_PROXY: proxy, NO_PROXY: local }, { https_proxy: proxy, HTTP_PROXY: proxy, ALL_PROXY: proxy, NO_PROXY: `.example,${local}` },
+  ]) assert.deepEqual(proxies(own), own);
+});
+
+test('the launcher reaches its own server directly, whatever proxy the user set', (t) => {
+  const { userData, script } = workspace(t);
+  const start = `require(${JSON.stringify(require.resolve('./host.cjs'))}).startHost({ userData: ${JSON.stringify(userData)}, startTimeoutMs: 8000,
+    runtime: { command: process.execPath, args: [${JSON.stringify(script)}, 'ready'], cwd: process.cwd() } })
+    .then(async (server) => { await server.stop(); console.log('proven'); })`;
+  const dead = 'http://127.0.0.1:9';
+  const { stdout, stderr } = spawnSync(process.execPath, ['--use-system-ca', '--use-env-proxy', '-e', start], {
+    encoding: 'utf8', env: { PATH: process.env.PATH, HTTP_PROXY: dead, HTTPS_PROXY: dead, ALL_PROXY: dead },
+  });
+  assert.equal(stdout, 'proven\n', stderr);
 });
 
 test('the port is kept between launches and replaced only when another program holds it', async (t) => {
@@ -154,4 +155,62 @@ test('closing the app during startup ends the server', async (t) => {
   const pending = start('impostor', { signal: closing.signal });
   setTimeout(() => closing.abort(), 300);
   await assert.rejects(pending, /desktop_start_cancelled/);
+});
+
+test('the server answers what it runs; no answer in time counts as work', async (t) => {
+  const { start } = workspace(t);
+  assert.deepEqual(await (await start('good')).activity(), { busy: false, terminals: 2 });
+  assert.deepEqual(await (await start('busy')).activity(), { busy: true, terminals: 2 });
+  assert.deepEqual(await (await start('silent', { answerTimeoutMs: 200 })).activity(), { busy: true, terminals: 0 });
+});
+
+test('an idle server stops for an update; a busy or silent one stays and is still healthy', async (t) => {
+  const { userData, start } = workspace(t);
+  const idle = await start('good');
+  assert.equal(await idle.stopIfIdle(), 'stopped');
+  assert.deepEqual(await idle.exited, { code: 0, signal: null });
+  assert.match(fs.readFileSync(path.join(userData, 'logs', 'server.log'), 'utf8'), /drained/);
+  for (const mode of ['busy', 'silent']) {
+    const host = await start(mode, { answerTimeoutMs: 200 });
+    assert.equal(await host.stopIfIdle(), 'busy', mode);
+    assert.equal((await fetch(`${host.origin}/health`)).status, 200, mode);
+    await host.stop();
+  }
+});
+
+test('a server that must be killed, or ends with an error, did not stop for the update', async (t) => {
+  const { start } = workspace(t);
+  assert.equal(await (await start('stuck', { stopTimeoutMs: 200 })).stopIfIdle(), 'forced');
+  assert.equal(await (await start('unclean')).stopIfIdle(), 'forced');
+});
+
+test('a request that the launcher gave up on carries the time after which the server must ignore it', async (t) => {
+  const { userData, start } = workspace(t);
+  const host = await start('late', { answerTimeoutMs: 300 });
+  assert.equal(await host.stopIfIdle(), 'busy');
+  await new Promise((resolve) => { setTimeout(resolve, 300); });
+  assert.match(fs.readFileSync(path.join(userData, 'logs', 'server.log'), 'utf8'), /^ignored$/m);
+});
+
+test('a slow preparation is announced, suspends the start limit, and gets a fresh one afterwards', async (t) => {
+  const { start } = workspace(t);
+  let announced = 0;
+  const host = await start('slow', { startTimeoutMs: 600, onPreparing: () => { announced += 1; } });
+  assert.match(host.origin, /^http/);
+  assert.equal(announced, 1);
+  await assert.rejects(start('impostor', { startTimeoutMs: 300 }), /desktop_identity_unproven/);
+});
+
+test('closing during a preparation kills nothing; the server ends by itself once it is done', async (t) => {
+  const { userData, start } = workspace(t);
+  const closing = new AbortController();
+  const began = Date.now();
+  await assert.rejects(start('slow-close', { signal: closing.signal, stopTimeoutMs: 200, onPreparing: () => closing.abort() }), /desktop_start_cancelled/);
+  assert.ok(Date.now() - began >= 800, 'the launcher did not wait for the preparation');
+  assert.match(fs.readFileSync(path.join(userData, 'logs', 'server.log'), 'utf8'), /drained/);
+});
+
+test('a server that dies while preparing is a failed start', async (t) => {
+  const { start } = workspace(t);
+  await assert.rejects(start('dies-preparing'), /^Error: desktop_start_failed$/);
 });

@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { initializeDatabase } from '../modules/database/index.js';
 import { availabilityRefusal, readAvailability } from '../modules/harness-availability/index.js';
 import { openActorSource } from '../modules/providers/list/codex/codex-actor-source.js';
-import { acquireHarnessLease } from '../modules/providers/harness-update/lease.js';
+import { acquireHarnessLease, releaseHarnessLease } from '../modules/providers/harness-update/lease.js';
 import { openFileNoFollow, openPinned, openPinnedSync } from '../modules/providers/shared/pinned-fd.js';
 import { acquireSingleOwnerLock } from '../modules/workflow-supervisor/supervisor-lock.js';
 import { resolveProviderEnv } from '../services/isolation/resolve-provider-env.js';
@@ -20,7 +20,7 @@ import { onSimulatedWindows } from './__tests__/simulated-windows.js';
 import { platformHealthFields, requirePlatformCapability, unsupportedCapabilities } from './capabilities.js';
 
 const NAMES = ['pinned-file-read', 'advisory-file-lock', 'process-identity', 'harness-home-isolation',
-    'harness-unverified', 'harness-install', 'service-manager', 'provider-cage'];
+    'harness-unverified', 'harness-update', 'service-manager', 'provider-cage'];
 const file = path.join(SANDBOX_HOME, 'file.txt');
 fs.writeFileSync(file, 'text');
 await initializeDatabase();
@@ -49,12 +49,15 @@ test('pinned reads of features that are off refuse by name', async () => {
     });
 });
 
-test('file locks, harness installs and HOME-steered harnesses refuse by name', async () => {
+test('file locks, harness updates and HOME-steered harnesses refuse by name', async () => {
     const lock = path.join(SANDBOX_HOME, 'supervisor.lock');
     await onSimulatedWindows(async () => {
         assert.throws(() => acquireSingleOwnerLock(lock), /platform_feature_unsupported: advisory-file-lock/);
         await assert.rejects(acquirePublicPageLock(SANDBOX_HOME, 'site-one'), /platform_feature_unsupported: advisory-file-lock/);
-        assert.throws(() => acquireHarnessLease('claude', 'job'), /platform_feature_unsupported: harness-install/);
+        assert.throws(() => acquireHarnessLease('claude', 'job', 'harness-update'), /platform_feature_unsupported: harness-update/);
+        assert.throws(() => acquireHarnessLease('claude', 'job'), /platform_capability_unknown/, 'no caller can forget it');
+        assert.ok('lease' in acquireHarnessLease('claude', 'job', 'harness-install'), 'installing works on Windows');
+        releaseHarnessLease('claude', 'job');
         for (const provider of ['agy', 'qwen', 'dsh']) {
             assert.throws(() => resolveProviderEnv(1, provider, {}), /platform_feature_unsupported: harness-home-isolation/, provider);
         }
@@ -62,11 +65,11 @@ test('file locks, harness installs and HOME-steered harnesses refuse by name', a
     assert.equal(fs.existsSync(lock), false);
 });
 
-test('only the Claude harness can start work', async () => {
+test('only the proven harnesses can start work', async () => {
     const linux = readAvailability();
     assert.ok(linux.enabled.length > 1);
     await onSimulatedWindows(() => {
-        assert.deepEqual(readAvailability().enabled, ['claude']);
+        assert.deepEqual(readAvailability().enabled, ['claude', 'opencode']);
         assert.equal(readAvailability().default, 'claude');
         assert.equal(availabilityRefusal('claude'), null);
         assert.equal(availabilityRefusal('codex')?.code, 'harness_not_ready_on_windows');

@@ -110,7 +110,7 @@ function source(): NpmLockInstallSource {
   return { ...DSH_NPM_LOCK_SOURCE, reviewedPins: Object.freeze([...pins]), lockRoot: () => lockRoot };
 }
 
-function wire(): void {
+function wire(runCommand: typeof fakeNpm = fakeNpm): void {
   const src = source();
   _setNpmLockTestDeps({ source: src, nodeRuntime: () => node, freeBytes: () => free });
   _setInstallTestDeps({
@@ -120,7 +120,7 @@ function wire(): void {
     stagingParent: scratch,
     audit: () => {},
     cleanEnv: () => ({ PATH: process.env.PATH }),
-    runCommand: fakeNpm,
+    runCommand,
     freeBytes: () => free,
     sources: { ...HARNESS_INSTALL_SOURCES, dsh: src },
   });
@@ -191,6 +191,16 @@ describe('owner installs DeepSeek Harness from Settings', () => {
     const cache = ci?.args[ci.args.indexOf('--cache') + 1] ?? '';
     assert.ok(cache.startsWith('/var/tmp/') || cache.startsWith(`${scratch}/`), cache);
     assert.equal(fs.existsSync(cache), false, 'the npm cache is deleted after the install');
+  });
+
+  test('T-2255: a dsh that the user installed during the download stays', async () => {
+    wire(async (...args) => {
+      fs.mkdirSync(path.dirname(LAUNCHER), { recursive: true });
+      fs.writeFileSync(LAUNCHER, 'mine');
+      return fakeNpm(...args);
+    });
+    assert.equal((await installFromSettings())?.error?.code, 'HARNESS_ALREADY_INSTALLED');
+    assert.equal(fs.readFileSync(LAUNCHER, 'utf8'), 'mine');
   });
 
   test('updating to a newer reviewed pin works', async () => {

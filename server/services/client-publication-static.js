@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
+import { desktopProfileActive } from '../platform/desktop-profile.js';
 import { openPathCheckedSync } from '../platform/path-checked-open.js';
 
 const HASH = /^[a-f0-9]{64}$/;
@@ -31,10 +32,17 @@ function openRelative(root, relative, operation) {
     } finally { for (const fd of descriptors.reverse()) fs.closeSync(fd); }
 }
 
+/**
+ * Where a generation is kept. The desktop edition ships only the served copy (ADR-276 D4): no page can
+ * be open across an update there, so its manifest names the one generation that anybody may ask for.
+ */
+const generationFolder = (generationId) => (desktopProfileActive()
+    ? 'dist' : `.nassaj-local-preview/client-assets/generations/${generationId}`);
+
 /** Read and hash only a manifest-authorized regular asset, pinning every path component. */
 export function readArchivedClientAsset(root, generationId, relative) {
     if (!HASH.test(generationId || '') || !safePath(relative)) throw new Error('client_asset_path_invalid');
-    const generation = `.nassaj-local-preview/client-assets/generations/${generationId}`;
+    const generation = generationFolder(generationId);
     return openRelative(root, `${generation}/CLIENT_ASSET_MANIFEST.json`, manifestFd => {
         const stat = fs.fstatSync(manifestFd);
         if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4 * 1024 * 1024) throw new Error('client_asset_manifest_invalid');

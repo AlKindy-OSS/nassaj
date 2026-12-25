@@ -1,10 +1,10 @@
-import { AlertTriangle, Calendar, Check, Clock, Copy, ExternalLink, Link2, LogIn, RefreshCw } from 'lucide-react';
-import { useState } from 'react';
+import { AlertTriangle, Calendar, Clock, ExternalLink, Link2, LogIn, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { HARNESS_INSTALL_INFO, isInstallableHarness } from '../../../../../../../../shared/harness-install.contract';
+import { accountTraitsOf } from '../../../../../../../../shared/harness-capabilities.contract';
+import { isInstallableHarness } from '../../../../../../../../shared/harness-install.contract';
 import { useHarnessInstall } from '../../../../../../../hooks/useHarnessInstall';
-import { isolateLtrRuns } from '../../../../../../../utils/isolateLtrRuns';
+import { useHarnessInstallOffers } from '../../../../../../../hooks/useHarnessInstallOffers';
 import { isolateBidi } from '../../../../../../quick-settings-panel/subscriptionHelpers';
 import { Button } from '../../../../../../../shared/view/ui';
 import { useOptionalAuth } from '../../../../../../auth/context/AuthContext';
@@ -18,7 +18,7 @@ import { useProviderCycles } from '../../../../../../quick-settings-panel/hooks/
 import { findCycleRow, resolveCycleDisplay } from '../../../../../../quick-settings-panel/providerCycleHelpers';
 
 import { hasDualAuthPaths } from './authPaths';
-import HarnessInstallProgress, { HarnessInstallButton } from './HarnessInstallControl';
+import HarnessInstallCard from './HarnessInstallCard';
 import LinkModeSection from './LinkModeSection';
 import { BILLING_LINKS } from './billingLinks';
 import { formatExpiryMoment, resolveLinkExpiryDisplay } from './linkExpiryHelpers';
@@ -82,31 +82,6 @@ const AGENT_DISPLAY_NAMES: Record<AgentProvider, string> = {
  * its key is written into opencode's auth.json and its "terminal" is OpenCode's.
  */
 const PURE_API_PROVIDERS: AgentProvider[] = ['deepseek', 'glm', 'sakana'];
-
-/** Inline copy button: icon toggles to checkmark for 1 second after click. */
-function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-
-  function handleCopy() {
-    navigator.clipboard.writeText(text).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1000);
-    });
-  }
-
-  return (
-    <button
-      type="button"
-      onClick={handleCopy}
-      aria-label={copied ? 'Copied' : 'Copy to clipboard'}
-      className="flex-shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      {copied
-        ? <Check className="h-4 w-4" aria-hidden />
-        : <Copy className="h-4 w-4" aria-hidden />}
-    </button>
-  );
-}
 
 /**
  * Single unified credential card per agent [C-MU-UX-AGENT-CREDS].
@@ -174,7 +149,13 @@ export default function AccountContent({ agent, authStatus: probedStatus, onLogi
   const role = useOptionalAuth()?.user?.role;
   const canInstall = role === 'owner' || role === 'admin';
   const installable = isInstallableHarness(agent) ? agent : null;
-  const install = useHarnessInstall(installable, onRefreshAuthStatus);
+  const isMissing = Boolean(installable) && authStatus.installed === false;
+  const install = useHarnessInstall(installable, onRefreshAuthStatus, isMissing && canInstall);
+  const offers = useHarnessInstallOffers(isMissing);
+  const missingOffer = isMissing && installable ? offers.offers?.harnesses[installable].install : undefined;
+  /** This computer cannot have the program at all, so signing in to it would only open a failing terminal. */
+  const cannotRunHere = missingOffer?.state === 'unavailable' && !missingOffer.command;
+  const justInstalled = install.state.status === 'succeeded';
   const isAntigravity = agent === 'antigravity';
 
   const checking = authStatus.loading || Boolean(userLink?.loading);
@@ -198,8 +179,15 @@ export default function AccountContent({ agent, authStatus: probedStatus, onLogi
   // member — nobody inherits the operator's credential. A member running on a
   // grant is not told to link: the status line already says whose it runs on.
   const grantor = authStatus.grantedBy ?? null;
+  /**
+   * The install card moves on to "Sign in" (ADR-276 D10). While it offers that,
+   * the link banner and the login row below stay silent: one connect button.
+   * A harness that spends another provider's accounts (dsh: the DeepSeek key) has no sign-in.
+   */
+  const signIn = userLink?.onLink ?? onLogin;
+  const isSignInOffered = justInstalled && !isConnected && !accountTraitsOf(agent)?.provider;
   const showLinkBanner = Boolean(
-    userLink && !userLink.loading && !userLink.connected && !userLink.incompleteLink && !grantor,
+    !isSignInOffered && !cannotRunHere && userLink && !userLink.loading && !userLink.connected && !userLink.incompleteLink && !grantor,
   );
   /**
    * **كتلةُ ربط الاشتراك لا تُصيَّر فارغة** (‏T-1700). أبناؤها الثلاثة —
@@ -225,13 +213,10 @@ export default function AccountContent({ agent, authStatus: probedStatus, onLogi
   const apiKeyHidesLoginRow = authStatus.method === 'api_key';
   // API-only providers (deepseek/glm/sakana) have no connection action here.
   const showLoginRow =
-    !isPureApiProvider && Boolean(onReauth) && !apiKeyHidesLoginRow && !showLinkBanner;
+    !isPureApiProvider && Boolean(onReauth) && !apiKeyHidesLoginRow && !showLinkBanner && !isSignInOffered && !cannotRunHere;
 
   // رابط صفحة الفوترة — موجود لجميع المزوّدين (BILLING_LINKS كامل).
   const billingHref = BILLING_LINKS[agent];
-
-  const installInfo = installable ? HARNESS_INSTALL_INFO[installable] : undefined;
-  const showInstallBanner = authStatus.installed === false && Boolean(installInfo);
 
   /**
    * **طريقان لا أربعة أقسام** (شكوى المالك 2026-08-03).
@@ -584,47 +569,14 @@ export default function AccountContent({ agent, authStatus: probedStatus, onLogi
     /* لا رأس للوكيل هنا: شريط الشعارات في أعلى الصفحة يسمّي المفتوح أصلاً،
        فتكرار الشعار والاسم والوصف تحته كان حشواً (شكوى المالك 2026-10-04). */
     <div className="space-y-4">
-      {/* Install banner — shown when the CLI is not installed */}
-      {/* صندوق نبرة `warning` (v3 §2.4): «الثنائية غائبة عن الخادم» ليس سطراً
-          في تدفّق البطاقة — هو الشرط الذي يجعل كل ما تحته بلا أثر، ويحمل أمراً
-          يُنسخ. الإطار هنا يحمل معلومة، وهو ما يميّزه عن الإطار المحظور. */}
-      {showInstallBanner && installInfo && (
-        <SettingsCard tone="warning">
-          <div role="status" className="space-y-2">
-          <p className="flex items-start gap-2 text-sm font-medium text-warning">
-            <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" aria-hidden="true" />
-            {t(`harnessInstall.info.${installable}.label`, { defaultValue: installInfo.label })}
-          </p>
-          {/* صفّ واحد: الأمر ثم النسخ ثم «تثبيت» في نهايته المنطقية؛ يلتفّ الزرّ تحته
-              في الشاشة الضيّقة (basis-48) بدل أن يضغط الأمر أو يفيض. */}
-          <div className="flex flex-wrap items-center gap-2">
-            <code
-              dir="ltr"
-              style={{ unicodeBidi: 'isolate' }}
-              className="min-w-0 flex-1 basis-48 truncate rounded-md bg-muted px-3 py-2 font-mono text-[13px] text-foreground"
-            >
-              {installInfo.command}
-            </code>
-            <CopyButton text={installInfo.command} />
-            {canInstall && installable && (
-              <HarnessInstallButton provider={installable} state={install.state} onStart={() => void install.start()} />
-            )}
-          </div>
-          {installInfo.note && (
-            <p className="text-[13px] leading-relaxed text-muted-foreground">
-              {isolateLtrRuns(t(`harnessInstall.info.${installable}.note`, { defaultValue: installInfo.note }))}
-            </p>
-          )}
-          {canInstall && installable && (
-            <HarnessInstallProgress
-              provider={installable}
-              state={install.state}
-              onConfirm={(acks) => void install.start(acks)}
-              onCancel={install.cancel}
-            />
-          )}
-          </div>
-        </SettingsCard>
+      {installable && (isMissing || justInstalled) && (
+        <HarnessInstallCard
+          provider={installable}
+          install={install}
+          offers={offers}
+          canInstall={canInstall}
+          onSignIn={isSignInOffered ? signIn : undefined}
+        />
       )}
 
       {/*

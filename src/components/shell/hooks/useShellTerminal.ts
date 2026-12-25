@@ -13,6 +13,7 @@ import {
 } from '../constants/constants';
 import { copyTextToClipboard } from '../../../utils/clipboard';
 import { isCodexLoginCommand } from '../utils/auth';
+import { createKeyboardPaste } from '../utils/keyboardPaste';
 import { sendSocketMessage } from '../utils/socket';
 import { enableXtermArabic, ensureXtermFocusStyles } from '../utils/terminalStyles';
 
@@ -132,6 +133,13 @@ export function useShellTerminal({
 
     terminalContainerRef.current.addEventListener('copy', handleTerminalCopy);
 
+    const sendInput = (text: string) => sendSocketMessage(wsRef.current, { type: 'input', data: text });
+    const keyboardPaste = createKeyboardPaste({
+      container: terminalContainerRef.current,
+      send: sendInput,
+      readClipboard: () => { void navigator.clipboard?.readText?.().then(sendInput).catch(() => {}); },
+    });
+
     nextTerminal.attachCustomKeyEventHandler((event) => {
       const activeAuthUrl = isCodexLoginCommand(initialCommandRef.current)
         ? CODEX_DEVICE_AUTH_URL
@@ -170,22 +178,7 @@ export function useShellTerminal({
         (event.ctrlKey || event.metaKey) &&
         event.key?.toLowerCase() === 'v'
       ) {
-        // Block native paste so data is only injected after clipboard-read resolves.
-        event.preventDefault();
-        event.stopPropagation();
-
-        if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
-          navigator.clipboard
-            .readText()
-            .then((text) => {
-              sendSocketMessage(wsRef.current, {
-                type: 'input',
-                data: text,
-              });
-            })
-            .catch(() => {});
-        }
-
+        keyboardPaste.onShortcut(event);
         return false;
       }
 
@@ -241,6 +234,7 @@ export function useShellTerminal({
 
     return () => {
       terminalContainerRef.current?.removeEventListener('copy', handleTerminalCopy);
+      keyboardPaste.dispose();
       resizeObserver.disconnect();
       if (resizeTimeoutRef.current !== null) {
         window.clearTimeout(resizeTimeoutRef.current);

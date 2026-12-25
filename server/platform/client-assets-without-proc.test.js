@@ -67,8 +67,8 @@ test('changed, linked and unlisted files are still refused', async (t) => {
         assert.throws(() => readArchivedClientAsset(root, identity.generationId, '../secret'), /path_invalid/);
         fs.writeFileSync(script, 'console.log(2);\n');
         assert.throws(() => readScript(root), /identity_invalid/);
-        fs.rmSync(script);
-        fs.symlinkSync(path.join(root, 'dist', 'assets', 'app.js'), script);
-        assert.throws(() => readScript(root), (error) => error.reason === 'symlink');
     });
+    fs.rmSync(script);
+    fs.symlinkSync(path.join(root, 'dist', 'assets', 'app.js'), script);
+    await onSimulatedWindows(() => assert.throws(() => readScript(root), (error) => error.reason === 'symlink'));
 });

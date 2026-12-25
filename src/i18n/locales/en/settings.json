@@ -93,8 +93,11 @@
       "running": "Updating",
       "updated": "Updated",
       "unchanged": "Unchanged",
-      "skipped": "Skipped"
-    }
+      "skipped": "Skipped",
+      "outside": "Not updated by Nassaj"
+    },
+    "noneHere": "This section shows the versions of your agents. Nassaj cannot update them on this computer yet; open an agent's options to see how to update it.",
+    "offersFailed": "Could not check which agents Nassaj can update on this computer. Check again."
   },
   "harnessInstall": {
     "install": "Install",
@@ -114,12 +117,28 @@
       "PLATFORM_MODE_UNSUPPORTED": "Installing from the UI is not available in this mode.",
       "HARNESS_ALREADY_INSTALLED": "The CLI is already installed.",
       "HARNESS_OVERRIDE_SET": "A custom CLI path is set; install it manually.",
-      "HARNESS_INSTALL_INVALID": "A broken install exists; fix it manually.",
+      "HARNESS_INSTALL_INVALID": "There is a file where the tool should go, but it does not work. We did not change it. Delete or repair it, then retry.",
       "HARNESS_ACTION_RATE_LIMITED": "Too many attempts; wait a moment and retry.",
       "HARNESS_UPDATE_IN_PROGRESS": "Another operation is running on this CLI.",
       "insufficient_space": "Not enough free space to install; free some space and retry.",
+      "HARNESS_INSTALL_STUCK": "An earlier installer did not end and could not be stopped, so a new install cannot start. Close Nassaj and open it again.",
       "HARNESS_INSTALL_SLOT_BUSY": "Another CLI is being installed; retry when it finishes.",
-      "verifier_unavailable": "The signature verifier (gpgv) is not installed on the server; install it, or install the CLI manually."
+      "verifier_unavailable": "The signature verifier (gpgv) is not installed on the server; install it, or install the CLI manually.",
+      "UNKNOWN_HARNESS": "Nassaj does not know this tool.",
+      "HARNESS_NOT_INSTALLABLE": "This tool cannot be installed from Nassaj.",
+      "HARNESS_INSTALL_UNAVAILABLE": "Nassaj cannot install this tool on this computer.",
+      "node_unsupported": "The Node version that runs Nassaj is older than this tool needs. Nothing was installed.",
+      "pin_invalid": "The install files Nassaj relies on are missing or do not match. Nothing was installed.",
+      "recovery_failed": "The install failed, and we could not confirm that the previous version is back. It needs a manual repair.",
+      "application_closing": "Nassaj is closing, so the install did not start and nothing was downloaded. Retry after you open it again.",
+      "installer_still_running": "The installer could not be stopped. Close Nassaj and open it again. If you see this again, restart the computer.",
+      "download_failed": "The tool could not be downloaded. Check the internet connection and retry. If this computer connects through a proxy, Nassaj's download does not use it; install the tool with the command shown above.",
+      "digest_mismatch": "The downloaded file does not match what the vendor published. We deleted it and did not run it. Please retry.",
+      "signature_rejected": "The downloaded file does not carry the vendor's correct signature. We deleted it and did not run it.",
+      "file_held": "Another program, often an antivirus, is blocking access to the install file. Wait a moment and retry.",
+      "version_too_old": "The version available now is older than Nassaj can run. Nothing was installed.",
+      "program_blocked": "Windows did not allow the program to start. An antivirus or your organization's settings may be blocking it.",
+      "processor_unsupported": "This computer's processor is older than this tool needs. Nothing was installed."
     },
     "info": {
       "codex": {
@@ -128,7 +147,8 @@
       },
       "opencode": {
         "label": "OpenCode CLI is not installed",
-        "note": "Official installer → ~/.opencode/bin/opencode. An npm -g copy is not detected."
+        "note": "Official installer → ~/.opencode/bin/opencode. An npm -g copy is not detected.",
+        "windowsNote": "Nassaj downloads OpenCode from its official source and checks the file before running it. No administrator rights are needed."
       },
       "antigravity": {
         "label": "Antigravity CLI (agy) is not installed",
@@ -136,8 +156,29 @@
       },
       "claude": {
         "label": "Claude Code CLI is not installed",
-        "note": "Official native installer → ~/.local/bin/claude → ~/.local/share/claude/versions/<v>; Nassaj verifies the vendor-signed manifest first."
+        "note": "Official native installer → ~/.local/bin/claude → ~/.local/share/claude/versions/<v>; Nassaj verifies the vendor-signed manifest first.",
+        "windowsNote": "Nassaj downloads Claude Code, the program, from Anthropic (about 330 MB) and checks its signature before running it. No administrator rights are needed."
+      },
+      "dsh": {
+        "label": "DeepSeek Harness (dsh) is not installed",
+        "note": "Nassaj installs the version of this tool that we reviewed and checks every file in it. It needs Node 24.9 or later and 3 GB of free space. Nassaj does not run a copy installed by hand with npm -g."
       }
+    },
+    "copy": "Copy the command",
+    "copied": "Command copied",
+    "version": "Version",
+    "nextSignIn": "Next step: sign in to your account.",
+    "pathCommand": "The tool is ready in Nassaj and in its terminal. To use it in a PowerShell window outside Nassaj, run this command there once, then open a new window:",
+    "manualCommand": "You can install it yourself with this command in the terminal:",
+    "whoCanInstall": "The owner and system administrators can install it from here.",
+    "offer": {
+      "loading": "Checking whether it can be installed on this computer…",
+      "failed": "Could not check whether it can be installed on this computer."
+    },
+    "unavailable": {
+      "not_ready_on_windows": "Nassaj does not support this tool on Windows yet. Installing it yourself will not help for now.",
+      "not_supported_on_macos": "Nassaj cannot install this tool on a Mac.",
+      "no_build_for_processor": "There is no version of this tool for this computer's processor."
     }
   },
   "harnessVersion": {
@@ -274,6 +315,11 @@
         "platform_unsupported": "No pinned build for this machine.",
         "data_home_override": "The server sets its own XDG_DATA_HOME; remove it first."
       }
+    },
+    "offer": {
+      "terminal": "Nassaj cannot update this tool on this computer yet. To update it, run this command in the terminal:",
+      "unavailable": "Nassaj cannot update this tool on this computer yet.",
+      "failed": "Could not check how this tool is updated on this computer."
     }
   },
   "peerRelayBudget": {
@@ -1524,6 +1570,7 @@
     "version": {
       "updateAvailable": "Update available: v{{version}}",
       "upToDate": "You are on the latest version",
+      "selfUpdating": "This edition updates itself",
       "upToDateAt": "Up to date — checked {{time}}",
       "lastChecked": "Last checked {{time}}",
       "checked": "Update check completed",

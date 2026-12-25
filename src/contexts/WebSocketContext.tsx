@@ -297,6 +297,8 @@ export const STEER_CONTROL_EVENT_TYPES: ReadonlySet<string> = new Set([
   'steer-queued',
   'steer-delivered',
   'steer-rejected',
+  // B-2237: the sender's own answer; a frame in the same batch must not swallow it.
+  'session-steer-result',
 ]);
 
 /**
