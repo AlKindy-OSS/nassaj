@@ -400,3 +400,38 @@ describe('applyOperatorPolicy', () => {
     assert.doesNotThrow(() => applyOperatorPolicy(testUserDir, missingHome));
   });
 });
+
+describe('B-2128: rewriting a settings file keeps its mode', () => {
+  const posixOnly = { skip: process.platform === 'win32' };
+  const modeOf = (file: string) => fs.statSync(file).mode & 0o777;
+
+  it('keeps 600 private and 644 readable, and the temp file is never more open than the target', posixOnly, (t) => {
+    const settings = path.join(sandbox, 'users', 'mode', '.claude', 'settings.json');
+    const tempModes: number[] = [];
+    const write = fs.writeFileSync;
+    t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof fs.writeFileSync>) => {
+      write(...args);
+      tempModes.push(modeOf(String(args[0])));
+    });
+    const umask = process.umask(0o022);
+    t.after(() => process.umask(umask));
+    for (const mode of [0o600, 0o644, 0o664]) {
+      writeJson(settings, { personal: 'kept' });
+      fs.chmodSync(settings, mode);
+      tempModes.length = 0;
+      mergePolicyIntoUserSettings(path.dirname(settings), OPERATOR_SETTINGS);
+      assert.equal(readJson(settings).personal, 'kept');
+      assert.ok(readJson(settings).hooks, 'the file was rewritten');
+      assert.equal(modeOf(settings), mode);
+      assert.deepEqual(tempModes, [0o600]);
+    }
+  });
+
+  it('a new file keeps the default mode', posixOnly, (t) => {
+    const umask = process.umask(0o022);
+    t.after(() => process.umask(umask));
+    const dir = path.join(sandbox, 'users', 'mode-new', '.claude');
+    mergePolicyIntoUserSettings(dir, OPERATOR_SETTINGS);
+    assert.equal(modeOf(path.join(dir, 'settings.json')), 0o644);
+  });
+});

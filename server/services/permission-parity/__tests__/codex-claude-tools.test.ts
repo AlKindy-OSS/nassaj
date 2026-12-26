@@ -32,3 +32,11 @@ test('images, MCP tools and sub-agents carry Claude\'s names; an unknown tool is
   for (const name of ['new_tool', 'toString', '__proto__']) assert.throws(() => calls(name, {}), denied(CODEX_TOOL_CODES.unreviewed));
   assert.throws(() => calls('Bash', ['ls']), denied(CODEX_TOOL_CODES.input));
 });
+
+test('a sub-agent call keeps the model it chose, so a rule that requires one can see it (B-2253)', () => {
+  const chosen = { task_name: 'check', agent_type: 'devops', message: 'go', fork_turns: 'none', model: 'gpt-6.3-astra', reasoning_effort: 'medium' };
+  for (const name of ['spawn_agent', 'multi_agent_v1spawn_agent', 'collaborationspawn_agent']) {
+    assert.deepEqual(calls(name, chosen)[0].tool_input, { description: 'check', prompt: 'go', subagent_type: 'devops', model: 'gpt-6.3-astra' });
+    for (const model of [undefined, null, 7]) assert.equal('model' in calls(name, { ...chosen, model })[0].tool_input, false);
+  }
+});

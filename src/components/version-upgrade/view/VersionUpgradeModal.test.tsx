@@ -1276,6 +1276,8 @@ describe('i18n coverage — all mapped error codes have ar+en keys', () => {
     'tmpfs_database_root', 'insufficient_disk', 'insufficient_disk_detail', 'storage_probe_failed',
     // B-1843: POST /api/system/update/jobs refuses where the update writers are off.
     'update_writers_disabled', 'update_writers_disabled_not_main_worktree',
+    // B-2136: the host cannot swap directories in one step.
+    'exchange_capability',
   ];
 
   for (const code of BLOCKED_REASON_CODES) {

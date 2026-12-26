@@ -418,7 +418,7 @@ test('the gate scans only paths the public export ships', () => {
   for (const shipped of [
     'src/app.tsx', 'server/index.js', 'shared/util.ts', 'scripts/build.mjs',
     'scripts/operator-gate/export-allow.mjs', 'scripts/operator-gate/export-allow-paths.mjs',
-    'docs/team-wiki/guide.md', 'README.md', 'README.ar.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'install.sh',
+    'docs/team-wiki/guide.md', 'README.md', 'README.en.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'install.sh',
     'docs/STYLE_LOCK.md', '.github/PULL_REQUEST_TEMPLATE.md', '.github/ISSUE_TEMPLATE/bug_report.md', 'package.json', 'index.html', 'share.html',
     'src/components/code-editor/utils/office/testing/officeFixtures.ts',
     // T-2255: the Windows edition is AGPL source like the rest of the application.

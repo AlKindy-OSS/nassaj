@@ -5,7 +5,10 @@
  * and refuses a RAM-backed override outright.
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
+
+import semver from 'semver';
 
 import { isRamBackedPath, resolveUploadStagingRoot } from './temp-upload-multer.js';
 
@@ -56,4 +59,13 @@ test('when /var/tmp is tmpfs the data dir is used', () => {
 test('no disk-backed candidate fails closed', () => {
   assert.throws(() => resolveUploadStagingRoot({ env: {}, mounts: VAR_TMP_ON_TMPFS, fallbackDir: '/tmp/d' }),
     /no disk-backed upload staging directory/);
+});
+
+test('B-2033: the allowed multer range starts at 2.5.0, the first with streamHandler, and is the locked one', () => {
+  const read = (file: string) => JSON.parse(fs.readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8'));
+  const range = read('package.json').dependencies.multer;
+  const lock = read('package-lock.json').packages;
+  assert.ok(semver.gte(semver.minVersion(range)!, '2.5.0'), range);
+  assert.equal(lock[''].dependencies.multer, range);
+  assert.ok(semver.satisfies(lock['node_modules/multer'].version, range));
 });

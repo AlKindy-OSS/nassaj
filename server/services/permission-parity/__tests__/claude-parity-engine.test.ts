@@ -12,6 +12,8 @@ import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { splitBashCommand } from '@/services/permission-parity/bash-command-split.js';
+import { ruleCovers } from '@/services/permission-parity/claude-rule-match.js';
+import { parseClaudeRuleForParity } from '@/services/permission-parity/claude-rules.js';
 import { parseRuleSyntax } from '@/services/permission-parity/claude-rule-syntax.js';
 import { assertReviewedTools, createClaudeParityEngine, DSH_REVIEWED_TOOLS }
   from '@/services/permission-parity/claude-parity-engine.js';
@@ -167,6 +169,22 @@ describe('T-2089 S2 parity engine', () => {
       assert.equal(await decide(eng, 'web_fetch', { url: 'https://cdn.evil.test/x' }), 'deny');
       assert.equal(await decide(eng, 'web_fetch', { url: 'https://docs.test/a' }), 'allow');
       assert.equal(await decide(eng, 'web_fetch', { url: 'https://api.docs.test/a' }), 'ask');
+    });
+    it('B-2129: an MCP rule names a server with a hyphen, one tool of it, or all of them; no other shape', () => {
+      const covers = (raw: string, tool: string) => {
+        const rule = parseClaudeRuleForParity(raw, 'deny', 'test', cwd);
+        assert.ok(rule, raw);
+        return ruleCovers(rule, { claude: tool } as never, {} as never);
+      };
+      const [read, write] = ['mcp__my-server__read-file', 'mcp__my-server__write'];
+      assert.deepEqual([covers(read, read), covers(read, write), covers(read, `${read}2`)], [true, false, false]);
+      for (const raw of ['mcp__my-server', 'mcp__my-server__*']) {
+        assert.deepEqual([read, write, 'mcp__my-server2__read', 'mcp__my_server__read', 'mcp__my__read'].map((tool) => covers(raw, tool)),
+          [true, true, false, false, false], raw);
+      }
+      for (const raw of ['mcp__', 'mcp__srv__', 'mcp____tool', 'mcp__*', 'mcp__srv*', 'mcp__srv__get_*', 'mcp__my server', 'my-tool']) {
+        assert.throws(() => engine('default', { permissions: { deny: [raw] } }), { code: 'parity_rule_unsupported' }, raw);
+      }
     });
     it('mcp__ rules parse (dsh exposes no MCP tool here)', () => {
       assert.doesNotThrow(() => engine('default', { permissions: { deny: ['mcp__srv', 'mcp__srv__tool'] } }));

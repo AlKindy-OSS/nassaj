@@ -1,180 +1,174 @@
 <div align="center">
-  <img src="public/logo.svg" alt="Nassaj logo" width="64" height="64">
-  <h1>Nassaj</h1>
-  <p><b>English</b> · <a href="README.ar.md">العربية</a></p>
+  <img src="public/logo.svg" alt="شعار نسّاج" width="64" height="64">
+  <h1>نسّاج</h1>
+  <p><b>العربية</b> · <a href="README.en.md">English</a></p>
 </div>
 
-Nassaj (نسّاج) is a self-hosted web workspace for coding agents such as Claude Code, Codex and
-OpenCode. It runs on your own server and uses the agent programs installed there, so you can start a
-session, follow it live, approve its tool requests and pick it up later from any browser or phone.
-Arabic with full right-to-left layout and English are the two complete interface languages. Nassaj is
-not an AI provider: each agent uses its own account or API key.
+<div dir="rtl">
 
-## Features
+نسّاج (Nassaj) مساحة عمل على الويب لوكلاء البرمجة مثل Claude Code وCodex وOpenCode، تستضيفها بنفسك.
+يعمل على خادمك ويستخدم برامج الوكلاء المثبّتة عليه، فتبدأ جلسة وتتابعها مباشرة وتوافق على طلبات أدواتها
+وتعود إليها لاحقاً من أي متصفّح أو جوال. العربية، باتجاه كامل من اليمين إلى اليسار، والإنجليزية هما لغتا
+الواجهة المكتملتان. ونسّاج ليس مزوّد ذكاء اصطناعي: كل وكيل يستخدم حسابه أو مفتاح API الخاص به.
 
-- **Chat with agents.** Follow replies live, approve or refuse tool requests, attach files and images,
-  and send guidance while the agent is still working.
-- **Project tools in one place.** Browse and edit files, open a terminal, use Git, and see which files
-  each agent turn changed.
-- **Teams.** Three roles (owner, admin, user), invitations, and a choice between showing every project
-  to everyone or only to its members. Sign in with a password, a passkey or single sign-on (OIDC).
-- **Project board and team wiki.** The board shows tasks, decisions and issues, and updates live.
-- **Connectors, MCP servers and skills.** Give agents access to other tools, with ready-made connectors
-  for services such as Notion and Slack.
-- **Sharing.** Create a read-only link to a conversation that expires after the time you choose.
-- **Notifications.** Get a browser push notification when an agent needs a decision, stops or fails.
-- **Secret hiding.** Nassaj masks known keys and passwords in tool results for Claude Code,
-  Codex, OpenCode 2 and DeepSeek Harness. Coverage varies by agent and transport. Codex can
-  still send background output, errors from connected tools and earlier chat history to the
-  model. Check Settings and the conversation warnings for the current protection.
-- **Languages.** Ten more interface languages are partly translated and fall back to English.
+## المزايا
 
-## Supported agents
+- **محادثة الوكلاء.** تابع الردود مباشرة، ووافق على طلبات الأدوات أو ارفضها، وأرفق ملفات وصوراً، وأرسل
+  توجيهاً والوكيل ما زال يعمل.
+- **أدوات المشروع في مكان واحد.** تصفّح الملفات وعدّلها، وافتح طرفية، واستخدم Git، واعرف الملفات التي
+  غيّرها كل دور من أدوار الوكيل.
+- **الفِرق.** ثلاثة أدوار (مالك ومشرف ومستخدم)، ودعوات، واختيار بين إظهار كل المشاريع للجميع أو إظهار كل
+  مشروع لأعضائه فقط. والدخول بكلمة مرور أو مفتاح مرور (passkey) أو دخول موحّد (OIDC).
+- **لوحة المشروع وويكي الفريق.** تعرض اللوحة المهام والقرارات والأخطاء وتتحدّث مباشرة.
+- **الموصلات وخوادم MCP والمهارات.** امنح الوكلاء وصولاً إلى أدوات أخرى، مع موصلات جاهزة لخدمات مثل
+  Notion وSlack.
+- **المشاركة.** أنشئ رابطاً للقراءة فقط لمحادثة، تنتهي صلاحيته بعد المدة التي تختارها.
+- **الإشعارات.** يصلك إشعار في المتصفّح حين يحتاج الوكيل قراراً أو يتوقّف أو يفشل.
+- **إخفاء الأسرار.** يُخفي نسّاج المفاتيح وكلمات المرور المعروفة في نتائج أدوات Claude Code وCodex وOpenCode 2 وDeepSeek Harness.
+  تختلف الحماية حسب الوكيل وطريقة تشغيله. قد تصل إلى نموذج Codex نتائج أوامر الخلفية وأخطاء الأدوات المتصلة وسجل محادثة سابق.
+  راجع الإعدادات وتحذيرات المحادثة لمعرفة الحماية المتاحة.
+- **اللغات.** عشر لغات أخرى للواجهة مترجمة جزئياً، ويظهر الناقص منها بالإنجليزية.
 
-| Agent | Command | Models |
+## الوكلاء المدعومون
+
+| الوكيل | الأمر | النماذج |
 |---|---|---|
-| Claude Code | `claude` | Anthropic; GLM, Kimi or DeepSeek with that vendor's API key; local models |
-| Codex | `codex` | OpenAI; local models |
-| OpenCode 2 | `opencode` | Models from the providers you set up in OpenCode |
-| Antigravity | `agy` | Chosen by Antigravity |
-| DeepSeek Harness | `dsh` | DeepSeek; local models |
+| Claude Code | `claude` | نماذج Anthropic، أو GLM أو Kimi أو DeepSeek بمفتاح API من المورّد، أو نماذج محلية |
+| Codex | `codex` | نماذج OpenAI، أو نماذج محلية |
+| OpenCode 2 | `opencode` | نماذج المزوّدين الذين تضبطهم في OpenCode |
+| Antigravity | `agy` | يختارها Antigravity |
+| DeepSeek Harness | `dsh` | نماذج DeepSeek، أو نماذج محلية |
 
-You need at least one agent. An agent can be used once it is installed on the server and signed in. The
-owner or an admin can also install agents from **Settings → Agents**. Local models must first be turned
-on by an administrator.
+تحتاج إلى وكيل واحد على الأقل. يصبح الوكيل متاحاً بعد تثبيته على الخادم وتسجيل الدخول إليه. ويستطيع
+المالك أو المشرف أيضاً تثبيت الوكلاء من **الإعدادات ← الوكلاء**. أما النماذج المحلية فيجب أن يفعّلها مسؤول
+النظام أولاً.
 
-## Requirements
+## المتطلبات
 
-- A Linux server, or a Windows computer (beta, see [Windows](#windows-beta)).
-- Node.js 22 or 24, as declared in [package.json](package.json). The installer brings its own copy.
-  DeepSeek Harness needs 24.9 or later.
-- Git.
-- About 2.7 GB of free memory when an update is being built.
-- An account or API key for each agent you want to use.
+- خادم Linux، أو جهاز ويندوز (نسخة تجريبية، انظر [ويندوز](#ويندوز-نسخة-تجريبية)).
+- ‏Node.js 22 أو 24 كما في [package.json](package.json)، والمثبّت يجلب نسخته الخاصة. ويحتاج DeepSeek Harness إلى 24.9 أو أحدث.
+- ‏Git.
+- نحو 2.7 غيغابايت من الذاكرة الحرة أثناء بناء التحديث.
+- حساب أو مفتاح API لكل وكيل تريد استخدامه.
 
-## Install
+## التثبيت
 
-On an x64 server with Debian 13, Ubuntu 24.04 or newer, sign in as a normal user (not root) and run:
+على خادم x64 يعمل بنظام Debian 13 أو Ubuntu 24.04 أو أحدث، ادخل بمستخدم عادي (لا root) وشغّل:
 
 ```bash
 curl -fsSL https://github.com/AlKindy-OSS/nassaj/releases/latest/download/install.sh | bash
 ```
 
-It downloads about 95 MB, needs 5 GB of free disk space and 1 GB of available memory, and does not use
-`sudo`. Node.js does not have to be installed. If `git`, `curl`, `tar` or `xz` is missing, the installer
-stops and shows the command that adds it.
+ينزّل المثبّت نحو 95 ميغابايت، ويحتاج 5 غيغابايت من مساحة القرص و1 غيغابايت من الذاكرة المتاحة، ولا يستخدم
+`sudo`. لا يلزم تثبيت Node.js قبله. وإن نقص `git` أو `curl` أو `tar` أو `xz` توقّف وعرض الأمر الذي يضيفه.
 
-At the end it shows the address, the owner name and a password. **The password is shown only once**, so
-save it. Nassaj listens only on the server itself (`127.0.0.1`), port 3001. To open it from your own
-computer, start a tunnel there and then visit `http://127.0.0.1:3001`:
+في النهاية يعرض العنوان واسم المالك وكلمة المرور. **تظهر كلمة المرور مرة واحدة فقط**، فاحفظها. يستقبل نسّاج
+الاتصال من الخادم نفسه فقط (`127.0.0.1`) على المنفذ 3001. لتفتحه من جهازك شغّل فيه نفقاً ثم زُر
+`http://127.0.0.1:3001`:
 
 ```bash
 ssh -L 3001:127.0.0.1:3001 you@your-server
 ```
 
-- **Another port:** put `NASSAJ_PORT=8080` before `bash` in the command.
-- **Files:** the application is in `~/nassaj`; Node.js, PM2 and the database are in
-  `~/.local/share/nassaj`.
-- **Claude Code setting:** the first start sets `cleanupPeriodDays` to 3650 in `~/.claude/settings.json`, so
-  that Claude Code does not delete old conversations. Uninstalling does not change it back; the installer
-  shows the earlier value.
-- **Start at boot and uninstall:** the installer prints both commands when it finishes.
-- **Already installed:** running it again changes nothing. Use the update button in Nassaj.
+- **منفذ آخر:** ضع `NASSAJ_PORT=8080` قبل `bash` في الأمر.
+- **الملفات:** التطبيق في `~/nassaj`، وNode.js وPM2 وقاعدة البيانات في `~/.local/share/nassaj`.
+- **إعداد في Claude Code:** يضبط أول تشغيل `cleanupPeriodDays` على 3650 في `~/.claude/settings.json`، حتى لا
+  يحذف Claude Code المحادثات القديمة. لا تعيده الإزالة إلى ما كان، ويعرض المثبّت القيمة السابقة.
+- **التشغيل مع الإقلاع والإزالة:** يعرض المثبّت الأمرين عند انتهائه.
+- **مثبّت من قبل:** تشغيله مرة أخرى لا يغيّر شيئاً. استخدم زر التحديث داخل نسّاج.
 
-You can [read the script](https://github.com/AlKindy-OSS/nassaj/releases/latest/download/install.sh)
-first. It checks every download against a checksum fixed in the release.
+يمكنك [قراءة المثبّت](https://github.com/AlKindy-OSS/nassaj/releases/latest/download/install.sh) أولاً. وهو
+يطابق كل ملف ينزّله ببصمة ثابتة داخل الإصدار.
 
-## Windows (beta)
+## ويندوز (نسخة تجريبية)
 
-For 64-bit Windows 10 (1809 or later) and Windows 11, without a server. Releases that include it list the file
-`Nassaj-Setup-x64.exe`; not every release does. Take it from the newest one that lists it, on the
-[releases page](https://github.com/AlKindy-OSS/nassaj/releases). It needs no administrator rights and updates itself.
-Claude Code and OpenCode work in it; the other agents do not yet.
+لأجهزة Windows 10 ‏(1809 أو أحدث) وWindows 11 بنظام 64 بت، من دون خادم. الإصدارات التي تشمل نسخة ويندوز تعرض الملف
+`Nassaj-Setup-x64.exe`، وليس كل إصدار كذلك. نزّله من أحدث إصدار يعرضه في
+[صفحة الإصدارات](https://github.com/AlKindy-OSS/nassaj/releases).
+لا يحتاج التثبيت إلى صلاحيات المسؤول، ويحدّث التطبيق نفسه. يعمل فيه Claude Code وOpenCode، ولا تعمل بقية الوكلاء بعد.
 
-The installer is not signed, so Windows shows a warning: choose **More info**, then **Run anyway**. Some computers,
-for example with Smart App Control, block it completely.
+المثبّت غير موقَّع، لذلك يعرض ويندوز تحذيراً: اختر **More info** (مزيد من المعلومات) ثم **Run anyway** (التشغيل على
+أي حال). وقد تمنعه بعض الأجهزة تماماً، مثل التي يعمل فيها Smart App Control.
 
-## First run
+## التشغيل الأول
 
-1. Open the server address in a browser. The default port is 3001, so on the same machine that is
+1. افتح عنوان الخادم في المتصفّح. المنفذ الافتراضي 3001، فالعنوان على الجهاز نفسه هو
    `http://localhost:3001`.
-2. Sign in as `owner` with the password the installer showed. Without the installer, Nassaj creates this
-   account on the first start and prints a random password **once** in the server log. To choose the name
-   and password yourself, set `BOOTSTRAP_OWNER_USERNAME` and `BOOTSTRAP_OWNER_PASSWORD` (at least 12
-   characters) before that first start.
-3. If the password was generated, change it in **Settings → Profile**.
-4. Open **Settings → Agents**, then install an agent if it is missing and sign in to it.
-5. Add a project folder and start a session.
+2. ادخل بحساب `owner` وكلمة المرور التي عرضها المثبّت. ومن دون المثبّت ينشئ نسّاج هذا الحساب عند أول تشغيل
+   ويطبع كلمة مرور عشوائية **مرة واحدة** في سجلّ الخادم. ولتختارهما بنفسك اضبط `BOOTSTRAP_OWNER_USERNAME` و`BOOTSTRAP_OWNER_PASSWORD`
+   (12 محرفاً على الأقل) قبل أول تشغيل.
+3. إن كانت كلمة المرور مولّدة فغيّرها من **الإعدادات ← الملف الشخصي**.
+4. افتح **الإعدادات ← الوكلاء**، وثبّت الوكيل إن لم يكن موجوداً، ثم سجّل الدخول إليه.
+5. أضف مجلد مشروع وابدأ جلسة.
 
-The user guide is in [docs/team-wiki](docs/team-wiki) and inside the app. It is written in Arabic; start
-with [the first day](docs/team-wiki/11-first-day.md).
+دليل المستخدم في [docs/team-wiki](docs/team-wiki) وداخل التطبيق أيضاً، وهو مكتوب بالعربية. ابدأ بصفحة
+[أول يوم](docs/team-wiki/11-first-day.md).
 
-## Updating
+## التحديث
 
-Updates come from [GitHub Releases](https://github.com/AlKindy-OSS/nassaj/releases). When a new release
-is available, the owner sees an update notice in the app and starts the update from there. Nassaj
-prepares the new version, waits until no session or terminal is active, then restarts into it.
+تأتي التحديثات من [إصدارات GitHub](https://github.com/AlKindy-OSS/nassaj/releases). حين يتوفّر إصدار جديد
+يظهر للمالك تنبيه في التطبيق، ومنه يبدأ التحديث. يجهّز نسّاج النسخة الجديدة، وينتظر حتى لا تبقى جلسة أو
+طرفية نشطة، ثم يعيد التشغيل عليها.
 
-Do not update with `git pull` or a manual build. Nassaj is not published on npm.
+لا تحدّث بـ`git pull` ولا ببناء يدوي. ونسّاج غير منشور على npm.
 
-## Configuration
+## الإعداد
 
-Settings are read from a `.env` file in the Nassaj directory, and environment variables that are already
-set take priority. Restart Nassaj after a change. [.env.example](.env.example) describes the variables.
-The most common ones are:
+تُقرأ الإعدادات من ملف `.env` في مجلد نسّاج، ومتغيّرات البيئة المضبوطة مسبقاً لها الأولوية. أعد تشغيل نسّاج
+بعد أي تغيير. يشرح [.env.example](.env.example) المتغيّرات، وأكثرها استخداماً:
 
-| Variable | Meaning |
+| المتغيّر | المعنى |
 |---|---|
-| `SERVER_PORT` | Server port. Default: `3001` |
-| `HOST` | Address to listen on. Default: `0.0.0.0`, all network interfaces |
-| `ALLOWED_ORIGINS` | Every public address the server is opened from, separated by commas |
-| `NASSAJ_TRUSTED_PROXY_HOPS` | Number of reverse proxies in front of Nassaj, such as `1` for one nginx |
-| `DATABASE_PATH` | SQLite database file. Default: `~/.cloudcli/auth.db` |
-| `NASSAJ_DB_BACKUP_INTERVAL_HOURS` | Hours between database backups. Default: `24`; `0` turns them off |
-| `JWT_SECRET` | Sign-in secret, at least 32 characters. Generated and kept if you leave it unset |
-| `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN` | Your domain and full address, required for passkeys |
-| `NASSAJ_SECURITY_POSTURE` | Set to `strict` when some users are not trusted on the host |
+| `SERVER_PORT` | منفذ الخادم. الافتراضي: `3001` |
+| `HOST` | العنوان الذي يستمع عليه الخادم. الافتراضي: `0.0.0.0`، أي كل واجهات الشبكة |
+| `ALLOWED_ORIGINS` | كل عنوان عام يُفتح منه الخادم، مفصولة بفواصل |
+| `NASSAJ_TRUSTED_PROXY_HOPS` | عدد الخوادم الوسيطة (reverse proxy) أمام نسّاج، مثل `1` لخادم nginx واحد |
+| `DATABASE_PATH` | ملف قاعدة بيانات SQLite. الافتراضي: `~/.cloudcli/auth.db` |
+| `NASSAJ_DB_BACKUP_INTERVAL_HOURS` | الساعات بين النسخ الاحتياطية للقاعدة. الافتراضي: `24`، و`0` يوقفها |
+| `JWT_SECRET` | سرّ تسجيل الدخول، 32 محرفاً على الأقل. يُولَّد ويُحفظ إن لم تضبطه |
+| `WEBAUTHN_RP_ID` و`WEBAUTHN_ORIGIN` | نطاقك وعنوانك الكامل، ويلزمان لمفاتيح المرور |
+| `NASSAJ_SECURITY_POSTURE` | اضبطه على `strict` إن كان بعض المستخدمين غير موثوقين على الخادم |
 
-The newest seven database backups are kept in `scheduled-backups`, next to the database file. Single
-sign-on is set up by the owner in **Settings → Single sign-on**.
+تُحفظ أحدث سبع نسخ احتياطية في مجلد `scheduled-backups` بجوار ملف القاعدة. ويضبط المالك الدخول الموحّد من
+**الإعدادات ← الدخول الموحّد**.
 
-Agents start with a [neutral set of working rules](server/governance/default-AGENTS.md). To use your own,
-create `~/.claude/AGENTS.md` on the server.
+يبدأ الوكلاء بـ[قواعد عمل محايدة](server/governance/default-AGENTS.md). ولاستخدام قواعدك أنشئ الملف
+`~/.claude/AGENTS.md` على الخادم.
 
-## Security
+## الأمان
 
-- **Invite only people you trust.** Agents run commands and read files on the server under the account
-  that runs Nassaj. Roles control what the Nassaj screens allow; they do not isolate members from the
-  server.
-- **Do not expose the plain HTTP port to the internet.** Put Nassaj behind a reverse proxy or tunnel
-  with HTTPS, set `HOST=127.0.0.1`, and list the public address in `ALLOWED_ORIGINS`.
-- **Keep the service account out of the `docker` group.** Docker access is equivalent to root. By
-  default Nassaj only warns about it; with `NASSAJ_SECURITY_POSTURE=strict` it refuses to start.
-- **Leave `VITE_IS_PLATFORM` unset.** Setting it to `true` turns off sign-in.
+- **لا تدعُ إلا من تثق به.** ينفّذ الوكلاء أوامر ويقرؤون ملفات على الخادم بالحساب الذي يشغّل نسّاج. تضبط
+  الأدوار ما تتيحه شاشات نسّاج، ولا تعزل الأعضاء عن الخادم.
+- **لا تعرّض منفذ HTTP غير المشفّر للإنترنت.** ضع نسّاج خلف خادم وسيط أو نفق يعمل بـHTTPS، واضبط
+  `HOST=127.0.0.1`، واذكر العنوان العام في `ALLOWED_ORIGINS`.
+- **أبقِ حساب الخدمة خارج مجموعة `docker`.** الوصول إلى Docker يعادل صلاحية root. يكتفي نسّاج افتراضياً
+  بالتحذير، ومع `NASSAJ_SECURITY_POSTURE=strict` يرفض أن يبدأ.
+- **اترك `VITE_IS_PLATFORM` بلا ضبط.** ضبطه على `true` يلغي تسجيل الدخول.
 
-To report a vulnerability, follow [SECURITY.md](SECURITY.md). Do not open a public issue.
+للإبلاغ عن ثغرة اتبع [SECURITY.md](SECURITY.md)، ولا تفتح بلاغاً عاماً.
 
-## Getting help
+## المساعدة
 
-- Search the [existing issues](https://github.com/AlKindy-OSS/nassaj/issues), then
-  [open a new one](https://github.com/AlKindy-OSS/nassaj/issues/new/choose).
-- Include your Nassaj version from **Settings → About**. Remove passwords, keys and private paths from
-  logs and screenshots.
-- See [GitHub Releases](https://github.com/AlKindy-OSS/nassaj/releases) for what changed.
+- ابحث في [البلاغات الموجودة](https://github.com/AlKindy-OSS/nassaj/issues)، ثم
+  [افتح بلاغاً جديداً](https://github.com/AlKindy-OSS/nassaj/issues/new/choose).
+- اذكر رقم نسخة نسّاج من **الإعدادات ← حول**. واحذف كلمات المرور والمفاتيح والمسارات الخاصة من السجلات
+  ولقطات الشاشة.
+- لمعرفة ما تغيّر راجع [إصدارات GitHub](https://github.com/AlKindy-OSS/nassaj/releases).
 
-## Contributing
+## المساهمة
 
-Development happens in a private repository, and each commit in this public repository is one release.
-Bug reports and pull requests are welcome here; an accepted change ships in a later release. See
-[CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md).
+يجري التطوير في مستودع خاص، وكل commit في هذا المستودع العام هو إصدار واحد. نرحّب هنا بالبلاغات وطلبات
+الدمج، ويصل التغيير المقبول في إصدار لاحق. راجع [CONTRIBUTING.md](CONTRIBUTING.md)
+و[ميثاق السلوك](CODE_OF_CONDUCT.md)، وكلاهما بالإنجليزية.
 
-## Origin and licence
+## الأصل والرخصة
 
-Nassaj is a modified version of CloudCLI UI (https://github.com/siteboon/claudecodeui), originally
-developed by Siteboon AI B.V. and its contributors. It is a separate project, not endorsed by them.
+نسّاج نسخة معدّلة من CloudCLI UI (https://github.com/siteboon/claudecodeui) الذي طوّرته في الأصل
+Siteboon AI B.V. والمساهمون فيه. وهو مشروع مستقل لا يحمل تأييداً منهم.
 
-Nassaj is licensed under the GNU Affero General Public License, version 3 or later
-(AGPL-3.0-or-later), with additional terms under section 7. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
-If you modify Nassaj and let people use it over a network, section 13 requires you to offer those users
-the source code of your version. Set `VITE_PUBLIC_SOURCE_URL` when building so the source links in the
-app point to it.
+نسّاج مرخّص برخصة GNU Affero العمومية، الإصدار الثالث أو ما بعده (AGPL-3.0-or-later)، مع شروط إضافية بموجب
+المادة 7. راجع [LICENSE](LICENSE) و[NOTICE](NOTICE). وإذا عدّلت نسّاج وأتحت استخدامه عبر الشبكة، فالمادة 13
+تلزمك بأن تعرض على مستخدميه الشيفرة المصدرية لنسختك. اضبط `VITE_PUBLIC_SOURCE_URL` عند البناء كي تشير إليها
+روابط المصدر في التطبيق.
+
+</div>

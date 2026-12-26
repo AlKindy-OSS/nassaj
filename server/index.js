@@ -337,7 +337,7 @@ import { stopCodexAppServerRuns } from './modules/providers/list/codex/codex-app
 import { isProjectVisible, coerceUserId } from './modules/projects/index.js';
 import { filterBrowsableWorkspaceDirs, isWorkspaceDirBrowsable } from './modules/projects/services/workspace-browse-visibility.service.js';
 import { configureWebPush } from './services/vapid-keys.js';
-import { createPrestageCandidateBuilder, createSourceUpdater, defaultGitCheckoutProbe, defaultSourceUpdateControlRoot, evaluateUpdateStorage, publicStorageFigures, resolveUpdateHostCapability, runFile, sourceUpdateErrorPayload } from './services/source-updater.js';
+import { createPrestageCandidateBuilder, createSourceUpdater, createUpdateReadinessCheck, defaultGitCheckoutProbe, defaultSourceUpdateControlRoot, evaluateUpdateStorage, publicStorageFigures, resolveUpdateHostCapability, runFile, sourceUpdateErrorPayload } from './services/source-updater.js';
 import { createPrestageSlot } from './services/update-prestage-slot.js';
 import { createUpdatePrestager, readFreeBytes, readMemAvailableBytes, releasePolicyRequiresVerification, verifySignedReleasePort } from './services/update-prestager.js';
 import { createServerQuiescenceReader, createSourceAttachRestartIssuer, createSourceAttachService } from './services/source-attach-operation.js';
@@ -444,6 +444,7 @@ if (process.env.NASSAJ_ENABLE_LEGACY_144_BRIDGE === '1' && UPDATE_CONTROL_ROOT
         console.error('[update] legacy 1.44 capability bridge refused:', error.message);
     }
 }
+const evaluateUpdateReadiness = createUpdateReadinessCheck();
 let updateHostCapability = resolveUpdateHostCapability({ appRoot: APP_ROOT });
 // A malformed NASSAJ_RELEASE_SOURCE must not crash the boot in a restart loop
 // (ADR-141, ت3): disable the update capability with a readable blocker instead
@@ -1564,13 +1565,13 @@ app.get('/health', sourceVersionHealthMiddleware, async (req, res) => {
     } catch {
         hasPendingActions = false;
     }
-    // Surface the pre-flight storage blocker in the banner so the owner sees a
-    // readable remedy before pressing Update (ADR-141, T-1553 م1). Only relevant
+    // Surface a pre-flight blocker (storage, atomic exchange) in the banner so the owner sees
+    // a readable remedy before pressing Update (ADR-141, T-1553 م1, B-2136). Only relevant
     // when the host would otherwise be update-ready.
-    const updateStorage = !IS_PLATFORM && updateHostCapability.ready
-        ? evaluateUpdateStorage({ appRoot: APP_ROOT, env: process.env })
+    const updateReadiness = !IS_PLATFORM && updateHostCapability.ready
+        ? evaluateUpdateReadiness({ appRoot: APP_ROOT, env: process.env, jobStrategy: updateHostCapability.jobStrategy })
         : { ok: true };
-    const updateOffered = !IS_PLATFORM && updateHostCapability.ready === true && updateStorage.ok;
+    const updateOffered = !IS_PLATFORM && updateHostCapability.ready === true && updateReadiness.ok;
     // ADR-156 decision 7 / WI-6. /health is the ONE route the maintenance-gate
     // middleware lets through, so it is the only place an external probe can
     // learn that this node is not serving normally. On 2026-09-11 the site was
@@ -1704,9 +1705,9 @@ app.get('/health', sourceVersionHealthMiddleware, async (req, res) => {
         blockedReasonCode: IS_PLATFORM
             ? 'platform_update_unsupported'
             : !updateHostCapability.ready ? (updateHostCapability.blockedReasonCode || 'release_layout_required')
-                : updateStorage.ok ? null : updateStorage.code,
-        blockedReasonMessage: !IS_PLATFORM && updateHostCapability.ready && !updateStorage.ok
-            ? updateStorage.message : undefined,
+                : updateReadiness.ok ? null : updateReadiness.code,
+        blockedReasonMessage: !IS_PLATFORM && updateHostCapability.ready && !updateReadiness.ok
+            ? updateReadiness.message : undefined,
         hasPendingActions,
         sourceAttachOffered: sourceAttachFlags.sourceAttachOffered === true,
         restartPending: sourceAttachFlags.restartPending === true,

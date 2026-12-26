@@ -4,6 +4,7 @@
  * the host profile, in the initial user namespace, and passes it explicitly: phases run it by absolute
  * path, never `node` from PATH. Release tooling only; dual-use modules never import this file.
  */
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -70,4 +71,27 @@ export function releaseNodeEnv(env, nodePath, exists = fs.existsSync) {
     const entries = (env.PATH ?? '').split(':').filter(Boolean);
     if (!shadowed(entries, directory, exists)) return { ...env };
     return { ...env, PATH: [directory, ...entries.filter(entry => entry !== directory)].join(':') };
+}
+
+/** The version a `node` executable prints, or null when it is absent or prints none. */
+function printedNodeVersion(file) {
+    const { stdout } = spawnSync(file, ['--version'], { encoding: 'utf8', timeout: 10_000 });
+    return /^v(\d+\.\d+\.\d+)$/.exec(stdout?.trim() ?? '')?.[1] ?? null;
+}
+
+/**
+ * The newest Node 22 on this host, from PATH and nvm, or null. The public CI also
+ * runs the src tests on Node 22, while the release suites run on the release Node only.
+ * @param {{env?:NodeJS.ProcessEnv}} [seams] test seam
+ * @returns {{path:string, version:string}|null}
+ */
+export function findNode22({ env = process.env } = {}) {
+    const nvm = path.join(env.HOME ?? '', '.nvm', 'versions', 'node');
+    const nvmNodes = env.HOME && fs.existsSync(nvm)
+        ? fs.readdirSync(nvm).filter(name => name.startsWith('v22.')).map(name => path.join(nvm, name, 'bin', 'node')) : [];
+    const pathNodes = (env.PATH ?? '').split(':').filter(path.isAbsolute).map(entry => path.join(entry, 'node'));
+    const found = [...new Set([...pathNodes, ...nvmNodes])]
+        .map(file => ({ path: file, version: printedNodeVersion(file) }))
+        .filter(({ version }) => version?.startsWith('22.'));
+    return found.sort((a, b) => b.version.localeCompare(a.version, 'en', { numeric: true }))[0] ?? null;
 }

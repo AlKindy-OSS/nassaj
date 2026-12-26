@@ -866,17 +866,22 @@ function ChatInterface({
   const latestSteerEventForStarter = steerEvents.length > 0 ? steerEvents[steerEvents.length - 1] : null;
   const [steerSendFeedback, setSteerSendFeedback] = useState<{ code: string; text: string } | null>(null);
   const handleSteerSend = useCallback(
-    (text: string, images?: unknown[], files?: SteerFileUpload[]): Promise<boolean> => {
+    (text: string, images?: unknown[], files?: SteerFileUpload[]): Promise<boolean | 'turn_not_active'> => {
       setSteerSendFeedback(null);
       // F7: the composer keeps its text and attachments unless this resolves true.
       return sendSteer(text, images, files).then((outcome) => {
-        if (!outcome.ok) {
-          setSteerSendFeedback({ code: outcome.code, text });
-        }
-        return outcome.ok;
+        if (outcome.ok) return true;
+        // B-2239: the composer sends it as a normal message, or asks for the notice below.
+        if (outcome.code === 'turn_not_active') return outcome.code;
+        setSteerSendFeedback({ code: outcome.code, text });
+        return false;
       });
     },
     [sendSteer],
+  );
+  const handleSteerTurnEnded = useCallback(
+    (text: string) => setSteerSendFeedback({ code: 'turn_not_active', text }),
+    [],
   );
 
   const handleMessageForked = useCallback(
@@ -1031,6 +1036,7 @@ function ChatInterface({
     sendMessage,
     onBtwQuery: startBtwQuery,
     onSteerSend: handleSteerSend,
+    onSteerTurnEnded: handleSteerTurnEnded,
     steerAvailable: canSteer,
     onSessionActive,
     onSessionProcessing,
@@ -1130,7 +1136,7 @@ function ChatInterface({
 
   // T-1903 (ADR-190): «إرسال كرسالة عادية» — زرّ إجراء واحد على رفض 409
   // turn_not_active. يعيد نصّ التوجيه المرفوض إلى صندوق الإدخال العادي بدل
-  // ابتلاعه؛ لا إرسال تلقائي، المستخدم يضغط إرسال بنفسه.
+  // ابتلاعه؛ يظهر حين يتعذّر الإرسال التلقائي (B-2239، useSteerResend).
   const handleSteerSendAsNormalMessage = useCallback(
     (text: string) => {
       setSteerSendFeedback(null);

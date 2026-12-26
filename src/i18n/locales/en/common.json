@@ -764,6 +764,7 @@
       "insufficient_disk": "There is not enough free disk space to stage the update. Free space on the server, then retry.",
       "insufficient_disk_detail": "There is not enough free disk space to stage the update: {{shortfall}} short (available {{available}} of {{required}} required). Free space, then retry.",
       "storage_probe_failed": "The storage pre-flight check could not run before the update. Check the source and TMPDIR paths, then retry.",
+      "exchange_capability": "This server lacks a system tool needed to switch versions in one step. Install coreutils 9.5 or newer, or Perl (perl-base), then open this window again after a minute.",
       "update_writers_disabled": "The server could not verify its repository when it started, so its update service is off. No update was started. Restart the server, then try again.",
       "update_writers_disabled_not_main_worktree": "Nassaj cannot run updates from this copy of the server (for example, a session's working copy), so its update service is off here. No update was started. Run the update from the main installation."
     },
@@ -1464,6 +1465,11 @@
   },
   "chatNotice": {
     "agyConversationUnidentified": "The Antigravity conversation that answered here could not be identified, so this chat cannot be continued. The answer itself is fine. Send your next message in a new chat, which will not remember this one.",
-    "agyUncheckedSubagent": "This is the chat of an Antigravity sub-agent that was started without the permission checks, so it cannot be continued and your message was not sent. Start a new chat, which will not remember this one."
+    "agyUncheckedSubagent": "This is the chat of an Antigravity sub-agent that was started without the permission checks, so it cannot be continued and your message was not sent. Start a new chat, which will not remember this one.",
+    "agyUpdateRequired": "This version of Antigravity does not obey the permission check, so your message was not sent. Update Antigravity in Settings, then try again.",
+    "agyCheckUnavailable": "The Antigravity permission check could not be verified right now, so your message was not sent. Try again in a moment.",
+    "agyRulesUnavailable": "Your permission rules could not be read, so your message was not sent to Antigravity. Ask the server owner to check the permission settings.",
+    "agyNoCapacity": "Too many Antigravity chats are running, so your message was not sent. Try again when one of them ends.",
+    "agyBreach": "Antigravity ran a tool without the permission check, so the reply was stopped. Check what it did before you continue."
   }
 }

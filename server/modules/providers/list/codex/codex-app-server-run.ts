@@ -510,16 +510,19 @@ async function nextStep(session: AppServerSession, signal: AbortSignal | undefin
 
 /**
  * I-10: after a held completion, wait up to steerFollowUpMs for the server's
- * follow-up turn. True when the run continues on it.
+ * follow-up turn. True when the run continues on it. That turn can start and end
+ * between two looks (B-2255): then the session has ended again, and what tells it
+ * apart is that its events are queued or the completion is no longer held.
  */
 async function followedUp(session: AppServerSession, signal: AbortSignal | undefined, aborted: Promise<void>): Promise<boolean> {
   if (!session.mapper?.completionHeld) return false;
   const deadline = Date.now() + codexAppServerRuntime.steerFollowUpMs;
-  while (session.ended && !session.closedReason && !session.fatal && Date.now() < deadline) {
+  const goesOn = () => !session.ended || session.queue.events.length > 0 || !session.mapper!.completionHeld;
+  while (!goesOn() && !session.closedReason && !session.fatal && Date.now() < deadline) {
     if (signal?.aborted) throw abortError();
     await Promise.race([delay(Math.min(25, Math.max(1, deadline - Date.now()))), aborted]);
   }
-  return !session.ended;
+  return goesOn();
 }
 
 /** Write turn/start (the point of no return) and bind the turn id from its reply. */

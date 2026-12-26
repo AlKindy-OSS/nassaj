@@ -13,7 +13,7 @@ import path from 'node:path';
 
 const parent = fs.existsSync('/var/tmp') ? '/var/tmp' : os.tmpdir();
 
-/** Private root of this test process; removed by `removeSandbox`. */
+/** Private root of this test process; removed when the process exits (B-2177). */
 export const sandboxRoot = fs.realpathSync(fs.mkdtempSync(path.join(parent, 'hermetic-test-')));
 export const sandboxHome = path.join(sandboxRoot, 'home');
 export const sandboxClaudeDir = path.join(sandboxHome, '.claude');
@@ -42,8 +42,18 @@ export function assertInsideSandbox(target: string): string {
   return resolved;
 }
 
-/** Removes the whole sandbox (call from `after`). */
+/** Removes the whole sandbox (call from `after` to free the space before the process exits). */
 export function removeSandbox(): void {
   fs.rmSync(assertInsideSandbox(path.join(sandboxRoot, 'home')), { recursive: true, force: true });
   fs.rmSync(sandboxRoot, { recursive: true, force: true });
 }
+
+// B-2177: a file without an `after`, a process ended by --test-force-exit, or a late write
+// after `removeSandbox` used to leave the root in /var/tmp for good.
+process.on('exit', () => {
+  try {
+    removeSandbox();
+  } catch (error) {
+    console.error(`hermetic sandbox left behind: ${sandboxRoot}`, error);
+  }
+});

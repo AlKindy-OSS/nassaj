@@ -202,6 +202,8 @@ function dispatchSteer(
 function steerOutcome(result: SessionSteerResult, resent: boolean): SteerSendOutcome {
   if (result.ok) return { ok: true, deliveryStatus: result.deliveryStatus ?? 'queued' };
   if (resent && result.code === 'duplicate') return { ok: true, deliveryStatus: 'queued' };
+  // The server checks the turn before the duplicate, so this first send may have been recorded (B-2239).
+  if (resent && result.code === 'turn_not_active') return { ok: false, code: 'timeout' };
   return { ok: false, code: result.code ?? 'internal_error', status: result.status };
 }
 

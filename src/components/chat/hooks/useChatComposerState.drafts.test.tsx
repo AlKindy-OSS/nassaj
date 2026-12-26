@@ -49,7 +49,7 @@ vi.mock('../utils/messageOutbox', async (importOriginal) => {
   };
 });
 
-import { clearOutbox, setOutboxBlobStore, setOutboxUser } from '../utils/messageOutbox';
+import { clearOutbox, recordOutboxEntry, recordOutboxEntryDurably, setOutboxBlobStore, setOutboxUser } from '../utils/messageOutbox';
 import { hasDraft, resetDraftMemoryForTests, setDraftBlobStore } from '../drafts/draftStore';
 import type { DraftBlobStore } from '../drafts/draftBlobStore';
 import { beginSessionProcessConnectionEpoch, resetSessionProcessStates, setSessionProcessState } from '../../../stores/sessionProcessStateStore';
@@ -206,6 +206,26 @@ describe('the draft belongs to its conversation (T-2206)', () => {
     expect(view.result.current.input).toBe('follow-up');
     expect(hasDraft('s-1')).toBe(true);
     expect(hasDraft('new:proj-a')).toBe(false);
+  });
+
+  it.each(['s-1', null])('B-2162: text typed while the send waits survives a reload (session %s)', async (sessionId) => {
+    const at: View = { project: projectA, sessionId, trigger: 0 };
+    const view = openComposer(at);
+    act(() => view.result.current.setInput('first'));
+    let release: () => void = () => {};
+    vi.mocked(recordOutboxEntryDurably).mockImplementationOnce(async (input) => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return recordOutboxEntry(input);
+    });
+    let submitted: Promise<void> = Promise.resolve();
+    await act(async () => { submitted = view.result.current.handleSubmit(fakeEvent) as Promise<void>; });
+    act(() => view.result.current.setInput('next thought'));
+    await act(async () => { release(); await submitted; });
+    expect(view.sent).toHaveLength(1);
+    expect(view.result.current.input).toBe('next thought');
+    view.unmount();
+    resetDraftMemoryForTests();
+    expect(openComposer(at).result.current.input).toBe('next thought');
   });
 
   it('migrates the old per-project text draft into the new-conversation slot once', () => {

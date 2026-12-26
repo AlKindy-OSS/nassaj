@@ -615,6 +615,19 @@ describe('S13c: «الخطّاف الذي يعمل عند بدء محادثة ك
     assert.ok(helper?.agent_id, JSON.stringify(seen.map((row) => [row.hook_event_name, row.tool_name, row.agent_id])));
   });
 
+  it('a hook that requires a model lets a sub-agent start when the call names one, and only then (B-2253)', async () => {
+    const command = `grep -q '"model":"gpt-5.6-luna"' || { echo NAME-A-MODEL >&2; exit 2; }`;
+    for (const model of [undefined, 'gpt-5.6-luna']) {
+      const result = await run({ mode, model: 'gpt-5.6-luna', config: 'features.multi_agent = true\nfeatures.multi_agent_v2 = true',
+        hooks: { PreToolUse: [{ matcher: 'Task|Agent', hooks: [{ type: 'command', command }] }] },
+        steps: [{ tool: ['collaboration', 'spawn_agent', { message: 'x', task_name: 'kid', fork_turns: 'none', ...(model ? { model } : {}) }] },
+          { js: "await tools.exec_command({cmd:'sleep 3',yield_time_ms:5000});text('k')" }, 'end'],
+        child: ({ mark }) => [{ cmd: `touch ${mark('kid')}` }, 'end'] });
+      assert.deepEqual(result.ran, model ? ['kid'] : [], JSON.stringify(result.outputs));
+      assert.equal(JSON.stringify(result.outputs).includes('NAME-A-MODEL'), !model);
+    }
+  });
+
   it('«خطّاف نهاية الوكيل الفرعي يعيده إلى العمل»: SubagentStop holds the sub-agent, at most 8 times per task; continue:false lets it end', async () => {
     const wait = { js: "await tools.exec_command({cmd:'sleep 4',yield_time_ms:8000});text('k')" };
     const kids = async (then: string, { v2 = false, child = [] as Step[], tool = '' } = {}) => {

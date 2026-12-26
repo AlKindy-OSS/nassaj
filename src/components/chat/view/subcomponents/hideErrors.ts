@@ -22,6 +22,11 @@ export const ACTIONABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'rate_limited',
   'attachment_rejected',
   'agy_policy_unchecked_subagent',
+  'agy_policy_update_required',
+  'agy_policy_check_unavailable',
+  'agy_policy_rules_unavailable',
+  'agy_policy_no_capacity',
+  'agy_policy_breach',
 ]);
 
 const isErroredToolCard = (message: HideErrorInput): boolean =>

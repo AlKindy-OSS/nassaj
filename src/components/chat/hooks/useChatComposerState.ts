@@ -114,6 +114,7 @@ import { applySessionNotes } from '../../chat-notes/sessionNoteStore';
 import { useNoteAddressees } from '../../chat-notes/useNoteAddressees';
 import { useFileMentions } from './useFileMentions';
 import { usePromptRecall } from './usePromptRecall';
+import { useSteerResend, type RefusedSteer } from './useSteerResend';
 import {
   isBtwSlashEntry,
   isOpenCodePassthroughCommand,
@@ -280,7 +281,9 @@ interface UseChatComposerStateArgs {
    * النصّ هنا بدل مسار الرسائل العادي — يُرسل كإطار `session-steer` لا
    * كرسالة محادثة.
    */
-  onSteerSend?: (text: string, images?: unknown[], files?: SteerFileUpload[]) => Promise<boolean> | void;
+  onSteerSend?: (text: string, images?: unknown[], files?: SteerFileUpload[]) => Promise<boolean | 'turn_not_active'> | void;
+  /** B-2239: a steer refused with `turn_not_active` could not go out as a normal message either. */
+  onSteerTurnEnded?: (text: string) => void;
   /** T-1903: أهلية إظهار مدخلة «/steer» — من useSessionSteer.canSteer. */
   steerAvailable?: boolean;
   onSessionActive?: (sessionId?: string | null) => void;
@@ -532,6 +535,7 @@ export function useChatComposerState({
   sendMessage,
   onBtwQuery,
   onSteerSend,
+  onSteerTurnEnded,
   steerAvailable = false,
   onSessionActive,
   onSessionProcessing,
@@ -1015,6 +1019,8 @@ export function useChatComposerState({
   const noteSendingRef = useRef(false);
   // F7: one steer in flight at a time; its composer state clears only on acceptance.
   const steerSendingRef = useRef(false);
+  const releaseSteerLock = useCallback(() => { steerSendingRef.current = false; }, []);
+  const [refusedSteer, setRefusedSteer] = useState<RefusedSteer | null>(null);
 
   const syncInputOverlayScroll = useCallback((target: HTMLTextAreaElement) => {
     if (!inputHighlightRef.current || !target) {
@@ -1926,12 +1932,17 @@ export function useChatComposerState({
           sendErrorTimerRef.current = setTimeout(() => setSendError(null), 6000);
           return;
         }
+        let outcome: boolean | 'turn_not_active' | void = false;
         try {
-          const accepted = (await onSteerSend(steerText, steerImages, steerFiles)) !== false;
-          if (!accepted) return;
+          outcome = await onSteerSend(steerText, steerImages, steerFiles);
         } finally {
-          steerSendingRef.current = false;
+          if (outcome !== 'turn_not_active') steerSendingRef.current = false;
         }
+        if (outcome === 'turn_not_active') {
+          setRefusedSteer({ draftKey: submitDraftKey, input: sentInput, text: steerText, images: sentImages, files: sentFiles });
+          return;
+        }
+        if (outcome === false) return;
         // Only what was sent leaves: attachments added or text typed meanwhile stay.
         if (sentImages.length > 0) setAttachedImages((prev) => prev.filter((file) => !sentImages.includes(file)));
         if (sentFiles.length > 0) setAttachedFiles((prev) => prev.filter((file) => !sentFiles.includes(file)));
@@ -2770,6 +2781,14 @@ export function useChatComposerState({
   useEffect(() => {
     handleSubmitRef.current = handleSubmit;
   }, [handleSubmit]);
+
+  // After the effect above, so it submits with this render's handleSubmit.
+  const submitComposer = useCallback(() => { void handleSubmitRef.current?.(createFakeSubmitEvent()); }, []);
+  useSteerResend({
+    refused: refusedSteer, setRefused: setRefusedSteer, release: releaseSteerLock, currentDraftKey,
+    input, setInput: setDraftInput, images: attachedImages, files: attachedFiles,
+    isRunActive: isLoading || steerAvailable, submit: submitComposer, onGiveUp: onSteerTurnEnded,
+  });
 
   // T-904 (بند 6): تصفير thinkingMode عند تبدّل مزوّد الجلسة المفتوحة (session
   // = selectedSession?.__provider ?? العام، لا العام وحده — نفس الاشتقاق

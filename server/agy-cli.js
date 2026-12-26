@@ -1321,7 +1321,9 @@ async function settleAgyPrintProcess(turn, run, agProcess, { code, signal, state
     // Safety net: a run without stdout skipped the early discovery hook.
     if (!existingBrainUUID) {
         await discoverAndRegisterBrainSession(discoveryState, discovery, cleanCwd, run.finalSessionId, userId);
-        if (!discoveryState.discovered && code === 0) await reportUnidentifiedConversation(run, discovery, userId);
+        // B-2202: without a reply the run made no conversation; a new folder is another chat's.
+        const answered = code === 0 && state.assistantText.trim() !== '';
+        if (!discoveryState.discovered && answered) await reportUnidentifiedConversation(run, discovery, userId);
     }
     return finishAgyTurn(turn, run, {
         code,

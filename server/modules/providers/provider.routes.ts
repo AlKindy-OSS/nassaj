@@ -16,6 +16,7 @@ import {
   resolveQuotaVendor,
 } from '@/modules/providers/services/usage/provider-quota.service.js';
 import { claudeUsageService } from '@/modules/providers/services/claude-usage.service.js';
+import { renewCodexLogin } from '@/modules/providers/list/codex/codex-login-renewal.js';
 import { readAgyUsage } from '@/modules/providers/list/antigravity/antigravity-usage.client.js';
 import { listCredentialQuotas, requestedQuotaCredential } from '@/modules/providers/services/credential-quota.service.js';
 import { buildPickerCredentials, selectPickerCredential, type PickerSelection } from '@/modules/providers/services/credential-picker.view.js';
@@ -1155,6 +1156,10 @@ function quotaReader(req: Request, provider: string): NonNullable<ProviderQuotaD
   }, descriptor);
 }
 
+// B-2251: the CLI renews the expired login being read, under the requester's own catalog permit.
+const codexLoginRenewer = (req: Request): NonNullable<ProviderQuotaDeps['renewCodexLogin']> =>
+  loginOwnerId => renewCodexLogin(loginOwnerId, readRequesterUserId(req), (req as Request & { user?: unknown }).user);
+
 // Example: curl -b "$COOKIE_JAR" "$BASE_URL/api/providers/codex/quota/options"
 router.get(
   '/:provider/quota/options',
@@ -1171,10 +1176,10 @@ router.get(
       return;
     }
     try {
-      const read = quotaReader(req, provider);
-      const options = listsGrants ? await providerQuotaService.getCodexGrantOptions(userId, read) : [];
+      const deps = { read: quotaReader(req, provider), readAgy: agyQuotaReader(req), renewCodexLogin: codexLoginRenewer(req) };
+      const options = listsGrants ? await providerQuotaService.getCodexGrantOptions(userId, deps) : [];
       // ADR-273 §3.8 (feature on only): one row per credential the member may use.
-      const credentials = await listCredentialQuotas(userId, provider, read, agyQuotaReader(req));
+      const credentials = await listCredentialQuotas(userId, provider, deps);
       res.set('Cache-Control', 'private, no-store').json({ options, ...(credentials ? { credentials } : {}) });
     } catch (error) {
       sendProviderQuotaError(res, provider, error);
@@ -1218,7 +1223,7 @@ router.get(
       windows = await providerQuotaService.getWindows(
         provider,
         userId,
-        { read: quotaReader(req, provider), readAgy: agyQuotaReader(req) },
+        { read: quotaReader(req, provider), readAgy: agyQuotaReader(req), renewCodexLogin: codexLoginRenewer(req) },
         model,
         // ADR-273 §3.8: `?credential=<id>`, one the caller owns or is shared with.
         requestedQuotaCredential(userId === null ? null : Number(userId), provider, model, req.query.credential),

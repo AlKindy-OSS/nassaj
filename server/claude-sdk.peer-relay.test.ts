@@ -53,10 +53,13 @@ let scripted: SdkMessage[] = [];
 let started: Promise<QueryHarness> = Promise.resolve(null as unknown as QueryHarness);
 let resolveStarted: (h: QueryHarness) => void = () => {};
 let active: QueryHarness | null = null;
+/** An SDK that does not take hooks: the run is retried without them. */
+let refuseHooks = false;
 
 mock.module('@anthropic-ai/claude-agent-sdk', {
   namedExports: {
     query: (arg: QueryHarness['arg']) => {
+      if (refuseHooks && arg.options?.hooks) throw new Error('hooks not supported');
       const messages = scripted;
       let release = () => {};
       const held = new Promise<void>((resolve) => { release = resolve; });
@@ -173,6 +176,16 @@ test('tests 1/2: more members: every spawn passes crossSessionInbound refuse and
   const [listAgents] = fixture.preToolUseInputs;
   const decision = await entry!.hooks[0]!(listAgents) as { hookSpecificOutput?: { permissionDecision?: string } };
   assert.equal(decision.hookSpecificOutput?.permissionDecision, 'deny', 'ListAgents is answered by nassaj in bypass');
+});
+
+test('B-1984: a run whose relay hook cannot be registered loses the session tools, session control too',
+  { skip: process.platform === 'win32' }, async (t) => {
+  refuseHooks = true;
+  t.after(() => { refuseHooks = false; });
+  relay.resetPeerRelayForTests({ activeMemberCount: () => 2 });
+  const { options } = await runTurn('hello', { [SESSION_CONTROL_TURN]: true });
+  assert.equal(options.hooks, undefined);
+  for (const tool of ['SendMessage', 'ListAgents', 'ListPeers', SESSION_CONTROL_TOOL]) assert.ok(options.disallowedTools.includes(tool), tool);
 });
 
 test('test 5: a human message carrying a wrapper reaches the CLI escaped', async () => {

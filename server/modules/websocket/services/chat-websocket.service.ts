@@ -87,6 +87,7 @@ import {
   resolveSessionWorkspaceForLaunch,
 } from '@/modules/session-workspaces/index.js';
 import * as sessionWorkspacesModule from '@/modules/session-workspaces/index.js';
+import { auditSharedTurn, decideTurnStop } from '@/modules/providers/list/claude/claude-shared-turn-authority.js';
 import { isSharedSessionWritingEnabled } from '@/modules/providers/list/claude/shared-session-writing-flag.js';
 import { isTurnCheckpointFrame, withTurnCheckpoint } from '@/modules/turn-checkpoints/index.js';
 import { availabilityRefusalOfRunProvider } from '@/modules/harness-availability/index.js';
@@ -97,7 +98,7 @@ import {
 import { SESSION_CONTROL_TURN, type StopOutcome } from '@/modules/session-control/index.js';
 import { createSessionHandoverGate } from '@/modules/websocket/services/session-handover.js';
 import { activeTurnRegistry, type ActiveTurnRegistry } from '@/modules/websocket/services/active-turn-registry.js';
-import { pendingTurnStarts, type PendingTurnStarts } from '@/modules/websocket/services/pending-turn-starts.js';
+import { pendingTurnStarts, type PendingTurnStart, type PendingTurnStarts } from '@/modules/websocket/services/pending-turn-starts.js';
 import { controlCommandLru, type ControlCommandLru } from '@/modules/websocket/services/control-command-lru.js';
 import {
   executeTurnScopedAbort,
@@ -3626,6 +3627,32 @@ function abortSupervisedTurn(
     || abortCliSupervisedTurn(dependencies.cliTurnSupervisor, provider, sessionId, userId, clientMsgId);
 }
 
+/** ADR-173 P5: only a Claude turn has a stop right of its own beyond the abort write gate. */
+const hasTurnStopRight = (provider: ReturnType<typeof readProvider>): boolean => provider === 'claude';
+
+type TurnStopDependencies = Pick<ChatWebSocketDependencies,
+  'getSessionProvider' | 'authorizeClaudeTurnStop' | 'pendingTurnStarts'>;
+
+/** B-1985: the P5 stop right over a Claude turn still in its pre-turn checkpoint (never stuck). */
+function decidePendingStartStop(sessionId: string, userId: number | null, pending: PendingTurnStart) {
+  return decideTurnStop({ sessionId, requesterUserId: userId, starterUserId: pending.starterUserId, stuck: false });
+}
+
+/** B-1985: the verdict on a turn no run knows yet, audited like a running one; null when none is pending. */
+function authorizePendingStartStop(dependencies: TurnStopDependencies, sessionId: string, userId: number | null) {
+  const starts = dependencies.pendingTurnStarts ?? pendingTurnStarts;
+  const request = { sessionId, turnKey: null, userId, connection: null };
+  const pending = starts.find({ ...request, mayStop: (entry) => decidePendingStartStop(sessionId, userId, entry).allowed })
+    ?? starts.find(request);
+  if (!pending) return null;
+  const { starterUserId } = pending;
+  const { allowed, role } = decidePendingStartStop(sessionId, userId, pending);
+  if (role !== 'starter') {
+    auditSharedTurn('shared_turn_stop', userId, { sessionId, starterUserId, role, allowed, stuck: false });
+  }
+  return { allowed, role, stuck: false, starterUserId };
+}
+
 /**
  * ADR-173 rev.3 P5 (owner decision 2): after the abort write gate, a Claude turn is
  * stopped only by its starter, the project owner or a platform admin, or by another
@@ -3633,7 +3660,7 @@ function abortSupervisedTurn(
  * frame, or null when the stop may proceed (another provider, an empty id, no wiring).
  */
 export function refuseForeignTurnStop(
-  dependencies: Pick<ChatWebSocketDependencies, 'getSessionProvider' | 'authorizeClaudeTurnStop'>,
+  dependencies: TurnStopDependencies,
   sessionId: string,
   requestedProvider: ReturnType<typeof readProvider>,
   userId: string | number | null,
@@ -3660,16 +3687,20 @@ function stopperDisplayName(userId: number): string {
  * `complete` every viewer receives (P8 B4). The run decides, and audits, once.
  */
 export function decideTurnStopRequest(
-  dependencies: Pick<ChatWebSocketDependencies, 'getSessionProvider' | 'authorizeClaudeTurnStop'>,
+  dependencies: TurnStopDependencies,
   sessionId: string,
   requestedProvider: ReturnType<typeof readProvider>,
   userId: string | number | null,
 ): { refusal: ReturnType<typeof createNormalizedMessage> | null; stoppedBy: TurnStoppedBy | null } {
   if (!sessionId || !dependencies.authorizeClaudeTurnStop) return { refusal: null, stoppedBy: null };
   const provider = resolveSessionControlProvider(sessionId, requestedProvider, dependencies.getSessionProvider);
-  if (provider !== 'claude') return { refusal: null, stoppedBy: null };
+  if (!hasTurnStopRight(provider)) return { refusal: null, stoppedBy: null };
   const requester = toNumericUserId(userId);
-  const verdict = dependencies.authorizeClaudeTurnStop(sessionId, requester);
+  const running = dependencies.authorizeClaudeTurnStop(sessionId, requester);
+  // An allowed verdict without a role = no run to judge; a start may still be pending.
+  const pending = running.allowed && running.role === null && isSharedSessionWritingEnabled()
+    ? authorizePendingStartStop(dependencies, sessionId, requester) : null;
+  const verdict = pending ?? running;
   if (verdict.allowed) {
     const starter = toNumericUserId(verdict.starterUserId);
     const foreign = requester !== null && starter !== null && starter !== requester;
@@ -3789,6 +3820,8 @@ async function abortSessionTurnOnce(
   // abort yet; marking it stopped keeps the provider from ever starting.
   const pendingStart = (dependencies.pendingTurnStarts ?? pendingTurnStarts).stop({
     sessionId, turnKey: expectedTurnKey, userId, connection: rawWs,
+    mayStop: (entry) => !hasTurnStopRight(provider) || !isSharedSessionWritingEnabled()
+      || decidePendingStartStop(sessionId, userId, entry).allowed,
   });
   if (pendingStart) {
     return { ...base, success: true, resolvedSessionId: pendingStart.sessionId ?? base.resolvedSessionId };

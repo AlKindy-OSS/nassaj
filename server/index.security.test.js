@@ -353,8 +353,9 @@ test('system update routes expose only the v2 jobs contract and matching status 
   assert.match(INDEX_SOURCE, /app\.post\('\/api\/system\/update\/jobs'/);
   assert.match(INDEX_SOURCE, /app\.get\('\/api\/system\/update\/jobs\/:jobId'/);
   assert.match(INDEX_SOURCE, /statusUrl: `\/api\/system\/update\/jobs\/\$\{created\.job\.id\}`/);
-  // 9bfac874: the offer is a single predicate that also requires usable storage.
-  assert.match(INDEX_SOURCE, /const updateOffered = !IS_PLATFORM && updateHostCapability\.ready === true && updateStorage\.ok;/);
+  // 9bfac874, B-2136: the offer is a single predicate that also requires usable storage and atomic exchange.
+  assert.match(INDEX_SOURCE, /const updateOffered = !IS_PLATFORM && updateHostCapability\.ready === true && updateReadiness\.ok;/);
+  assert.match(INDEX_SOURCE, /evaluateUpdateReadiness\(\{ appRoot: APP_ROOT, env: process\.env, jobStrategy: updateHostCapability\.jobStrategy \}\)/);
   assert.match(INDEX_SOURCE, /updaterProtocol: updateOffered \? 'async-v2' : null/);
   assert.match(INDEX_SOURCE, /updaterStrategy: updateOffered/);
   assert.match(INDEX_SOURCE, /updateReady: updateOffered/);

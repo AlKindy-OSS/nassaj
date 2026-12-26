@@ -6,7 +6,8 @@
  *
  * A stop matches a pending start only for the same session (and turn key, when
  * named), or, with no session id, for the same starter on the same connection
- * and turn key: the same scope the abort paths already allow.
+ * and turn key: the same scope the abort paths already allow. `mayStop` adds the
+ * stop right (ADR-173 P5) over a start of another member.
  */
 
 export type PendingTurnStart = {
@@ -25,6 +26,8 @@ export type PendingStopRequest = {
   turnKey: string | null;
   userId: number | null;
   connection: unknown;
+  /** B-1985: the requester's stop right over a pending start; absent = no further limit. */
+  mayStop?: (entry: PendingTurnStart) => boolean;
 };
 
 function matches(entry: PendingTurnStart, request: PendingStopRequest): boolean {
@@ -49,9 +52,15 @@ export class PendingTurnStarts {
     this.#entries.delete(pending);
   }
 
-  /** Marks the newest matching pending start stopped and returns it, or null. */
+  /** The newest matching pending start the requester may stop, or null. */
+  find(request: PendingStopRequest): PendingTurnStart | null {
+    return [...this.#entries].reverse().find((entry) => !entry.stopped && matches(entry, request)
+      && (request.mayStop?.(entry) ?? true)) ?? null;
+  }
+
+  /** Marks what `find` answers as stopped and returns it, or null. */
   stop(request: PendingStopRequest): PendingTurnStart | null {
-    const found = [...this.#entries].reverse().find((entry) => !entry.stopped && matches(entry, request));
+    const found = this.find(request);
     if (!found) return null;
     found.stopped = true;
     return found;

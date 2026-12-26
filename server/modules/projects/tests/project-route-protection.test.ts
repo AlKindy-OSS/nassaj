@@ -209,6 +209,7 @@ after(async () => {
   closeConnection();
   delete process.env.PROJECT_MEMBERSHIP_ENFORCE;
   delete process.env.WORKSPACES_ROOT;
+  fs.rmSync(path.dirname(projectPath), { recursive: true, force: true });
 });
 
 test('every registered route is classified (new unclassified route fails)', () => {

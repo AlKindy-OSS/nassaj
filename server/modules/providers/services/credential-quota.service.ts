@@ -23,6 +23,8 @@ export type CredentialQuotaOption = {
   code: string | null;
 };
 
+type LiveQuotaDeps = ProviderQuotaDeps & Required<Pick<ProviderQuotaDeps, 'read'>>;
+
 /** The credential id a quota request names, checked; null when it names none or the feature is off. */
 export function requestedQuotaCredential(userId: number | null, provider: string, model: string | null, requested: unknown): string | null {
   if (requested === undefined || userId === null || !multiCredentialsEnabled()) return null;
@@ -36,24 +38,22 @@ export function requestedQuotaCredential(userId: number | null, provider: string
 
 /** Every credential of the provider's unit the member may use, each with its own reading; null when there is nothing to list. */
 export async function listCredentialQuotas(
-  userId: number, provider: string, read: NonNullable<ProviderQuotaDeps['read']>,
-  readAgy?: ProviderQuotaDeps['readAgy'],
+  userId: number, provider: string, deps: LiveQuotaDeps,
 ): Promise<CredentialQuotaOption[] | null> {
   const unit = multiCredentialsEnabled() ? quotaUnitOf(provider) : null;
   if (unit === null) return null;
   const activeId = resolveCredentialChoice({ user: userId, unit })?.credentialId;
   return Promise.all(selectableRows(userId, unit, false).map(async (row) => ({
     credentialId: row.id, isOwn: row.sharedBy === null, owner: row.sharedBy, active: row.id === activeId,
-    ...(await readOne(userId, provider, row.id, read, readAgy)),
+    ...(await readOne(userId, provider, row.id, deps)),
   })));
 }
 
 async function readOne(
-  userId: number, provider: string, credentialId: string, read: NonNullable<ProviderQuotaDeps['read']>,
-  readAgy?: ProviderQuotaDeps['readAgy'],
+  userId: number, provider: string, credentialId: string, deps: LiveQuotaDeps,
 ): Promise<Pick<CredentialQuotaOption, 'quota' | 'code'>> {
   try {
-    const quota = await providerQuotaService.getWindows(provider, userId, { read, readAgy }, null, credentialId);
+    const quota = await providerQuotaService.getWindows(provider, userId, deps, null, credentialId);
     return { quota, code: quota ? null : 'PROVIDER_QUOTA_UNAVAILABLE' };
   } catch (error) {
     // Only the typed "a key has no window here" is an answer; a permission refusal reaches the route.

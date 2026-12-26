@@ -50,7 +50,7 @@ function openPicker(status = 200) {
     provider: 'claude', claudeModel: 'a', codexModel: 'a', setProvider: select,
     providerModelCatalog: { claude: catalog, codex: catalog },
     providerAuthStatus: { claude: ready, codex: ready },
-    onRefreshProviderModels: vi.fn(), onRefreshAuthStatus: vi.fn(),
+    onRefreshProviderModels: vi.fn(), onHardRefreshProviderModels: vi.fn(), onRefreshAuthStatus: vi.fn(),
   } as unknown as React.ComponentProps<typeof ProviderSelectionEmptyState>;
   render(<><HarnessAvailabilitySection /><ProviderSelectionEmptyState {...props} /></>);
   fireEvent.click(screen.getByRole('button', { name: /Claude.*A/ }));
@@ -81,6 +81,17 @@ it('keeps the saved default and reports failed changes', async () => {
   expect(await screen.findByText('harnessAvailability.errors.forbidden')).toBeTruthy();
   expect(screen.getByLabelText('providerSelection.defaultLabelAnthropic').getAttribute('aria-pressed')).toBe('true');
   expect(writes).toHaveLength(1);
+});
+
+it('B-2111: the refresh button reads the harness availability again after a failed read', async () => {
+  openPicker();
+  await screen.findByLabelText('providerSelection.setDefaultLabelCodex');
+  api.fetch.mockImplementationOnce(async () => { throw new Error('offline'); });
+  await act(async () => { await refreshHarnessAvailability(); });
+  expect(screen.getByRole('dialog').textContent).toContain('harnessAvailability.errors.readFailed');
+  fireEvent.click(screen.getByRole('button', { name: 'providerSelection.refresh.button' }));
+  expect(await screen.findByLabelText('providerSelection.setDefaultLabelCodex')).toBeTruthy();
+  expect(screen.getByRole('dialog').textContent).not.toContain('harnessAvailability.errors.readFailed');
 });
 
 it('does not expose the server default action to admins', async () => {

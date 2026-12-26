@@ -84,6 +84,7 @@ export const CALL_SITE_REGISTRY: Record<string, SiteEntry> = {
   [`${PROV}/codex/codex-mcp.provider.ts`]: { rules: ['READ'] },
   [`${PROV}/codex/codex-models.provider.ts`]: { rules: ['READ'] },
   [`${PROV}/codex/codex-models-refresh.ts`]: { rules: ['OWN'], own: 1 },
+  [`${PROV}/codex/codex-login-renewal.ts`]: { rules: ['OWN'], own: 1, note: 'the login the quota reader already resolved: own, or the owner of a live share' },
   [`${PROV}/antigravity/agy-run-policy.ts`]: { rules: ['READ'], note: 'the rules and hooks of the member\'s current Claude choice; no bearer' },
   [`${PROV}/codex/codex-run-policy.ts`]: { rules: ['READ'], note: 'the rules and hooks of the member\'s current Claude choice; no bearer' },
   [`${PROV}/dsh/dsh-launch.js`]: { rules: ['OWN'], own: 1, note: 'own deepseek key (gate ownOnly)' },

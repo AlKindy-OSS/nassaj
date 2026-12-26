@@ -102,6 +102,12 @@ export const SERVER_ERROR_CODE_KEYS: Record<string, string> = {
   claude_redaction_unavailable: 'serverError.claude_redaction_unavailable',
   // B-2165: in `common`, the one chat text file every locale has.
   agy_policy_unchecked_subagent: 'common:chatNotice.agyUncheckedSubagent',
+  // B-2205: the other refusals of a guarded Antigravity turn (agy-policy-refusal.ts).
+  agy_policy_update_required: 'common:chatNotice.agyUpdateRequired',
+  agy_policy_check_unavailable: 'common:chatNotice.agyCheckUnavailable',
+  agy_policy_rules_unavailable: 'common:chatNotice.agyRulesUnavailable',
+  agy_policy_no_capacity: 'common:chatNotice.agyNoCapacity',
+  agy_policy_breach: 'common:chatNotice.agyBreach',
 };
 
 /** T-2273: refusals whose `reason` is a cause code with its own sentence, not text to show. */
@@ -139,6 +145,11 @@ export const SELF_EXPLAINING_REFUSAL_CODES: ReadonlySet<string> = new Set([
   'harness_not_ready_on_windows',
   'claude_redaction_unavailable',
   'agy_policy_unchecked_subagent',
+  'agy_policy_update_required',
+  'agy_policy_check_unavailable',
+  'agy_policy_rules_unavailable',
+  'agy_policy_no_capacity',
+  'agy_policy_breach',
 ]);
 
 /** نطاق حجب الصلاحية كما يصل من الخادم. */

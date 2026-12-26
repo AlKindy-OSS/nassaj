@@ -105,6 +105,8 @@ function safeReadJson(filePath, strict = false) {
  * temp file + rename so any concurrent reader never sees a partial write. The
  * temp file is cleaned up on failure (best-effort).
  *
+ * B-2128: an existing file keeps its mode; the temp file is private until it has it.
+ *
  * Top-level keys are sorted alphabetically for a stable, diffable output.
  *
  * @param {string} filePath  absolute destination path
@@ -122,8 +124,10 @@ function atomicWriteJson(filePath, content) {
   }
 
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(tmp, JSON.stringify(sorted, null, 2) + '\n', { encoding: 'utf8' });
+  const existing = fs.statSync(filePath, { throwIfNoEntry: false });
   try {
+    fs.writeFileSync(tmp, JSON.stringify(sorted, null, 2) + '\n', { encoding: 'utf8', mode: existing ? 0o600 : 0o666 });
+    if (existing) fs.chmodSync(tmp, existing.mode & 0o777);
     fs.renameSync(tmp, filePath);
   } catch (err) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* best-effort */ }

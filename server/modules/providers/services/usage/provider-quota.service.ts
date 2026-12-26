@@ -51,6 +51,7 @@ import type {
   InProcessReadResult,
 } from '@/modules/execution-permissions/index.js';
 import * as database from '@/modules/database/index.js';
+import { codexTokenExpiresAt } from '@/modules/providers/list/codex/codex-login-renewal.js';
 import { resolveModelVendor, harnessVendor, type VendorKey } from '@/modules/providers/services/cost/model-vendor.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
 import { resolvedKnob } from '@/services/isolation/resolved-knob.js';
@@ -86,6 +87,8 @@ export type ProviderQuotaDeps = {
   /** يُحقَن في الاختبار كي لا يُلمَس قرص الجهاز ولا شبكته. */
   readAgy?: (actor: string | number | null, handle: CredentialHandle) => Promise<string | null>;
   fetchImpl?: typeof fetch;
+  /** B-2251: has the Codex CLI renew this member's expired login (the reader's own, or one shared with them). */
+  renewCodexLogin?: (loginOwnerId: string | number) => Promise<void>;
   /** التوكن/المفتاح جاهزاً — يتجاوز قراءة القرص والمخزن. */
   credential?: string | null;
   now?: () => Date;
@@ -281,13 +284,25 @@ async function readCodexAuth(
   }
 }
 
+/** The login to read with, renewed by the CLI first when it has expired; null when none is valid. */
+async function readLiveCodexAuth(userId: string | number | null, deps: ProviderQuotaDeps): ReturnType<typeof readCodexAuth> {
+  const expired = (auth: Awaited<ReturnType<typeof readCodexAuth>>) =>
+    auth !== null && (codexTokenExpiresAt(auth.accessToken) ?? Infinity) <= (deps.now?.() ?? new Date()).getTime();
+  let auth = await readCodexAuth(userId);
+  if (expired(auth) && deps.renewCodexLogin && userId !== null) {
+    await deps.renewCodexLogin(userId);
+    auth = await readCodexAuth(userId);
+  }
+  return expired(auth) ? null : auth;
+}
+
 async function readCodexQuota(
   userId: string | number | null,
   deps: ProviderQuotaDeps,
 ): Promise<ProviderQuotaWindows | null> {
   const auth = deps.credential
     ? { accessToken: deps.credential, accountId: '' }
-    : await readCodexAuth(userId);
+    : await readLiveCodexAuth(userId, deps);
   if (!auth) return null;
 
   const body = asRecord(
@@ -720,11 +735,16 @@ export const providerQuotaService = {
   },
 
   /** Read only direct owners' Codex credentials, never an owner's own selected grant. */
-  async getCodexGrantOptions(requester: number, read: NonNullable<ProviderQuotaDeps['read']>) {
+  async getCodexGrantOptions(requester: number, deps: ProviderQuotaDeps) {
     const grantors = () => database.credentialGrantsDb.activeOwnerIds(requester, 'codex');
+    // A share the member declined is listed, but starts nothing in its owner's home.
+    const accepted = new Set(database.credentialGrantsDb.listUsableForGrantee(requester, 'codex')
+      .map(grant => grant.ownerUserId));
     const options = await Promise.all(grantors().map(async ownerUserId => {
       const key = `codex-grant|${requester}|${ownerUserId}`;
-      const quota = await cachedQuota(key, { read }, ownerUserId, readCodexQuota);
+      const quota = await cachedQuota(
+        key, accepted.has(ownerUserId) ? deps : { ...deps, renewCodexLogin: undefined }, ownerUserId, readCodexQuota,
+      );
       const windows = (quota?.windows ?? []).flatMap(({ windowSeconds, usedPercent }) =>
         isFiniteNumber(windowSeconds) && windowSeconds > 0 ? [{ windowSeconds, usedPercent }] : []);
       return { ownerUserId, windows };

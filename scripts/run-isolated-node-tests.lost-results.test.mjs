@@ -42,7 +42,8 @@ for (let i = 0; i < 20; i += 1) test('after ' + i, () => {});
 `);
 const TESTS = "test('a', () => {}); test('b', () => { throw new Error('never reported'); });";
 /** node:test under another name, for files whose own source never names it (B-2178). */
-const HELPER = JSON.stringify(fixture('framework-helper.mjs', "export { default as test } from 'node:test';"));
+const HELPER_PATH = fixture('framework-helper.mjs', "export { default as test } from 'node:test';");
+const HELPER = JSON.stringify(HELPER_PATH);
 /** Files that call process.exit(0) before their tests have finished, or register none. */
 const EARLY_EXITS = Object.entries({
   'in-a-test': "import test from 'node:test'; test('x', () => process.exit(0)); " + TESTS,
@@ -102,6 +103,13 @@ const OPEN_HANDLE = fixture('open-handle.test.mjs', `
 import test from 'node:test';
 setInterval(() => {}, 1000);
 test('leaves a timer running', () => {});
+`);
+/** mock.module starts Node 22's module hooks worker, which runs --require preloads again. */
+const MOCKS_A_MODULE = fixture('mocks-a-module.test.mjs', `
+import assert from 'node:assert/strict'; import test, { mock } from 'node:test';
+mock.module(${JSON.stringify(HELPER_PATH)}, { namedExports: { test: 'mocked' } });
+const mocked = await import(${JSON.stringify(HELPER_PATH)});
+test('sees the mock', () => assert.equal(mocked.test, 'mocked'));
 `);
 const GREEN = fixture('green.test.mjs', "import test from 'node:test';\ntest('green', () => {});\n");
 
@@ -209,3 +217,11 @@ test('a Node without test events is told apart by its version', () => {
   for (const version of ['24.16.0', '24.18.1', '26.1.0']) assert.equal(testRunIsTraced(version), true, version);
   for (const version of ['22.23.1', '24.15.0', '26.0.0']) assert.equal(testRunIsTraced(version), false, version);
 });
+
+for (const [name, width] of PATHS) {
+  test(`${name}: a file that mocks a module runs its tests`, () => {
+    const { status, all, counts } = runFiles(width, [MOCKS_A_MODULE, GREEN]);
+    assert.equal(status, 0, all);
+    assert.deepEqual(counts, [1, 1], all);
+  });
+}

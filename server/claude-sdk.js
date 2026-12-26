@@ -136,7 +136,8 @@ import { findDirectChildByProcessTag, permissionProcessTag } from './modules/exe
 import { buildVendorDelegateMcp } from './modules/providers/shared/vendor/vendor-delegate-mcp.js';
 // ADR-254 (T-2209): the per-spawn `nassaj-sessions` tool (stop/close/reopen other sessions).
 import {
-  buildSessionControlMcp, createSessionControlOriginGuard, SESSION_CONTROL_SERVER_NAME, SESSION_CONTROL_TURN,
+  buildSessionControlMcp, createSessionControlOriginGuard, SESSION_CONTROL_SERVER_NAME, SESSION_CONTROL_TOOL,
+  SESSION_CONTROL_TURN,
 } from './modules/session-control/index.js';
 // T-822 (§ج-4): the per-conversation chat-turn lock. BOTH imports are
 // side-effect-free (pure function/flag modules — no top-level I/O/timers). The
@@ -2197,7 +2198,7 @@ function applyPeerRelayOptions(sdkOptions, peerRun, peerDelivery) {
  * (a delivery turn already disallows the scheduling tools).
  */
 function denyPeerToolsWithoutHook(sdkOptions) {
-  const tools = ['SendMessage', 'ListAgents', 'ListPeers'];
+  const tools = ['SendMessage', 'ListAgents', 'ListPeers', SESSION_CONTROL_TOOL];
   sdkOptions.disallowedTools = [...new Set([...(sdkOptions.disallowedTools || []), ...tools])];
 }
 

@@ -225,11 +225,13 @@ async function followUpTurn() {
   await wait(Number(process.env.FAKE_FOLLOWUP_DELAY_MS || 20));
   state.turnId = crypto.randomUUID();
   trace('follow-up-turn', { turnId: state.turnId });
+  if (process.env.FAKE_FOLLOWUP_ONE_WRITE === '1') process.stdout.cork();
   send({ method: 'turn/started', params: { threadId: state.threadId, turn: { id: state.turnId, items: [], status: 'inProgress', error: null } } });
   deliverSteers();
   const item = { type: 'agentMessage', id: 'msg_ffffffff-followup', text: 'FOLLOW_UP_ANSWER', phase: null };
   send({ method: 'item/completed', params: { threadId: state.threadId, turnId: state.turnId, item } });
   completeTurn();
+  process.stdout.uncork();
 }
 
 async function runTurn() {

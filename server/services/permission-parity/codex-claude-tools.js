@@ -120,7 +120,8 @@ export function codexAgent({ agent_id: id, agent_type: type }) {
 function toolInput(entry, input) {
   if (entry.claude !== 'Task') return structuredClone(input);
   return { description: input.task_name ?? input.agent_type ?? 'sub-agent', prompt: input.message ?? '',
-    ...(typeof input.agent_type === 'string' ? { subagent_type: input.agent_type } : {}) };
+    ...(typeof input.agent_type === 'string' ? { subagent_type: input.agent_type } : {}),
+    ...(typeof input.model === 'string' ? { model: input.model } : {}) };
 }
 
 /**

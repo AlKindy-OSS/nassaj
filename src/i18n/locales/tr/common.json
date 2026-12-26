@@ -372,6 +372,11 @@
   },
   "chatNotice": {
     "agyConversationUnidentified": "Burada yanıt veren Antigravity konuşması belirlenemedi, bu yüzden bu sohbete devam edilemiyor. Yanıtın kendisinde sorun yok. Sonraki mesajını yeni bir sohbette gönder; yeni sohbet bu sohbeti hatırlamaz.",
-    "agyUncheckedSubagent": "Bu, izin denetimi olmadan başlatılan bir Antigravity alt ajanının sohbeti; bu yüzden devam edilemiyor ve mesajın gönderilmedi. Yeni bir sohbet başlat; yeni sohbet bu sohbeti hatırlamaz."
+    "agyUncheckedSubagent": "Bu, izin denetimi olmadan başlatılan bir Antigravity alt ajanının sohbeti; bu yüzden devam edilemiyor ve mesajın gönderilmedi. Yeni bir sohbet başlat; yeni sohbet bu sohbeti hatırlamaz.",
+    "agyUpdateRequired": "Antigravity'nin bu sürümü izin denetimine uymuyor; bu yüzden mesajın gönderilmedi. Antigravity'yi Ayarlar'dan güncelle ve yeniden dene.",
+    "agyCheckUnavailable": "Antigravity'nin izin denetimi şu anda doğrulanamadı; bu yüzden mesajın gönderilmedi. Biraz sonra yeniden dene.",
+    "agyRulesUnavailable": "İzin kuralların okunamadı; bu yüzden mesajın Antigravity'ye gönderilmedi. Sunucu sahibinden izin ayarlarını kontrol etmesini iste.",
+    "agyNoCapacity": "Çok fazla Antigravity sohbeti çalışıyor; bu yüzden mesajın gönderilmedi. Biri bittiğinde yeniden dene.",
+    "agyBreach": "Antigravity izin denetimi olmadan bir araç çalıştırdı; bu yüzden yanıt durduruldu. Devam etmeden önce ne yaptığını kontrol et."
   }
 }

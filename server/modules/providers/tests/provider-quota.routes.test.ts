@@ -221,6 +221,13 @@ test('B-1289: an admitted read with a corrupt body is still "no source" (404), n
   } finally { database.close(); }
 });
 
+test('B-2251: the route gives the Codex reader a way to renew an expired login', async () => {
+  let renewer: unknown;
+  providerQuotaService.getWindows = async (_provider, _userId, deps) => { renewer = deps?.renewCodexLogin; return null; };
+  await getQuota();
+  assert.equal(typeof renewer, 'function');
+});
+
 test('Antigravity shows consumed weekly quota for the signed-in member only', async () => {
   const calls: Array<string | number | null> = [];
   const bucket = { window: 'weekly', remaining_fraction: 0.9644752144813538, reset_time: '2099-12-30T09:32:17Z' };

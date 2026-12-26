@@ -110,6 +110,19 @@ describe('B-2038 turn/steer on the App Server transport', () => {
     assert.ok(run.events.some(event => event.item?.text === 'FOLLOW_UP_ANSWER'), 'its answer is shown');
   });
 
+  it('I-10: a follow-up turn that starts and ends in one read loses neither its answer nor its end (B-2255)', async () => {
+    const run = start([{ hold: true }, ANSWER], { FAKE_FOLLOWUP_ONE_WRITE: '1', FAKE_FOLLOWUP_DELAY_MS: '200' });
+    await waitUntil(() => run.thread.steerReady(), 'ready');
+    run.expect('u-5');
+    assert.equal(await run.thread.steer({ uuid: 'u-5', input: text('tail note') }), 'sent');
+    fake.release();
+    await run.done;
+    assert.deepEqual(run.witnesses.map(w => w.clientId), ['u-5']);
+    assert.ok(run.events.some(event => event.item?.text === 'FOLLOW_UP_ANSWER'), 'its answer is shown');
+    assert.equal(run.events.filter(event => event.type === 'turn.completed').length, 1, 'one turn for the user');
+    assert.equal(run.events.at(-1)?.type, 'turn.completed');
+  });
+
   it('without a pending steer a server-started turn stays foreign (interrupted)', async () => {
     const run = start([{ hold: true }, ANSWER]);
     await waitUntil(() => run.thread.steerReady(), 'ready');

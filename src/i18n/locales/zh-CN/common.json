@@ -371,6 +371,11 @@
   },
   "chatNotice": {
     "agyConversationUnidentified": "无法确定在此作答的 Antigravity 对话，因此此聊天无法继续。回答本身没有问题。请在新聊天中发送下一条消息，新聊天不会记得此聊天的内容。",
-    "agyUncheckedSubagent": "这是一个未经权限检查就启动的 Antigravity 子代理的聊天，因此无法继续，您的消息也没有发送。请开始新聊天，新聊天不会记得此聊天的内容。"
+    "agyUncheckedSubagent": "这是一个未经权限检查就启动的 Antigravity 子代理的聊天，因此无法继续，您的消息也没有发送。请开始新聊天，新聊天不会记得此聊天的内容。",
+    "agyUpdateRequired": "此版本的 Antigravity 不遵守权限检查，因此您的消息没有发送。请在设置中更新 Antigravity，然后重试。",
+    "agyCheckUnavailable": "目前无法确认 Antigravity 的权限检查是否有效，因此您的消息没有发送。请稍后重试。",
+    "agyRulesUnavailable": "无法读取您的权限规则，因此您的消息没有发送给 Antigravity。请让服务器所有者检查权限设置。",
+    "agyNoCapacity": "正在运行的 Antigravity 聊天过多，因此您的消息没有发送。请等其中一个结束后重试。",
+    "agyBreach": "Antigravity 未经权限检查就运行了工具，因此回复已停止。继续之前，请查看它执行了什么。"
   }
 }

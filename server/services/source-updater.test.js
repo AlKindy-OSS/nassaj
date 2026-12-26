@@ -10,7 +10,7 @@ import { isSourceUpdateActionShape } from '../../scripts/lib/source-update-actio
 
 import { createUpdateMaintenanceGate } from './update-maintenance-gate.js';
 import { createSourceUpdateWorker } from './source-update-worker.js';
-import { advanceRemoteTrackingRef, assertUpdateStorage, defaultSourceUpdateControlRoot, evaluateUpdateStorage, publicStorageFigures, createSourceUpdater as createSourceUpdaterImpl, defaultGitCheckoutProbe as defaultGitCheckoutProbeExport, releaseGitEnvironment, resolveCandidateScript, resolveGovernedSshCommand, resolveUpdateHostCapability, runFile, SourceUpdateError, sourceUpdateErrorPayload } from './source-updater.js';
+import { advanceRemoteTrackingRef, assertUpdateStorage, defaultSourceUpdateControlRoot, evaluateUpdateStorage, publicStorageFigures, createSourceUpdater as createSourceUpdaterImpl, createUpdateReadinessCheck, defaultGitCheckoutProbe as defaultGitCheckoutProbeExport, releaseGitEnvironment, resolveCandidateScript, resolveGovernedSshCommand, resolveUpdateHostCapability, runFile, SourceUpdateError, sourceUpdateErrorPayload } from './source-updater.js';
 
 // A non-tmpfs device with ample free space keeps the T-1553 storage gate out of
 // the way for tests that exercise other behaviour; the gate itself is covered
@@ -798,6 +798,32 @@ test('storage blockers carry an operator remedy in their message (T-1553 م1)', 
             appRoot, env: { TMPDIR: '/var/tmp' },
             statfs: () => ({ type: EXT4, bavail: 4_000_000, bsize: 4096 }),
         }), { ok: true });
+    } finally { fs.rmSync(appRoot, { recursive: true, force: true }); }
+});
+
+test('B-2136: readiness blocks on a host without atomic exchange, after storage, and asks the host again', () => {
+    const appRoot = fixture();
+    try {
+        let supported = false; let probes = 0; let clock = 0; let bavail = 4_000_000;
+        const check = createUpdateReadinessCheck({ exchangeProbe: () => { probes += 1; return supported; }, now: () => clock });
+        const read = (jobStrategy = 'git-checkout-v2') => check({ appRoot, env: { TMPDIR: '/var/tmp' }, jobStrategy,
+            statfs: () => ({ type: EXT4, bavail, bsize: 4096 }) });
+        assert.deepEqual(read('release-layout-v2'), { ok: true }, 'only the git path swaps directories');
+        assert.equal(probes, 0);
+        const blocked = read();
+        assert.deepEqual([blocked.ok, blocked.code], [false, 'exchange_capability']);
+        assert.match(blocked.message, /coreutils 9\.5/);
+        bavail = 10;
+        assert.equal(read().code, 'insufficient_disk');
+        bavail = 4_000_000;
+        supported = true;
+        assert.equal(read().code, 'exchange_capability');
+        assert.equal(probes, 1, 'a health poll does not start a process each time');
+        clock = 60_000;
+        assert.deepEqual([read(), read()], [{ ok: true }, { ok: true }], 'a tool installed meanwhile is seen without a restart');
+        clock = 600_000;
+        read();
+        assert.equal(probes, 2, 'a capable host is asked once');
     } finally { fs.rmSync(appRoot, { recursive: true, force: true }); }
 });
 

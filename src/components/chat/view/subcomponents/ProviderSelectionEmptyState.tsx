@@ -82,6 +82,7 @@ import { localServerText } from "./localModelText";
 import { useFavoriteModels } from "../../../../hooks/useFavoriteModels";
 import {
   isHarnessOffered,
+  refreshHarnessAvailability,
 } from "../../../../stores/harnessAvailabilityStore";
 
 // Globally disabled providers (T-864, shared/disabledProviders.ts) never make
@@ -425,6 +426,7 @@ export default function ProviderSelectionEmptyState({
         onHardRefreshProviderModels(),
         onRefreshAuthStatus(true),
         refreshVendorKeys(),
+        refreshHarnessAvailability(),
       ]);
       await Promise.race([
         refreshed,

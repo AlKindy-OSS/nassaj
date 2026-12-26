@@ -400,6 +400,11 @@
   },
   "chatNotice": {
     "agyConversationUnidentified": "Percakapan Antigravity yang menjawab di sini tidak dapat dikenali, sehingga obrolan ini tidak bisa dilanjutkan. Jawabannya sendiri tidak bermasalah. Kirim pesan berikutnya di obrolan baru, yang tidak akan mengingat obrolan ini.",
-    "agyUncheckedSubagent": "Ini adalah obrolan subagen Antigravity yang dimulai tanpa pemeriksaan izin, sehingga tidak bisa dilanjutkan dan pesan Anda tidak terkirim. Mulai obrolan baru, yang tidak akan mengingat obrolan ini."
+    "agyUncheckedSubagent": "Ini adalah obrolan subagen Antigravity yang dimulai tanpa pemeriksaan izin, sehingga tidak bisa dilanjutkan dan pesan Anda tidak terkirim. Mulai obrolan baru, yang tidak akan mengingat obrolan ini.",
+    "agyUpdateRequired": "Versi Antigravity ini tidak mematuhi pemeriksaan izin, sehingga pesan Anda tidak terkirim. Perbarui Antigravity di Pengaturan, lalu coba lagi.",
+    "agyCheckUnavailable": "Pemeriksaan izin Antigravity belum bisa dipastikan saat ini, sehingga pesan Anda tidak terkirim. Coba lagi sebentar lagi.",
+    "agyRulesUnavailable": "Aturan izin Anda tidak dapat dibaca, sehingga pesan Anda tidak terkirim ke Antigravity. Minta pemilik server memeriksa pengaturan izin.",
+    "agyNoCapacity": "Terlalu banyak obrolan Antigravity yang sedang berjalan, sehingga pesan Anda tidak terkirim. Coba lagi setelah salah satunya selesai.",
+    "agyBreach": "Antigravity menjalankan alat tanpa pemeriksaan izin, sehingga balasan dihentikan. Periksa apa yang dilakukannya sebelum melanjutkan."
   }
 }

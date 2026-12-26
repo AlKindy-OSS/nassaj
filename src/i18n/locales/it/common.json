@@ -373,6 +373,11 @@
   },
   "chatNotice": {
     "agyConversationUnidentified": "Non è stato possibile identificare la conversazione di Antigravity che ha risposto qui, quindi questa chat non può continuare. La risposta in sé è valida. Invia il prossimo messaggio in una nuova chat, che non ricorderà questa.",
-    "agyUncheckedSubagent": "Questa è la chat di un sotto-agente di Antigravity avviato senza il controllo dei permessi, quindi non può continuare e il tuo messaggio non è stato inviato. Avvia una nuova chat, che non ricorderà questa."
+    "agyUncheckedSubagent": "Questa è la chat di un sotto-agente di Antigravity avviato senza il controllo dei permessi, quindi non può continuare e il tuo messaggio non è stato inviato. Avvia una nuova chat, che non ricorderà questa.",
+    "agyUpdateRequired": "Questa versione di Antigravity non rispetta il controllo dei permessi, quindi il tuo messaggio non è stato inviato. Aggiorna Antigravity nelle Impostazioni e riprova.",
+    "agyCheckUnavailable": "Al momento non è stato possibile verificare il controllo dei permessi di Antigravity, quindi il tuo messaggio non è stato inviato. Riprova tra poco.",
+    "agyRulesUnavailable": "Non è stato possibile leggere le tue regole dei permessi, quindi il tuo messaggio non è stato inviato ad Antigravity. Chiedi al proprietario del server di controllare le impostazioni dei permessi.",
+    "agyNoCapacity": "Ci sono troppe chat di Antigravity in corso, quindi il tuo messaggio non è stato inviato. Riprova quando una di esse finisce.",
+    "agyBreach": "Antigravity ha eseguito uno strumento senza il controllo dei permessi, quindi la risposta è stata interrotta. Controlla che cosa ha fatto prima di continuare."
   }
 }

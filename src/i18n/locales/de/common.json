@@ -372,6 +372,11 @@
   },
   "chatNotice": {
     "agyConversationUnidentified": "Die Antigravity-Unterhaltung, die hier geantwortet hat, konnte nicht ermittelt werden. Deshalb lässt sich dieser Chat nicht fortsetzen. Die Antwort selbst ist in Ordnung. Senden Sie Ihre nächste Nachricht in einem neuen Chat; er kennt den bisherigen Verlauf nicht.",
-    "agyUncheckedSubagent": "Dies ist der Chat eines Antigravity-Subagenten, der ohne die Berechtigungsprüfung gestartet wurde. Er lässt sich deshalb nicht fortsetzen, und Ihre Nachricht wurde nicht gesendet. Starten Sie einen neuen Chat; er kennt den bisherigen Verlauf nicht."
+    "agyUncheckedSubagent": "Dies ist der Chat eines Antigravity-Subagenten, der ohne die Berechtigungsprüfung gestartet wurde. Er lässt sich deshalb nicht fortsetzen, und Ihre Nachricht wurde nicht gesendet. Starten Sie einen neuen Chat; er kennt den bisherigen Verlauf nicht.",
+    "agyUpdateRequired": "Diese Version von Antigravity hält sich nicht an die Berechtigungsprüfung, deshalb wurde Ihre Nachricht nicht gesendet. Aktualisieren Sie Antigravity in den Einstellungen und versuchen Sie es erneut.",
+    "agyCheckUnavailable": "Die Berechtigungsprüfung von Antigravity konnte gerade nicht bestätigt werden, deshalb wurde Ihre Nachricht nicht gesendet. Versuchen Sie es gleich noch einmal.",
+    "agyRulesUnavailable": "Ihre Berechtigungsregeln konnten nicht gelesen werden, deshalb wurde Ihre Nachricht nicht an Antigravity gesendet. Bitten Sie den Eigentümer des Servers, die Berechtigungseinstellungen zu prüfen.",
+    "agyNoCapacity": "Es laufen zu viele Antigravity-Chats, deshalb wurde Ihre Nachricht nicht gesendet. Versuchen Sie es erneut, wenn einer davon beendet ist.",
+    "agyBreach": "Antigravity hat ein Werkzeug ohne die Berechtigungsprüfung ausgeführt, deshalb wurde die Antwort gestoppt. Prüfen Sie, was ausgeführt wurde, bevor Sie fortfahren."
   }
 }

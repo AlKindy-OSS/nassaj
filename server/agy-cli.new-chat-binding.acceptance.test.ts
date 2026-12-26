@@ -42,9 +42,9 @@ fs.mkdirSync(cwd, { recursive: true });
  * What the stand-in does, one after the other: `folder` makes a conversation folder, `sub` one started
  * by `parent` (its record first, as agy does), `log` names a conversation in the run's log, `line`
  * is any other line there, `text` writes the transcript of a folder, `wait` waits for a folder another run makes, `link` puts a link
- * where the log would be, `exit` fails the run.
+ * where the log would be, `exit` fails the run, `silent` ends it without a reply.
  */
-type Step = { folder: string } | { sub: string; parent: string } | { log: string } | { line: string } | { text: string; as?: 'sub' } | { wait: string } | { link: string } | { exit: number };
+type Step = { folder: string } | { sub: string; parent: string } | { log: string } | { line: string } | { text: string; as?: 'sub' } | { wait: string } | { link: string } | { exit: number } | { silent: true };
 
 const PLANS = path.join(homedir(), 'plans');
 fs.mkdirSync(PLANS);
@@ -75,6 +75,7 @@ const act = {
     const lines = [{ step_index: 0, ...first, content: 'x' }, { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'reply of ' + text }];
     fs.appendFileSync(at(text, '.system_generated', 'logs', 'transcript.jsonl'), lines.map((line) => JSON.stringify(line) + '\\n').join(''));
   },
+  silent: () => process.exit(0),
   exit: ({ exit }) => { process.exitCode = exit; },
   wait: ({ wait }) => { for (let i = 0; i < 500 && !fs.existsSync(at(wait)); i += 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); },
 };
@@ -161,6 +162,12 @@ test('a conversation the log does not name is not guessed: the member is told, a
   assert.equal(first.sent.find((frame) => frame.kind === 'stream_delta')?.content, 'the reply');
   const second = await send([], first.chat);
   assert.deepEqual([second.args, second.errors.map((frame) => frame.code)], [[], ['conversation_not_found']], 'agy is not started');
+});
+
+test('B-2202: a run without a reply made no conversation: a folder another chat makes meanwhile raises no notice', async () => {
+  const { args, notices } = await send([{ folder: newId() }, { silent: true }]);
+  assert.ok(args.length > 0, 'agy ran');
+  assert.deepEqual(notices.map((frame) => frame.noticeCode), []);
 });
 
 test('a log that names an older conversation, none in this home, or is a link, binds nothing', async () => {

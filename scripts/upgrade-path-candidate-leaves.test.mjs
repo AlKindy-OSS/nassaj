@@ -112,6 +112,13 @@ function scratch(t, prefix) {
     return dir;
 }
 
+/** The leg's layout; also removes the short PM2_HOME that a deep sandbox gets outside it (B-2177). */
+function layoutIn(t, sandbox) {
+    const layout = leavesLayout(sandbox);
+    t.after(() => rmSync(layout.pm2Home, { recursive: true, force: true }));
+    return layout;
+}
+
 test('the npm shim copies the installed modules only for an identical lockfile and refuses the rest', (t) => {
     const dir = scratch(t, 'leaves-npm-');
     const candidate = path.join(dir, 'candidate');
@@ -147,7 +154,7 @@ test('the pm2 shim refuses any daemon but the sandbox one', (t) => {
 
 test('the sandbox environment is built from nothing and confined to the sandbox', (t) => {
     const dir = scratch(t, 'leaves-env-');
-    const layout = leavesLayout(dir);
+    const layout = layoutIn(t, dir);
     process.env.UPGRADE_GATE_LEAK_PROBE = 'leak';
     t.after(() => { delete process.env.UPGRADE_GATE_LEAK_PROBE; });
     const env = leavesEnvironment(layout, { owner: { username: 'u', password: 'p'.repeat(16) }, port: 40000 });
@@ -191,7 +198,7 @@ function liveDefaultKeys() {
 test('every variable whose default is the live port points at the sandbox port (qa CRITICAL 1)', (t) => {
     const dir = scratch(t, 'leaves-ports-');
     const port = 41234;
-    const env = leavesEnvironment(leavesLayout(dir), { owner: { username: 'u', password: 'p'.repeat(16) }, port });
+    const env = leavesEnvironment(layoutIn(t, dir), { owner: { username: 'u', password: 'p'.repeat(16) }, port });
     const keys = liveDefaultKeys();
     for (const key of ['HEALTH_URL', 'HEALTH_PORT', 'PORT', 'WARM_PUBLIC_ORIGIN', 'NASSAJ_PREVIEW_HEALTH_URL']) {
         assert.ok(keys.has(key), `the scan finds ${key} (safe-restart.sh / update scripts)`);
@@ -221,7 +228,7 @@ test('the leg refuses a server whose environment would send safe-restart.sh to a
     write(withoutHealth);
     assert.throws(() => assertSandboxRestartEnvironment(77, 41234, proc), /candidate_leaves_live_port_leak/);
     mkdirSync(path.join(dir, 's'));
-    const layout = leavesLayout(path.join(dir, 's'));
+    const layout = layoutIn(t, path.join(dir, 's'));
     writeFileSync(path.join(layout.data, 'last-restart.log'), 'B-790 ok\n');
     assert.doesNotThrow(() => assertRestartLogSandboxed(layout));
     writeFileSync(path.join(layout.data, 'last-restart.log'), 'GET http://127.0.0.1:3004/assets/x\n');
@@ -230,7 +237,7 @@ test('the leg refuses a server whose environment would send safe-restart.sh to a
 
 test('teardown also reaps detached children living in leaves/tmp, home or install', async (t) => {
     const dir = scratch(t, 'leaves-reap2-');
-    const layout = leavesLayout(dir);
+    const layout = layoutIn(t, dir);
     const children = ['tmp', 'home', 'install'].map((name) => spawn('sleep', ['300'],
         { cwd: layout[name], stdio: 'ignore', detached: true }));
     t.after(() => { for (const child of children) child.kill('SIGKILL'); });
@@ -262,7 +269,7 @@ setInterval(() => {}, 1000);
 
 test('the printed recovery command goes through the sandbox pm2 wrapper with its own PM2_HOME', (t) => {
     const dir = scratch(t, 'leaves-recover-');
-    const layout = leavesLayout(dir);
+    const layout = layoutIn(t, dir);
     const command = recoveryCommand(layout);
     assert.ok(command.startsWith(`PM2_HOME='${layout.pm2Home}' '${path.join(layout.bin, 'pm2')}' kill;`), command);
     assert.match(command, new RegExp(`pgrep -af '${dir}'`));
@@ -287,8 +294,7 @@ test('a sandbox too deep for a unix socket gets a short private PM2_HOME', (t) =
     const dir = scratch(t, 'leaves-deep-');
     const deep = path.join(dir, 'd'.repeat(60), 'e'.repeat(40));
     mkdirSync(deep, { recursive: true });
-    const layout = leavesLayout(deep);
-    t.after(() => rmSync(layout.pm2Home, { recursive: true, force: true }));
+    const layout = layoutIn(t, deep);
     assert.equal(layout.pm2HomeOutside, true);
     assert.ok(path.join(layout.pm2Home, 'pub.sock').length <= 100);
 });

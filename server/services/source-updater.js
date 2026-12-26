@@ -178,6 +178,26 @@ export function evaluateUpdateStorage({ appRoot, env, statfs = fs.statfsSync, st
     return { ok: true };
 }
 
+const EXCHANGE_RETRY_MS = 60_000;
+
+/**
+ * B-2136: the readiness /health answers — the storage state, then the atomic exchange the update
+ * needs at the end. A capable host is probed once; an incapable one again after a minute.
+ */
+export function createUpdateReadinessCheck({ exchangeProbe = supportsAtomicExchange, now = Date.now } = {}) {
+    let supported = false;
+    let probedAt = null;
+    return ({ jobStrategy, ...storageInput }) => {
+        const storage = evaluateUpdateStorage(storageInput);
+        if (!storage.ok || jobStrategy !== 'git-checkout-v2') return storage;
+        if (!supported && (probedAt === null || now() - probedAt >= EXCHANGE_RETRY_MS)) {
+            supported = exchangeProbe() === true;
+            probedAt = now();
+        }
+        return supported ? storage : { ok: false, code: 'exchange_capability', status: 409, message: ATOMIC_EXCHANGE_REQUIREMENT };
+    };
+}
+
 /**
  * Pre-flight storage gate (ADR-141, T-1553): before any git or build work,
  * reject when the candidate root or the build TMPDIR lives on tmpfs, or when the

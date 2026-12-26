@@ -160,7 +160,7 @@ const ROOT_ALLOW = new Set([
     '.env.example', 'ecosystem.config.example.cjs',
     'LICENSE', 'NOTICE', 'CONTRIBUTING.md', 'CHANGELOG.md',
     // Community files (T-2266). A listed file that does not exist yet is simply not selected.
-    'README.md', 'README.ar.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md',
+    'README.md', 'README.en.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md',
 ]);
 
 const APP_PREFIXES = ['src/', 'server/', 'shared/', 'public/', 'plugins/', 'desktop/'];

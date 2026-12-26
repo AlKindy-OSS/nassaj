@@ -371,6 +371,11 @@
   },
   "chatNotice": {
     "agyConversationUnidentified": "여기에 답한 Antigravity 대화를 확인할 수 없어 이 채팅을 이어갈 수 없습니다. 답변 자체에는 문제가 없습니다. 다음 메시지는 새 채팅에서 보내 주세요. 새 채팅은 이 채팅의 내용을 기억하지 못합니다.",
-    "agyUncheckedSubagent": "권한 확인 없이 시작된 Antigravity 하위 에이전트의 채팅이라 이어갈 수 없으며, 메시지는 전송되지 않았습니다. 새 채팅을 시작해 주세요. 새 채팅은 이 채팅의 내용을 기억하지 못합니다."
+    "agyUncheckedSubagent": "권한 확인 없이 시작된 Antigravity 하위 에이전트의 채팅이라 이어갈 수 없으며, 메시지는 전송되지 않았습니다. 새 채팅을 시작해 주세요. 새 채팅은 이 채팅의 내용을 기억하지 못합니다.",
+    "agyUpdateRequired": "이 버전의 Antigravity는 권한 확인을 따르지 않아 메시지가 전송되지 않았습니다. 설정에서 Antigravity를 업데이트한 뒤 다시 시도해 주세요.",
+    "agyCheckUnavailable": "지금은 Antigravity의 권한 확인이 작동하는지 검증할 수 없어 메시지가 전송되지 않았습니다. 잠시 후 다시 시도해 주세요.",
+    "agyRulesUnavailable": "권한 규칙을 읽을 수 없어 메시지가 Antigravity로 전송되지 않았습니다. 서버 소유자에게 권한 설정을 확인해 달라고 요청해 주세요.",
+    "agyNoCapacity": "실행 중인 Antigravity 채팅이 너무 많아 메시지가 전송되지 않았습니다. 그중 하나가 끝나면 다시 시도해 주세요.",
+    "agyBreach": "Antigravity가 권한 확인 없이 도구를 실행하여 답변을 중지했습니다. 계속하기 전에 실행된 내용을 확인해 주세요."
   }
 }

@@ -3,6 +3,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { buildIsolatedTestEnv } from './lib/isolated-test-env.mjs';
 import { fileExitLine, fileHeader, runSummaryLine } from './lib/test-file-report.mjs';
@@ -11,6 +12,8 @@ import { discoverNodeSuiteFiles, selectNodeSuiteFiles } from './lib/suite-test-f
 import { fileConcurrency, runSuiteFilesPooled, spawnBounded } from './lib/test-file-pool.mjs';
 import { printGuardLimits, reportGuard } from './lib/test-report-guard.mjs';
 
+// Loads the report guard; unlike the guard itself, it can be preloaded beside mock.module on Node 22.
+const REPORT_PRELOAD = fileURLToPath(new URL('./lib/test-report-preload.cjs', import.meta.url));
 const scope = process.argv[2];
 // One hung test file must fail fast instead of holding a release run open for hours.
 const FILE_TIMEOUT_MS = Number(process.env.NASSAJ_TEST_FILE_TIMEOUT_MS || 10 * 60 * 1000);
@@ -81,7 +84,7 @@ function prepareCase(file, root) {
   // This fixture owns a stricter HOME/JWT/disk setup and its existing 45-second child deadline.
   const args = file === 'server/modules/providers/tests/memory-budget-full-router.test.ts'
     ? [path.resolve('tests/helpers/memory-c0-full-router-runner.mjs')]
-    : [...guard.args, '--import', 'tsx', '--experimental-test-module-mocks', '--test-force-exit', '--test', file];
+    : ['--require', REPORT_PRELOAD, '--import', 'tsx', '--experimental-test-module-mocks', '--test-force-exit', '--test', file];
   return { args, env, timeoutMs: FILE_TIMEOUT_MS, cleanup: () => removeOwnedTree(caseRoot) };
 }
 
