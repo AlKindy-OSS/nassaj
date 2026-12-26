@@ -42,6 +42,8 @@ export type RelayRunInput = {
 };
 
 export type RelayRunAttachment = {
+  /** The very grant consulted by MCP calls. Revocation also withdraws live admission. */
+  peerRun: () => PeerRunState | null;
   readonly url: string;
   readonly token: string;
   readonly toolNames: readonly string[];
@@ -91,7 +93,7 @@ export async function attachRelayToRun(input: RelayRunInput): Promise<RelayRunAt
   try {
     const run = createPeerRunState({ activeMemberCount: readActiveMemberCount(), userId: input.userId,
       sessionId: input.sessionId, permissionMode: input.permissionMode, modeCategory: input.modeCategory,
-      tools: RELAY_TOOLS, delivery: input.delivery });
+      tools: RELAY_TOOLS, delivery: input.delivery, mcpRelay: true });
     if (run.userId === null) return null;
     run.foreignSenders = input.foreignSenders;
     const url = await relayMcpUrl();
@@ -103,10 +105,11 @@ export async function attachRelayToRun(input: RelayRunInput): Promise<RelayRunAt
       if (ended) throw new Error('relay_run_ended');
     } };
     const { token, revoke } = input.process?.serve(grant) ?? issueRelayRunToken(grant);
-    const end = () => { ended = true; revoke(); markPeerRunEnded(run); };
+    run.hookArmed = true;
+    const end = () => { ended = true; run.hookArmed = false; revoke(); markPeerRunEnded(run); };
     if (input.signal.aborted) end();
     else input.signal.addEventListener('abort', end, { once: true });
-    return { url, token, toolNames: RELAY_TOOL_NAMES, end,
+    return { url, token, toolNames: RELAY_TOOL_NAMES, end, peerRun: () => ended ? null : run,
       memberToolNames: memberTools?.map(({ definition }) => definition.name),
       bindSession: (sessionId) => { run.sessionId ??= sessionId; } };
   } catch (error) {

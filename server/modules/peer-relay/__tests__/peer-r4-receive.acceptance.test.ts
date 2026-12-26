@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test, { after, before, beforeEach } from 'node:test';
 
-import { credentialRegistryDb, getConnection, peerMessagesDb, sessionsDb, type PeerMessageRow } from '@/modules/database/index.js';
+import { appConfigDb, credentialRegistryDb, getConnection, peerMessagesDb, sessionsDb, type PeerMessageRow } from '@/modules/database/index.js';
 
 import { createPeerDispatcher, type PeerTurnOutcome } from '../peer-dispatcher.js';
 import { parkPeerRowsAfterHumanStop, releaseParkedPeerRowsForTurn, resetPeerParkForTests } from '../peer-park.js';
@@ -355,10 +355,40 @@ test('one that never ends is waited for no longer than a turn may last', async (
   onTurn = (r, turn) => harnessTurn(r, turn);
   live.add(AGY);
   const after = restart();
-  now += 15 * 60_000 + 1000;
+  now = row(id).updated_at + 60 * 60_000 - 1;
+  await after.tick();
+  assert.equal(row(id).state, 'delivering', 'the surviving turn keeps its full hour');
+  now += 1;
   await after.tick();
   assert.equal(row(id).state, 'delivered');
   assert.match(between(AGY, world.a)[0]!.body, /ended early/u);
+});
+
+test('T-2289: an unlimited turn survives a restart and a shorter setting until it exits', async () => {
+  const budget = (turnMaxMinutes: number | null) =>
+    appConfigDb.set('peer_relay_turn_budget', JSON.stringify({ turnBudgetUsd: 5, turnMaxMinutes }));
+  budget(null);
+  try {
+    const id = queued(world.a, AGY);
+    onTurn = (_r, turn) => { agyUser(brain, turn.wrapped); return new Promise<PeerTurnOutcome>(() => undefined); };
+    void dispatcher().tick();
+    for (let i = 0; i < 50 && turns.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    onTurn = (r, turn) => harnessTurn(r, turn);
+    live.add(AGY);
+    now += 24 * 60 * 60_000;
+    budget(1);
+    const restarted = restart();
+    await restarted.tick();
+    assert.equal(row(id).state, 'delivering');
+    assert.equal(between(AGY, world.a).length, 0);
+    agyAnswer(brain, 'still working after an hour');
+    live.clear();
+    restarted.repairOnBoot();
+    assert.equal(row(id).state, 'delivered');
+    assert.deepEqual(between(AGY, world.a).map((r) => r.body), ['still working after an hour']);
+  } finally {
+    budget(60);
+  }
 });
 
 test('owner: I stop a session that waits for an answer; the answer wakes it after a minute, not before, also after a restart', async () => {

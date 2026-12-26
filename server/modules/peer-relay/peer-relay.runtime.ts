@@ -12,7 +12,7 @@ import { peerMessagesDb } from '@/modules/database/repositories/peer-messages.db
 import { peerHoldsDb } from '@/modules/database/repositories/peer-holds.db.js';
 import { ledgerHasDelivery, readLedger, writeDeliveryLedgerEntries } from '@/modules/workflow-supervisor/index.js';
 
-import { sendAutoReply, sendFailureNotice, sendUnconfirmedNotice } from './peer-auto-reply.js';
+import { sendAutoReply, sendFailureNotice, sendReadNotice, sendUnconfirmedNotice } from './peer-auto-reply.js';
 import { createHarnessReachabilityProbe } from './peer-harness-probe.js';
 import {
   createPeerDispatcher, isPeerDeliveryEnabled, type PeerDispatcher, type PeerDispatcherDependencies,
@@ -101,14 +101,20 @@ export function buildPeerDispatcherDependencies(seams: PeerDispatcherSeams): Pee
   return {
     ...adapterDependencies(adapters, seams.env),
     autoReply: (row, end) => sendAutoReply(adapters, row, end),
+    tellRead: (row) => sendReadNotice(adapters, row),
     tellFailed: (row) => sendFailureNotice(adapters, row),
     tellUnconfirmed: (row) => sendUnconfirmedNotice(adapters, row),
     holdUnconfirmed: (id, from, untilMs) => peerMessagesDb.holdUnconfirmed(id, from, untilMs),
     now: Date.now,
     enabled: () => isPeerDeliveryEnabled(seams.env),
     listDeliverable: (nowMs, limit) => peerMessagesDb.listDeliverable(nowMs, limit),
+    listSteerable: (nowMs, limit, free) => peerMessagesDb.listSteerable(nowMs, limit, (id, sessionId, provider) => {
+      if (!free(id, sessionId) || !Object.hasOwn(adapters, provider)) return false;
+      const adapter = adapters[provider]!;
+      return !!adapter.steer && adapter.isLive(sessionId) && !!adapter.steer(sessionId);
+    }),
     listDelivering: () => peerMessagesDb.listDelivering(),
-    claim: (id, nowMs, offset, path) => peerMessagesDb.claim(id, nowMs, offset, path),
+    claim: (id, nowMs, offset, path, deadline) => peerMessagesDb.claim(id, nowMs, offset, path, deadline),
     transition: (id, from, to, change) => peerMessagesDb.transition(id, from, to, change),
     defer: (id, nextAttemptAt, nowMs) => peerMessagesDb.defer(id, nextAttemptAt, nowMs),
     sendersInProject,
@@ -117,7 +123,7 @@ export function buildPeerDispatcherDependencies(seams: PeerDispatcherSeams): Pee
     getRow: (id) => peerMessagesDb.get(id),
     steerEnabled: () => isPeerSteerEnabled(seams.env),
     stopHold: peerStopHold,
-    steerMaxTurnMs: () => peerTurnMaxMs(seams.env),
+    turnMaxMs: () => peerTurnMaxMs(seams.env),
     sessionMode: readSessionMode,
     senderName,
     ledgerHas: (sessionId, id) => ledgerHasDelivery(readLedger(seams.env, sessionId), 'peer', id),

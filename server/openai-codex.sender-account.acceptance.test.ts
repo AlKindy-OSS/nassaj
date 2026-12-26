@@ -33,6 +33,7 @@ const database = await import('./modules/database/index.js');
 const relay = await import('./modules/peer-relay/index.js');
 const { enqueuePeerMessage } = await import('./modules/peer-relay/peer-relay.service.js');
 const { abortCodexSession, isCodexSessionActive, queryCodex } = await import('./openai-codex.js');
+const codexSteer = await import('./modules/providers/list/codex/codex-steer-adapter.js');
 const { codexAppServerRuntime } = await import('./modules/providers/list/codex/codex-app-server-run.js');
 const { setCodexRunPolicyForTests } = await import('./modules/providers/list/codex/codex-run-policy.js');
 const { userConfigDir } = await import('./services/isolation/provision-user-dirs.js');
@@ -112,7 +113,8 @@ before(async () => {
       chat.dispatchProviderCommand(type, data as never, writer as never, chatDependencies as never, userId, principal as never),
     acquireWriterLease: async () => ({ release: () => undefined }), runOutsideWriterContext: (fn: () => Promise<any>) => fn(),
     isUnsupportedPath: () => false, abortSession: () => undefined,
-    codex: { isLive: isCodexSessionActive, abort: abortCodexSession, resolveBinary: () => process.execPath, isUnsupportedPath: () => false },
+    codex: { isLive: isCodexSessionActive, abort: abortCodexSession, steer: codexSteer.findCodexPeerSteerTarget,
+      resolveBinary: () => process.execPath, isUnsupportedPath: () => false },
   } as never);
 });
 
@@ -168,4 +170,46 @@ it('a Codex that cannot run another member\'s conversation: failed for good, one
   assert.equal(starts().length, before);
   const notices = database.getConnection().prepare("SELECT to_session_id, run_user_id FROM peer_messages WHERE id LIKE 'pm_notice_%'").all();
   assert.deepEqual(notices, [{ to_session_id: MINE, run_user_id: sender }]);
+});
+
+it('B-2259: أرسل تقريرين إلى جلسة كودكس وهي تعمل، فتستلمهما قبل انتهاء الدور نفسه', async () => {
+  sharedTransport('verified');
+  const source = 'claude-owner';
+  database.sessionsDb.createSession(source, 'claude', TEST_GIT_PROJECT, 'Owner review');
+  database.participantsDb.recordSpawn(source, owner, { provider: 'claude', projectPath: TEST_GIT_PROJECT });
+  const run = relay.createPeerRunState({ activeMemberCount: 2, userId: owner, sessionId: source, permissionMode: 'default' });
+  process.env.FAKE_CODEX_SCRIPT = fake.writeScript([
+    { notify: { method: 'mcpServer/startupStatus/updated', params: { threadId: '{{threadId}}', name: 'nassaj_relay', status: 'ready' } } },
+    { hold: true }, { relayCall: { tool: 'list_reminders', arguments: {} } },
+  ]);
+  process.env.FAKE_STEER_IMMEDIATE = '1';
+  const frames: Array<Record<string, any>> = [];
+  const seen = fake.trace().length;
+  const events = (name: string) => fake.trace().slice(seen).filter(entry => entry.event === name);
+  const done = queryCodex('continue', { sessionId: theirs, cwd: TEST_GIT_PROJECT, projectPath: TEST_GIT_PROJECT }, {
+    userId: owner, isRunOutputRevoked: () => false, sendViewerFrames: () => {},
+    send: (frame: unknown) => frames.push(typeof frame === 'string' ? JSON.parse(frame) : structuredClone(frame)),
+  });
+  try {
+    await waitUntil(() => events('held').length === 1, 'Codex is working');
+    for (const message of ['first report', 'second report']) {
+      const sent = enqueuePeerMessage({ run, senderSessionId: source, senderAgentId: null, targetSessionId: theirs,
+        message, summary: null, hop: 1, notifyWhenIdle: false });
+      assert.equal(sent.status, 'queued', sent.text);
+      await runtime.tick();
+      await waitUntil(() => row(sent.id!).state === 'delivered', 'report delivered in the live Codex turn');
+      assert.equal(row(sent.id!).delivery_path, 'steer');
+      assert.equal(isCodexSessionActive(theirs), true);
+    }
+    assert.equal(events('steer').length, 2);
+    assert.ok(events('steer').every(event => event.sameTurn && event.threadId === theirs));
+    assert.equal(events('started').length, 1);
+  } finally {
+    fake.release();
+    await done;
+    delete process.env.FAKE_STEER_IMMEDIATE;
+  }
+  assert.match(events('relay-call').at(-1)!.text, /cannot use reminders/u, 'the same MCP grant saw the incoming hop');
+  assert.equal(frames.some(frame => ['steer-queued', 'steer-delivered'].includes(frame.type)), false);
+  assert.equal(codexSteer.findCodexPeerSteerTarget(theirs), null);
 });

@@ -133,11 +133,10 @@ export default function ClaudeStatus({
   // the anchor (so refresh-into-running resumes at the true elapsed); once the
   // run is live the anchor never moves.
   const runAnchorRef = useRef<number | null>(null);
-  // Distinguish a run that started while this view was mounted from attaching
-  // to an already-running session. The former has a truthful local start even
-  // before its user-message timestamp reaches the transcript; the latter does
-  // not, so it must remain hidden until `runStartedAt` resolves.
-  const previousLoadingRef = useRef(isLoading);
+  // B-2261: a false→true edge of isLoading is NOT proof of a local start: this
+  // view stays mounted across sessions, so attaching to an old run raises the
+  // same edge. A message sent here is timestamped before isLoading rises, so
+  // `runStartedAt` alone decides whether an elapsed time may be shown.
   // True while the anchor still holds a mount-time fallback (Date.now()) rather
   // than a real run-start timestamp, so we can upgrade it once `runStartedAt`
   // resolves shortly after a refresh — mirrors the previous fallbackStartRef.
@@ -188,9 +187,6 @@ export default function ClaudeStatus({
   // Reset all estimate/anchor state when the run ends. Also reset when the
   // anchor identity changes (new run) — handled by the false→true seed below.
   useEffect(() => {
-    const startedWhileMounted = isLoading && !previousLoadingRef.current;
-    previousLoadingRef.current = isLoading;
-
     if (!isLoading) {
       runAnchorRef.current = null;
       anchorIsFallbackRef.current = false;
@@ -204,6 +200,7 @@ export default function ClaudeStatus({
     }
 
     // Seed the anchor on the false→true edge (or on mount into a running run).
+    const needsInitialElapsed = runAnchorRef.current === null || anchorIsFallbackRef.current;
     if (runAnchorRef.current === null) {
       if (typeof runStartedAt === 'number' && Number.isFinite(runStartedAt)) {
         runAnchorRef.current = runStartedAt;
@@ -212,7 +209,7 @@ export default function ClaudeStatus({
       } else {
         runAnchorRef.current = Date.now();
         anchorIsFallbackRef.current = true;
-        setAnchorResolved(startedWhileMounted);
+        setAnchorResolved(false);
       }
       // Fresh run → discard any stale estimate history so it can't leak across
       // runs and so the next computation is a clean cold start.
@@ -236,6 +233,11 @@ export default function ClaudeStatus({
     // Frozen process: nothing is advancing, so pause the timers (elapsed
     // display keeps its last value; the dots animation stops).
     if (frozen) {
+      // On reattach (or a late anchor) take one wall-clock snapshot. A
+      // previously visible timer keeps its last value until the run resumes.
+      if (needsInitialElapsed && !anchorIsFallbackRef.current) {
+        setElapsedTime(Math.max(0, Math.floor((Date.now() - runAnchorRef.current) / 1000)));
+      }
       return;
     }
 
@@ -426,11 +428,11 @@ export default function ClaudeStatus({
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-2 mb-3 w-full duration-500">
-      <div className="mx-auto flex max-w-4xl items-center justify-between gap-3 overflow-hidden rounded-full border border-border/50 bg-muted px-3 py-1.5 shadow-sm backdrop-blur-md">
+      <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-2xl border border-border/50 bg-muted px-3 py-1.5 shadow-sm backdrop-blur-md">
 
         {/* Left Side: Identity & Status */}
         <div
-          className="flex min-w-0 items-center gap-2.5"
+          className="flex min-w-0 grow basis-40 items-center gap-2.5"
           title={isViewer
             ? t('claudeStatus.viewerTooltip', { name: viewerStarterName, defaultValue: 'Running on {{name}}’s quota' })
             : undefined}
@@ -445,35 +447,24 @@ export default function ClaudeStatus({
             )}
           </div>
 
-          <div className="flex min-w-0 flex-col sm:flex-row sm:items-center sm:gap-2">
-            {/* اسم المزوّد مُترجَم (عربي في الواجهة العربية) — أو، لغير بادئ
-                الدور (T-1904)، اسم من بدأه بدلاً من التسمية الثابتة. قطعة
-                مشتركة مع MergedCard (RunStatusViewerActions.tsx) — لا نسخة
-                ثانية من قرار «من يظهر». */}
-            <RunStatusIdentityLabel
-              isViewer={isViewer}
-              viewerStarterName={viewerStarterName}
-              providerLabel={providerLabel}
-            />
-            {showActionWordLine && (
-              <div className="flex items-center gap-1.5">
-                <span className={cn("h-1.5 w-1.5 rounded-full", isLoading && !frozen ? "bg-emerald-500 animate-pulse" : "bg-amber-500")} />
-                <p className="truncate text-xs font-medium text-foreground">
-                  {statusText}<span className="inline-block w-4 text-primary">{isLoading && !frozen ? dots : ''}</span>
-                </p>
-              </div>
-            )}
-          </div>
+          <RunStatusIdentityLabel
+            viewerStarterName={viewerStarterName}
+            providerLabel={providerLabel}
+            statusText={showActionWordLine ? statusText : undefined}
+            active={isLoading && !frozen}
+            frozen={isFrozenLoading}
+            dots={dots}
+          />
         </div>
 
         {/* Right Side: Metrics & Actions */}
-        <div className="flex items-center gap-2">
+        <div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1">
           {/* Run progress: task counter (with thin bar) OR sub-agent-only chip.
               Independent of the STOP block so it shows even when interruption
               is unavailable. */}
           {showTaskCounter && (
             <div
-              className="hidden min-w-0 items-center gap-1.5 rounded-md bg-muted/50 px-2 py-0.5 text-[10px] font-medium text-muted-foreground sm:flex"
+              className="hidden shrink-0 items-center gap-1.5 rounded-md bg-muted/50 px-2 py-0.5 text-[10px] font-medium text-muted-foreground sm:flex"
               title={counterTooltipLines.join('\n')}
             >
               <span className="shrink-0 tabular-nums">
@@ -521,7 +512,7 @@ export default function ClaudeStatus({
               done/total breakdown lives in the task counter's tooltip. */}
           {showAgentChip && (
             <div
-              className="hidden min-w-0 items-center gap-1.5 rounded-md bg-muted/50 px-2 py-0.5 text-[10px] font-medium text-muted-foreground sm:flex"
+              className="hidden shrink-0 items-center gap-1.5 rounded-md bg-muted/50 px-2 py-0.5 text-[10px] font-medium text-muted-foreground sm:flex"
               title={t('runProgress.agentWorkingTooltip', {
                 calls: localeNum(activeSubagent.callCount),
                 defaultValue: 'Agent working: {{calls}} calls',
@@ -541,7 +532,7 @@ export default function ClaudeStatus({
               narrow screens (behaves like elapsed: detail lives in tooltip). */}
           {showTaskCounter && (
             <div
-              className="hidden items-center rounded-md bg-muted/50 px-2 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground sm:flex"
+              className="hidden shrink-0 items-center rounded-md bg-muted/50 px-2 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground sm:flex"
               title={estimateTooltip}
             >
               {estimateText}

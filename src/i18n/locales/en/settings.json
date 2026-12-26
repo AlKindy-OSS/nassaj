@@ -324,10 +324,10 @@
   },
   "peerRelayBudget": {
     "title": "Messages between sessions",
-    "description": "Spending limit when a message from another session wakes this one.",
+    "description": "A run stops when it reaches the spending cap or the time limit.",
     "loading": "Loading…",
     "label": "Cost cap per turn for messages between sessions (USD)",
-    "hint": "The most one turn started by another session's message may spend; the turn stops when it reaches it. Default {{amount}}.",
+    "hint": "Default {{amount}} USD per run.",
     "rangeError": "Enter an amount from {{min}} to {{max}}.",
     "save": "Save",
     "saving": "Saving…",
@@ -335,11 +335,21 @@
     "loadFailed": "Could not load the messaging cost cap.",
     "retry": "Retry",
     "errors": {
-      "invalid": "The server rejected the amount. Enter {{min}} to {{max}} and save again.",
+      "invalid": "The server rejected the settings. Check the values and save again.",
       "rateLimited": "Too many save attempts. Wait a minute and try again.",
       "forbidden": "Only the owner can change this setting.",
       "saveFailed": "Could not save the setting. Your changes are kept; you can save again."
-    }
+    },
+    "duration": "Run time per message from another session",
+    "limited": "Fixed duration",
+    "unlimited": "No time limit",
+    "minutes": "Duration in minutes",
+    "minutesError": "Enter a whole number from {{min}} to {{max}} minutes.",
+    "nextRun": "Changes apply from the next run.",
+    "safeguards": "The spending cap still applies and you can stop the run manually.",
+    "override": "The server currently enforces {{value}}. Your saved duration applies from the first run after the override is removed.",
+    "activeMinutes": "{{value}} min",
+    "activeSeconds": "{{value}} s"
   },
   "permissionFences": {
     "title": "Permission fences",

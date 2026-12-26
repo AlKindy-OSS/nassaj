@@ -1,6 +1,6 @@
 {
   "name": "nassaj",
-  "version": "2.4.0.9",
+  "version": "2.4.0.10",
   "description": "Nassaj — multi-provider AI coding workspace with RTL Arabic support",
   "type": "module",
   "private": true,
@@ -226,7 +226,7 @@
     "node-gyp": "^10.0.0",
     "playwright": "^1.62.1",
     "pm2": "7.0.1",
-    "sharp": "^0.35.4",
+    "sharp": "^0.35.5",
     "tsc-alias": "^1.8.16",
     "tsx": "^4.21.0",
     "typescript": "^5.9.3",

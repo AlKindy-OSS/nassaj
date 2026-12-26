@@ -24,7 +24,8 @@ export type PeerWorld = {
   close: () => Promise<void>;
 };
 
-function addSession(root: string, sessionId: string, ownerId: number, mode: string, title: string, recorded = true): void {
+/** Adds a session with its own transcript and owner to the isolated relay world. */
+export function addSession(root: string, sessionId: string, ownerId: number, mode: string, title: string, recorded = true): void {
   const project = path.join(root, 'project');
   fs.mkdirSync(project, { recursive: true });
   const jsonl = path.join(root, `${sessionId}.jsonl`);

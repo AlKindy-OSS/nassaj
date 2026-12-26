@@ -26,6 +26,7 @@ export type AuditAction =
   // ADR-219 P2: answers to a delivery turn's prompts; the P2d loop guard (ids only, no message text).
   // The P2a-min hold actions (peer_relay_hold_*) left with the holds (T-2212); old rows keep them.
   | 'peer_relay_prompt_decided'
+  | 'peer_relay_settings_updated'
   | 'peer_relay_loop_guard'
   // ADR-280 R4: a harness process's one-time relay secret was presented twice; its access ended.
   | 'peer_relay_enrolment_replayed'

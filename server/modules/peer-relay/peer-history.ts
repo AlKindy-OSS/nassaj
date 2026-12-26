@@ -29,6 +29,10 @@ export function projectPeerDeliveryMarkers<T extends MarkedMessage>(messages: T[
   return messages.map((message) => {
     const { peerProofRef, peerDeliveryId: _untrusted, ...rest } = message;
     const received = peerProofRef ? byRef.get(peerProofRef) : undefined;
+    // A mid-turn delivery belongs to its wrapper alone. Keep the host turn's original attribution.
+    if (received?.steered) {
+      return { ...rest, isSynthetic: true, ...(received.delivered ? { peerDeliveryId: received.id } : {}) } as T;
+    }
     if (peerProofRef) current = received?.delivered ? received.id : null;
     // A human message, or any synthetic row that is not a proof, ends the marked turn.
     else if (rest.role === 'user' && rest.kind === 'text') current = null;

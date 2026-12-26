@@ -11,10 +11,12 @@ import { scanJsonlAfterProof, scanJsonlForProofFrom, transcriptByteSize } from '
 
 import { createHarnessReachabilityProbe } from '../peer-harness-probe.js';
 import { modeCategory, type PeerModeCategory } from '../peer-policy.js';
+import type { PeerSteerTarget } from '../peer-steer.js';
 import { isAttributeId, readPeerWrapperRef } from '../peer-wire.js';
 import type { RelayAdapter, RelayFinalAnswer } from '../relay-adapters.js';
 
 export type CodexAdapterSeams = {
+  steer?: (sessionId: string) => PeerSteerTarget | null;
   isLive: (sessionId: string) => boolean;
   abort: (sessionId: string) => Promise<unknown> | unknown;
   isUnsupportedPath: () => boolean;
@@ -100,7 +102,8 @@ export function createCodexAdapter(seams: CodexAdapterSeams): RelayAdapter {
     commandType: 'codex-command',
     isLive: seams.isLive,
     abort: seams.abort,
-    steer: null,
+    steer: seams.steer ?? null,
+    steerProof: 'witnessed',
     reachable: seams.reachable ?? createHarnessReachabilityProbe(() => {
       if (!seams.resolveBinary) throw new Error('codex_binary_unknown');
       return seams.resolveBinary();

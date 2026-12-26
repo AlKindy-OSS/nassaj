@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test, { after, before, beforeEach } from 'node:test';
 
-import { getConnection, peerMessagesDb } from '@/modules/database/index.js';
+import { appConfigDb, getConnection, peerMessagesDb } from '@/modules/database/index.js';
 import { createSteerRun } from '@/modules/session-steer/index.js';
 
 import { createPeerDispatcher, type PeerTurnOutcome } from '../peer-dispatcher.js';
@@ -120,6 +120,27 @@ test('owner: after Stop the peer message does not restart the session; after my 
   await dispatcher().tick();
   assert.equal(row(steered).state, 'delivered');
   assert.equal(resumeTurns, 1);
+});
+
+test('T-2289: unlimited duration preserves Stop during delivery and after restart', async () => {
+  const key = 'peer_relay_turn_budget';
+  appConfigDb.set(key, JSON.stringify({ turnBudgetUsd: 5, turnMaxMinutes: null }));
+  try {
+    const id = queue();
+    const stopping = createPeerDispatcher(buildPeerDispatcherDependencies({
+      env: world.env, isSessionRunLive: () => false, harnessReachable: async () => true,
+      ledgerCostUsd: async () => null, runTurn: async () => {
+        parkPeerRowsAfterHumanStop(world.b);
+        return { started: true, code: 'aborted', permanent: false };
+      },
+    }));
+    await stopping.tick();
+    resetPeerParkForTests();
+    await dispatcher().tick();
+    assert.deepEqual([row(id).state, row(id).cause, resumeTurns], ['queued', 'parked_after_stop', 0]);
+  } finally {
+    appConfigDb.set(key, JSON.stringify({ turnBudgetUsd: 5, turnMaxMinutes: 60 }));
+  }
 });
 
 test('rows waiting at the Stop, and rows sent after it, stay parked across a restart until my next message', async () => {

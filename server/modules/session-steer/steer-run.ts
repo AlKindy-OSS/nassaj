@@ -189,7 +189,9 @@ export function createSteerRun(deps: SteerRunDeps) {
      * `userMessage` item carrying our clientId). True when it settled an item.
      */
     witness(uuid: unknown): boolean {
-      const item = typeof uuid === 'string' ? byUuid.get(uuid) : undefined;
+      if (typeof uuid !== 'string') return false;
+      // A peer can have a push receipt but must never appear in the member attribution index.
+      const item = byUuid.get(uuid) ?? (deps.dispatch && inFlight.find(entry => entry.peer && entry.uuid === uuid));
       if (!item || !takeInFlight(item)) return false;
       settle(item, 'delivered', 'steer-delivered');
       return true;

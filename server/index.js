@@ -174,6 +174,7 @@ import {
     getActiveCodexSessions,
     countCodexRuns,
 } from './openai-codex.js';
+import { findCodexPeerSteerTarget } from './modules/providers/list/codex/codex-steer-adapter.js';
 import { spawnCodexSideQuery } from './services/codex-app-server.js';
 import {
     spawnAntigravity,
@@ -1266,9 +1267,9 @@ const peerRelayDispatcher = createPeerRelayRuntime({
     isUnsupportedPath: () => hostedTurnSupervisor.enabled({ provider: 'claude', mode: 'chat' }) === true,
     // The wall-clock cap of a delivery turn stops it like the user's STOP.
     abortSession: (sessionId) => abortClaudeSDKSession(sessionId),
-    // ADR-280: Codex sessions receive too, woken when idle.
+    // ADR-280: live App Server turns with a bound relay can take messages before they finish.
     codex: {
-        isLive: isCodexSessionActive, abort: abortCodexSession,
+        isLive: isCodexSessionActive, abort: abortCodexSession, steer: findCodexPeerSteerTarget,
         resolveBinary: () => acquireCodexLaunchIdentity().executablePath,
         isUnsupportedPath: () => cliTurnSupervisor.enabledCell({ provider: 'codex', mode: 'chat' }) === true,
     },

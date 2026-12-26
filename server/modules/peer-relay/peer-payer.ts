@@ -25,10 +25,11 @@ export type DeliveryAccount = { userId: number | null; onlyStarter: number | nul
 
 /**
  * Who pays for a message `run` sends to `targetSessionId`: the run's own member, or, when it goes
- * back to the session whose message the run took last, whoever paid for that one (null included).
+ * back to a session whose message the run took, whoever paid for that one (null included).
  */
-export function payerOf(run: Pick<PeerRunState, 'parentId' | 'userId'>, targetSessionId: string): number | null {
-  const parent = run.parentId ? peerMessagesDb.get(run.parentId) : undefined;
+export function payerOf(run: PeerRunState, targetSessionId: string): number | null {
+  const { parentId } = run.replyParents.get(targetSessionId) ?? run;
+  const parent = parentId ? peerMessagesDb.get(parentId) : undefined;
   return parent?.from_session_id === targetSessionId ? parent.run_user_id : run.userId;
 }
 

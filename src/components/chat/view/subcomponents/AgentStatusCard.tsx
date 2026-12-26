@@ -51,13 +51,6 @@ import {
 } from './subagentOutcomeText';
 
 // ── ثوابت مشتركة مع ClaudeStatus ─────────────────────────────────────────────
-const PROVIDER_LABEL_KEYS: Record<string, string> = {
-  claude: 'messageTypes.claude',
-  codex: 'messageTypes.codex',
-  opencode: 'messageTypes.opencode',
-  deepseek: 'messageTypes.deepseek',
-  glm: 'messageTypes.glm',
-};
 const EMA_ALPHA = 0.25;
 const MIN_DONE_FOR_ESTIMATE = 1;
 const MIN_ELAPSED_SECONDS_FOR_ESTIMATE = 15;
@@ -190,7 +183,7 @@ function AgentRow({ agent, frozen }: { agent: RunAgent; frozen: boolean }) {
       <CollapsibleTrigger
         aria-controls={contentId}
         className={[
-          'flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-start',
+          'flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1.5 py-1 text-start',
           'transition-colors hover:bg-muted/50',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
         ].join(' ')}
@@ -204,7 +197,7 @@ function AgentRow({ agent, frozen }: { agent: RunAgent; frozen: boolean }) {
         <OutcomeIcon outcome={outcome} pulse={pulse} />
 
         {/* Name, model and effort stay scannable as compact chips. */}
-        <span className="flex min-w-0 flex-wrap items-center gap-1">
+        <span className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
           <span
             className={[
               'max-w-40 truncate rounded bg-muted/60 px-1.5 py-0.5 text-xs',
@@ -237,7 +230,7 @@ function AgentRow({ agent, frozen }: { agent: RunAgent; frozen: boolean }) {
           </span>
         </span>
         {agent.description && (
-          <span className="min-w-0 truncate text-xs text-muted-foreground">
+          <span className="min-w-0 max-w-full basis-32 truncate text-xs text-muted-foreground">
             <bdi>{agent.description}</bdi>
           </span>
         )}
@@ -260,7 +253,7 @@ function AgentRow({ agent, frozen }: { agent: RunAgent; frozen: boolean }) {
         {/* الأداة الحالية (sm+ فقط) — تُعرض فقط حين تكون معروفة فعلاً */}
         {showCurrentTool && (
           <span className="ms-auto hidden shrink-0 items-center gap-1 text-[10px] text-muted-foreground sm:flex">
-            <span className="text-muted-foreground/50">
+            <span className="text-muted-foreground">
               {t('agentActivity.currently', { defaultValue: 'now' })}
             </span>
             <span className="max-w-32 truncate font-mono text-foreground/90">
@@ -340,7 +333,7 @@ function AgentRow({ agent, frozen }: { agent: RunAgent; frozen: boolean }) {
         {/* chevron توسّع تاريخ الأدوات */}
         <svg
           className={[
-            'h-2.5 w-2.5 shrink-0 text-muted-foreground/50 transition-transform duration-150',
+            'h-2.5 w-2.5 shrink-0 text-muted-foreground transition-transform duration-150',
             'group-data-[state=open]/agent:rotate-90',
             'rtl:rotate-180 rtl:group-data-[state=open]/agent:rotate-90',
           ].join(' ')}
@@ -502,7 +495,6 @@ function MergedCard({
   isConfirmedStarter = true,
   showSteerHint = false,
 }: AgentStatusCardProps) {
-  const isViewer = viewerStarterName != null;
   const { t, i18n } = useTranslation('chat');
   // The workflow labels live in `common` (shared with the sidebar badge, so the
   // two surfaces cannot drift apart); everything else on this card is `chat`.
@@ -514,10 +506,8 @@ function MergedCard({
   const [elapsedTime, setElapsedTime] = useState(0);
   const [dots, setDots] = useState('');
   const runAnchorRef = useRef<number | null>(null);
-  // A false→true edge while mounted is itself a truthful local start. Mounting
-  // into an older active run is different: without `runStartedAt` its elapsed
-  // duration remains unknown and stays hidden until the transcript resolves it.
-  const previousLoadingRef = useRef(isLoading);
+  // B-2261: as in ClaudeStatus, only `runStartedAt` proves a start; a
+  // false→true edge also happens when the view attaches to an older run.
   const anchorIsFallbackRef = useRef(false);
   /**
    * هل المرساة حقيقية (طابع آخر رسالة مستخدم) أم بديل وقت-التركيب؟
@@ -544,9 +534,6 @@ function MergedCard({
   doneRef.current = done;
 
   useEffect(() => {
-    const startedWhileMounted = isLoading && !previousLoadingRef.current;
-    previousLoadingRef.current = isLoading;
-
     if (!isLoading) {
       runAnchorRef.current = null;
       anchorIsFallbackRef.current = false;
@@ -559,6 +546,7 @@ function MergedCard({
       return;
     }
 
+    const needsInitialElapsed = runAnchorRef.current === null || anchorIsFallbackRef.current;
     if (runAnchorRef.current === null) {
       if (typeof runStartedAt === 'number' && Number.isFinite(runStartedAt)) {
         runAnchorRef.current = runStartedAt;
@@ -567,7 +555,7 @@ function MergedCard({
       } else {
         runAnchorRef.current = Date.now();
         anchorIsFallbackRef.current = true;
-        setAnchorResolved(startedWhileMounted);
+        setAnchorResolved(false);
       }
       emaEstRef.current = null;
       prevDisplayedEstRef.current = null;
@@ -584,7 +572,14 @@ function MergedCard({
     }
 
     // العملية مجمّدة: لا تُقدِّم أي مؤقتات
-    if (frozen) return;
+    if (frozen) {
+      // On reattach (or a late anchor) take one wall-clock snapshot. A
+      // previously visible timer keeps its last value until the run resumes.
+      if (needsInitialElapsed && !anchorIsFallbackRef.current) {
+        setElapsedTime(Math.max(0, Math.floor((Date.now() - runAnchorRef.current) / 1000)));
+      }
+      return;
+    }
 
     const tick = () => {
       const anchor = runAnchorRef.current ?? Date.now();
@@ -701,11 +696,6 @@ function MergedCard({
       ? backgroundText()
       : activeRunLabel(status?.text, t);
 
-  const providerLabel = t(
-    PROVIDER_LABEL_KEYS[provider] || 'claudeStatus.providers.assistant',
-    { defaultValue: 'Assistant' },
-  );
-
   const showProgressArea = isLoading && !frozen;
   const showTaskCounter = showProgressArea && total > 0;
   // Overall percent: TodoWrite-computed (inside the Tasks chip), else declared by
@@ -747,8 +737,7 @@ function MergedCard({
         className={[
           'mx-auto max-w-4xl overflow-hidden border border-border/50',
           'bg-muted shadow-sm backdrop-blur-md',
-          isExpanded ? 'rounded-2xl' : 'rounded-full',
-          'transition-[border-radius] duration-150',
+          'rounded-2xl',
         ].join(' ')}
       >
         {/* ── صف الرأس ─────────────────────────────────────────────────────── */}
@@ -756,7 +745,7 @@ function MergedCard({
             لا نحوّله إلى <button> لأنه يحوي أزرار تفاعلية (no nested interactive).
             نتجاهل النقر إذا كان المستخدم يُحدّد نصاً (سحب للنسخ). */}
         <div
-          className="flex cursor-pointer items-center gap-2 px-3 py-1.5"
+          className="flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5"
           onClick={() => {
             if (window.getSelection()?.toString()) return;
             toggle();
@@ -777,39 +766,15 @@ function MergedCard({
           </div>
 
           {/* اسم المزوّد + نص الحالة */}
-          <div className="flex min-w-0 grow flex-col sm:flex-row sm:items-center sm:gap-2">
-            {/* اسم بادئ الدور لغير البادئ فقط (T-1904)؛ اسم المزوّد للبادئ يكرّر الشعار
-                فحُذف. قطعة مشتركة مع ClaudeStatus (RunStatusViewerActions.tsx). */}
-            {isViewer && viewerStarterName && (
-              <RunStatusIdentityLabel
-                isViewer={isViewer}
-                viewerStarterName={viewerStarterName}
-                providerLabel={providerLabel}
-              />
-            )}
-            <div className="flex items-center gap-1.5">
-              <span
-                className={cn(
-                  'h-1.5 w-1.5 shrink-0 rounded-full',
-                  isLoading && !frozen
-                    ? 'animate-pulse bg-emerald-500'
-                    : 'bg-amber-500',
-                )}
-                aria-hidden="true"
-              />
-              <p
-                className="truncate text-xs font-medium text-foreground"
-                // The label is three words; the hint is where "neither confirmed
-                // alive nor dead" actually gets explained. Same string the
-                // sidebar badge shows, so hovering either teaches the same thing.
-                title={workflowStatus ? tCommon(workflowStatus.hintKey) : undefined}
-              >
-                {statusText}
-                <span className="inline-block w-4 text-primary">
-                  {isLoading && !frozen ? dots : ''}
-                </span>
-              </p>
-            </div>
+          <div className="flex min-w-0 grow basis-32">
+            <RunStatusIdentityLabel
+              viewerStarterName={viewerStarterName}
+              statusText={statusText}
+              active={isLoading && !frozen}
+              frozen={isFrozenLoading}
+              dots={dots}
+              hint={workflowStatus ? tCommon(workflowStatus.hintKey) : undefined}
+            />
           </div>
 
           {/* مقاييس: عدّاد المهام + الشريط (sm+) */}
@@ -916,7 +881,7 @@ function MergedCard({
           {countsLabel && completedCount === 0 && (
             <span
               data-testid="agent-counts-text"
-              className="shrink-0 text-[10px] font-medium tabular-nums text-muted-foreground/60"
+              className="shrink-0 text-[10px] font-medium tabular-nums text-muted-foreground"
             >
               {countsLabel}
             </span>
@@ -951,7 +916,7 @@ function MergedCard({
                     })
               }
               className={cn(
-                'flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5',
+                'flex min-h-11 max-w-full shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 sm:min-h-6',
                 'text-[10px] font-medium tabular-nums transition-colors',
                 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
                 hideCompleted
@@ -964,61 +929,63 @@ function MergedCard({
             </button>
           )}
 
-          {/* زر chevron الطيّ — عنصر تفاعلي مستقل.
-              stopPropagation يمنع الحدث من الوصول إلى الصف الأب فيُطلق toggle مرتين. */}
-          <button
-            type="button"
-            onClick={(e) => { e.stopPropagation(); toggle(); }}
-            aria-expanded={isExpanded}
-            aria-label={
-              isExpanded
-                ? t('agentActivity.collapseAria', {
-                    defaultValue: 'Collapse agent activity',
-                  })
-                : t('agentActivity.expandAria', {
-                    defaultValue: 'Expand agent activity',
-                  })
-            }
-            className={[
-              'flex h-6 w-6 shrink-0 items-center justify-center rounded-md',
-              'transition-colors hover:bg-muted/40',
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
-            ].join(' ')}
-          >
-            <svg
-              className={cn(
-                'h-3 w-3 text-muted-foreground/50 transition-transform duration-150',
-                isExpanded ? 'rotate-0' : '-rotate-90 rtl:rotate-90',
-              )}
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-              aria-hidden="true"
+          <div className="ms-auto flex shrink-0 items-center gap-2">
+            {/* زر chevron الطيّ — عنصر تفاعلي مستقل.
+                stopPropagation يمنع الحدث من الوصول إلى الصف الأب فيُطلق toggle مرتين. */}
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); toggle(); }}
+              aria-expanded={isExpanded}
+              aria-label={
+                isExpanded
+                  ? t('agentActivity.collapseAria', {
+                      defaultValue: 'Collapse agent activity',
+                    })
+                  : t('agentActivity.expandAria', {
+                      defaultValue: 'Expand agent activity',
+                    })
+              }
+              className={[
+                'flex h-11 w-11 shrink-0 items-center justify-center rounded-md sm:h-6 sm:w-6',
+                'transition-colors hover:bg-muted/40',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
+              ].join(' ')}
             >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M19 9l-7 7-7-7"
-              />
-            </svg>
-          </button>
+              <svg
+                className={cn(
+                  'h-3 w-3 text-muted-foreground transition-transform duration-150',
+                  isExpanded ? 'rotate-0' : '-rotate-90 rtl:rotate-90',
+                )}
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M19 9l-7 7-7-7"
+                />
+              </svg>
+            </button>
 
-          {/* زر الإجراء الوحيد — STOP للبادئ أو التوجيه لغير البادئ، مستقلّ لا
-              يُطلق toggle. قطعة مشتركة مع ClaudeStatus (RunStatusViewerActions.tsx):
-              لا مسار يُظهر STOP لغير البادئ، بصرف النظر عن canInterrupt.
-              آخر عنصر في الصفّ عمداً (ms-auto) — أقصى اليسار في RTL، بعيداً عن
-              أزرار الطيّ/الإخفاء كي لا يُضغط بالخطأ (طلب المالك 2026-10-02). */}
-          <RunStatusSteerHint show={showSteerHint} t={t} onSteerClick={onSteerClick} />
-          <div className="ms-auto flex shrink-0 items-center gap-1.5">
-            <RunStatusActions
-              canStop={canInterrupt}
-              onAbort={onAbort}
-              steerable={steerable}
-              onSteerClick={onSteerClick}
-              t={t}
-              isArabic={Boolean(i18n.language?.startsWith('ar'))}
-            />
+            {/* زر الإجراء الوحيد — STOP للبادئ أو التوجيه لغير البادئ، مستقلّ لا
+                يُطلق toggle. قطعة مشتركة مع ClaudeStatus (RunStatusViewerActions.tsx):
+                لا مسار يُظهر STOP لغير البادئ، بصرف النظر عن canInterrupt.
+                آخر عنصر في الصفّ عمداً (ms-auto) — أقصى اليسار في RTL، بعيداً عن
+                أزرار الطيّ/الإخفاء كي لا يُضغط بالخطأ (طلب المالك 2026-10-02). */}
+            <RunStatusSteerHint show={showSteerHint} t={t} onSteerClick={onSteerClick} />
+            <div className="flex shrink-0 items-center gap-1.5">
+              <RunStatusActions
+                canStop={canInterrupt}
+                onAbort={onAbort}
+                steerable={steerable}
+                onSteerClick={onSteerClick}
+                t={t}
+                isArabic={Boolean(i18n.language?.startsWith('ar'))}
+              />
+            </div>
           </div>
         </div>
 

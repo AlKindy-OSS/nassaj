@@ -18,6 +18,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 
 import * as databaseModule from '@/modules/database/index.js';
+import type { PeerRunState, PeerSteerTarget } from '@/modules/peer-relay/index.js';
 import {
   createSteerRun, isSteeringAllowedFor, registerMidTurnInjection, type SteerItem, type SteerRun,
 } from '@/modules/session-steer/index.js';
@@ -30,6 +31,27 @@ import type { CodexAppServerThread } from './codex-app-server-run.js';
 
 /** sessionId → the armed steer run of its live App Server run, or null for a live unarmed (SDK) run. */
 const liveRuns = new Map<string, SteerRun | null>();
+const peerRuns = new WeakMap<SteerRun, CodexSteerArmInput>();
+
+/** Only this session's active App Server turn with the matching live MCP grant may accept a peer. */
+export function findCodexPeerSteerTarget(sessionId: string): Extract<PeerSteerTarget, { deliveryProof: 'witnessed' }> | null {
+  const run = liveRuns.get(sessionId);
+  if (!run || run.isClosed()) return null;
+  const input = peerRuns.get(run);
+  const peer = input?.peer;
+  const peerRun = peer?.current();
+  const turnId = input?.thread.peerTurnId(sessionId);
+  if (!peer || !input || !peerRun || !turnId) return null;
+  const ready = () => liveRuns.get(sessionId) === run && !run.isClosed() && input.sessionId() === sessionId
+    && peer.current() === peerRun && peerRun.hookArmed && peerRun.relayMode === 'relay'
+    && peerRun.sessionId === sessionId && peerRun.userId === run.starterUserId && input.thread.peerTurnId(sessionId) === turnId;
+  if (!ready()) return null;
+  return {
+    deliveryProof: 'witnessed', turnId, peerRun, interrupt: peer.interrupt,
+    steer: { starterUserId: run.starterUserId, usage: run.usage, isClosed: run.isClosed, injectionArmed: ready,
+      enqueue: item => item.peer && peerRun.peerHop > 0 && ready() ? run.enqueue(item) : { ok: false, code: 'turn_not_active' } },
+  };
+}
 
 /** The stored image files of a steer, in order; null when any ref does not resolve. */
 function imagePaths(images: readonly SteerImageRef[] | undefined): string[] | null {
@@ -91,7 +113,8 @@ export function unbindCodexSteerSession(sessionId: string | null, run: SteerRun 
 }
 
 export type CodexSteerArmInput = {
-  thread: Pick<CodexAppServerThread, 'steer' | 'steerReady' | 'setSteerObserver'>;
+  thread: Pick<CodexAppServerThread, 'steer' | 'steerReady' | 'setSteerObserver' | 'peerTurnId'>;
+  peer?: { current: () => PeerRunState | null; interrupt: () => void };
   starterUserId: unknown;
   permissionMode: string;
   sessionId: () => string | null;
@@ -119,7 +142,7 @@ export type CodexSteerHandle = {
 export function armCodexSteerRun(input: CodexSteerArmInput): CodexSteerHandle | null {
   const starterUserId = input.starterUserId;
   if (!Number.isSafeInteger(starterUserId) || (starterUserId as number) <= 0 || input.permissionMode === 'plan') return null;
-  const written = new Map<string, { content: string; hash: string | null }>();
+  const written = new Map<string, { content: string; hash: string | null; peerTurnId: string | null }>();
   let boundSessionId: string | null = null;
   let announced: Record<string, unknown> | null = null;
   const run = createSteerRun({
@@ -133,14 +156,17 @@ export function armCodexSteerRun(input: CodexSteerArmInput): CodexSteerHandle | 
     dispatch: async (item) => {
       const steerInput = codexSteerInput(item);
       if (!steerInput) return 'rejected';
-      written.set(item.uuid, { content: canonicalSteerContent(steerInput), hash: codexSteerPayloadHash(item.wrapped, item.images) });
+      const peerTurnId = item.peer && boundSessionId ? input.thread.peerTurnId(boundSessionId) : null;
+      if (item.peer && !peerTurnId) return 'rejected';
+      written.set(item.uuid, { content: canonicalSteerContent(steerInput), hash: codexSteerPayloadHash(item.wrapped, item.images), peerTurnId });
       return input.thread.steer({ uuid: item.uuid, input: steerInput });
     },
   });
+  if (input.peer) peerRuns.set(run, input);
   input.thread.setSteerObserver({
-    onWitness(clientId, content) {
+    onWitness(clientId, content, turnId) {
       const sent = written.get(clientId);
-      if (!sent) return;
+      if (!sent || (sent.peerTurnId && sent.peerTurnId !== turnId)) return;
       if (sent.content === canonicalSteerContent(content)) run.witness(clientId);
       else console.warn('[Codex] a steer witness did not match what was written; left unconfirmed', { clientId });
     },

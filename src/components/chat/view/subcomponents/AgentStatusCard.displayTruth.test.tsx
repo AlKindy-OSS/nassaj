@@ -20,7 +20,7 @@
  * RUNNER: vitest (`npm run test:client`) — jsdom.
  */
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const assert = {
@@ -241,37 +241,6 @@ describe('المؤقّت المنقضي', () => {
     assert.equal(timer?.textContent, '7.0s');
     assert.equal(timer?.className.includes('hidden'), false);
     assert.equal((container.textContent ?? '').includes('STOP'), false);
-  });
-
-  it('يبدأ من حافة التشغيل المحلية إذا لم يصل طابع الرسالة بعد', () => {
-    const { container, rerender } = render(
-      <AgentStatusCard
-        agents={[]}
-        status={null}
-        onAbort={() => {}}
-        isLoading={false}
-        provider="claude"
-        runStartedAt={null}
-        progress={null}
-      />,
-    );
-
-    rerender(
-      <AgentStatusCard
-        agents={[]}
-        status={{ text: 'Working', can_interrupt: true }}
-        onAbort={() => {}}
-        isLoading
-        provider="claude"
-        runStartedAt={null}
-        progress={null}
-      />,
-    );
-
-    assert.equal(
-      container.querySelector('[data-testid="current-run-elapsed"]')?.textContent,
-      '0ms',
-    );
   });
 
   it('يعرض وحدات الساعة في ClaudeStatus بدل تجميع المدة في دقائق', () => {
@@ -745,5 +714,86 @@ describe('نتيجة الوكيل (agent-progress P0)', () => {
     assert.equal(screen.getByTestId('agent-counts-text').textContent, '1 failed');
     assert.equal(screen.queryByTestId('agent-counts-chip'), null);
     assert.equal((container.textContent ?? '').includes('failed-agent'), true);
+  });
+});
+
+describe.each([false, true])('مؤقت التشغيل المجمّد (وكلاء: %s)', (withAgents) => {
+  it('يستعيد المدة من بداية التشغيل ثم يثبتها حتى الاستئناف', () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now() - 90_000;
+      const props = { agents: withAgents ? [agent({})] : [], isLoading: true, frozen: true, status: null };
+      const { rerender } = render(<AgentStatusCard {...props} runStartedAt={start} />);
+      const elapsed = () => screen.getByTestId('current-run-elapsed').textContent;
+      expect(elapsed()).toBe('1m 30.0s');
+      vi.advanceTimersByTime(30_000);
+      rerender(<AgentStatusCard {...props} runStartedAt={start - 1000} />);
+      expect(elapsed()).toBe('1m 30.0s');
+      rerender(<AgentStatusCard {...props} frozen={false} runStartedAt={start} />);
+      expect(elapsed()).toBe('2m 0.0s');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('يخفي الوقت حتى تصل بداية موثوقة ولو أثناء التجميد', () => {
+    const props = { agents: withAgents ? [agent({})] : [], isLoading: true, frozen: true, status: null };
+    const { rerender } = render(<AgentStatusCard {...props} runStartedAt={null} />);
+    expect(Boolean(screen.queryByTestId('current-run-elapsed'))).toBe(false);
+    rerender(<AgentStatusCard {...props} runStartedAt={Date.now() - 80_000} />);
+    expect(screen.getByTestId('current-run-elapsed').textContent).toMatch(/^1m 2\d\.0s$/);
+  });
+});
+
+// B-2261: the chat view stays mounted while the member moves between sessions, so
+// isLoading rises false→true when it attaches to an OLD run too, before its
+// messages (and the run start) arrive. No start known ⇒ no duration at all.
+describe.each([
+  { withAgents: false, frozen: false },
+  { withAgents: false, frozen: true },
+  { withAgents: true, frozen: false },
+  { withAgents: true, frozen: true },
+])('الالتحاق المتأخر بتشغيل قديم (وكلاء: $withAgents، مجمّد: $frozen)', ({ withAgents, frozen }) => {
+  const timer = () => screen.queryByTestId('current-run-elapsed')?.textContent ?? null;
+  const card = (over: { isLoading: boolean; frozen?: boolean; runStartedAt: number | null }) => (
+    <AgentStatusCard agents={withAgents ? [agent({})] : []} status={null} frozen={frozen} {...over} />
+  );
+
+  it('لا مدة قبل وصول وقت البدء، ثم المدة الحقيقية عند وصوله', () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now() - 1_200_000;
+      const { rerender } = render(card({ isLoading: false, runStartedAt: null }));
+      rerender(card({ isLoading: true, runStartedAt: null }));
+      expect(timer()).toBe(null);
+      act(() => { vi.advanceTimersByTime(3_000); });
+      expect(timer()).toBe(null);
+      rerender(card({ isLoading: true, runStartedAt: start }));
+      expect(timer()).toBe('20m 3.0s');
+      act(() => { vi.advanceTimersByTime(5_000); });
+      expect(timer()).toBe(frozen ? '20m 3.0s' : '20m 8.0s');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('تغيّر التجميد قبل وصول وقت البدء لا يُظهر مدة', () => {
+    const { rerender } = render(card({ isLoading: false, runStartedAt: null }));
+    rerender(card({ isLoading: true, runStartedAt: null }));
+    rerender(card({ isLoading: true, frozen: !frozen, runStartedAt: null }));
+    expect(timer()).toBe(null);
+  });
+
+  it('رسالة أُرسلت هنا تحمل وقتها، فيبدأ العدّ من الصفر فوراً', () => {
+    vi.useFakeTimers();
+    try {
+      const { rerender } = render(card({ isLoading: false, frozen: false, runStartedAt: null }));
+      rerender(card({ isLoading: true, frozen: false, runStartedAt: Date.now() }));
+      expect(timer()).toBe('0ms');
+      act(() => { vi.advanceTimersByTime(2_000); });
+      expect(timer()).toBe('2.0s');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

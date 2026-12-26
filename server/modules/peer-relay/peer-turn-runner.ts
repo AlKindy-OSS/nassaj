@@ -24,6 +24,7 @@ import { HARNESS_DISABLED_CODE, HARNESS_NOT_READY_ON_WINDOWS_CODE } from '../../
 
 import type { PeerTurnOutcome } from './peer-dispatcher.js';
 import { PEER_DELIVERY_TURN, type PeerDeliveryTurn } from './peer-run.js';
+import { peerTurnLimits } from './peer-turn-budget.js';
 import type { RelayAdapter } from './relay-adapters.js';
 
 type ActiveUser = { id: number; role: string; authorization_generation: number; status?: string; is_active?: unknown };
@@ -42,11 +43,10 @@ export type PeerTurnRunnerDependencies<W extends TurnWriter> = {
   runOutsideWriterContext: <T>(fn: () => Promise<T>) => Promise<T>;
   /** Per harness: its message type, its unsupported path, and the hard stop of the wall-clock cap (qa م-6). */
   adapters: Readonly<Record<string, Pick<RelayAdapter, 'commandType' | 'isUnsupportedPath' | 'abort'>>>;
-  /** Wall-clock cap of one delivery turn in ms (NASSAJ_PEER_RELAY_TURN_MAX_MS, default 15 min). */
+  /** Wall-clock cap of one delivery turn in ms (NASSAJ_PEER_RELAY_TURN_MAX_MS, default 60 min). */
   maxTurnMs?: number;
+  env?: NodeJS.ProcessEnv;
 };
-
-const DEFAULT_MAX_TURN_MS = 15 * 60 * 1000;
 
 /**
  * Not-started codes that retrying cannot fix: a run user's launch refused for their
@@ -61,10 +61,9 @@ const PERMANENT_CODES = new Set([
   HARNESS_DISABLED_CODE, HARNESS_NOT_READY_ON_WINDOWS_CODE,
 ]);
 
-/** The wall-clock cap from the environment (provisional default 15 min). */
+/** The wall-clock cap for the next delivery, with a 60-minute default. */
 export function peerTurnMaxMs(env: NodeJS.ProcessEnv = process.env): number {
-  const value = Number.parseInt(env.NASSAJ_PEER_RELAY_TURN_MAX_MS ?? '', 10);
-  return Number.isInteger(value) && value > 0 ? value : DEFAULT_MAX_TURN_MS;
+  return peerTurnLimits(env).effectiveTurnMaxMs ?? Number.POSITIVE_INFINITY;
 }
 
 const notStarted = (code: string, permanent = false): PeerTurnOutcome => ({ started: false, code, permanent });
@@ -125,7 +124,6 @@ async function underLease<W extends TurnWriter>(deps: PeerTurnRunnerDependencies
  * qa ح-2; `runUserId` is the dispatcher's single choice of account).
  */
 export function createPeerTurnRunner<W extends TurnWriter>(deps: PeerTurnRunnerDependencies<W>) {
-  const maxTurnMs = deps.maxTurnMs ?? peerTurnMaxMs();
   return async (row: PeerMessageRow, turn: PeerDeliveryTurn, permissionMode: string,
     runUserId: number | null): Promise<PeerTurnOutcome> => {
     if (runUserId === null || !Number.isSafeInteger(runUserId) || runUserId <= 0) {
@@ -151,8 +149,10 @@ export function createPeerTurnRunner<W extends TurnWriter>(deps: PeerTurnRunnerD
       forward(payload);
     };
     let capped = false;
-    const cap = setTimeout(() => { capped = true; void adapter.abort(row.to_session_id); }, maxTurnMs);
-    cap.unref?.();
+    const maxTurnMs = deps.maxTurnMs ?? peerTurnMaxMs(deps.env);
+    const cap = Number.isFinite(maxTurnMs)
+      ? setTimeout(() => { capped = true; void adapter.abort(row.to_session_id); }, maxTurnMs) : undefined;
+    cap?.unref?.();
     const data = deliveryData(row, turn, session.project_path, permissionMode);
     const refused = await underLease(deps, () => deps.dispatchProviderCommand(adapter.commandType, data, writer,
       runUserId, principal)).finally(() => clearTimeout(cap));

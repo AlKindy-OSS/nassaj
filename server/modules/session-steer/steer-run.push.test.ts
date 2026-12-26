@@ -34,6 +34,19 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 const shown = (events: SteerEvent[]) => events.map(event => [event.type, event.deliveryStatus, event.reason ?? null]);
 
 describe('steer run, push dispatch (B-2038)', () => {
+  it('B-2259: a witnessed peer item resolves only its relay receipt, never a member steer', async () => {
+    const h = harness(async () => 'unknown');
+    const statuses: string[] = [];
+    h.run.enqueue({ ...item(1), peer: { onSettled: status => statuses.push(status) } });
+    assert.equal(h.run.findByUuid('u1'), null);
+    assert.equal(h.run.witness('another'), false);
+    assert.equal(h.run.witness('u1'), true);
+    assert.equal(h.run.witness('u1'), false);
+    h.run.close('input_closed');
+    await flush();
+    assert.deepEqual([statuses, h.statuses, h.events], [['delivered'], [], []]);
+  });
+
   it('sent → still queued; the witness settles it delivered, once', async () => {
     const h = harness(async () => 'sent');
     assert.deepEqual(h.run.enqueue(item(1)), { ok: true });

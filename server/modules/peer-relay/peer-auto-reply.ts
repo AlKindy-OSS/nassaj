@@ -69,6 +69,14 @@ export function sendAutoReply(adapters: RelayAdapters, row: PeerMessageRow, end:
   sendAsTarget(adapters, row, automaticId(row), replyText(answer, end));
 }
 
+/** A witnessed question gets only a receipt at turn end. Its host's answer belongs to the member. */
+export function sendReadNotice(adapters: RelayAdapters, row: PeerMessageRow): void {
+  const adapter = adapterOfSession(adapters, row.to_session_id);
+  if (row.delivery_path !== 'steer' || adapter.steerProof !== 'witnessed' || !isUnanswered(row, deliveryNoticeId(row.id))) return;
+  sendAsTarget(adapters, row, deliveryNoticeId(row.id),
+    `That ${adapter.label} session read your message during its running turn and ended the turn without replying.`);
+}
+
 /**
  * Tells the asker that nassaj could not read the target's record in time, so whether the message
  * arrived is not known. For every harness, once, unless the target answered by itself meanwhile.

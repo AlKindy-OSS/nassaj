@@ -12,13 +12,16 @@ import path from 'node:path';
 import test, { after, before, beforeEach, type TestContext } from 'node:test';
 
 import { getConnection, peerMessagesDb, sessionsDb, type PeerMessageRow } from '@/modules/database/index.js';
+import { createSteerRun } from '@/modules/session-steer/index.js';
 
 import { createPeerDispatcher, type PeerTurnOutcome } from '../peer-dispatcher.js';
 import { toPeerMessageView } from '../peer-events.js';
 import { parkPeerRowsAfterHumanStop, releaseParkedPeerRowsForTurn, resetPeerParkForTests } from '../peer-park.js';
 import { enqueuePeerMessage, readSessionMode, resetPeerRelayForTests } from '../peer-relay.service.js';
 import { buildPeerDispatcherDependencies } from '../peer-relay.runtime.js';
-import { createPeerRunState, type PeerDeliveryTurn } from '../peer-run.js';
+import { createPeerRunState, markPeerRunEnded, type PeerDeliveryTurn } from '../peer-run.js';
+import type { PeerSteerTarget } from '../peer-steer.js';
+import { sendMessage } from '../relay-tools.service.js';
 import { NON_USER_SOURCE_PREFIX, PEER_FRAMING } from '../peer-wire.js';
 
 import { createPeerWorld, type PeerWorld } from './peer-world.test.fixture.js';
@@ -75,10 +78,11 @@ function harnessTurn(row: PeerMessageRow, turn: PeerDeliveryTurn, answer: string
   return DONE;
 }
 
-function dispatcher() {
+function dispatcher(target?: PeerSteerTarget) {
   return createPeerDispatcher({ ...buildPeerDispatcherDependencies({
     env, isSessionRunLive: () => false, harnessReachable: async () => true, ledgerCostUsd: async () => null,
-    codex: { isLive: (id: string) => codexLive.has(id), abort: () => undefined, reachable: async () => true,
+    codex: { isLive: (id: string) => codexLive.has(id), steer: (id: string) => id === CODEX && target || null,
+      abort: () => undefined, reachable: async () => true,
       isUnsupportedPath: () => false },
     runTurn: async (row, turn, mode) => {
       turns.push({ to: row.to_session_id, mode, id: row.id, wrapped: turn.wrapped });
@@ -140,6 +144,117 @@ beforeEach(() => {
   onTurn = (r, turn) => harnessTurn(r, turn);
   resetPeerRelayForTests({ canReadSession: () => true, now: () => now, activeMemberCount: () => 2 });
   resetPeerParkForTests();
+});
+
+function activeCodex(starter = world.alice) {
+  const peerRun = createPeerRunState({ activeMemberCount: 2, userId: starter, sessionId: CODEX, permissionMode: 'default' });
+  peerRun.hookArmed = true;
+  const items: Array<{ wrapped: string; parent: string | null; hop: number; settle: (status: 'delivered' | 'unconfirmed') => void }> = [];
+  const steer = createSteerRun({ sessionId: () => CODEX, turnId: 'live', starterUserId: starter, permissionMode: () => 'default',
+    injectionArmed: () => true, broadcast: () => assert.fail(), persistStatus: () => assert.fail(), confirmDelivery: async () => false,
+    dispatch: async (item) => {
+      items.push({ wrapped: item.wrapped, parent: peerRun.parentId, hop: peerRun.peerHop, settle: item.peer!.onSettled });
+      return 'sent';
+    } });
+  codexLive.add(CODEX);
+  return { items, peerRun, relay: dispatcher({ deliveryProof: 'witnessed', turnId: 'live', peerRun, steer, interrupt: () => assert.fail() }),
+    end: () => { codexLive.delete(CODEX); steer.close('turn_aborted'); markPeerRunEnded(peerRun); } };
+}
+
+test('B-2259: two Codex reports are witnessed in the same turn without a USD baseline or a copied final answer', async () => {
+  const { items, relay, end } = activeCodex();
+  for (let i = 0; i < 2; i++) {
+    const id = queued(world.a, CODEX, `question ${i}`);
+    await relay.tick();
+    assert.equal(items.length, i + 1);
+    const item = items[i]!;
+    assert.deepEqual([item.parent, item.hop], [id, 1], 'hop and chain apply before the push');
+    assert.doesNotMatch(item.wrapped, /sends your final answer/u);
+    assert.equal(row(id).state, 'delivering', 'sent is not proof');
+    item.settle('delivered');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual([row(id).state, row(id).cost_usd_charged], ['delivered', 0]);
+  }
+  assert.deepEqual(between(CODEX, world.a), []);
+  append(CODEX, [answerRow('PRIVATE'), completeRow('PRIVATE')]);
+  end();
+  await new Promise((resolve) => setImmediate(resolve));
+  const notices = between(CODEX, world.a);
+  assert.equal(notices.length, 2);
+  for (const notice of notices) {
+    assert.match(notice.body, /without (an answer|replying)/u);
+    assert.doesNotMatch(notice.body, /PRIVATE/u);
+  }
+  assert.deepEqual(turns, []);
+});
+
+test('B-2259: a late Codex reply to A after B joins answers only A and keeps the highest hop', async () => {
+  const { items, peerRun, relay, end } = activeCodex();
+  const a = queued(world.a, CODEX, 'first question');
+  // An older row on the owner's account has a null payer, which its reply must preserve.
+  getConnection().prepare('UPDATE peer_messages SET run_user_id = NULL WHERE id = ?').run(a);
+  await relay.tick();
+  items[0]!.settle('delivered');
+  await new Promise((resolve) => setImmediate(resolve));
+  const b = queued(world.b, CODEX, 'second question', { hop: 2 });
+  await relay.tick();
+  items[1]!.settle('delivered');
+  await new Promise((resolve) => setImmediate(resolve));
+  const reply = sendMessage({ run: peerRun, cwd: null }, { to: `nassaj:${world.a}`, message: 'answer A', parentId: b });
+  assert.equal(reply.isError, false, reply.text);
+  end();
+  await new Promise((resolve) => setImmediate(resolve));
+  const toA = between(CODEX, world.a);
+  assert.equal(toA.length, 1, 'A must not receive a read-without-reply notice');
+  assert.deepEqual([toA[0]!.parent_id, toA[0]!.chain_id, toA[0]!.run_user_id, toA[0]!.hop], [a, row(a).chain_id, null, 3]);
+  const toB = between(CODEX, world.b);
+  assert.equal(toB.length, 1);
+  assert.deepEqual([toB[0]!.parent_id, toB[0]!.chain_id], [b, row(b).chain_id]);
+  assert.match(toB[0]!.body, /without replying/u);
+});
+
+test('B-2259: uncertain live push survives a restart without a retry and recovers from a late rollout', async () => {
+  const { items, relay, end } = activeCodex();
+  const id = queued(world.a, CODEX);
+  await relay.tick();
+  assert.equal(items.length, 1);
+  end();
+  await new Promise((resolve) => setImmediate(resolve));
+  const restarted = restart();
+  await restarted.tick();
+  assert.deepEqual([row(id).state, row(id).cause, row(id).attempts], ['delivering', 'delivery_unconfirmed', 1]);
+  append(CODEX, [userRow(items[0]!.wrapped), answerRow('PRIVATE')]);
+  restarted.repairOnBoot();
+  assert.deepEqual([row(id).state, row(id).cost_usd_charged], ['delivered', 0]);
+  assert.deepEqual(turns, []);
+  assert.ok(between(CODEX, world.a).every((r) => !r.body.includes('PRIVATE')));
+});
+
+test('B-2259: a different payer never joins a live Codex turn even when the session owner consents', async () => {
+  const { items, relay, end } = activeCodex(world.bob);
+  const id = queued(world.a, CODEX);
+  await relay.tick();
+  assert.deepEqual([items.length, row(id).attempts], [0, 0]);
+  end();
+});
+
+test('B-2259: a lost acknowledgement is bounded even on an open host and never causes a retry', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { items, relay, end } = activeCodex();
+  const id = queued(world.a, CODEX);
+  await relay.tick();
+  t.mock.timers.tick(15 * 60_000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual([row(id).state, row(id).cause], ['delivering', 'delivery_unconfirmed']);
+  await relay.tick();
+  assert.equal(items.length, 1);
+  append(CODEX, [userRow(items[0]!.wrapped)]);
+  await relay.tick();
+  assert.equal(row(id).state, 'delivered', 'late proof settles the row immediately');
+  assert.deepEqual(between(CODEX, world.a), [], 'a live turn can still answer the question');
+  end();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(between(CODEX, world.a).length, 1, 'receipt is due only at the end of the host turn');
 });
 
 test('1. owner: a Claude session messages an old Codex session, which answers, and the answer arrives', async () => {

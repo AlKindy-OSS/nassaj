@@ -83,7 +83,7 @@ export type CodexSteerWriteOutcome = 'sent' | 'rejected' | 'unknown';
 
 /** Who hears a steer reach the model, and whether a written steer still waits for that. */
 export type CodexSteerObserver = {
-  onWitness(clientId: string, content: unknown[]): void;
+  onWitness(clientId: string, content: unknown[], turnId?: string): void;
   pending(): boolean;
 };
 
@@ -260,14 +260,15 @@ class AppServerSession {
   }
 
   /** Optional MCP startup can finish before thread/start returns, or after turn/start. */
-  relayWatch: { name: string; unavailable: () => void; failedThread?: string } | null = null;
+  relayWatch: { name: string; unavailable: () => void; failedThread?: string; readyThread?: string } | null = null;
 
   private relayStatus(params?: AnyRecord): void {
     const watch = this.relayWatch;
     if (!watch || !params || watch.name !== params.name || this.ended || this.done) return;
+    if (this.threadId && params.threadId && params.threadId !== this.threadId) return;
+    if (params.status === 'ready' && params.threadId) { watch.readyThread = params.threadId; return; }
     if (params.status !== 'failed' && params.status !== 'cancelled') return;
     if (params.threadId && !this.threadId) { watch.failedThread = params.threadId; return; }
-    if (params.threadId && params.threadId !== this.threadId) return;
     this.relayWatch = null;
     watch.unavailable();
   }
@@ -296,7 +297,8 @@ class AppServerSession {
         .catch(() => {});
     }
     if (mapped.steerWitness) {
-      try { this.observer()?.onWitness(mapped.steerWitness.clientId, mapped.steerWitness.content); } catch { /* display only */ }
+      try { this.observer()?.onWitness(mapped.steerWitness.clientId, mapped.steerWitness.content, this.mapper.turnId ?? undefined); }
+      catch { /* the item remains unconfirmed */ }
     }
     if (mapped.ended) this.ended = true;
     if (mapped.continued) { this.ended = false; this.wakeUp(); }
@@ -607,6 +609,11 @@ export function createCodexAppServerThread(input: CodexAppServerThreadInput): Co
     get transport() { return fellBack ? 'sdk' as const : 'app-server' as const; },
     async runStreamed(prompt, options = {}) { return { events: events(prompt, options.signal) }; },
     steerReady: () => steerable() !== null,
+    peerTurnId(sessionId) {
+      const live = steerable();
+      if (!live || live.threadId !== sessionId || live.relayWatch?.readyThread !== sessionId || live.shutdown || live.cancelling) return null;
+      return live.mapper?.turnId ?? null;
+    },
     setSteerObserver(next) { observer = next; },
     async steer(request) {
       const live = steerable();
@@ -629,6 +636,8 @@ export type CodexAppServerThread = CodexTurnThread & {
   readonly transport: 'app-server' | 'sdk';
   /** The bound native turn is running and can take a steer now. */
   steerReady(): boolean;
+  /** Native turn belonging to this session with its own MCP relay ready, or null. */
+  peerTurnId(sessionId: string): string | null;
   /** Writes one steer to the running native turn; never retried. */
   steer(request: { uuid: string; input: unknown[] }): Promise<CodexSteerWriteOutcome>;
   setSteerObserver(observer: CodexSteerObserver | null): void;

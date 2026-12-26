@@ -58,6 +58,7 @@ export type PeerMessageRow = {
   cause: string | null;
   delivery_path: string | null;
   attempts: number;
+  /** While delivering a resume, its original deadline. A proof hold replaces this with its own deadline. */
   next_attempt_at: number | null;
   proof_scan_offset: number | null;
   cost_usd_charged: number | null;
@@ -100,6 +101,14 @@ const COLUMNS = `id, ref_token, chain_id, from_user_id, from_session_id, from_ag
 const INSERT_COLUMNS = `INSERT INTO peer_messages (id, ref_token, chain_id, from_user_id, from_session_id,
   from_agent_id, from_mode, to_user_id, to_session_id, project_id, body, body_sha256, body_bytes, summary, hop,
   parent_id, notify_when_idle, state, cause, created_at, updated_at, run_user_id)`;
+
+// Both lanes see the same due head per target. A parked predecessor never hides a reply.
+const DUE_HEADS = `WHERE p.state IN ('queued', 'deferred_quota') AND COALESCE(p.next_attempt_at, 0) <= ?
+  AND NOT EXISTS (SELECT 1 FROM peer_messages d WHERE d.to_session_id = p.to_session_id AND d.state = 'delivering')
+  AND p.id = (SELECT q.id FROM peer_messages q WHERE q.to_session_id = p.to_session_id
+    AND q.state IN ('queued', 'deferred_quota') AND COALESCE(q.cause, '') NOT IN ${PARKED_IN}
+    ORDER BY q.created_at ASC, q.id ASC LIMIT 1)
+  ORDER BY p.created_at ASC, p.id ASC`;
 
 const insertValues = (row: NewPeerMessage): unknown[] => [
   row.id, row.ref_token, row.chain_id, row.from_user_id, row.from_session_id, row.from_agent_id, row.from_mode,
@@ -161,14 +170,24 @@ export const peerMessagesDb = {
    * the target's oldest row that is not held, so a held row never hides a later reply.
    */
   listDeliverable(nowMs: number, limit: number): PeerMessageRow[] {
-    return getConnection().prepare(`SELECT ${COLUMNS} FROM peer_messages p
-      WHERE (p.state = 'queued' OR (p.state = 'deferred_quota' AND COALESCE(p.next_attempt_at, 0) <= ?))
-        AND COALESCE(p.next_attempt_at, 0) <= ?
-        AND NOT EXISTS (SELECT 1 FROM peer_messages d WHERE d.to_session_id = p.to_session_id AND d.state = 'delivering')
-        AND p.id = (SELECT q.id FROM peer_messages q WHERE q.to_session_id = p.to_session_id
-          AND q.state IN ('queued', 'deferred_quota') AND COALESCE(q.cause, '') NOT IN ${PARKED_IN}
-          ORDER BY q.created_at ASC, q.id ASC LIMIT 1)
-      ORDER BY p.created_at ASC, p.id ASC LIMIT ?`).all(nowMs, nowMs, limit) as PeerMessageRow[];
+    return getConnection().prepare(`SELECT ${COLUMNS} FROM peer_messages p ${DUE_HEADS} LIMIT ?`)
+      .all(nowMs, limit) as PeerMessageRow[];
+  },
+
+  /** Only live, steerable targets count toward the limit. Read message bodies only for those selected. */
+  listSteerable(nowMs: number, limit: number, eligible: (id: string, sessionId: string, provider: string) => boolean): PeerMessageRow[] {
+    const db = getConnection();
+    const heads = db.prepare(`SELECT p.id, p.to_session_id, s.provider FROM peer_messages p
+      JOIN sessions s ON s.session_id = p.to_session_id ${DUE_HEADS}`);
+    const ids: string[] = [];
+    for (const item of heads.iterate(nowMs)) {
+      const { id, to_session_id: sessionId, provider } = item as { id: string; to_session_id: string; provider: string };
+      if (eligible(id, sessionId, provider)) ids.push(id);
+      if (ids.length >= limit) break;
+    }
+    if (!ids.length) return [];
+    return db.prepare(`SELECT ${COLUMNS} FROM peer_messages WHERE id IN (SELECT value FROM json_each(?))
+      ORDER BY created_at, id`).all(JSON.stringify(ids)) as PeerMessageRow[];
   },
 
   /** The target's oldest due row that `runUserId` pays for, whatever waits before it; undefined when none. */
@@ -208,12 +227,14 @@ export const peerMessagesDb = {
    * into the running turn), recording the target transcript's size (the proof scan
    * reads only what follows); true only for the one caller whose CAS won.
    */
-  claim(id: string, nowMs: number, proofScanOffset: number | null, path: PeerDeliveryPath = 'resume'): boolean {
+  claim(id: string, nowMs: number, proofScanOffset: number | null, path: PeerDeliveryPath = 'resume',
+    resumeDeadline: number | null = null): boolean {
     // A row parked (or re-timed) after it was listed is not due: the claim fails (T-2208 qa M1).
     return getConnection().prepare(`UPDATE peer_messages SET state = 'delivering', attempts = attempts + 1,
-      updated_at = ?, delivery_path = ?, proof_scan_offset = ?
-      WHERE id = ? AND state IN ('queued', 'deferred_quota') AND COALESCE(next_attempt_at, 0) <= ?`)
-      .run(nowMs, path, proofScanOffset, id, nowMs).changes === 1;
+      updated_at = ?, delivery_path = ?, proof_scan_offset = ?, next_attempt_at = ?
+      WHERE id = ? AND state IN ('queued', 'deferred_quota') AND COALESCE(next_attempt_at, 0) <= ?
+        AND NOT EXISTS (SELECT 1 FROM peer_messages d WHERE d.to_session_id = peer_messages.to_session_id AND d.state = 'delivering')`)
+      .run(nowMs, path, proofScanOffset, resumeDeadline, id, nowMs).changes === 1;
   },
 
   /**
@@ -332,13 +353,14 @@ export const peerMessagesDb = {
   },
 
   /** The relay rows of a target session whose ref is in `refs`, by ref (history markers). */
-  receivedByRef(sessionId: string, refs: readonly string[]): Map<string, { id: string; delivered: boolean }> {
-    const out = new Map<string, { id: string; delivered: boolean }>();
+  receivedByRef(sessionId: string, refs: readonly string[]): Map<string, { id: string; delivered: boolean; steered: boolean }> {
+    const out = new Map<string, { id: string; delivered: boolean; steered: boolean }>();
     if (refs.length === 0) return out;
     const marks = refs.map(() => '?').join(', ');
-    const rows = getConnection().prepare(`SELECT id, ref_token, state FROM peer_messages WHERE to_session_id = ?
-      AND state <> 'refused' AND ref_token IN (${marks})`).all(sessionId, ...refs) as Array<Pick<PeerMessageRow, 'id' | 'ref_token' | 'state'>>;
-    for (const row of rows) out.set(row.ref_token, { id: row.id, delivered: row.state === 'delivered' });
+    const rows = getConnection().prepare(`SELECT id, ref_token, state, delivery_path FROM peer_messages WHERE to_session_id = ?
+      AND state <> 'refused' AND ref_token IN (${marks})`).all(sessionId, ...refs) as
+        Array<Pick<PeerMessageRow, 'id' | 'ref_token' | 'state' | 'delivery_path'>>;
+    for (const row of rows) out.set(row.ref_token, { id: row.id, delivered: row.state === 'delivered', steered: row.delivery_path === 'steer' });
     return out;
   },
 

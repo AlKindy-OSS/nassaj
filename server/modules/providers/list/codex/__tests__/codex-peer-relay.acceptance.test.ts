@@ -266,6 +266,29 @@ it('a late relay startup failure revokes only the attached server and reports it
   assert.ok(completed(frames));
 });
 
+it('B-2259: a live App Server cannot take a report through an absent or revoked relay', async () => {
+  const { findCodexPeerSteerTarget } = await import('../codex-steer-adapter.js');
+  const sessionId = (await turn([])).sessionId!;
+  const ready = (name: string, threadId: string, status = 'ready') => ({ notify: {
+    method: 'mcpServer/startupStatus/updated', params: { name, threadId, status },
+  } });
+  for (const steps of [
+    [ready('foreign', sessionId), ready('nassaj_relay', 'other-thread')],
+    [ready('nassaj_relay', sessionId), ready('nassaj_relay', sessionId, 'failed')],
+  ]) {
+    const seen = fake.trace().length;
+    const done = turn([...steps, { hold: true }], { sessionId });
+    try {
+      await waitUntil(() => fake.trace().slice(seen).some(row => row.event === 'held'), 'live App Server');
+      assert.equal(findCodexPeerSteerTarget(sessionId), null);
+    } finally {
+      fake.release();
+      assert.ok(completed((await done).frames));
+      fs.rmSync(path.join(fake.dir, 'release'), { force: true });
+    }
+  }
+});
+
 it('the SDK fallback carries no relay tools and no token, and the turn still completes', async () => {
   process.env.FAKE_RC_STATUS = 'enabled';
   const sdkBefore = sdkRuns.length;

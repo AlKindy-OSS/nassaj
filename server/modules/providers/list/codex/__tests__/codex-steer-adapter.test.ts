@@ -24,7 +24,7 @@ process.env.DATABASE_PATH = path.join(sandbox, 'db.sqlite');
 
 const database = await import('@/modules/database/index.js');
 const { handleSessionSteer } = await import('@/modules/session-steer/index.js');
-const { armCodexSteerRun, bindCodexSteerSession, codexSteerPayloadHash, unbindCodexSteerSession } = await import('../codex-steer-adapter.js');
+const { armCodexSteerRun, bindCodexSteerSession, codexSteerPayloadHash, findCodexPeerSteerTarget, unbindCodexSteerSession } = await import('../codex-steer-adapter.js');
 const { codexReceiptPayloadHash } = await import('../codex-receipt-proof.js');
 
 before(async () => {
@@ -40,11 +40,12 @@ after(() => {
 /** A stand-in App Server thread: the test decides readiness and the write outcome. */
 function standInThread() {
   const writes: Array<{ uuid: string; input: unknown[] }> = [];
-  const state = { ready: false, outcome: 'sent' as CodexSteerWriteOutcome, observer: null as CodexSteerObserver | null };
+  const state = { ready: false, turnId: 'native-1', outcome: 'sent' as CodexSteerWriteOutcome, observer: null as CodexSteerObserver | null };
   return {
     writes, state,
     thread: {
       steerReady: () => state.ready,
+      peerTurnId: () => state.ready ? state.turnId : null,
       steer: async (request: { uuid: string; input: unknown[] }) => { writes.push(request); return state.outcome; },
       setSteerObserver: (observer: CodexSteerObserver | null) => { state.observer = observer; },
     },
@@ -84,11 +85,50 @@ describe('B-2038 Codex steer adapter', () => {
 
   it('an SDK-transport run is live but unarmed: steer_unavailable', () => {
     bindCodexSteerSession('s-sdk', null);
+    assert.equal(findCodexPeerSteerTarget('s-sdk'), null);
     const before = rows();
     assert.equal(steer('s-sdk', '51111111-2222-4333-8444-555555555555').code, 'steer_unavailable');
     assert.equal(rows(), before);
     unbindCodexSteerSession('s-sdk', null);
     assert.equal(steer('s-sdk', '51111111-2222-4333-8444-555555555555').code, 'turn_not_active');
+  });
+
+  it('B-2259: a live peer receipt needs the exact native turn, clientId and content, even if the ACK was lost', async () => {
+    const { createPeerRunState } = await import('@/modules/peer-relay/index.js');
+    const sessionId = 's-peer';
+    const peerRun = createPeerRunState({ activeMemberCount: 2, userId: 1, sessionId, permissionMode: 'default' });
+    const { state, thread, writes } = standInThread();
+    const handle = armCodexSteerRun({ thread, starterUserId: 1, permissionMode: 'default', sessionId: () => sessionId,
+      send: frame => frames.push(frame), peer: { current: () => peerRun, interrupt: () => assert.fail() } })!;
+    handle.bind(sessionId);
+    state.ready = true;
+    assert.equal(findCodexPeerSteerTarget(sessionId), null, 'unarmed relay');
+    peerRun.hookArmed = true;
+    const target = findCodexPeerSteerTarget(sessionId)!;
+    assert.equal(target.deliveryProof, 'witnessed', 'the live transport can prove delivery without waiting for exit');
+    assert.equal(target.peerRun, peerRun);
+    assert.equal(target.turnId, state.turnId);
+    const statuses: string[] = [];
+    peerRun.peerHop = 1;
+    state.outcome = 'unknown';
+    const item = { clientMsgId: 'peer:one', senderUserId: 1, senderName: 'peer', text: '', wrapped: 'report', uuid: 'u',
+      peer: { onSettled: (status: string) => statuses.push(status) } };
+    assert.equal(target.steer.enqueue(item).ok, true);
+    await flush();
+    const content = writes[0]!.input;
+    const observer = state.observer!;
+    observer.onWitness('other', content, state.turnId);
+    observer.onWitness('u', content, 'other');
+    observer.onWitness('u', [{ type: 'text', text: 'different' }], state.turnId);
+    assert.deepEqual(statuses, []);
+    observer.onWitness('u', content, state.turnId);
+    assert.deepEqual([statuses, frames, writes.length], [['delivered'], [], 1]);
+    state.turnId = 'native-2';
+    assert.equal(target.steer.injectionArmed(), false);
+    assert.equal(target.steer.enqueue(item).ok, false);
+    peerRun.hookArmed = false;
+    assert.equal(findCodexPeerSteerTarget(sessionId), null);
+    handle.close('input_closed');
   });
 
   it('a bound turn is announced once, takes one write per steer, and a mismatched witness is not delivery', async () => {

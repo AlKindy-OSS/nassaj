@@ -23,7 +23,7 @@ import { createClaudeReceiptPrompt } from '@/modules/providers/list/claude/claud
 import { createSteerRun, setSteerConsent } from '@/modules/session-steer/index.js';
 import { ledgerHasDelivery, readLedger } from '@/modules/workflow-supervisor/index.js';
 
-import { createPeerDispatcher, type PeerTurnOutcome } from '../peer-dispatcher.js';
+import { createPeerDispatcher, deliverPeerRow, type PeerTurnOutcome } from '../peer-dispatcher.js';
 import { decidePeerToolUse } from '../peer-hook.js';
 import {
   createPeerHookDependencies, enqueuePeerMessage, observePeerRunMessage, resetPeerRelayForTests,
@@ -34,7 +34,7 @@ import { createPeerDeliveryTurn, createPeerRunState, markPeerRunEnded, type Peer
 import type { PeerSteerTarget } from '../peer-steer.js';
 import { NON_USER_SOURCE_PREFIX, PEER_STEER_FRAMING } from '../peer-wire.js';
 
-import { createPeerWorld, type PeerWorld } from './peer-world.test.fixture.js';
+import { addSession, createPeerWorld, type PeerWorld } from './peer-world.test.fixture.js';
 
 const fixture = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '../__fixtures__/peer-relay.real.json'), 'utf8'));
 
@@ -114,9 +114,9 @@ function dispatcher(env: NodeJS.ProcessEnv = world.env, target: () => PeerSteerT
   }));
 }
 
-function queue(message = 'please add the summary to NOTES.md'): string {
+function queue(message = 'please add the summary to NOTES.md', to = world.b): string {
   const run = createPeerRunState({ activeMemberCount: 2, userId: world.alice, sessionId: world.a, permissionMode: 'bypassPermissions' });
-  const outcome = enqueuePeerMessage({ run, senderSessionId: world.a, senderAgentId: null, targetSessionId: world.b,
+  const outcome = enqueuePeerMessage({ run, senderSessionId: world.a, senderAgentId: null, targetSessionId: to,
     message, summary: null, hop: 1, notifyWhenIdle: false });
   assert.equal(outcome.status, 'queued', outcome.text);
   return outcome.id!;
@@ -188,6 +188,72 @@ test('owner: a peer message to a session busy in a long turn appears inside that
   assert.equal(restarted.repairOnBoot(), 0);
   await restarted.tick();
   assert.equal(resumeTurns, 0, 'a steered, proven row is never delivered again, across a restart too');
+});
+
+test('B-2259: a live coordinator receives a report while all three resume turns are still busy', async () => {
+  const started: string[] = [];
+  let release!: () => void;
+  const busy = new Promise<void>((resolve) => { release = resolve; });
+  const relay = createPeerDispatcher(buildPeerDispatcherDependencies({
+    env: world.env,
+    isSessionRunLive: (sessionId) => runLive && sessionId === world.b,
+    findSteerTarget: (sessionId) => sessionId === world.b ? live!.target : null,
+    harnessReachable: async () => true,
+    ledgerCostUsd: async () => null,
+    runTurn: async (message) => {
+      started.push(message.id);
+      await busy;
+      return { started: false, code: 'session_busy', permanent: false };
+    },
+  }));
+  const workers = [world.c, world.d, world.e].map((to) => queue('long task', to));
+  const passes = [relay.tick()];
+  try {
+    await waitFor(() => started.length === 3);
+    // Three older idle destinations must neither hide the coordinator nor launch extra turns.
+    let sent = Date.now() - 10;
+    resetPeerRelayForTests({ canReadSession: () => true, now: () => ++sent });
+    const idle = ['idle-1', 'idle-2', 'idle-3'].map((to) => {
+      addSession(world.root, to, world.alice, 'default', to);
+      return queue('another task', to);
+    });
+    const report = queue('the tests passed');
+    const listening = nextWithin(live!, 1000);
+    passes.push(relay.tick(), relay.tick());
+    const received = await listening;
+    assert.ok(typeof received === 'object', 'the report was stuck behind the three running turns');
+    assert.ok(received.message.content.includes(row(report).ref_token));
+    assert.equal(row(report).delivery_path, 'steer');
+    assert.equal(row(report).attempts, 1);
+    assert.ok(idle.every((id) => row(id).state === 'queued' && row(id).attempts === 0));
+    assert.deepEqual(started.sort(), workers.sort(), 'no fourth resume or duplicate worker');
+    commitQueuedCommandLine(received.message.content);
+    live!.end();
+    runLive = false;
+    await waitFor(() => row(report).state === 'delivered');
+    assert.equal(ledgerHas(report), true);
+  } finally {
+    relay.stop();
+    if (runLive) live!.end();
+    release();
+    await Promise.all(passes);
+  }
+});
+
+test('B-2259: the live-only lane never starts a fourth resume if the target goes idle after selection', async () => {
+  const id = queue();
+  const deps = buildPeerDispatcherDependencies({
+    env: world.env, isSessionRunLive: () => runLive, findSteerTarget: () => live!.target,
+    harnessReachable: async () => true, ledgerCostUsd: async () => null,
+    runTurn: async (_row, turn) => resumeTurn(turn),
+  });
+  const picked = deps.listSteerable!(Date.now(), 1, () => true);
+  assert.equal(picked[0]?.id, id);
+  runLive = false;
+  await deliverPeerRow(deps, picked[0]!, new Set(), true);
+  assert.deepEqual([resumeTurns, row(id).state, row(id).attempts], [0, 'queued', 0]);
+  await deliverPeerRow(deps, row(id));
+  assert.deepEqual([resumeTurns, row(id).state], [1, 'delivered']);
 });
 
 test('the run yields exactly the S1 synthetic message; no steer bubble, steer row or steer audit for it', async () => {
@@ -442,6 +508,29 @@ test('drain during the async gate: the admission re-reads it and steers nothing'
   await draining.tick();
   assert.equal(await pending, 'timeout');
   assert.equal(row(id).state, 'queued');
+});
+
+test('B-2259: no live write if authorization, turn or switch changed during the last await', async () => {
+  for (const change of ['membership', 'switch', 'turn', 'ended', 'harness', 'owner']) {
+    getConnection().prepare('DELETE FROM peer_messages').run();
+    const id = queue();
+    const nextRun = await liveRun();
+    let pending = true;
+    const deps = buildPeerDispatcherDependencies({
+      env: world.env, isSessionRunLive: () => pending || change !== 'ended',
+      findSteerTarget: () => !pending && change === 'turn' ? nextRun.target : live!.target,
+      harnessReachable: async () => true, ledgerCostUsd: async () => { pending = false; return null; },
+      runTurn: async (_row, turn) => resumeTurn(turn),
+    });
+    await createPeerDispatcher({ ...deps,
+      sendersInProject: () => pending || change !== 'membership', steerEnabled: () => pending || change !== 'switch',
+      receiveBlocked: () => !pending && change === 'harness', ownerHold: () => !pending && change === 'owner' ? 'owner_unknown' : null,
+    }).tick();
+    assert.equal(row(id).attempts, 0, change);
+    assert.equal(resumeTurns, 0, change);
+    assert.ok(!live!.steer.everInjected() && !nextRun.steer.everInjected(), change);
+    nextRun.end();
+  }
 });
 
 test('M2: a first result below the recorded baseline (cost not restored) resets the baseline to the run, not the session', async () => {

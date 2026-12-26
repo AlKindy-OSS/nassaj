@@ -1276,6 +1276,15 @@ async function queryCodexOwned(invocation) {
         thread, starterUserId: ws?.userId, permissionMode,
         sessionId: () => capturedSessionId || sessionId || null,
         send: (frame) => sendMessage(ws, frame),
+        peer: {
+          current: () => {
+            if (!relayRun || abortController.signal.aborted || !isRelayOffered(requesterUserId)) return null;
+            if (!localRun && (turnCredential?.actorId !== requesterUserId || turnCredential?.ownerId !== requesterUserId
+              || turnCredential.selectionLost || turnCredential.pinMismatch)) return null;
+            return relayRun.peerRun();
+          },
+          interrupt: () => { if (peerDelivery) abortController.abort(); },
+        },
       });
     }
 

@@ -20,6 +20,7 @@ export {
   computeRelayMode, relayCliPolicy, relayModeNow, relaySdkSettings, relaySdkSpawnOptions,
 } from './peer-spawn-policy.js';
 export type { PeerDeliveryTurn, PeerRunState, RelayMode } from './peer-run.js';
+export type { PeerSteerTarget } from './peer-steer.js';
 export { escapePeerWrapperTags, readPeerProofRef } from './peer-wire.js';
 export { codexModeCategory } from './adapters/codex.adapter.js';
 export { projectPeerDeliveryMarkers } from './peer-history.js';

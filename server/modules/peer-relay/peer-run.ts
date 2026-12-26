@@ -41,10 +41,11 @@ export type PeerRunState = {
    * (qa H2/C1; claude-sdk.js wires it to the run's steer controller). Null when the run has no steer.
    */
   foreignSenders: (() => readonly number[]) | null;
-  /** Chain of the last row accepted into this run; a send from it continues the chain. */
+  /** Last accepted chain and parent, used when forwarding to a new session. */
   chainId: string | null;
-  /** Id of the last row accepted into this run (parent of its sends). */
   parentId: string | null;
+  /** A reply to an earlier sender in the same turn continues that sender's own latest exchange. */
+  readonly replyParents: Map<string, { parentId: string; chainId: string }>;
   sessionId: string | null;
   /** P2 live steer: one watch per peer row admitted into this live run (T-2208). */
   readonly steerWatches: PeerSteerWatch[];
@@ -65,6 +66,8 @@ export function markPeerRunEnded(run: PeerRunState | null | undefined): void {
 export type PeerSteerWatch = { onResult: (result: PeerTurnResult) => void };
 
 export type PeerRunInput = {
+  /** An attached MCP relay serves even a one-member node (ADR-280). */
+  mcpRelay?: boolean;
   activeMemberCount: number;
   userId: number | null;
   sessionId: string | null;
@@ -84,7 +87,7 @@ export function createPeerRunState(input: PeerRunInput): PeerRunState {
   const run: PeerRunState = {
     tools: input.tools ?? CLAUDE_TOOL_NAMES,
     // A relayed turn needs refuse and the hook on a one-member node too (ADR-280 R5).
-    relayMode: input.delivery ? 'relay' : relayModeNow(input.activeMemberCount),
+    relayMode: input.delivery || input.mcpRelay ? 'relay' : relayModeNow(input.activeMemberCount),
     userId: Number.isInteger(input.userId) && (input.userId as number) > 0 ? input.userId as number : null,
     modeCategory: input.modeCategory ?? modeCategory(permissionMode),
     permissionMode,
@@ -93,6 +96,7 @@ export function createPeerRunState(input: PeerRunInput): PeerRunState {
     foreignSenders: null,
     chainId: input.delivery?.chainId ?? null,
     parentId: input.delivery?.peerMessageId ?? null,
+    replyParents: new Map(),
     sessionId: input.sessionId,
     steerWatches: [],
     hookArmed: false,

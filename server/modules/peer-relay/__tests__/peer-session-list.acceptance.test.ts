@@ -190,12 +190,12 @@ test('untrusted names cannot forge a line, a field or a wrapper', async () => {
   }
 });
 
-test('owner: a message to a closed session is reported as held, an open one as delivered when idle', async () => {
+test('owner: a closed session is held, an open session may take a message mid-turn or when idle', async () => {
   const held = await call('SendMessage', { to: 'nassaj:closed-shared', message: 'status?' });
   assert.match(held, /^SUCCESS \(not an error\)/u);
   assert.match(held, /closed.*held.*not delivered.*reopen/u);
-  assert.ok(!/delivered when that session is idle/u.test(held));
-  assert.match(await call('SendMessage', { to: 'nassaj:bob-live', message: 'status?' }), /delivered when that session is idle/u);
+  assert.doesNotMatch(held, /running turn/u);
+  assert.match(await call('SendMessage', { to: 'nassaj:bob-live', message: 'status?' }), /running turn.*otherwise.*idle/u);
   peerMessagesDb.setSessionParked('mine-1', Date.now());
   assert.match(await call('SendMessage', { to: 'nassaj:mine-1', message: 'status?' }), /stopped.*not a reply.*held.*not delivered/u);
 });

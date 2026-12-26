@@ -57,9 +57,9 @@ export default function SettledPlanStatus({ progress, provider, providerLabel }:
       <section
         aria-label={`${heading}: ${detail}`}
         title={detail}
-        className="mx-auto flex max-w-4xl items-center justify-between gap-3 overflow-hidden rounded-full border border-border/50 bg-muted px-3 py-1.5 shadow-sm"
+        className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-2xl border border-border/50 bg-muted px-3 py-1.5 shadow-sm"
       >
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 grow basis-32 items-center gap-2.5">
           <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 ring-1 ring-primary/10">
             <SessionProviderLogo provider={provider} className="h-3.5 w-3.5" />
           </div>
@@ -67,12 +67,12 @@ export default function SettledPlanStatus({ progress, provider, providerLabel }:
             <span className="truncate text-xs font-semibold text-foreground">{providerLabel}</span>
             <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
               <ListChecks className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate">{heading}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{heading}</span>
             </span>
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-2">
           <span className="rounded-md bg-background/60 px-2 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
             {t('runProgress.tasksLabel', { defaultValue: 'Tasks' })} {localeNum(done)}/{localeNum(total)}
           </span>

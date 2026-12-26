@@ -11,7 +11,7 @@ import { getConnection, type PeerMessageRow } from '@/modules/database/index.js'
 
 import { HARNESS_AVAILABILITY_KEY, OWNER_TOGGLEABLE_HARNESS_IDS } from '../../../../shared/harness-availability.contract.js';
 import { createPeerDeliveryTurn, PEER_DELIVERY_TURN, readPeerDeliveryTurn } from '../peer-run.js';
-import { createPeerTurnRunner, type PeerTurnRunnerDependencies } from '../peer-turn-runner.js';
+import { createPeerTurnRunner, peerTurnMaxMs, type PeerTurnRunnerDependencies } from '../peer-turn-runner.js';
 
 type Writer = { send(payload: unknown): void };
 /** Claude's row of the adapter table, as far as the runner reads it. */
@@ -80,6 +80,45 @@ test('update maintenance and a not-consumed turn are retryable not-started outco
     writer.send({ kind: 'error', code: 'session_busy', notStarted: true });
   } });
   assert.deepEqual(await createPeerTurnRunner(busy.base)(row, newTurn(), 'bypassPermissions', 7), { started: false, code: 'session_busy', permanent: false });
+});
+
+test('B-2259: a relay turn gets an hour by default and honors an explicit time limit', () => {
+  assert.equal(peerTurnMaxMs({}), 60 * 60_000);
+  assert.equal(peerTurnMaxMs({ NASSAJ_PEER_RELAY_TURN_MAX_MS: '0' }), 60 * 60_000);
+  assert.equal(peerTurnMaxMs({ NASSAJ_PEER_RELAY_TURN_MAX_MS: '900000' }), 15 * 60_000);
+});
+
+test('B-2259: an unlimited run never schedules an overflowing timer', async () => {
+  let stopped = false;
+  const { base } = deps({ maxTurnMs: Number.POSITIVE_INFINITY, adapters: claude({ abort: () => { stopped = true; } }),
+    dispatchProviderCommand: async (_type, data) => {
+      readPeerDeliveryTurn(data.options)!.consumed = true;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } });
+  const outcome = await createPeerTurnRunner(base)(row, newTurn(), 'default', 7);
+  assert.equal(stopped, false);
+  assert.equal(outcome.code, null);
+});
+
+test('T-2289: one runner applies new settings only when its next turn starts', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let aborted = 0;
+  const setLimit = (turnMaxMinutes: number | null) => getConnection().prepare(
+    "INSERT INTO app_config(key, value) VALUES ('peer_relay_turn_budget', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+  ).run(JSON.stringify({ turnBudgetUsd: 3, turnMaxMinutes }));
+  const { base } = deps({ env: {}, adapters: claude({ abort: () => { aborted++; } }),
+    dispatchProviderCommand: async (_type, data) => {
+      readPeerDeliveryTurn(data.options)!.consumed = true;
+      setLimit(1);
+      t.mock.timers.tick(60_000);
+    } });
+  const run = createPeerTurnRunner(base);
+  setLimit(null);
+  assert.equal((await run(row, newTurn(), 'default', 7)).code, null);
+  assert.equal(aborted, 0);
+  assert.equal((await run(row, newTurn(), 'default', 7)).code, 'wall_clock_cap');
+  assert.equal(aborted, 1);
+  setLimit(60);
 });
 
 test('qa م-6: the wall-clock cap stops the turn; qa م-3: peer_delivery_unavailable is permanent', async () => {

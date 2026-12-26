@@ -31,6 +31,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 
+import { waitUntil } from './codex-app-server.fixture-helper.js';
+
 const CORE = process.env.NASSAJ_TEST_CORE_DIR ?? path.join(os.userInfo().homedir, 'nassaj-core');
 const CODEX = process.env.NASSAJ_TEST_CODEX_BIN ?? path.join(os.userInfo().homedir, '.local', 'bin', 'codex');
 
@@ -271,6 +273,92 @@ describe('B-2038 real Codex CLI through queryCodex', { skip: SKIP }, () => {
     assert.deepEqual(shown, [['steer-queued', 'queued'], ['steer-delivered', 'delivered']]);
     assert.equal(frames.filter(frame => frame.kind === 'complete').length, 1, 'one turn');
     assert.ok(frames.some(frame => frame.kind === 'text' && frame.content === 'READ_IT'));
+  });
+
+  /** Drive a real relay on a single-member node while the loopback model holds its request. */
+  async function liveRelay() {
+    const { findCodexPeerSteerTarget } = await import('../codex-steer-adapter.js');
+    const relay = await import('@/modules/peer-relay/index.js');
+    // eslint-disable-next-line boundaries/dependencies -- run the same server-side intake and dispatcher as the relay runtime.
+    const { enqueuePeerMessage } = await import('@/modules/peer-relay/peer-relay.service.js');
+    // eslint-disable-next-line boundaries/dependencies -- the real seams without launching any idle session.
+    const { buildPeerDispatcherDependencies } = await import('@/modules/peer-relay/peer-relay.runtime.js');
+    // eslint-disable-next-line boundaries/dependencies -- drive each pass while the loopback model is held.
+    const { createPeerDispatcher } = await import('@/modules/peer-relay/peer-dispatcher.js');
+    const source = 'peer-reporter';
+    const sender = relay.createPeerRunState({ activeMemberCount: 1, userId: memberId, sessionId: source, permissionMode: 'default' });
+    database.sessionsDb.createSession(source, 'claude', cwd, 'reporter');
+    database.participantsDb.recordSpawn(source, memberId, { provider: 'claude', projectPath: cwd });
+    relay.resetPeerRelayForTests({ canReadSession: (_, userId) => userId === memberId, activeMemberCount: () => 1 });
+    relay.armCrossHarnessRelay({});
+    const deps = buildPeerDispatcherDependencies({
+      env: { WORKFLOW_SUPERVISOR_STATE_DIR: path.join(sandbox, 'workflow') },
+      isSessionRunLive: () => true, harnessReachable: async () => true, ledgerCostUsd: async () => null,
+      runTurn: async () => assert.fail('an idle turn must never be started'),
+      codex: { isLive: () => true, steer: findCodexPeerSteerTarget, reachable: async () => true,
+        isUnsupportedPath: () => false, abort: () => assert.fail('the live human turn must stay open') },
+    });
+    const dispatcher = createPeerDispatcher(deps);
+    const send = async (targetSessionId: string, message: string) => {
+      const sent = enqueuePeerMessage({ run: sender, senderSessionId: source, senderAgentId: null, targetSessionId,
+        message, summary: null, hop: 1, notifyWhenIdle: false });
+      assert.equal(sent.status, 'queued', sent.text);
+      const current = () => database.peerMessagesDb.get(sent.id!)!;
+      await dispatcher.tick();
+      assert.equal(current().delivery_path, 'steer');
+      return current;
+    };
+    return { dispatcher, relay, findCodexPeerSteerTarget, send, findProof: deps.findProof };
+  }
+
+  it('B-2259: two reports reach a single live Codex turn with separate receipts and no member steer', async () => {
+    const { writeCodexTransport } = await import('../codex-transport.service.js');
+    assert.equal(writeCodexTransport({ transport: 'app-server' }, { userId: memberId }).ok, true);
+    const { dispatcher, relay, findCodexPeerSteerTarget, send, findProof } = await liveRelay();
+    const proofs: Array<() => string> = [];
+    const releases = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const start = model.requests.length;
+    model.turn(async (n) => {
+      await releases[n]?.promise;
+      return n < 2 ? [call('pwd', `peer${n}`)] : [msg('REPORTS_READ')];
+    });
+    const frames: Array<Record<string, any>> = [];
+    const done = queryCodex('hello', { cwd, permissionMode: 'bypassPermissions' }, {
+      userId: memberId, isRunOutputRevoked: () => false, sendViewerFrames: () => {},
+      send: (m: unknown) => frames.push(typeof m === 'string' ? JSON.parse(m) : structuredClone(m)),
+    });
+    try {
+      await waitUntil(() => model.requests.length > start, 'initial Codex request', 20_000);
+      const id = frames.find(frame => frame.type === 'steer-turn-state' && frame.starterSteerable)?.sessionId;
+      assert.ok(id);
+      const files = fs.readdirSync(memberHome, { recursive: true }) as string[];
+      const rollout = files.find(name => name.endsWith(`-${id}.jsonl`));
+      assert.ok(rollout, 'real rollout');
+      database.sessionsDb.createSession(id, 'codex', cwd, 'working', undefined, undefined, path.join(memberHome, rollout));
+      await waitUntil(() => Boolean(findCodexPeerSteerTarget(id)), 'live Codex relay');
+      const turnId = findCodexPeerSteerTarget(id)!.turnId;
+      for (const index of [0, 1]) {
+        const message = `B2259_${randomUUID()}`;
+        const current = await send(id, message);
+        proofs.push(() => findProof(current(), path.join(memberHome, rollout)));
+        releases[index]!.resolve();
+        await waitUntil(() => model.requests.length > start + index + 1, 'Codex read the report', 10_000);
+        await waitUntil(() => current().state === 'delivered', 'live userMessage receipt');
+        assert.equal(current().cost_usd_charged, 0);
+        assert.equal(findCodexPeerSteerTarget(id)?.turnId, turnId, 'same native turn');
+        assert.equal(model.requests[start + index + 1]!.split(message).length, 2, 'report reached Codex once');
+      }
+    } finally {
+      for (const latch of releases) latch.resolve();
+      await done;
+      dispatcher.stop();
+      relay.armCrossHarnessRelay(null);
+      await relay.stopRelayMcpListener();
+    }
+    assert.deepEqual(proofs.map(read => read()), ['proven', 'proven'], 'rollout independently proves both after exit');
+    assert.equal(frames.filter(frame => frame.kind === 'complete').length, 1);
+    assert.ok(frames.some(frame => frame.kind === 'text' && frame.content === 'REPORTS_READ'));
+    assert.ok(!frames.some(frame => ['steer-queued', 'steer-delivered'].includes(frame.type)));
   });
 
   it('redaction: a secret in a tool result reaches the model as a marker on both transports (parity)', async (t) => {

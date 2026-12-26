@@ -315,6 +315,7 @@ function answer(id, method, params) {
       state.steers.push({ clientId: params.clientUserMessageId, input: params.input });
       trace('steer', { clientId: params.clientUserMessageId, sameTurn: params.expectedTurnId === state.turnId,
         threadId: params.threadId, text, input: params.input });
+      if (process.env.FAKE_STEER_IMMEDIATE === '1') deliverSteers();
       if (process.env.FAKE_STEER_NO_ACK === '1') return null;
       return { turnId: state.turnId };
     }

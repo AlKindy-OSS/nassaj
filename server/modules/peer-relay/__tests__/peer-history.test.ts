@@ -34,6 +34,19 @@ test('the real CLI proof row yields its ref; other rows yield none', () => {
   assert.equal(readPeerProofRef({ type: 'assistant', message: { content: fixture.syntheticUserLine.message.content } }), null);
 });
 
+test('B-2259: a report joined mid-turn marks only its own wrapper, never the member’s answer', () => {
+  const ref = 'STEEREDREPORT123456789ABCD';
+  insert('pm_steer_history', world.c, ref, 'queued');
+  const nowMs = Date.now();
+  assert.ok(peerMessagesDb.claim('pm_steer_history', nowMs, 0, 'steer'));
+  assert.ok(peerMessagesDb.transition('pm_steer_history', 'delivering', 'delivered', { nowMs }));
+  const report = { role: 'user', kind: 'text', peerProofRef: ref };
+  const answer = { role: 'assistant', kind: 'text', content: 'answer to the member' };
+  assert.deepEqual(projectPeerDeliveryMarkers([report, answer], world.c), [
+    { role: 'user', kind: 'text', isSynthetic: true, peerDeliveryId: 'pm_steer_history' }, answer,
+  ]);
+});
+
 test('history marks the delivered turn up to the next human message, strips the ref, drops forged markers', () => {
   insert('pm_hist', world.b, REAL_REF, 'delivered');
   insert('pm_other', world.c, 'OTHERREF234567ABCDEFGHIJKL', 'delivered');

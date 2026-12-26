@@ -3,7 +3,7 @@
  * dispatcher, the turn runner and the automatic reply ask it everything that differs between
  * harnesses; which harness receives at all is the `relay` cell of the capability matrix.
  *
- * `steer` is null while a harness can only be woken when idle (Codex, until slice R2). The
+ * `steer` is null while a harness can only be woken when idle. The
  * sending side of a harness (its relay tools) is attached by its own runner.
  */
 
@@ -53,6 +53,8 @@ export type RelayAdapter = {
   /** Hard stop of the session's running turn. */
   abort: (sessionId: string) => Promise<unknown> | unknown;
   steer: ((sessionId: string) => PeerSteerTarget | null) | null;
+  /** How a live delivery is proven, including when the original run is gone at boot. */
+  steerProof?: PeerSteerTarget['deliveryProof'];
   /** True when the harness can be launched at all (any version). */
   reachable: () => Promise<boolean>;
   /** True when a chat turn would take a dispatch path that ignores the delivery descriptor. */
@@ -150,7 +152,7 @@ function crossHarnessFrame(adapters: RelayAdapters, row: PeerMessageRow, memberN
   const to = adapterOfSession(adapters, row.to_session_id);
   if (from === adapters.claude && to === adapters.claude) return null;
   const reply = replyBlocker(row)
-    ?? { tool: to.replyTool, to: `nassaj:${row.from_session_id}`, automatic: to.finalAnswer !== null && mayBeAnsweredAutomatically(row) };
+    ?? { tool: to.replyTool, to: `nassaj:${row.from_session_id}`, automatic: !midTurn && to.finalAnswer !== null && mayBeAnsweredAutomatically(row) };
   return { kind: 'cross_harness', harness: from.label, memberName, midTurn,
     automatic: row.from_agent_id === PEER_AUTO_REPLY_AGENT, reply };
 }
@@ -177,8 +179,10 @@ export function adapterDependencies(adapters: RelayAdapters, env: NodeJS.Process
     findProof: (row, recordPath) => {
       const adapter = of(row.to_session_id);
       const { store, isProof } = adapter;
-      return store ? store.findProof(recordPath, row.to_session_id, row.proof_scan_offset ?? 0, row.ref_token)
+      const proof = store ? store.findProof(recordPath, row.to_session_id, row.proof_scan_offset ?? 0, row.ref_token)
         : findJsonlProof(recordPath, scanStartOf(adapter, recordPath, row.proof_scan_offset), row.ref_token, (line) => isProof(line, row.ref_token));
+      // A witnessed transport may have accepted a push before the record flushed. Never resend it.
+      return proof === 'absent' && row.delivery_path === 'steer' && adapter.steerProof === 'witnessed' ? 'unknown' : proof;
     },
     ownerHold: (row) => ownerHold(adapters, row),
     modeFromRecord: (sessionId, jsonlPath) => of(sessionId).modeFromRecord(jsonlPath),

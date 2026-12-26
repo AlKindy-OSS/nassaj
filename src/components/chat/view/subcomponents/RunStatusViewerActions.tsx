@@ -11,46 +11,88 @@
  * components must each remember.
  */
 
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Compass } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
 import { cn } from '../../../../lib/utils';
 import { Tooltip } from '../../../../shared/view/ui';
 
-export interface RunStatusIdentityLabelProps {
-  /** True when the CURRENT viewer is not this run's starter (name is known). */
-  isViewer: boolean;
-  viewerStarterName?: string | null;
-  /** The translated provider label ("CLAUDE", "Codex", …) for the starter's own bar. */
-  providerLabel: string;
-  className?: string;
+/** Only clipped labels become controls. Expand in place, without covering
+ * neighbouring actions or introducing a popup that competes with Esc/STOP. */
+function RunLabel({ text, dots, hint, identity = false }: {
+  text: string;
+  dots?: string;
+  hint?: string;
+  identity?: boolean;
+}) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [clipped, setClipped] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  useLayoutEffect(() => {
+    const label = ref.current;
+    if (!label || expanded) return;
+    const measure = () => setClipped(label.scrollWidth > label.clientWidth);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(label);
+    return () => observer.disconnect();
+  }, [text, clipped, expanded]);
+
+  const label = (
+    <span ref={ref} dir="auto" className={cn('block', expanded ? '[overflow-wrap:anywhere]' : 'truncate')}>
+      {text}
+      {dots !== undefined && <span aria-hidden="true" className="inline-block w-4 text-primary">{dots}</span>}
+    </span>
+  );
+  return (
+    <p className={cn('min-w-0', identity ? 'max-w-[16ch] text-[10px] font-bold' : 'text-xs font-medium', 'text-foreground')}
+      title={hint ? text + '\n' + hint : text}>
+      {clipped ? (
+        <button type="button" className={cn(
+          'block min-h-6 w-full rounded text-start focus-visible:ring-2 focus-visible:ring-ring',
+          expanded && 'max-h-32 overflow-y-auto',
+        )}
+          aria-expanded={expanded}
+          onClick={(event) => { event.stopPropagation(); setExpanded(value => !value); }}>
+          {label}
+        </button>
+      ) : label}
+    </p>
+  );
 }
 
-/**
- * Provider label (starter's own bar) OR the starter's name (a viewer's bar).
- * `<bdi>` isolates the name's own bidi direction from the Arabic UI around it;
- * truncation + `title` cover a long display name.
- */
-export function RunStatusIdentityLabel({
-  isViewer,
-  viewerStarterName,
-  providerLabel,
-  className,
-}: RunStatusIdentityLabelProps) {
-  if (isViewer && viewerStarterName) {
-    return (
-      <span
-        className={cn('max-w-[16ch] shrink-0 truncate text-[10px] font-bold text-foreground', className)}
-        title={viewerStarterName}
-      >
-        <bdi>{viewerStarterName}</bdi>
-      </span>
-    );
-  }
+/** Shared identity and activity line. Each flexible ancestor must be allowed
+ * to shrink, even when an uninterrupted provider message has no break point. */
+export function RunStatusIdentityLabel({ viewerStarterName, providerLabel, statusText, active, frozen, dots, hint }: {
+  viewerStarterName?: string | null;
+  providerLabel?: string;
+  statusText?: string;
+  active: boolean;
+  frozen: boolean;
+  dots: string;
+  hint?: string;
+}) {
   return (
-    <span className={cn('shrink-0 text-[10px] font-bold uppercase text-muted-foreground/70', className)}>
-      {providerLabel}
-    </span>
+    <div className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-2">
+      {viewerStarterName ? (
+        <RunLabel text={viewerStarterName} identity />
+      ) : providerLabel && (
+        <span className="shrink-0 text-[10px] font-bold uppercase text-foreground/80">{providerLabel}</span>
+      )}
+      {statusText && (
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span aria-hidden="true" className={cn('h-1.5 w-1.5 shrink-0 rounded-full',
+            active ? 'motion-safe:animate-pulse bg-emerald-500' : 'bg-amber-500')} />
+          {frozen ? (
+            <p className="min-w-0 text-xs font-medium text-foreground [overflow-wrap:anywhere]">{statusText}</p>
+          ) : (
+            <RunLabel text={statusText} dots={active ? dots : undefined} hint={hint} />
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -94,13 +136,14 @@ export function RunStatusActions({
       <button
         type="button"
         onClick={(event) => { event.stopPropagation(); onAbort(); }}
-        className="group flex shrink-0 items-center gap-1.5 rounded-full bg-destructive/10 px-2.5 py-1 text-[10px] font-bold text-destructive transition-all hover:bg-destructive hover:text-destructive-foreground"
+        aria-label={t('claudeStatus.controls.stopGeneration', { defaultValue: 'Stop generation' })}
+        className="group flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-destructive/10 px-2.5 py-1 text-[10px] font-bold text-[color:color-mix(in_srgb,hsl(var(--destructive))_80%,hsl(var(--foreground)))] transition-colors hover:bg-destructive hover:text-destructive-foreground focus-visible:ring-2 focus-visible:ring-ring sm:min-h-6"
       >
         <svg className="h-3 w-3 fill-current" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M6 6h12v12H6z" />
         </svg>
         <span className="hidden sm:inline">{isArabic ? 'إيقاف' : 'STOP'}</span>
-        <kbd className="hidden rounded bg-black/10 px-1 text-[9px] group-hover:bg-card/20 sm:block">
+        <kbd className="hidden rounded bg-background/60 px-1 text-[9px] group-hover:bg-transparent sm:block">
           ESC
         </kbd>
       </button>
@@ -114,7 +157,7 @@ export function RunStatusActions({
         onClick={(event) => { event.stopPropagation(); onSteerClick(); }}
         aria-label={t('claudeStatus.steerButton.ariaLabel', { defaultValue: 'Steer' })}
         title={t('claudeStatus.steerButton.tooltip', { defaultValue: 'Steer this turn' })}
-        className="border-[color:var(--session-steer-accent)]/30 bg-[color:var(--session-steer-accent)]/12 hover:bg-[color:var(--session-steer-accent)]/20 flex min-h-8 min-w-8 shrink-0 items-center justify-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-bold text-[color:var(--session-steer-accent)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--session-steer-accent)]"
+        className="border-[color:var(--session-steer-accent)]/30 bg-[color:var(--session-steer-accent)]/12 hover:bg-[color:var(--session-steer-accent)]/20 flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-bold text-[color:color-mix(in_srgb,var(--session-steer-accent)_80%,hsl(var(--foreground)))] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--session-steer-accent)] sm:min-h-8 sm:min-w-8"
       >
         <Compass className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span className="hidden sm:inline">{t('claudeStatus.steerButton.label', { defaultValue: 'Steer' })}</span>
@@ -162,7 +205,7 @@ export function RunStatusSteerHint({ show, t, onSteerClick }: RunStatusSteerHint
           aria-label={t('steer.hintLabel', { defaultValue: 'Steering hint' })}
           aria-describedby="run-status-steer-hint-desc"
           data-testid="run-status-steer-hint"
-          className="flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-[color:var(--session-steer-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--session-steer-accent)]"
+          className="flex h-11 w-11 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-[color:var(--session-steer-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--session-steer-accent)] sm:h-6 sm:w-6"
         >
           <Compass className="h-3.5 w-3.5" aria-hidden="true" />
         </button>

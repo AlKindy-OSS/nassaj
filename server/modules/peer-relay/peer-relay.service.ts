@@ -207,15 +207,16 @@ type RowVerdict = { state: 'queued' } | { state: 'refused'; cause: RefusalCause 
 function newRow(req: PeerSendRequest, sender: number, facts: TargetFacts, verdict: RowVerdict) {
   const { body, bytes, truncated } = preparePeerBody(req.message);
   const id = req.automaticId ?? `pm_${randomUUID()}`;
+  const { parentId, chainId } = req.run.replyParents.get(req.targetSessionId) ?? req.run;
   // The mark of an automatic reply is the server's: a caller's agent id can never be it.
   const callerAgentId = req.senderAgentId === PEER_AUTO_REPLY_AGENT ? null : req.senderAgentId;
   const row = {
-    id, ref_token: newPeerRefToken(), chain_id: req.run.chainId ?? `pc_${randomUUID()}`,
+    id, ref_token: newPeerRefToken(), chain_id: chainId ?? `pc_${randomUUID()}`,
     from_user_id: sender, from_session_id: req.senderSessionId, from_agent_id: req.automaticId ? PEER_AUTO_REPLY_AGENT : callerAgentId,
     from_mode: req.run.modeCategory, to_user_id: facts.targetUserId, to_session_id: req.targetSessionId,
     run_user_id: facts.payerUserId, project_id: null, body, body_sha256: sha256Hex(body), body_bytes: bytes,
     summary: req.summary ? [...req.summary].slice(0, SUMMARY_MAX).join('') : null, hop: req.hop,
-    parent_id: req.run.parentId, notify_when_idle: req.notifyWhenIdle ? 1 : 0,
+    parent_id: parentId, notify_when_idle: req.notifyWhenIdle ? 1 : 0,
     state: verdict.state, cause: verdict.state === 'refused' ? verdict.cause : null, now: deps.now(),
   };
   return { row, truncated };
@@ -318,7 +319,7 @@ function deliveryOf(row: PeerMessageRow): DeliveryState {
 }
 
 const DELIVERY_TEXT: Record<DeliveryState, string> = {
-  idle: 'It is delivered when that session is idle. ',
+  idle: 'It can join a compatible running turn, otherwise it waits until the session is idle. ',
   closed: `That session is closed, ${HELD_TEXT} someone reopens the session and a member writes there. ${HELD_END}`,
   stopped: 'A member stopped that session and this is not a reply to a message it sent, '
     + `${HELD_TEXT} a member writes there. ${HELD_END}`,
