@@ -43,7 +43,8 @@ export function parityPermissionTimeoutMs(interactive, env = process.env) {
 /** @typedef {'allow'|'reject'|'offline'|'timeout'|'cancel'} ParitySettlement */
 
 /**
- * @type {Map<string, { runId: string, rejectRewrites: boolean, card: { requestId: string, provider: string, toolName: string,
+ * @type {Map<string, { runId: string, rejectRewrites: boolean, requireInteractiveOwner: boolean,
+ *   card: { requestId: string, provider: string, toolName: string,
  *   ownerUserId: unknown, input: unknown, sessionId: string|null, receivedAt: Date }, settle: (how: ParitySettlement, updatedInput?: unknown) => void }>}
  */
 const pending = new Map();
@@ -67,6 +68,8 @@ function watchSocketClose(raw, settle) {
  */
 function openPrompt(ask, watch) {
   const provider = String(ask.provider || 'parity');
+  const requireInteractiveOwner = ask.requireInteractiveOwner === true;
+  const visibility = requireInteractiveOwner ? { externalIdentity: true, starterUserId: ask.ownerUserId } : {};
   const requestId = `${provider}-perm-${crypto.randomUUID()}`;
   const send = (fields) => {
     try {
@@ -86,13 +89,14 @@ function openPrompt(ask, watch) {
       if (how !== 'allow' && how !== 'reject') send({ kind: 'permission_cancelled', reason: how });
       resolve(how === 'allow' && updatedInput !== undefined ? { how, updatedInput } : { how });
     };
-    pending.set(requestId, { runId: ask.runId, rejectRewrites: ask.rejectRewrites !== false, settle,
-      card: { requestId, provider, toolName: ask.toolName, ownerUserId: ask.ownerUserId, input: ask.input, sessionId: ask.sessionId, receivedAt: new Date() } });
+    pending.set(requestId, { runId: ask.runId, rejectRewrites: ask.rejectRewrites !== false, requireInteractiveOwner, settle,
+      card: { ...visibility, requestId, provider, toolName: ask.toolName, ownerUserId: ask.ownerUserId,
+        input: ask.input, sessionId: ask.sessionId, receivedAt: new Date() } });
     detach = watch(settle);
     if (!pending.has(requestId)) return;
     timer = setTimeout(() => settle('timeout'), ask.timeoutMs ?? parityPermissionTimeoutMs(ask.interactive === true));
     timer.unref?.();
-    send({ kind: 'permission_request', toolName: ask.toolName, input: ask.input });
+    send({ kind: 'permission_request', toolName: ask.toolName, input: ask.input, ...visibility });
     ask.onAsked?.(requestId);
   });
 }
@@ -100,7 +104,7 @@ function openPrompt(ask, watch) {
 /**
  * Asks the member; resolves with how the question settled ('allow' only on an owner's approval).
  * @param {{ provider: string, runId: string, ownerUserId: unknown, sessionId: string|null, toolName: string,
- *   input: unknown, writer: any, timeoutMs?: number, interactive?: boolean, rejectRewrites?: boolean }} ask
+ *   input: unknown, writer: any, timeoutMs?: number, interactive?: boolean, rejectRewrites?: boolean, requireInteractiveOwner?: boolean }} ask
  * @returns {Promise<ParitySettlement>}
  */
 export async function requestParityPermission(ask) {
@@ -124,18 +128,22 @@ export function requestParityQuestion({ graceMs, ...ask }) {
  * authenticated socket user; omitted only by in-process callers). Accepts
  * `(requestId, decision)` or one object `{ requestId, ...decision }`. Returns true when
  * this call settled the question, false when it was unknown, settled or foreign.
- * @param {string|{ requestId: string, allow?: boolean, updatedInput?: unknown, requesterUserId?: unknown }} requestOrAnswer
- * @param {{ allow?: boolean, updatedInput?: unknown, requesterUserId?: unknown }} [decision]
+ * @param {string|{ requestId: string, allow?: boolean, updatedInput?: unknown, requesterUserId?: unknown, requesterAuthKind?: unknown }} requestOrAnswer
+ * @param {{ allow?: boolean, updatedInput?: unknown, requesterUserId?: unknown, requesterAuthKind?: unknown }} [decision]
  */
 export function resolveParityPermission(requestOrAnswer, decision = {}) {
   const answer = typeof requestOrAnswer === 'object' && requestOrAnswer !== null ? requestOrAnswer : { ...decision, requestId: requestOrAnswer };
   const entry = typeof answer.requestId === 'string' ? pending.get(answer.requestId) : undefined;
   if (!entry) return false;
+  // B-2268: an in-process answer with no actor, or a token belonging to the same
+  // user, cannot stand in for a human approval from an authenticated chat socket.
+  if (entry.requireInteractiveOwner && (answer.requesterUserId == null
+    || (answer.requesterAuthKind !== 'session' && answer.requesterAuthKind !== 'device_session'))) return false;
   if (answer.requesterUserId !== undefined && String(answer.requesterUserId) !== String(entry.card.ownerUserId)) {
     console.warn('[parity] refused a permission answer from a non-owner', { requestId: answer.requestId, provider: entry.card.provider });
     return false;
   }
-  const rewritten = entry.rejectRewrites && answer.updatedInput !== undefined && answer.updatedInput !== null;
+  const rewritten = answer.updatedInput !== undefined && (entry.requireInteractiveOwner || (entry.rejectRewrites && answer.updatedInput !== null));
   entry.settle(answer.allow === true && !rewritten ? 'allow' : 'reject', answer.updatedInput);
   return true;
 }

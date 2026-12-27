@@ -3,7 +3,7 @@
  *
  * agy takes no MCP server at launch, but it loads plugins from any folder passed with
  * `--add-dir`. nassaj passes a folder of its own after the project's, so no file of the member
- * changes. The server in it (assets/agy-relay/relay-shim.js) forwards to nassaj's listener.
+ * changes. The server in it (assets/peer-relay/relay-shim.js) forwards to nassaj's listener.
  *
  * Measured on agy 1.6.1: it records the folder in the conversation and loads it again on every
  * resume, passed or not; of two plugins with one name it keeps one, by path. So the plugin's
@@ -24,7 +24,7 @@ export type AgyRelay = {
   readonly dir: string; readonly plugin: string; readonly server: string; readonly url: string; readonly toolNames: readonly string[];
 };
 
-const SHIM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../assets/agy-relay/relay-shim.js');
+const SHIM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../assets/peer-relay/relay-shim.js');
 const VERSION_DIR = /^relay-[0-9a-f]{32}$/u;
 
 /** The plugin's files around one shim; agy shows its server as `<plugin>_relay`. */

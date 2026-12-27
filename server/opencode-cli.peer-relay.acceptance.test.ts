@@ -90,7 +90,7 @@ before(async () => {
   process.env.OPENCODE_PATH = binary;
   const { fixtureAdapter } = await import('./modules/providers/list/opencode/adapter/__tests__/single-child.js');
   mock.module(new URL('./modules/providers/list/opencode/opencode-version-gate.js', import.meta.url).href, {
-    namedExports: { resolveOpenCodeAdapter: async () => ({ adapter: fixtureAdapter, refusal: null }) },
+    namedExports: { resolveOpenCodeAdapter: async () => ({ adapter: fixtureAdapter, refusal: null, current: () => true }) },
   });
   database = await import('@/modules/database/index.js');
   await database.initializeDatabase();
@@ -241,9 +241,12 @@ async function inferredSession(sessionId: string, inStore: boolean): Promise<voi
   const { default: Database } = await import('better-sqlite3');
   const store = openCodeDbPath(SANDBOX_HOME, member);
   addOpenCodeSession(store, { sessionId, owner: member, project: cwd, attribution: 'provenance' });
-  if (inStore) return;
   const db = new Database(store);
-  db.prepare('DELETE FROM session WHERE id = ?').run(sessionId);
+  db.exec(`CREATE TABLE IF NOT EXISTS session_v2(id PRIMARY KEY,parent_id,directory,title,time_created,time_updated);
+    CREATE TABLE IF NOT EXISTS session_message(id,session_id,time_created,time_updated,type,data);
+    CREATE TABLE IF NOT EXISTS session_part(ordinal,message_id,session_id,time_created,time_updated,data);`);
+  if (inStore) db.prepare('INSERT INTO session_v2 (id) VALUES (?)').run(sessionId);
+  else db.prepare('DELETE FROM session WHERE id = ?').run(sessionId);
   db.close();
 }
 const recordOf = (sessionId: string) => ({

@@ -103,6 +103,9 @@ const DENY_EXACT = new Set([
     'scripts/lib/release-windows-files.mjs',
     'scripts/release-windows-files.test.mjs',
     'scripts/fixtures/public-release-fixture.mjs',
+    // T-2286: the armed-release slots belong to the excluded orchestrator.
+    'scripts/lib/release-slots.mjs',
+    'scripts/release-armed.test.mjs',
 ]);
 
 // Directory trees that must not ship even though they sit under an allowed prefix.

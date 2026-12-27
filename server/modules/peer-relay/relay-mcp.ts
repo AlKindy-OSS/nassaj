@@ -96,7 +96,10 @@ export function relayMcpServer(grant: RelayRunGrant, subset: RelayToolSubset = A
     ...TOOLS.filter(({ name }) => toolNames.includes(name)),
     ...(subset === ALL_TOOLS ? grant.memberTools?.map(({ definition }) => definition) ?? [] : []),
   ];
-  server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
+  server.setRequestHandler(ListToolsRequestSchema, () => {
+    grant.onReady?.();
+    return { tools };
+  });
   server.setRequestHandler(CallToolRequestSchema, ({ params }) => callTool(grant, tools.some(({ name }) => name === params.name) ? params.name : '',
     params.arguments ?? {}, params._meta));
   return server;
@@ -136,6 +139,7 @@ function enrol(req: IncomingMessage, res: ServerResponse): void {
   }
   if (outcome) {
     const { userId = null, sessionId = null } = outcome.replayedFor?.run ?? {};
+    outcome.replayedFor?.onLost?.();
     console.warn(JSON.stringify({ level: 'warn', msg: 'relay_enrolment_replayed', component: 'peer-relay', userId, sessionId }));
     auditLogDb.record('peer_relay_enrolment_replayed', { userId, metadata: { sessionId } });
   }
@@ -166,9 +170,10 @@ async function handle(req: IncomingMessage, res: ServerResponse, port: number): 
   await transport.handleRequest(req, res, message);
 }
 
-let listening: Promise<{ server: HttpServer; url: string }> | null = null;
+type Listener = { server: HttpServer; url: string; closed: AbortSignal };
+let listening: Promise<Listener> | null = null;
 
-async function listen(): Promise<{ server: HttpServer; url: string }> {
+async function listen(): Promise<Listener> {
   let port = 0;
   const server = createServer({ requestTimeout: 10_000, headersTimeout: 5_000 }, (req, res) => {
     handle(req, res, port).catch((error) => {
@@ -184,16 +189,18 @@ async function listen(): Promise<{ server: HttpServer; url: string }> {
   server.on('error', (error) => logFailure('listener', error));
   server.unref();
   port = (server.address() as AddressInfo).port;
-  return { server, url: `http://127.0.0.1:${port}${RELAY_MCP_PATH}` };
+  const close = new AbortController();
+  server.once('close', () => close.abort());
+  return { server, closed: close.signal, url: `http://127.0.0.1:${port}${RELAY_MCP_PATH}` };
 }
 
 /** The endpoint's URL; the first caller opens the listener. Rejects when it cannot listen. */
-export async function relayMcpUrl(): Promise<string> {
+export async function relayMcpListener(): Promise<Pick<Listener, 'url' | 'closed'>> {
   listening ??= listen().catch((error) => { listening = null; throw error; });
-  return (await listening).url;
+  return listening;
 }
 
-/** Closes the listener (server shutdown); the next `relayMcpUrl` would open a new one. */
+/** Closes the listener (server shutdown); the next `relayMcpListener` would open a new one. */
 export async function stopRelayMcpListener(): Promise<void> {
   const current = await listening?.catch(() => null);
   listening = null;

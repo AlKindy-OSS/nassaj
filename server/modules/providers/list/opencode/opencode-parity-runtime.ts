@@ -334,6 +334,7 @@ async function releaseTurn({ prepared, input, io, state, broker, gate }: {
     state.killTree(broker.state.refusal ?? OPENCODE_RUNTIME_CODES.notLoaded);
     return refusal(OPENCODE_RUNTIME_CODES.notLoaded);
   }
+  await input.relay?.gate?.wait();
   // A stop does not wait for a slow hook.
   const verdict: PromptGate = await Promise.race([gate, state.whenStopped.then(() => ({ blocked: false }))]);
   for (const notice of verdict.notices ?? []) console.warn('[OpenCode] UserPromptSubmit hook notice', { notice: String(notice).slice(0, 200) });

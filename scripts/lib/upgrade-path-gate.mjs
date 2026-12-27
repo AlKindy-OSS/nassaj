@@ -588,6 +588,7 @@ function legFacts(result) {
         result.candidateBuilds ? `builder=${result.builder}` : null,
         result.timings ? `${result.from}->${result.to} update=${seconds(result.timings.updateMs)} `
             + `${result.timings.returnMs ? `settled=${seconds(result.timings.returnMs)} ` : ''}`
+            + `${result.timings.offeredMs ? `offered=${seconds(result.timings.offeredMs)} ` : ''}`
             + `total=${seconds(result.timings.totalMs)}` : null].filter(Boolean).join(' ');
 }
 

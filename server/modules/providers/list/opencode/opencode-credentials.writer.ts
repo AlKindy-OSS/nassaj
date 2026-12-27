@@ -1,3 +1,4 @@
+import path from 'node:path';
 /**
  * opencode-credentials.writer — T-866/B2: a user's API key in OpenCode's own credential store,
  * in the data dir resolved through the central isolation seam (resolveOpenCodeDataHomeForUser
@@ -42,34 +43,23 @@ export const OPENCODE_CREDENTIAL_TARGETS = Object.freeze([
 const DEFAULT_TARGET = 'anthropic';
 
 /** The credential store of the installed generation and the binary that manages it. */
-export type InstalledOpenCodeCredentials = { credentials: OpenCodeCredentials; binary: string | null };
+export type InstalledOpenCodeCredentials = { credentials: OpenCodeCredentials; binary: string | null; beforeCall?: (dir: string) => Promise<void> };
 
-/**
- * The installed binary (null when not installed) and its generation's credential store. The
- * version gate and its runner load lazily: the provider registry builds this writer, and both
- * modules reach back into that registry.
- */
+/** Bind every credential call, including calls queued behind another save, to the tested file. */
 async function installedCredentials(): Promise<InstalledOpenCodeCredentials> {
-  const [{ resolveOpenCodeAdapter }, { defaultRunVersion }, { openCodeCredentialsFor }] = await Promise.all([
-    import('./opencode-version-gate.js'),
-    import('@/modules/providers/harness-update/run-command.js'),
-    import('./adapter/credentials.js'),
+  const [{ resolveOpenCodeAdapter }, { openCodeCredentialsFor }] = await Promise.all([
+    import('./opencode-version-gate.js'), import('./adapter/credentials.js'),
   ]);
-  let binary: string | null = null;
-  try {
-    binary = resolveOpenCodeBinaryPath();
-  } catch {
-    binary = null;
-  }
-  const { adapter, refusal } = await resolveOpenCodeAdapter({
-    resolveBinary: () => {
-      if (!binary) throw new Error('opencode is not installed');
-      return binary;
-    },
-    runVersion: defaultRunVersion,
-  });
+  const { adapter, refusal, current } = await resolveOpenCodeAdapter({ resolveBinary: resolveOpenCodeBinaryPath });
   if (refusal) throw new AppError(refusal.message, { code: refusal.code, statusCode: 409 });
-  return { credentials: openCodeCredentialsFor(adapter), binary };
+  const binary = resolveOpenCodeBinaryPath();
+  const beforeCall = async (dir: string) => {
+    await adapter.store.assertTurnStore(path.join(dir, 'opencode.db'));
+    if (!current() || resolveOpenCodeBinaryPath() !== binary) {
+      throw new AppError('OpenCode changed before launch', { code: 'OPENCODE_CREDENTIAL_WRITE_FAILED', statusCode: 409 });
+    }
+  };
+  return { credentials: openCodeCredentialsFor(adapter), binary, beforeCall };
 }
 
 export class OpenCodeCredentialsWriter implements IProviderCredentialWriter {
@@ -121,8 +111,8 @@ export class OpenCodeCredentialsWriter implements IProviderCredentialWriter {
   ): Promise<{ at: OpenCodeCredentialTarget; credentials: OpenCodeCredentials }> {
     const resolvedTarget = this.resolveTarget(target);
     const dataHome = this.dataHome(userId);
-    const { credentials, binary } = await this.resolveCredentials();
-    return { at: { dataHome, binary, target: resolvedTarget }, credentials };
+    const { credentials, binary, beforeCall } = await this.resolveCredentials();
+    return { at: { dataHome, binary, beforeCall, target: resolvedTarget }, credentials };
   }
 
   async setApiKey(
@@ -172,6 +162,12 @@ export class OpenCodeCredentialsWriter implements IProviderCredentialWriter {
     userId: string | number | null | undefined,
     target?: string,
   ): Promise<boolean> {
+    // A status read never starts a CLI or needs a writable store.
+    if (this.resolveCredentials === installedCredentials) {
+      const { OPENCODE_GEN2_CREDENTIALS } = await import('./adapter/gen2/credentials.js');
+      const at = { dataHome: this.dataHome(userId), binary: null, target: this.resolveTarget(target) };
+      return OPENCODE_GEN2_CREDENTIALS.isConfigured(at);
+    }
     const { at, credentials } = await this.targetOf(userId, target);
     return credentials.isConfigured(at);
   }

@@ -15,6 +15,7 @@ export type ShellVisualViewportGeometry = {
  */
 export function getShellVisualViewportGeometry(
   viewport: VisualViewportGeometrySource,
+  keyboard?: Pick<DOMRectReadOnly, 'top' | 'width' | 'height'>,
 ): ShellVisualViewportGeometry | null {
   const { height, offsetTop, scale } = viewport;
 
@@ -30,5 +31,11 @@ export function getShellVisualViewportGeometry(
     return null;
   }
 
+  // Some hosts report keyboard bounds without shrinking either viewport.
+  // Only clip an actual overlap; a resized viewport already ends above it.
+  if (keyboard && keyboard.width > 0 && keyboard.height > 0
+    && keyboard.top > offsetTop && keyboard.top < offsetTop + height) {
+    return { height: keyboard.top - offsetTop, top: offsetTop };
+  }
   return { height, top: offsetTop };
 }

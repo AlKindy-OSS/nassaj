@@ -30,6 +30,9 @@
  * logins, message each other's Claude and Codex sessions; whose account each turn ran on is read from the
  * requests the models got (peer-relay-cross-harness/sender-account.mjs).
  *
+ * `--direct-account` tests T-2260 with the credential picker enabled. The owner chooses between
+ * their own login and a member's shared login, including a shared login that has run out of quota.
+ *
  * Nothing real is reachable: the script re-runs itself in its own network, mount and process
  * namespaces, with loopback as the only network and the operator's home read-only. There,
  * `api.anthropic.com` is a loopback script with a throwaway certificate, so the server's own
@@ -49,6 +52,7 @@ import WebSocket from 'ws';
 
 import { PEER_OPEN, startModels } from './peer-relay-cross-harness/models.mjs';
 import { senderAccountTrips } from './peer-relay-cross-harness/sender-account.mjs';
+import { directAccountTrips } from './peer-relay-cross-harness/direct-account.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(SELF), '../..');
@@ -59,7 +63,9 @@ const OPENCODE_MODEL = 'fixture/m1';
 const PASSWORD = randomBytes(12).toString('base64url');
 const ONE_MEMBER = process.argv.includes('--one-member');
 const SENDER_ACCOUNT = process.argv.includes('--sender-account');
-const MODE_FLAG = ['--one-member', '--sender-account'].find((flag) => process.argv.includes(flag)) ?? '';
+const DIRECT_ACCOUNT = process.argv.includes('--direct-account');
+const TWO_ACCOUNTS = SENDER_ACCOUNT || DIRECT_ACCOUNT;
+const MODE_FLAG = ['--one-member', '--sender-account', '--direct-account'].find((flag) => process.argv.includes(flag)) ?? '';
 
 /** The packages Node resolves for this checkout: its own, or those of the checkout a session worktree lives in. */
 function nodeModules(dir = ROOT) {
@@ -120,6 +126,7 @@ const DB = path.join(BASE ?? '', 'data', 'db.sqlite');
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 const serverEnv = { PATH: `${OPERATOR_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin`, HOME, TMPDIR: `${BASE}/tmp`, LANG: 'C.UTF-8', TZ: 'UTC',
+  ...(DIRECT_ACCOUNT ? { NASSAJ_MULTI_CREDENTIALS: '1' } : {}),
   NODE_ENV: 'development', DATABASE_PATH: DB, SERVER_PORT: String(PORT), PORT: String(PORT), HOST: '127.0.0.1',
   JWT_SECRET: randomBytes(48).toString('base64url'), WORKSPACES_ROOT: BASE, NODE_EXTRA_CA_CERTS: `${BASE}/cert.pem`, SSL_CERT_FILE: `${BASE}/cert.pem`,
   CLAUDE_CLI_PATH: `${OPERATOR_HOME}/.local/bin/claude`, CODEX_PATH: `${OPERATOR_HOME}/.local/bin/codex`, CODEX_ALLOW_FULL_ACCESS: 'true',
@@ -207,12 +214,12 @@ function seed({ codexPort, openCodePort, antigravityPort }) {
   fs.writeFileSync(path.join(HOME, '.claude', 'AGENTS.md'), '# AGENTS.md — neutral nassaj governance\n');
   fs.symlinkSync(path.join(OPERATOR_HOME, 'nassaj-core'), path.join(HOME, 'nassaj-core'));
   fs.writeFileSync(path.join(BASE, 'seed.mts'), SEED);
-  const [bin, args] = tsx(path.join(BASE, 'seed.mts'), APP, PROJECT, PASSWORD, ONE_MEMBER ? '1' : SENDER_ACCOUNT ? 'joined' : '2');
+  const [bin, args] = tsx(path.join(BASE, 'seed.mts'), APP, PROJECT, PASSWORD, ONE_MEMBER ? '1' : TWO_ACCOUNTS ? 'joined' : '2');
   const out = spawnSync(bin, args, { cwd: APP, env: serverEnv, encoding: 'utf8' });
   const owner = /^SEED (\d+)$/mu.exec(out.stdout)?.[1];
   assert.ok(owner, `seed failed: ${out.stderr.slice(-2000)}`);
   assert.equal(owner, '1');
-  if (SENDER_ACCOUNT) {
+  if (TWO_ACCOUNTS) {
     for (const id of ['1', '2']) seedOwnLogins(id);
     return owner;
   }
@@ -283,15 +290,21 @@ const createdId = (frames) => frames.filter((frame) => frame.kind === 'session_c
   .findLast((id) => !id.startsWith('agy_'));
 
 /** One turn of the member in the app: the composer's own frame over the chat socket. Returns its session id. */
-async function memberTurn(token, provider, text, sessionId, permissionMode = 'bypassPermissions') {
+async function memberTurn(token, provider, text, sessionId, permissionMode = 'bypassPermissions', choice = {}) {
   const { socket, frames } = await openChat(token);
   socket.send(JSON.stringify({ type: `${provider}-command`, command: text, ...(sessionId ? { sessionId } : {}), options: { cwd: PROJECT, projectPath: PROJECT,
+    ...(choice.credentialId ? { credentialId: choice.credentialId } : {}),
     permissionMode, ...(provider === 'opencode' ? { model: OPENCODE_MODEL } : {}), clientMsgId: `smoke-${randomBytes(6).toString('hex')}`, ...(sessionId ? { sessionId, resume: true } : {}) } }));
   try {
     for (let i = 0; i < 480; i++) {
       const end = frames.find((frame) => ['complete', 'error'].includes(frame.kind));
       if (end) {
-        assert.ok(end.kind === 'complete' && end.success !== false && !end.error, `${provider} turn: ${JSON.stringify(end)}`);
+        const success = end.kind === 'complete' && end.success !== false && !end.error;
+        if (choice.exhausted) {
+          assert.ok(!success, `${provider}: expected a failed turn on an exhausted account`);
+          return createdId(frames);
+        }
+        assert.ok(success, DIRECT_ACCOUNT ? `${provider} failed: ${end.kind} ${end.code ?? ''}` : `${provider} turn: ${JSON.stringify(end)}`);
         const id = sessionId ?? createdId(frames);
         if (id) return id;
       }
@@ -300,7 +313,7 @@ async function memberTurn(token, provider, text, sessionId, permissionMode = 'by
   } finally {
     socket.close();
   }
-  throw new Error(`${provider} turn did not end: ${JSON.stringify(frames.slice(-5))}`);
+  throw new Error(`${provider} turn did not end${DIRECT_ACCOUNT ? '' : ': ' + JSON.stringify(frames.slice(-5))}`);
 }
 
 function query(sql, ...params) {
@@ -552,10 +565,14 @@ async function membersChange({ claude, codexOne, codexTwo }, context) {
 
 async function main() {
   const models = await startModels({ key: fs.readFileSync(`${BASE}/leaf-key.pem`), cert: fs.readFileSync(`${BASE}/leaf-cert.pem`),
-    sendTool: ONE_MEMBER ? 'mcp__nassaj_relay__send_message' : 'SendMessage', outputTokens: SENDER_ACCOUNT ? 1000 : 3 });
+    sendTool: ONE_MEMBER ? 'mcp__nassaj_relay__send_message' : 'SendMessage', outputTokens: TWO_ACCOUNTS ? 1000 : 3 });
   try {
     const owner = seed(models);
     await startServer();
+    if (DIRECT_ACCOUNT) {
+      await directAccountTrips({ models, memberTurn, login, query, say, api: API });
+      return;
+    }
     if (SENDER_ACCOUNT) {
       await senderAccountTrips({ models, memberTurn, login, delivered, query, arrivals, sleep, say, memberTree, project: PROJECT });
       return;
@@ -593,6 +610,11 @@ async function main() {
     assert.equal(query("SELECT 1 FROM sessions WHERE provider IN ('codex', 'claude', 'opencode', 'antigravity')").length, ONE_MEMBER ? 8 : 7, 'no copy of a conversation was made');
     say('PASS all');
   } catch (error) {
+    if (DIRECT_ACCOUNT) {
+      console.error('Direct account check failed:', error.message);
+      process.exitCode = 1;
+      return;
+    }
     console.error(error);
     console.error(models.log.slice(-6).map((entry) => JSON.stringify(entry).slice(0, 1500)).join('\n'));
     console.error(fs.existsSync(serverLog) ? fs.readFileSync(serverLog, 'utf8').slice(-6000) : 'no server log');

@@ -23,7 +23,38 @@ export type OpenCodeRelay = {
   readonly url: string;
   readonly token: string;
   readonly toolNames: readonly string[];
+  readonly gate?: ReturnType<typeof openCodeRelayGate>;
 };
+
+/**
+ * A transform acknowledgement covers the plugin. Only discovery on this grant proves the
+ * connection. Loss also removes the automatic allowance, including after a late name clash.
+ */
+export function openCodeRelayGate(signal: AbortSignal, unavailable: () => void) {
+  let resolve!: (ready: boolean) => void;
+  const discovery = new Promise<boolean>((done) => { resolve = done; });
+  let active = false;
+  let lost = false;
+  const onLost = () => {
+    if (lost || signal.aborted) return;
+    lost = true;
+    active = false;
+    resolve(false);
+    unavailable();
+  };
+  signal.addEventListener('abort', () => resolve(false), { once: true });
+  return {
+    onReady: () => resolve(true),
+    onLost,
+    acknowledge: (attached: boolean) => { if (!attached) onLost(); },
+    allowed: () => active && !signal.aborted,
+    async wait() {
+      const timer = setTimeout(onLost, 5000);
+      active = await discovery && !lost;
+      clearTimeout(timer);
+    },
+  };
+}
 
 const PREFERRED_NAMES = ['nassaj_relay', 'nassaj-relay'];
 /** The files OpenCode merges from its config directory. */
@@ -43,7 +74,10 @@ export function openCodeMcpNamesInUse(configHome: string, inlineConfig?: string)
     for (const text of [...texts, inlineConfig ?? null]) {
       if (text === null || text.trim() === '') continue;
       const { mcp } = (parseJsonc(text) ?? {}) as { mcp?: unknown };
-      if (mcp && typeof mcp === 'object') for (const name of Object.keys(mcp)) names.add(name);
+      if (!mcp || typeof mcp !== 'object') continue;
+      for (const name of Object.keys(mcp)) names.add(name);
+      const servers = (mcp as { servers?: unknown }).servers;
+      if (servers && typeof servers === 'object') for (const name of Object.keys(servers)) names.add(name);
     }
   } catch {
     return null;
@@ -65,7 +99,7 @@ export function freeOpenCodeRelayName(configured: readonly string[]): string {
 }
 
 /** The turn's tool adapter with the relay's tools, under this turn's server name, run without a prompt. */
-export function withOpenCodeRelayTools<T>(adapter: T, relay: Pick<OpenCodeRelay, 'server' | 'toolNames'>): T {
+export function withOpenCodeRelayTools<T>(adapter: T, relay: Pick<OpenCodeRelay, 'server' | 'toolNames' | 'gate'>): T {
   const own = new Set(relay.toolNames.map((tool) => `mcp__${sanitizeMcpName(relay.server)}__${tool}`));
-  return withRelayTools(adapter, (_call, { tool_name: name }) => (own.has(name) ? name : null));
+  return withRelayTools(adapter, (_call, { tool_name: name }) => (own.has(name) && (!relay.gate || relay.gate.allowed()) ? name : null));
 }

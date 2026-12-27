@@ -45,7 +45,12 @@ import { RETIRED_PROVIDER_IDS } from '../../../../shared/retiredProviders.js';
 const harnessStubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pty-harness-stubs-'));
 const restoreHarnessOverrides = installFakeHarnessOverrides(harnessStubDir);
 const openCodeVersion = (version: string) => fs.writeFileSync(process.env.OPENCODE_PATH!, `#!/bin/sh\necho '${version}'\n`);
-openCodeVersion('opencode v2.6.4');
+openCodeVersion('opencode v3.0.0');
+let openCodeCompatible = true;
+mock.module(new URL('../../providers/list/opencode/adapter/gen2/self-test.js', import.meta.url).href, {
+  namedExports: { runOpenCode2ParitySelfTest: async () => openCodeCompatible
+    ? { verdict: 'passed', check: null } : { verdict: 'failed', check: 'listener' } },
+});
 test.after(() => {
   restoreHarnessOverrides();
   fs.rmSync(harnessStubDir, { recursive: true, force: true });
@@ -1301,23 +1306,57 @@ test('B-2130: an Antigravity terminal gets the member\'s nassaj plugin up to dat
   }
 });
 
-test('OpenCode PTY refuses unsupported versions for starts, resumes and login, leaving the plain shell alone', async () => {
+test('OpenCode PTY refuses an incompatible runtime for starts, resumes and login, leaving the plain shell alone', async () => {
   await withIsolatedDatabase(async () => {
     spawnCalls.length = 0;
-    openCodeVersion('1.19.6');
+    openCodeCompatible = false;
+    openCodeVersion('opencode v2.6.4');
     try {
       for (const options of [{}, { hasSession: true, sessionId: 'ses_test' },
         { isPlainShell: true, initialCommand: 'opencode auth login' }]) {
         const ws = makeFakeWs();
         handleShellConnection(ws as never, asRequest(319), deps);
         await ws.emitAsync('message', initMessage(PROJECT_PATH, { provider: 'opencode', ...options }));
-        assert.match(JSON.stringify(ws.sent), /opencode_major_unsupported/u);
+        assert.match(JSON.stringify(ws.sent), /opencode_runtime_incompatible/u);
         assert.equal(spawnCalls.length, 0);
       }
       const plain = makeFakeWs();
       handleShellConnection(plain as never, asRequest(320, 'owner'), deps);
       await plain.emitAsync('message', initMessage(PROJECT_PATH, { provider: 'opencode', isPlainShell: true }));
       assert.equal(spawnCalls.length, 1);
-    } finally { openCodeVersion('opencode v2.6.4'); }
+    } finally { openCodeCompatible = true; openCodeVersion('opencode v3.0.0'); }
+  });
+});
+
+test('OpenCode PTY rechecks project membership after the member store check', async t => {
+  await withIsolatedDatabase(async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pty-b2272-')));
+    const projectDir = path.join(root, 'project');
+    fs.mkdirSync(projectDir);
+    try {
+      const creator = userDb.createUser('b2272-owner', 'hash', 'user');
+      const member = userDb.createUser('b2272-member', 'hash', 'user');
+      const projectId = projectsDb.createProjectPath(projectDir, 'B2272', creator.id).project?.project_id;
+      const db = getConnection();
+      db.prepare('INSERT INTO project_members (project_id, user_id, role, added_by) VALUES (?, ?, ?, ?)')
+        .run(projectId, member.id, 'member', creator.id);
+      await withEnforcement(root, async () => {
+        spawnCalls.length = 0;
+        const stat = fs.lstatSync;
+        let checked = false;
+        t.mock.method(fs, 'lstatSync', (file: string, options: object) => {
+          if (file === `/isolated/${member.id}/.local/share/opencode/opencode.db`) {
+            checked = true;
+            db.prepare('DELETE FROM project_members WHERE project_id = ? AND user_id = ?').run(projectId, member.id);
+          }
+          return stat(file, options);
+        });
+        const ws = makeFakeWs();
+        handleShellConnection(ws as never, asRequest(member.id), deps);
+        await ws.emitAsync('message', initMessage(projectDir, { provider: 'opencode' }));
+        assert.equal(checked, true);
+        assert.equal(spawnCalls.length, 0);
+      });
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 });

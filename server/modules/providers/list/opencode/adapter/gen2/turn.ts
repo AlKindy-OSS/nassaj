@@ -59,7 +59,7 @@ export class Gen2TurnProcess extends EventEmitter implements OpenCodeTurnProcess
 
   /** Step 5: `run --server` with the released prompt on stdin. */
   startRun(prompt: string, args: string[] = this.input.args): void {
-    if (this.killed || this.closed || !this.serverUrl) { this.kill(); return; }
+    if (this.killed || this.closed || !this.serverUrl || this.input.current?.() === false) { this.kill(); return; }
     const argv = gen2RunArgvFor(this.serverUrl, args);
     assertGen2Argv(argv);
     const run = this.input.spawn(this.input.binary, argv, { cwd: this.input.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: true,
@@ -119,7 +119,7 @@ export function spawnOpenCode2Turn(input: OpenCodeSpawnTurnInput): OpenCodeStart
     channel: serve.pipe ? serve.pipe.connected : serve.child.stdio[3] as ParityTurnIo['channel'],
     exited: serve.exited,
     ready: serve.listening.then(({ url }) => { process.onListening(url); return true; }, () => false),
-    helloPolicy: (nonce) => gen2HelloPolicy({ nonce, pluginDigest: input.turn.pluginDigest, cwd: input.cwd }),
+    helloPolicy: (nonce) => gen2HelloPolicy({ nonce, pluginDigest: input.turn.pluginDigest, cwd: input.cwd, relay: input.turn.relay }),
     protocol: OPENCODE2_PARITY_PROTOCOL,
     deliver: (prompt) => process.startRun(prompt),
     kill: () => { process.kill(); },

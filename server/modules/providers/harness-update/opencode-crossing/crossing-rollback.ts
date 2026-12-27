@@ -14,6 +14,7 @@
  * restored: the gen-2 writer keeps it current (ADR §4), so the live file already holds the
  * member's keys, and the snapshot copy would bring back a key the member removed since.
  */
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { isOpenCodeStoreMigrated } from '@/modules/providers/list/opencode/adapter/store-generation.js';
@@ -24,6 +25,7 @@ import type { HarnessSnapshotManifest, StoreBackupRecord, StoreSet } from '../sn
 import { enumerateStoreCoverage, OPENCODE_STORE } from '../snapshot/store-backup.js';
 
 import { serverDataHomeOverridden } from './crossing-deps.js';
+import { snapshotReadsMigratedStores, storeContract } from './store-contract.js';
 
 /** These checks are synchronous and run per store, so a locked one may not hold the server for long. */
 const LOCK_WAIT_MS = 200;
@@ -74,7 +76,22 @@ export function mayHoldMigratedStore(m: HarnessSnapshotManifest, home: string): 
 /** Refuse uncovered server stores for either scope, and migrated stores for binary-only rollback. */
 export function assertCrossingRollbackScope(m: HarnessSnapshotManifest, scope: 'binary' | 'binary+data', home: string): void {
   if (serverDataHomeOverridden(process.env, home)) throw snapshotError('CROSSING_UNAVAILABLE', { reason: 'data_home_override' });
-  if (scope === 'binary' && migratedStoreCount(m, home) > 0) throw snapshotError('CROSSING_ROLLBACK_NEEDS_DATA');
+  if (scope !== 'binary') return;
+  if (migratedStoreCount(m, home) > 0 && !snapshotReadsMigratedStores(m)) throw snapshotError('CROSSING_ROLLBACK_NEEDS_DATA');
+  assertReadableAfterRestore(m, home, []);
+}
+
+/* A mixed snapshot may leave converted stores live. No permission to replace them, and
+ * no downgrade to an unproven reader over them. Check this before asking and under the lease. */
+function assertReadableAfterRestore(m: HarnessSnapshotManifest, home: string, changing: StoreSet[]): void {
+  const changed = new Set(changing.map(pathOf));
+  const remaining = [...databaseSets(m), ...enumerateStoreCoverage([OPENCODE_STORE], home).sets];
+  for (const file of new Set(remaining.map(pathOf))) {
+    if (changed.has(file) || !fs.existsSync(file)) continue;
+    const contract = storeContract(file);
+    if (contract === 1 || (contract === 2 && snapshotReadsMigratedStores(m))) continue;
+    throw snapshotError('ROLLBACK_GENERATION_CHANGED');
+  }
 }
 
 /** What a data restore of a crossing does now, judged store by store. */
@@ -96,10 +113,11 @@ function planCrossingData(m: HarnessSnapshotManifest, dir: string, home: string)
   const converted = sets.filter((set) => isConvertedOrDamaged(pathOf(set)));
   const replaced = converted.filter((set) => {
     const copy = set.members[0].backupRel;
-    return copy !== null && !isMigrated(path.join(dir, copy));
+    return copy !== null && storeContract(path.join(dir, copy)) === 1;
   });
   const covered = new Set(sets.map(pathOf));
   const created = enumerateStoreCoverage([OPENCODE_STORE], home).sets.filter((set) => !covered.has(pathOf(set)) && isConvertedOrDamaged(pathOf(set)));
+  assertReadableAfterRestore(m, home, [...replaced, ...created]);
   return { replaced, created, alreadyMigrated: converted.length - replaced.length };
 }
 

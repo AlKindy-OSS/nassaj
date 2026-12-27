@@ -91,7 +91,7 @@ export const callKey = (sessionID, callId) => `${typeof sessionID === 'string' ?
 /**
  * A hello policy from its options: an object with `check(frame)`, or the OpenCode triple
  * `{ nonce, pluginDigest, protocol }` (every field must equal the per-turn value).
- * @returns {{ check: (frame: any) => { ok: true, reply?: object, state?: object } | { ok: false, code: string, detail?: object } }}
+ * @returns {{ check: (frame: any) => { ok: true, reply?: object, state?: object, acknowledgeRelay?: (attached: boolean) => void } | { ok: false, code: string, detail?: object } }}
  */
 export function normalizeHelloPolicy(policy) {
   if (policy && typeof policy.check === 'function') return policy;
@@ -141,8 +141,9 @@ export function createParityBroker({ engine, kill, onIncident, askMember = async
     kill();
   };
 
+  let acknowledgeRelay;
   function hello(frame) {
-    if (state.hello || state.refusal) {
+    if (state.hello || acknowledgeRelay || state.refusal) {
       state.refusal = BROKER_CODES.helloRefused;
       killFor(BROKER_CODES.helloRefused, { reason: 'second hello' });
       return { ok: false, code: BROKER_CODES.helloRefused };
@@ -153,9 +154,12 @@ export function createParityBroker({ engine, kill, onIncident, askMember = async
       killFor(result.code, result.detail ?? {});
       return { ok: false, code: result.code };
     }
-    state.hello = true;
     Object.assign(state, result.state ?? {});
-    onHello();
+    acknowledgeRelay = result.acknowledgeRelay;
+    if (!acknowledgeRelay) {
+      state.hello = true;
+      onHello();
+    }
     return { ok: true, ...(result.reply ?? {}) };
   }
 
@@ -412,6 +416,14 @@ export function createParityBroker({ engine, kill, onIncident, askMember = async
     const reply = (body) => ({ id: frame.id, ...body });
     switch (frame.type) {
       case 'hello': return reply(hello(frame));
+      case 'relay': {
+        if (!acknowledgeRelay || state.refusal || typeof frame.attached !== 'boolean') return reply({ ok: false });
+        acknowledgeRelay(frame.attached);
+        acknowledgeRelay = null;
+        state.hello = true;
+        onHello();
+        return reply({ ok: true });
+      }
       case 'pre': return reply(await pre(frame));
       case 'post': return reply(await post(frame));
       case 'scrub': return reply(await scrub(frame));

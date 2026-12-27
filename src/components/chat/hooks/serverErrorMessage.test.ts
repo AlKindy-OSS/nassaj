@@ -224,25 +224,18 @@ describe('B-1776 OpenCode parity runtime refusals are classified', () => {
   });
 });
 
-describe('ADR-268 an unsupported OpenCode version is refused', () => {
-  it.each([['ar', ar], ['en', en]] as const)('maps opencode_major_unsupported in %s', (_name, locale) => {
-    const code = 'opencode_major_unsupported';
-    const text = (locale.serverError as Record<string, string>)[code];
-    expect(text).toContain('OpenCode');
-    expect(text).not.toMatch(/OpenCode 1\b/u);
-    expect(text).toContain('OpenCode 2');
-    expect(text).toMatch(/unknown|غير معروف/u);
-    expect(resolveServerErrorMessage({ kind: 'error', code } as never, translate(locale)))
-      .toBe(`${text}. ${locale.serverError.codeLabel}: ${code}`);
-  });
-});
-
-describe('T-2255 an OpenCode that is not installed is not called unsupported', () => {
-  it.each([['ar', ar], ['en', en]] as const)('maps opencode_not_found in %s', (_name, locale) => {
-    const text = (locale.serverError as Record<string, string>).opencode_not_found;
-    expect(text).toMatch(/OpenCode/u);
-    expect(text).toMatch(/not found|غير موجود/u);
-    expect(resolveServerErrorMessage({ kind: 'error', code: 'opencode_not_found' } as never, translate(locale))).toContain(text);
+describe('OpenCode admission reports what failed in the current language', () => {
+  it.each([
+    ['opencode_not_found', /لم يُعثر.*OpenCode.*تثبيته/u, /OpenCode was not found.*installed/u],
+    ['opencode_runtime_incompatible', /توافق OpenCode.*الأذونات وحفظ المحادثات.*لم تبدأ/u, /OpenCode.*permissions.*saving conversations.*did not start/u],
+    ['opencode_probe_unavailable', /مخزن OpenCode.*أعد المحاولة/u, /OpenCode.*store.*Try again/u],
+  ] as const)('maps %s without requiring a version', (code, arabic, english) => {
+    for (const [locale, expected] of [[ar, arabic], [en, english]] as const) {
+      const message = resolveServerErrorMessage({ code }, translate(locale));
+      expect(message).toMatch(expected);
+      expect(message).not.toMatch(/OpenCode [0-9]/u);
+      expect(message).toContain(`${locale.serverError.codeLabel}: ${code}`);
+    }
   });
 });
 

@@ -11,7 +11,8 @@
  *   - a repoint waits while another live Claude process uses this config dir
  *     (a running session sees a repoint instantly);
  *   - repoint = symlink(tmp) + rename(tmp, link): atomic, never a window
- *     without a link. Sibling entries (e.g. `skills.bak-*`) are never read.
+ *     without a link (on Windows a moment without one, see replaceFolderLink).
+ *     Sibling entries (e.g. `skills.bak-*`) are never read.
  * The work runs under the per-user harness-files lock; when the lock is busy the
  * current link is kept and the next launch tries again.
  */
@@ -20,6 +21,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+import { replaceFolderLink } from '@/platform/shared-entry.js';
 
 import { tryWithHarnessFilesLockSync } from './harness-files-lock.js';
 import { resolveHarnessFilesMode } from './harness-files-mode.js';
@@ -90,7 +93,7 @@ export function repointSymlink(link: string, desired: string): RepointStatus {
   const tmp = path.join(path.dirname(link), `.${path.basename(link)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
   fs.symlinkSync(desired, tmp, 'junction'); // the type matters only on Windows
   try {
-    fs.renameSync(tmp, link);
+    replaceFolderLink(tmp, link);
   } catch (err) {
     fs.rmSync(tmp, { force: true });
     throw err;

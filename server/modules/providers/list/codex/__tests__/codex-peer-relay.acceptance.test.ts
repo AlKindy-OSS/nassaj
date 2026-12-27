@@ -51,7 +51,7 @@ const { isSessionVisibleToUser } = await import('@/modules/websocket/services/ch
 const relay = await import('@/modules/peer-relay/index.js');
 const { armCrossHarnessRelay } = relay;
 // eslint-disable-next-line boundaries/no-unknown -- the real run path under test.
-const { queryCodex } = await import('@/openai-codex.js');
+const { queryCodex, isCodexSessionActive, abortCodexSession } = await import('@/openai-codex.js');
 const { codexAppServerRuntime } = await import('../codex-app-server-run.js');
 const { setCodexRunPolicyForTests } = await import('../codex-run-policy.js');
 
@@ -115,12 +115,16 @@ const send = (message: string, extra: object = {}) => ({ relayCall: { tool: 'sen
   arguments: { to: 'nassaj:claude-target', message, ...extra } } });
 
 /** One Codex turn; its trace and what the member saw. */
-async function turn(steps: unknown[], options: Row = {}, userId = owner) {
+async function turn(steps: unknown[], options: Row = {}, userId = owner, onFrame?: (frame: Row) => void) {
   process.env.FAKE_CODEX_SCRIPT = fake.writeScript(steps);
   const seen = fake.trace().length;
   const frames: Row[] = [];
   const ws = { userId, isRunOutputRevoked: () => false, sendViewerFrames: () => {},
-    send: (m: unknown) => frames.push(typeof m === 'string' ? JSON.parse(m) : structuredClone(m)) };
+    send(m: unknown) {
+      const frame = typeof m === 'string' ? JSON.parse(m) : structuredClone(m);
+      frames.push(frame);
+      onFrame?.(frame);
+    } };
   await queryCodex('go', { cwd, projectPath: cwd, permissionMode: 'bypassPermissions', ...options }, ws);
   const trace = fake.trace().slice(seen) as Row[];
   const opened = trace.filter(row => row.method === 'thread/start' || row.method === 'thread/resume');
@@ -266,6 +270,52 @@ it('a late relay startup failure revokes only the attached server and reports it
   assert.ok(completed(frames));
 });
 
+for (const scenario of ['exhausted', 'peer-woken', 'stopped'] as const) {
+  it(`B-2270: Codex releases a human send only on the matching natural end (${scenario})`, async () => {
+    const { findCodexPeerSteerTarget } = await import('../codex-steer-adapter.js');
+    const { getMidTurnInjection, handleSessionSteer } = await import('@/modules/session-steer/index.js');
+    // eslint-disable-next-line boundaries/dependencies -- server-only descriptor created by the peer dispatcher.
+    const { createPeerDeliveryTurn } = await import('@/modules/peer-relay/peer-run.js');
+    const delivery = scenario === 'peer-woken' ? createPeerDeliveryTurn({ peerMessageId: 'pm_wake', chainId: 'pc_wake',
+      hop: 1, ref: 'WAKE', fromMode: 'bypass', wrapped: 'wakeup', onResult() {} }) : null;
+    const sessionId = (await turn([])).sessionId!;
+    const atCompletion: boolean[] = [];
+    const seen = fake.trace().length;
+    const ready = { notify: { method: 'mcpServer/startupStatus/updated',
+      params: { name: 'nassaj_relay', threadId: sessionId, status: 'ready' } } };
+    const next: ReturnType<typeof turn>[] = [];
+    const body = `new request after ${scenario}`;
+    let turnId: string | undefined;
+    const done = turn([ready, LIST, { hold: true }], { sessionId, [relay.PEER_DELIVERY_TURN]: delivery }, owner, frame => {
+      if (frame.kind !== 'complete') return;
+      atCompletion.push(isCodexSessionActive(sessionId));
+      if (turnId && frame.steerTurnId === turnId && frame.sessionId === sessionId) next.push(turn([send(body)], { sessionId }));
+    });
+    try {
+      await waitUntil(() => fake.trace().slice(seen).some(row => row.event === 'held'), 'live App Server');
+      const target = findCodexPeerSteerTarget(sessionId)!;
+      if (!delivery) target.peerRun.peerHop = 4;
+      turnId = getMidTurnInjection('codex')!.findRun(sessionId)!.turnId;
+      const result = handleSessionSteer({ sessionId, turnId, clientMsgId: `next-${scenario}`, text: body, autoSteer: true }, {
+        interactive: true, sessionOwner: () => owner, senderUserId: owner, isWritable: () => true, getSessionProvider: () => 'codex',
+        getDisplayName: () => 'owner',
+      });
+      assert.equal(result.code, 'peer_turn_active');
+      assert.equal(target.peerRun.peerHop, delivery?.hop ?? 4);
+      if (scenario === 'stopped') abortCodexSession(sessionId);
+    } finally {
+      fake.release();
+      await done;
+      await Promise.all(next);
+      fs.rmSync(path.join(fake.dir, 'release'), { force: true });
+    }
+    assert.equal(fake.trace().slice(seen).some(row => row.event === 'steer'), false);
+    assert.equal(next.length, scenario === 'stopped' ? 0 : 1);
+    assert.equal(rowOf(body)?.hop, scenario === 'stopped' ? undefined : 1, 'new turn starts a fresh relay chain');
+    if (scenario !== 'stopped') assert.deepEqual(atCompletion, [false]);
+  });
+}
+
 it('B-2259: a live App Server cannot take a report through an absent or revoked relay', async () => {
   const { findCodexPeerSteerTarget } = await import('../codex-steer-adapter.js');
   const sessionId = (await turn([])).sessionId!;
@@ -289,7 +339,7 @@ it('B-2259: a live App Server cannot take a report through an absent or revoked 
   }
 });
 
-it('the SDK fallback carries no relay tools and no token, and the turn still completes', async () => {
+it('a fallback with no authenticated tools/list closes its enrolment and reports missing tools', async () => {
   process.env.FAKE_RC_STATUS = 'enabled';
   const sdkBefore = sdkRuns.length;
   const { frames } = await turn([LIST]);
@@ -302,7 +352,7 @@ it('the SDK fallback carries no relay tools and no token, and the turn still com
   }
 });
 
-it('a verified member chat with SDK selected gets the relay, while fallback remains token-free', async () => {
+it('a verified member chat with SDK selected gets the relay, while an unready fallback reports loss', async () => {
   // eslint-disable-next-line boundaries/dependencies -- the isolated setting row.
   const { codexTransportDb } = await import('@/modules/database/repositories/codex-transport.db.js');
   const { SESSION_CONTROL_TURN } = await import('@/modules/session-control/index.js');

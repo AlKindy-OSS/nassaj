@@ -91,7 +91,7 @@ class Window {
       this.messages.push(message);
       work = work.then(() => this.#follow(message)).catch((error) => { this.#output += `\nWINDOW ${error.stack}`; });
     });
-    this.tell('hello', { protocol: 1, language });
+    this.tell('hello', { protocol: 1, language, elevated: false });
   }
 
   tell(type, fields = {}) {

@@ -21,7 +21,6 @@ import {
   PINNED_VENDOR_DIGESTS,
 } from '@/services/isolation/vendor-binary-integrity.js';
 import { appConfigDb } from '@/modules/database/index.js';
-import { changesOpenCodeGeneration, isOpenCodeCrossed } from '@/modules/providers/list/opencode/adapter/install-layout.js';
 import { HARNESS_BINARY_SPECS, HarnessBinaryUnresolvedError, toHarnessBinaryId } from '@/shared/harness-binaries.js';
 import { ALL_HARNESS_UPDATERS_OFF_ENV } from '@/shared/harness-updater-switches.js';
 
@@ -43,7 +42,6 @@ import {
   HARNESS_UPDATE_DESCRIPTORS,
   isVersionAdvance, parseVersionOutput, reviewedPinTarget,
   type HarnessDescriptor,
-  type HarnessLatestProbe,
 } from './descriptors.js';
 import { activeHarnessJobId, isHarnessLeased } from './lease.js';
 import { openCodeCrossingOffer } from './opencode-crossing/crossing-deps.js';
@@ -71,6 +69,8 @@ export const INSTALLED_TTL_MS = 60_000;
 export interface VersionStatusDeps {
   /** Reads `<cmd> <args>` and resolves its trimmed stdout (or null on failure). */
   runVersion?: (cmd: string, args: string[]) => Promise<string | null>;
+  /** Test seam for the installed binary and local store observations. */
+  ordinaryOpenCode?: () => Promise<boolean>;
   /** Fetches the npm `latest` dist-tag version for `pkg` (or null on failure). */
   fetchNpmLatest?: (pkg: string) => Promise<string | null>;
   /** Reads the `version` of a vendor release manifest (or null on failure). */
@@ -302,31 +302,31 @@ async function resolveLatest(
   return { version: cached?.version ?? null, stale: cached?.version != null };
 }
 
-/** The probe of the line `installed` is on: OpenCode 2 is published apart from OpenCode 1 (ADR-275 S4). */
-function latestProbeOf(descriptor: HarnessDescriptor, installed: string | null): HarnessLatestProbe {
-  const crossed = descriptor.majorCrossing === 'opencode-2' && isOpenCodeCrossed(installed);
-  return crossed ? { kind: 'npm', pkg: OPENCODE_GEN2_PACKAGE } : descriptor.latestProbe;
+/* Keep the snapshot runtime lazy: it depends on this module for latest-version reads. */
+async function ordinaryOpenCode(descriptor: HarnessDescriptor): Promise<boolean> {
+  try {
+    const { resolveSnapshotRuntime } = await import('./snapshot-runtime.js');
+    const { installedReadsMigratedStores, storesReadyForOrdinaryUpdate } = await import('./opencode-crossing/store-contract.js');
+    return await installedReadsMigratedStores(descriptor.resolveBinary()) && storesReadyForOrdinaryUpdate(resolveSnapshotRuntime());
+  } catch {
+    return false;
+  }
 }
 
-/**
- * Runs the latest probe of the installed line through the shared cache; null = no probe. A latest
- * of another OpenCode generation is no update of this one: no version, `newGeneration` set.
- */
+/** Resolve the same platform package for install, update and crossing, on every installed release. */
 async function probeLatest(
   descriptor: HarnessDescriptor,
   deps: VersionStatusDeps,
   now: () => number,
-  installed: string | null = null,
-): Promise<{ version: string | null; stale: boolean; newGeneration?: boolean } | null> {
-  const probe = latestProbeOf(descriptor, installed);
+): Promise<{ version: string | null; stale: boolean } | null> {
+  const probe = descriptor.majorCrossing === 'opencode-2'
+    ? { kind: 'npm' as const, pkg: OPENCODE_GEN2_PACKAGE } : descriptor.latestProbe;
   if (!probe) return null;
   if (probe.kind === 'reviewed-pin') return { version: reviewedPinTarget(), stale: false };
   if (probe.kind === 'release-manifest') {
     return resolveLatest(probe.url, deps.fetchManifestVersion ?? fetchPublishedVersion, now);
   }
-  const latest = await resolveLatest(probe.pkg, deps.fetchNpmLatest ?? defaultFetchNpmLatest, now);
-  const otherLine = descriptor.majorCrossing !== null && changesOpenCodeGeneration(installed, latest.version);
-  return otherLine ? { version: null, stale: false, newGeneration: true } : latest;
+  return resolveLatest(probe.pkg, deps.fetchNpmLatest ?? defaultFetchNpmLatest, now);
 }
 
 /**
@@ -335,8 +335,7 @@ async function probeLatest(
  * update service to name the target of a pinBreak ack (armed pin only).
  */
 export async function probeLatestVersion(descriptor: HarnessDescriptor): Promise<string | null> {
-  const installed = descriptor.majorCrossing === null ? null : await readInstalledHarnessVersion(descriptor.id);
-  const latest = await probeLatest(descriptor, testDeps ?? {}, Date.now, installed);
+  const latest = await probeLatest(descriptor, testDeps ?? {}, Date.now);
   return latest?.version ?? null;
 }
 
@@ -538,11 +537,12 @@ export async function getHarnessVersionStatus(
 
   const pinArmed = pinEnabled();
   const proofs = harnessProofDiagnostics(descriptor.id, installedVersion);
-  const crossingLatest = descriptor.majorCrossing === 'opencode-2' && !isOpenCodeCrossed(installedVersion)
+  const ordinary = descriptor.majorCrossing === null || await (deps.ordinaryOpenCode?.() ?? ordinaryOpenCode(descriptor));
+  const crossingLatest = !ordinary
     ? await resolveLatest(OPENCODE_GEN2_PACKAGE, deps.fetchNpmLatest ?? defaultFetchNpmLatest, now).catch(() => null)
     : null;
   const crossing = descriptor.majorCrossing === 'opencode-2'
-    ? openCodeCrossingOffer(installedVersion, crossingLatest?.stale ? null : crossingLatest?.version ?? null)
+    ? openCodeCrossingOffer(installedVersion, crossingLatest?.stale ? null : crossingLatest?.version ?? null, ordinary)
     : null;
   const annotated = {
     ...(descriptor.majorCrossing === 'opencode-2' ? withoutRestoreCompatible(base) : base),
@@ -581,8 +581,7 @@ export async function getHarnessVersionStatus(
   }
 
   // Only the individual migration takes a snapshot of each member's store.
-  // A legacy patch would leave the installed binary unable to start a chat.
-  if (descriptor.majorCrossing === 'opencode-2' && !isOpenCodeCrossed(installedVersion)) {
+  if (!ordinary) {
     return {
       ...annotated, state: crossing ? 'updatable' : 'unknown', installedVersion,
       latestVersion: crossing?.toVersion ?? null, upToDate: crossing ? false : null,
@@ -590,20 +589,9 @@ export async function getHarnessVersionStatus(
     };
   }
 
-  const latest = await probeLatest(descriptor, deps, now, installedVersion);
+  const latest = await probeLatest(descriptor, deps, now);
   if (latest) {
     const { version: latestVersion, stale } = latest;
-    if (latest.newGeneration) {
-      return {
-        ...annotated,
-        state: 'updatable',
-        installedVersion,
-        latestVersion: null,
-        upToDate: null,
-        updatable: false,
-        reason: 'new-generation',
-      };
-    }
     if (latestVersion === null) {
       // Probe failed with no cache: the newest release is unknown, but the
       // updater is idempotent, so the button stays offered (never guess a version).

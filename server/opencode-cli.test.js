@@ -14,7 +14,10 @@ import {
   sessionsDb,
   userDb,
 } from './modules/database/index.js';
-// The fake executable speaks the single-child protocol. Keep the real version gate.
+// A single-child fixture has no listener. The separate self-test suite exercises real serve + run.
+mock.module(new URL('./modules/providers/list/opencode/adapter/gen2/self-test.js', import.meta.url).href, {
+  namedExports: { runOpenCode2ParitySelfTest: async () => ({ verdict: 'passed', check: null }) },
+});
 mock.module(new URL('./modules/providers/list/opencode/adapter/gen2/index.js', import.meta.url).href, {
   namedExports: { OPENCODE_GEN2_ADAPTER: (await import('./modules/providers/list/opencode/adapter/__tests__/single-child.js')).fixtureAdapter },
 });

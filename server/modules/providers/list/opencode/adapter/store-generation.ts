@@ -1,18 +1,4 @@
-/**
- * ADR-268 §5: the one place that decides which reader serves a member's `opencode.db`, keyed
- * on the installed generation and the tables the database holds.
- *
- * | Installed | `session_v2` | Reader |
- * |---|---|---|
- * | 1 | no | gen 1 |
- * | 2 | no | gen 1 (crossed, no gen-2 turn yet: the legacy tables are current) |
- * | 2 | yes | gen 2 (migrated: the legacy tables are frozen and never read) |
- * | 1 | yes | none: `opencode_store_ahead_of_binary` (binary rolled back without the DB) |
- *
- * An unknown installed major (no binary, or a version not read yet) goes by the tables: the
- * newest store the database holds is the one its last writer kept current. A major above 2 has
- * no reader.
- */
+/** ADR-269: select a read-only view from the on-disk schema alone. */
 import fs from 'node:fs';
 
 import Database from 'better-sqlite3';
@@ -23,17 +9,11 @@ import { OPENCODE_GEN2_STORE_RELATIONS } from './gen2/store-relations.js';
 /** Typed refusal: the member's store was migrated by a newer OpenCode than the one installed. */
 export const OPENCODE_STORE_AHEAD_CODE = 'opencode_store_ahead_of_binary';
 
-/** Typed refusal: no reader exists for the installed major. */
-export const OPENCODE_STORE_UNSUPPORTED_CODE = 'opencode_major_unsupported';
-
 /** The table that marks a migrated (gen-2) store. */
 const GEN2_MARKER_TABLE = 'session_v2';
 
 /** How long a check waits for a locked store (the better-sqlite3 default). */
 const DEFAULT_LOCK_WAIT_MS = 5_000;
-
-/** The highest OpenCode major whose store this release reads. */
-const NEWEST_STORE_MAJOR = 2;
 
 /**
  * SQL relations in the gen-1 row shapes. Readers write `FROM ${relations.sessions} AS s`;
@@ -53,7 +33,7 @@ export interface OpenCodeStoreRelations {
 /** Which reader serves a database, or why none does. */
 export type OpenCodeStoreGeneration =
   | { generation: 1 | 2; relations: OpenCodeStoreRelations; refusal: null }
-  | { generation: null; relations: null; refusal: typeof OPENCODE_STORE_AHEAD_CODE | typeof OPENCODE_STORE_UNSUPPORTED_CODE };
+  | { generation: null; relations: null; refusal: typeof OPENCODE_STORE_AHEAD_CODE };
 
 const reader = (generation: 1 | 2): OpenCodeStoreGeneration => ({
   generation,
@@ -61,18 +41,42 @@ const reader = (generation: 1 | 2): OpenCodeStoreGeneration => ({
   refusal: null,
 });
 
-const refused = (refusal: typeof OPENCODE_STORE_AHEAD_CODE | typeof OPENCODE_STORE_UNSUPPORTED_CODE): OpenCodeStoreGeneration =>
+const refused = (refusal: typeof OPENCODE_STORE_AHEAD_CODE): OpenCodeStoreGeneration =>
   ({ generation: null, relations: null, refusal });
 
-/** ADR-268 §5 table: the reader for an installed major (null = unknown) and the DB's tables. */
+/* Keep the second argument of the public open call for existing callers; it has no admission role. */
+/** Select the newest known schema. Never fall back to a frozen table after migration. */
 export function resolveOpenCodeStoreGeneration(
-  installedMajor: number | null,
-  tables: ReadonlySet<string>,
+  _installedMajor: number | null, tables: ReadonlySet<string>,
 ): OpenCodeStoreGeneration {
-  const migrated = tables.has(GEN2_MARKER_TABLE);
-  if (installedMajor !== null && installedMajor > NEWEST_STORE_MAJOR) return refused(OPENCODE_STORE_UNSUPPORTED_CODE);
-  if (installedMajor !== null && installedMajor < NEWEST_STORE_MAJOR && migrated) return refused(OPENCODE_STORE_AHEAD_CODE);
-  return reader(migrated ? 2 : 1);
+  if ([...tables].some(name => /^session_v(?!2$)\d+$/u.test(name))) return refused(OPENCODE_STORE_AHEAD_CODE);
+  if (tables.has(GEN2_MARKER_TABLE)) {
+    return tables.has('session_message') && tables.has('session_part') ? reader(2) : refused(OPENCODE_STORE_AHEAD_CODE);
+  }
+  if (tables.has('session_part')) return refused(OPENCODE_STORE_AHEAD_CODE);
+  return !tables.size || tables.has('session') || tables.has('message') ? reader(1) : refused(OPENCODE_STORE_AHEAD_CODE);
+}
+
+/** Validate the column references without reading any member content. */
+function readable(db: Database.Database, generation: 1 | 2): boolean {
+  try {
+    if (generation === 1) return true;
+    db.prepare('SELECT id, parent_id, directory, title, time_created, time_updated FROM session_v2 LIMIT 0');
+    db.prepare('SELECT id, session_id, time_created, time_updated, type, data FROM session_message LIMIT 0');
+    db.prepare('SELECT ordinal, message_id, session_id, time_created, time_updated, data FROM session_part LIMIT 0');
+    return true;
+  } catch { return false; }
+}
+
+/* The schema for read-only historical extraction may be partial. Migration needs the full legacy relations. */
+/** Verify a legacy store before treating any backup as permission to migrate it. */
+export function isWritableLegacyStore(db: Database.Database): boolean {
+  try {
+    db.prepare('SELECT id, parent_id, directory, title, time_created, time_updated FROM session LIMIT 0');
+    db.prepare('SELECT id, session_id, time_created, time_updated, data FROM message LIMIT 0');
+    db.prepare('SELECT id, message_id, session_id, time_created, time_updated, data FROM part LIMIT 0');
+    return true;
+  } catch { return false; }
 }
 
 /** The tables of an open database. */
@@ -87,19 +91,19 @@ export type OpenCodeStoreHandle = { db: Database.Database; generation: 1 | 2; re
 /** The outcome of opening a store: open, or refused with the typed code (the DB is closed). */
 export type OpenCodeStoreOpening =
   | { ok: true; store: OpenCodeStoreHandle }
-  | { ok: false; refusal: typeof OPENCODE_STORE_AHEAD_CODE | typeof OPENCODE_STORE_UNSUPPORTED_CODE };
+  | { ok: false; refusal: typeof OPENCODE_STORE_AHEAD_CODE };
 
 /**
  * Opens `dbPath` read-only (never created) and picks its reader. Throws like `new Database`
  * when the file is missing or unreadable; a refusal closes the database before returning.
  */
-export function openOpenCodeStoreForMajor(dbPath: string, installedMajor: number | null): OpenCodeStoreOpening {
-  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+export function openOpenCodeStoreForMajor(dbPath: string, installedMajor: number | null, timeout = DEFAULT_LOCK_WAIT_MS): OpenCodeStoreOpening {
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout });
   try {
     const selected = resolveOpenCodeStoreGeneration(installedMajor, openCodeStoreTables(db));
-    if (selected.refusal !== null) {
+    if (selected.refusal !== null || !readable(db, selected.generation)) {
       db.close();
-      return { ok: false, refusal: selected.refusal };
+      return { ok: false, refusal: OPENCODE_STORE_AHEAD_CODE };
     }
     return { ok: true, store: { db, generation: selected.generation, relations: selected.relations } };
   } catch (error) {

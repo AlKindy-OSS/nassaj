@@ -32,9 +32,8 @@ import { assertModelRunActor } from './services/isolation/credential-actor.js';
 import { CREDENTIAL_REJECTED, refusedByOpenCodeEvent } from './services/isolation/credential-rejection.js';
 import { beginProviderRun } from './services/provider-run-presence.js';
 import { refuseSpawnIfHarnessUpdating } from './modules/providers/harness-update/spawn-admission.js';
-import { defaultRunVersion } from './modules/providers/harness-update/run-command.js';
 import { attachRelayToRun, readPeerDeliveryTurn, recordSessionMode } from './modules/peer-relay/index.js';
-import { freeOpenCodeRelayName, openCodeMcpNamesInUse } from './modules/providers/list/opencode/opencode-relay.js';
+import { freeOpenCodeRelayName, openCodeMcpNamesInUse, openCodeRelayGate } from './modules/providers/list/opencode/opencode-relay.js';
 import { resolveOpenCodeAdapter } from './modules/providers/list/opencode/opencode-version-gate.js';
 import { resolvedKnob } from './services/isolation/resolved-knob.js';
 import { sanitizeVendorAgentEnv } from './services/isolation/sanitize-vendor-agent-env.js';
@@ -365,11 +364,9 @@ async function spawnOpenCode(command, options = {}, ws) {
     }
   }
 
-  // B-2078 / ADR-268: the installed generation picks the adapter; an unsupported one is
-  // refused below, before any process starts.
-  const { adapter: openCode, refusal: majorRefusal } = await resolveOpenCodeAdapter({
+  // The isolated probe runs before any member home is opened.
+  const { adapter: openCode, refusal: runtimeRefusal, current } = await resolveOpenCodeAdapter({
     resolveBinary: resolveOpenCodeBinaryPath,
-    runVersion: defaultRunVersion,
   });
 
   return new Promise((resolve, reject) => {
@@ -425,6 +422,16 @@ async function spawnOpenCode(command, options = {}, ws) {
     // Aborting `relayStop` ends the token.
     let relayRun = null;
     const relayStop = new AbortController();
+    // A new chat has no id during discovery. Send the notice only after session_created.
+    let relayNoticePending = false;
+    const reportRelayLoss = () => {
+      if (!relayNoticePending || !capturedSessionId) return;
+      relayNoticePending = false;
+      ws.send(createNormalizedMessage({
+        kind: 'status', provider: 'opencode', sessionId: capturedSessionId, clientMsgId: options.clientMsgId,
+        text: 'تعذّر ربط أدوات الجلسات والتذكيرات لهذه الرسالة. / Session and reminder tools are unavailable for this turn.',
+      }));
+    };
     // T-1906: the sender's Token Plan key on a qwen-plan run (else null).
     let qwenPlanKey = null;
     // ADR-200 S8: the sender's Moonshot / DeepSeek key on a spawn-vendor run (else null).
@@ -546,6 +553,7 @@ async function spawnOpenCode(command, options = {}, ws) {
         }));
         reportLimits();
       }
+      reportRelayLoss();
     };
 
     /**
@@ -713,7 +721,7 @@ async function spawnOpenCode(command, options = {}, ws) {
       let parityPlugin;
       let windowsProtection;
       try {
-        if (majorRefusal) throw majorRefusal;
+        if (runtimeRefusal) throw runtimeRefusal;
         permissionLaunch = openCode.permissions.resolveLaunch(options, {
           userId: ws?.userId ?? null,
           cwd: workingDir,
@@ -745,13 +753,18 @@ async function spawnOpenCode(command, options = {}, ws) {
         reject(permissionError instanceof Error ? permissionError : new Error(String(permissionError)));
         return;
       }
+      const relayGate = openCode.launch.requiresRelayAck ? openCodeRelayGate(relayStop.signal, () => {
+        relayRun?.end();
+        relayNoticePending = true;
+        reportRelayLoss();
+      }) : undefined;
       if (openCode.launch.offersRelay) {
         relayRun = await attachRelayToRun({
           userId: ws?.userId ?? null, sessionId: sessionId || null, cwd: workingDir, permissionMode: permissionLaunch.claudeMode,
           delivery: peerDelivery, signal: relayStop.signal, foreignSenders: () => [],
+          onReady: relayGate?.onReady, onLost: relayGate?.onLost,
         });
         if (relayRun) ingestSecrets.push(relayRun.token);
-        // The last await: the spawn follows synchronously.
         if (ws?.runFenceRevoked) return endRevokedTurn();
       }
       // Resume case: the session id is known before the process runs, and
@@ -977,7 +990,8 @@ async function spawnOpenCode(command, options = {}, ws) {
       // `--pure`, `--command`, `--attach` and `--port` are never passed.
       openCode.launch.assertArgsAllowed(args);
       const mcpServers = openCode.launch.configuredMcpServers(openCodeConfigHomeOf(childEnv), childEnv.OPENCODE_CONFIG_CONTENT);
-      const relay = relayForTurn(relayRun, childEnv);
+      const relay = relayForTurn(relayRun, childEnv, relayGate);
+      if (relayRun && !relay) relayGate?.onLost();
       if (relay) mcpServers.push(relay.server);
       // A local-tier turn: the same L1 with the local block (task allow-list, webfetch deny)
       // moved last. opencode merges L1 in the config FILE's key order, so this protects only
@@ -990,7 +1004,9 @@ async function spawnOpenCode(command, options = {}, ws) {
       try {
         const mirrorHome = resolvedKnob(childEnv, 'XDG_DATA_HOME');
         // ADR-268 §5: a store migrated by a newer OpenCode than the installed one is refused.
-        openCode.store.assertTurnStore(path.join(mirrorHome, 'opencode', 'opencode.db'));
+        await openCode.store.assertTurnStore(path.join(mirrorHome, 'opencode', 'opencode.db'));
+        if (ws?.runFenceRevoked) return endRevokedTurn();
+        if (!current() || resolveOpenCodeBinaryPath() !== opencodeBinary) throw new Error('OpenCode changed before launch');
         // T-2260: the home may be newer than the server (a member added since).
         void noteTranscriptHome('opencode', path.join(mirrorHome, 'opencode'));
         parityPrepared = openCode.launch.prepareParityTurn({
@@ -1020,7 +1036,7 @@ async function spawnOpenCode(command, options = {}, ws) {
       // Detached: its own process group; fd 3 is the parity channel. The adapter lays out the
       // turn's processes; the prompt reaches OpenCode only after an accepted hello.
       ({ process: opencodeProcess, parityTurn } = openCode.launch.spawnTurn({
-        spawn: spawnFunction, binary: opencodeBinary, args, cwd: workingDir, env: childEnv, prepared: parityPrepared,
+        spawn: spawnFunction, binary: opencodeBinary, current, args, cwd: workingDir, env: childEnv, prepared: parityPrepared,
         turn: {
           pluginDigest: parityPlugin.hash, prompt: promptToSend,
           userText: command && command.trim() ? command.trim() : '', userId: ws?.userId ?? null, writer: ws,
@@ -1272,9 +1288,9 @@ function peerDeliveryRefused(sessionId, clientMsgId) {
  * @param {import('./modules/peer-relay/index.js').RelayRunAttachment|null} relayRun
  * @param {NodeJS.ProcessEnv} env the env the child will run with
  */
-function relayForTurn(relayRun, env) {
+function relayForTurn(relayRun, env, gate) {
   const names = relayRun ? openCodeMcpNamesInUse(openCodeConfigHomeOf(env), env.OPENCODE_CONFIG_CONTENT) : null;
-  return names ? { server: freeOpenCodeRelayName(names), url: relayRun.url, token: relayRun.token, toolNames: relayRun.toolNames } : null;
+  return names ? { server: freeOpenCodeRelayName(names), url: relayRun.url, token: relayRun.token, toolNames: relayRun.toolNames, gate } : null;
 }
 
 /** `$XDG_CONFIG_HOME/opencode` of the env the child actually runs with (throws when it has none). */

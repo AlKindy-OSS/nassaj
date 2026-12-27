@@ -105,6 +105,7 @@ function storeHasKey(dbPath: string, target: string): boolean {
 export function createOpenCode2Credentials(run: OpenCode2CliRunner = runOpenCode2Cli): OpenCodeCredentials {
   const call = async (at: OpenCodeCredentialTarget, sub: string[], rest: string[] = [], stdin?: string): Promise<string> => {
     if (!at.binary) throw writeFailed('opencode CLI not found');
+    await at.beforeCall?.(at.dataHome);
     const result = await run(at.binary, gen2StandaloneArgv(['auth', ...sub], rest), {
       dataHome: at.dataHome, configContent: CLI_CONFIG, stdin,
     });

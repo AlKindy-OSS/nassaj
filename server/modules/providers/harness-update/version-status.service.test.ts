@@ -38,6 +38,7 @@ const baseDeps = (over: Partial<VersionStatusDeps> = {}): VersionStatusDeps => (
   recoveryBlocked: () => false,
   pinEnabled: () => false,
   runVersion: async () => null,
+  ordinaryOpenCode: async () => false,
   fetchNpmLatest: async () => null,
   fetchManifestVersion: async () => null,
   versionLedger: memoryLedger(),
@@ -320,6 +321,7 @@ test('armed pin: a snapshot-backed pinned harness stays updatable (pinBreak ack 
   _resetLatestCache();
   const s = await getHarnessVersionStatus('opencode', baseDeps({
     runVersion: async () => '2.6.4',
+    ordinaryOpenCode: async () => true,
     pinEnabled: () => true,
   }));
   assert.equal(s!.updatable, true);

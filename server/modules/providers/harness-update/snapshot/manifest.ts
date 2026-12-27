@@ -12,7 +12,7 @@ import path from 'node:path';
 
 import { writeFileAtomic } from './durable-fs.js';
 import { snapshotError } from './errors.js';
-import { assertHarnessId, assertJobId } from './paths.js';
+import { assertHarnessId, assertJobId, harnessSnapshotDir } from './paths.js';
 
 /** Current manifest schema. */
 export const MANIFEST_SCHEMA = 1;
@@ -37,6 +37,8 @@ export type LinkMode = 'hardlink' | 'copy';
 
 /** Version facts of the live binary (`from` before the update, `to` after). */
 export interface VersionFacts {
+  /** Synthetic parity and store checks passed for these exact OpenCode bytes. */
+  openCodeContract?: 'session_v2';
   version: string | null;
   binarySha256: string | null;
   treeSha256: string | null;
@@ -89,6 +91,8 @@ export interface StoreSetMember {
 
 /** A SQLite database and its sidecars, backed up as one unit. */
 export interface StoreSet {
+  /** Identity of the original SQLite file and WAL before an authorized migration copy. */
+  sourceIdentity?: string;
   id: string;
   storeId: string;
   dir: string;
@@ -237,6 +241,7 @@ function safeRel(v: unknown): void {
 
 function checkVersionFacts(v: unknown): void {
   const f = obj(v);
+  if (f.openCodeContract !== undefined && f.openCodeContract !== 'session_v2') fail();
   nullableStr(f.version);
   nullableStr(f.binarySha256);
   nullableStr(f.treeSha256);
@@ -277,6 +282,7 @@ function checkBinary(v: unknown): void {
 function checkSet(v: unknown): void {
   const s = obj(v);
   str(s.id);
+  if (s.sourceIdentity !== undefined && !/^[0-9a-f]{64}$/u.test(str(s.sourceIdentity))) fail();
   str(s.storeId);
   absPath(s.dir);
   if (str(s.base).includes('/')) fail();
@@ -367,4 +373,26 @@ export function validateManifest(raw: unknown): HarnessSnapshotManifest {
   checkStores(m.stores);
   checkRestore(m.restore);
   return m as unknown as HarnessSnapshotManifest;
+}
+
+/** A manifest found on disk (or the fact that it could not be read). */
+export type FoundManifest =
+  | { dir: string; manifest: HarnessSnapshotManifest }
+  | { dir: string; manifest: null };
+
+/** Every job dir of `harness`, oldest first; unreadable manifests are reported, not thrown. */
+export function listHarnessManifests(root: string, harness: string): FoundManifest[] {
+  const hdir = harnessSnapshotDir(root, harness);
+  if (!fs.existsSync(hdir)) return [];
+  const found: FoundManifest[] = fs.readdirSync(hdir, { withFileTypes: true })
+    .filter((e) => e.isDirectory())
+    .map((e) => {
+      const dir = path.join(hdir, e.name);
+      try {
+        return { dir, manifest: loadManifest(dir) };
+      } catch {
+        return { dir, manifest: null };
+      }
+    });
+  return found.sort((a, b) => (a.manifest?.createdAt ?? 0) - (b.manifest?.createdAt ?? 0));
 }

@@ -238,6 +238,8 @@ test('qa 1: nassaj-core dist hooks.json verbatim — every guard is trusted, the
   assert.ok(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8').startsWith(MEMBER));
   assert.equal(fs.statSync(path.join(codexHome, 'config.toml')).mode & 0o777, 0o640);
   assert.ok(cli.runs.args[0].includes('analytics.enabled=false'), 'the lookup runs with analytics off');
+  assert.ok(cli.runs.args.every((args) => args.includes('features.statsig_gates=false')), 'no experiment fetch on either lookup');
+  assert.ok(cli.runs.args.every((args) => args.includes('features.api_key_model_discovery=false')), 'no model discovery on either lookup');
 });
 
 test('qa 2: a tagged command not in the dist form is never trusted', async () => {

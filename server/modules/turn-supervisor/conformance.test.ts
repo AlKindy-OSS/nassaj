@@ -171,7 +171,6 @@ function extendedCliHarness(provider: ExtendedCliProvider) {
   const calls: string[] = [];
   const adapter = createExtendedCliAdapter(provider, {
     executableProbe: async () => true,
-    versionProbe: async () => 'opencode v2.6.7',
     opencodeCapabilityProbe: async () => true,
     resolveEnv: () => ({}), createRoleHome: async () => fakeRole, cleanupRoleHome: async () => {},
     spawnCapture: async ({ args }) => {

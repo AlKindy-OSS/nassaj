@@ -62,6 +62,8 @@ class Program {
     });
   }
 
+  get pid() { return this.#child.pid; }
+
   /** What the window itself wrote about this start: `{what, detail}`. */
   notes() {
     const text = readLog(this.#log);

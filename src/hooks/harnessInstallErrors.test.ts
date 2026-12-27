@@ -9,6 +9,13 @@ const t = (key: string) => `T:${key}`;
 const ARABIC = /[\u0600-\u06FF]/;
 
 describe('install error sentences', () => {
+  it('does not require a minimum installer version', () => {
+    expect(HARNESS_INSTALL_ERROR_CODES).not.toContain('version_too_old');
+    for (const locale of [arSettings, enSettings]) {
+      expect(locale.harnessInstall.error).not.toHaveProperty('version_too_old');
+    }
+  });
+
   it.each(HARNESS_INSTALL_ERROR_CODES)('%s has its own sentence in both languages', (code) => {
     const ar = (arSettings.harnessInstall.error as Record<string, string>)[code];
     const en = (enSettings.harnessInstall.error as Record<string, string>)[code];

@@ -334,6 +334,7 @@ import { createProjectVisibilityRouter } from './modules/projects/project-visibi
 import { wireAgyAcpLifecycle } from './modules/providers/list/antigravity/agy-acp-lifecycle.js';
 import { agyBinaryIdentity, isAgyAcpEnabled, shutdownAgyAcp } from './modules/providers/list/antigravity/agy-acp-runner.js';
 import { prewarmAgyRunPolicy } from './modules/providers/list/antigravity/agy-run-policy.js';
+import { stopCodexSdkRetries } from './modules/providers/list/codex/codex-sdk-relay.js';
 import { stopCodexAppServerRuns } from './modules/providers/list/codex/codex-app-server-run.js';
 import { isProjectVisible, coerceUserId } from './modules/projects/index.js';
 import { filterBrowsableWorkspaceDirs, isWorkspaceDirBrowsable } from './modules/projects/services/workspace-browse-visibility.service.js';
@@ -5330,6 +5331,7 @@ async function startServer() {
             // then resume while other work keeps the server up, and stop for good once
             // only scheduled turns remain. Each step is isolated (review M5).
             onDrainStart: () => runDrainStartSteps([
+                ['codex-sdk-retries', stopCodexSdkRetries],
                 // Grace: SCHEDULED_DRAIN_GRACE_MS (120 s), the service default.
                 ['scheduled-messages', () => scheduledMessagesService.enterDrainMode({
                     hasOtherBlockers: () => hasBlockersBeyond(drainBlockingSessions(), scheduledMessagesService.drainSessionTurnIds()),

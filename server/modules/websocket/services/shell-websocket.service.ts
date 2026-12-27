@@ -36,6 +36,7 @@ import {
   registerManagedClaudeTerminal,
   revokeManagedClaudeTerminal,
 } from '@/services/isolation/managed-claude-launch-broker.js';
+import { holdClaudeHome } from '@/services/isolation/claude-homes-in-use.js';
 import { usesWindowsTerminal, windowsTerminalLaunch } from '@/services/isolation/windows-terminal.js';
 import { resolveCagedLaunch } from '@/services/isolation/provider-cage-wiring.js';
 import { buildShellErrorFrame, sanitizeTerminalText } from '@/modules/websocket/services/shell-error-frame.js';
@@ -1595,6 +1596,7 @@ export function handleShellConnection(
           })
           : null;
 
+        if (openCode) await openCode.checkStore(terminalEnv);
         let writerLease: ShellWriterLease;
         try {
           const acquiredLease = dependencies.acquireWriterLease('managed-pty', { username: userName });
@@ -1841,7 +1843,9 @@ export function handleShellConnection(
         // which a later spawn on the same socket reassigns; the old PTY's exit
         // must never release or delete the newer session under the same key.
         const exitingPty = shellProcess;
+        const releaseClaudeHome = holdClaudeHome(terminalEnv.CLAUDE_CONFIG_DIR);
         shellProcess.onExit((exitCode) => {
+          releaseClaudeHome();
           if (!ptySessionKey) {
             return;
           }

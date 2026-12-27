@@ -9,7 +9,7 @@ import path from 'node:path';
 import { after, mock, test } from 'node:test';
 
 import { onSimulatedWindows } from './__tests__/simulated-windows.js';
-import { linkLeadsTo, refreshReadOnlyCopy, shareEntryOnWindows } from './shared-entry.js';
+import { linkLeadsTo, refreshReadOnlyCopy, replaceFolderLink, shareEntryOnWindows } from './shared-entry.js';
 
 const isWindows = process.platform === 'win32';
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'windows-links-')));
@@ -53,6 +53,53 @@ test('a junction is recognised by the folder it leads to', () => asOrdinaryUser(
     assert.deepEqual(fs.readdirSync(home).sort(), ['kept', 'new']);
     fs.symlinkSync(path.join(root, 'nowhere'), link, 'junction');
     assert.equal(linkLeadsTo(link, home), false, 'a dead link');
+}));
+
+test('a junction is pointed at another folder, and neither folder loses anything', async () => {
+    // Elsewhere the refusal that Windows may give is imitated.
+    const renameSync = fs.renameSync.bind(fs);
+    const refusing = isWindows ? null : mock.method(fs, 'renameSync', (from, to) => {
+        if (fs.lstatSync(to, { throwIfNoEntry: false })?.isSymbolicLink()) throw Object.assign(new Error('EPERM: rename'), { code: 'EPERM' });
+        renameSync(from, to);
+    });
+    try {
+        await asOrdinaryUser(() => {
+            const { home, other, tree, link } = linked('replaced');
+            for (const target of [other, home]) {
+                const staged = path.join(tree, 'staged');
+                fs.symlinkSync(target, staged, 'junction');
+                replaceFolderLink(staged, link);
+                assert.equal(linkLeadsTo(link, target), true);
+            }
+            assert.deepEqual([fs.readdirSync(tree), read(home, 'kept'), read(other, 'kept')], [['link'], 'kept', 'kept']);
+        });
+    } finally {
+        refusing?.mock.restore();
+    }
+});
+
+test('a rename that fails after the old junction went brings it back and reports that failure', () => asOrdinaryUser(() => {
+    const { home, other, tree, link } = linked('restored');
+    const staged = path.join(tree, 'staged');
+    fs.symlinkSync(other, staged, 'junction');
+    const held = Object.assign(new Error('EPERM: rename'), { code: 'EPERM' });
+    const rename = mock.method(fs, 'renameSync', () => { throw held; });
+    const warn = mock.method(console, 'warn', () => {});
+    try {
+        assert.throws(() => replaceFolderLink(staged, link), (error) => error === held);
+        assert.equal(linkLeadsTo(link, home), true);
+        const noLink = mock.method(fs, 'symlinkSync', () => { throw new Error('no new junction'); });
+        try {
+            assert.throws(() => replaceFolderLink(staged, link), (error) => error === held, 'a failed restore hides nothing');
+        } finally {
+            noLink.mock.restore();
+        }
+        assert.equal(warn.mock.callCount(), 1);
+        assert.deepEqual([read(home, 'kept'), read(other, 'kept')], ['kept', 'kept']);
+    } finally {
+        rename.mock.restore();
+        warn.mock.restore();
+    }
 }));
 
 test('removing a folder removes its junction and never what it leads to', () => asOrdinaryUser(async () => {

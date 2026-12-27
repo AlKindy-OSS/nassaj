@@ -1,13 +1,17 @@
 // T-1873: harness CLIs resolve to sandbox stubs, never the host's installs.
 import '../../../shared/__tests__/stub-harness-binaries.js';
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { after, describe, it } from 'node:test';
+import { initializeDatabase, closeConnection } from '@/modules/database/index.js';
 
 import { TurnAdapterRegistry } from './registry.js';
 import {
   createExtendedCliAdapter, extendedCliAdapterInternals, isSpawnOnlyOpenCodeModel,
 } from './extended-cli-adapter.js';
 import type { EphemeralRoleHome, IsolatedCliProcessSpec } from './isolated-cli-cage.js';
+
+await initializeDatabase();
+after(closeConnection);
 
 const ROLE: EphemeralRoleHome = Object.freeze({
   id: 'role-test', directory: '/var/tmp/nassaj-turn-supervisor-roles/role-test',
@@ -30,7 +34,6 @@ describe('extended CLI mechanical adapters', () => {
       let cleaned = false;
       const adapter = createExtendedCliAdapter(provider, {
         executableProbe: async () => true,
-        versionProbe: async () => 'opencode v2.6.7',
         opencodeCapabilityProbe: async () => true,
         resolveEnv: () => ({ PROVIDER_SECRET: 'server-only' }),
         createRoleHome: async () => ROLE,
@@ -71,9 +74,9 @@ describe('extended CLI mechanical adapters', () => {
     });
   }
 
-  it('fails closed without a reported version or a successful prior probe', async () => {
+  it('fails closed without a successful prior probe', async () => {
     const common = {
-      executableProbe: async () => true, versionProbe: async () => '',
+      executableProbe: async () => false,
       opencodeCapabilityProbe: async () => true, resolveEnv: () => ({}),
       createRoleHome: async () => ROLE, cleanupRoleHome: async () => {},
       spawnCapture: async () => ({ code: 0, stdout: 'answer', stderr: '' }),
@@ -89,8 +92,7 @@ describe('extended CLI mechanical adapters', () => {
   it('ADR-152 A1 §3.5: with the default (gated) env an unlinked member\'s cell does not probe', async () => {
     for (const provider of ['opencode'] as const) {
       const options = {
-        binary: '/fake/bin', executableProbe: async () => true,
-        versionProbe: async () => 'opencode v2.6.7',
+        executableProbe: async () => true,
         opencodeCapabilityProbe: async () => true,
       };
       assert.equal(await createExtendedCliAdapter(provider, options).probe({ provider, userId: 1 }), false, provider);
@@ -100,23 +102,18 @@ describe('extended CLI mechanical adapters', () => {
     }
   });
 
-  it('requires a supported OpenCode release and a successful capability probe', async () => {
-    const make = (versionProbe: () => Promise<string>, executableProbe = async () => true, capable = true) =>
+  it('requires the actual OpenCode capabilities regardless of the version', async () => {
+    const make = (executableProbe = async () => true, capable = true) =>
       createExtendedCliAdapter('opencode', {
-        binary: '/fake/opencode', executableProbe, versionProbe, opencodeCapabilityProbe: async () => capable,
+        executableProbe, opencodeCapabilityProbe: async () => capable,
         resolveEnv: () => ({}),
         createRoleHome: async () => ROLE, cleanupRoleHome: async () => {},
         spawnCapture: async () => ({ code: 0, stdout: 'answer', stderr: '' }),
       });
-    for (const version of ['opencode v2.6.7', '2.0.0']) {
-      assert.equal(await make(async () => version).probe({ provider: 'opencode', userId: 1 }), true, version);
-    }
-    for (const version of ['', '1.18.32', 'opencode v1.19.6', '3.0.0', 'usage 2.6.7']) {
-      assert.equal(await make(async () => version).probe({ provider: 'opencode', userId: 1 }), false, version);
-    }
-    const missing = make(async () => 'opencode v2.6.7', async () => false);
+    assert.equal(await make().probe({ provider: 'opencode', userId: 1 }), true);
+    const missing = make(async () => false);
     assert.equal(await missing.probe({ provider: 'opencode', userId: 1 }), false);
-    const incapable = make(async () => 'opencode v2.6.7', async () => true, false);
+    const incapable = make(async () => true, false);
     assert.equal(await incapable.probe({ provider: 'opencode', userId: 1 }), false, 'capability probe fails closed');
     await assert.rejects(incapable.invoke({
       provider: 'opencode', userId: 1, model: 'x', prompt: 'x', persist: false, writer: { capture() {} },
@@ -146,7 +143,7 @@ describe('extended CLI mechanical adapters', () => {
   it('never falls back on effects, cancellation, launch failure, or empty response', async () => {
     const controller = new AbortController(); controller.abort();
     const adapter = createExtendedCliAdapter('opencode', {
-      executableProbe: async () => true, versionProbe: async () => 'opencode v2.6.7',
+      executableProbe: async () => true,
       opencodeCapabilityProbe: async () => true, resolveEnv: () => ({}),
       createRoleHome: async () => ROLE, cleanupRoleHome: async () => {},
       spawnCapture: async () => ({ code: 0, stdout: '', stderr: '' }),
@@ -162,7 +159,7 @@ describe('extended CLI mechanical adapters', () => {
   async function probedOpencodeCell(env: NodeJS.ProcessEnv, stderr = '', code = 0) {
     const seen = { spawned: false, roleCreated: false, model: '' };
     const adapter = createExtendedCliAdapter('opencode', {
-      env, executableProbe: async () => true, versionProbe: async () => 'opencode v2.6.7',
+      env, executableProbe: async () => true,
       opencodeCapabilityProbe: async () => true,
       resolveEnv: () => ({}), turnSecrets: () => ['grantor-deepseek-key-0001'],
       createRoleHome: async () => { seen.roleCreated = true; return ROLE; }, cleanupRoleHome: async () => {},

@@ -160,4 +160,5 @@ export {
   sendSessionAgentsSnapshot,
 } from './services/session-agents/session-agents.service.js';
 export { readSessionWorkflowAgents } from './services/session-agents/workflow-agents.adapter.js';
-export { isSupportedOpenCodeVersion, admitOpenCodeTerminal } from './list/opencode/opencode-version-gate.js';
+export { openCodeFileIdentity } from './list/opencode/adapter/installed-version.js';
+export { admitOpenCodeTerminal } from './list/opencode/opencode-version-gate.js';

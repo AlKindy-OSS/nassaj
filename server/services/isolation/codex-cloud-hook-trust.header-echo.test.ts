@@ -219,7 +219,8 @@ test('the trust lookup of a member home with a login contacts nothing', { skip: 
   assert.deepEqual(strayAttempts(lookup.attempts, ECHO), [], 'no attempt from the lookup run');
   // Already trusted: the next server process asks the CLI once more and rewrites nothing.
   const before = fs.statSync(path.join(sb.codexHome, 'config.toml')).mtimeMs;
-  trustInNetns(sb, 'lookup-again');
+  const again = trustInNetns(sb, 'lookup-again');
+  assert.deepEqual(strayAttempts(again.attempts, ECHO), [], 'no attempt when confirming existing trust');
   assert.equal(fs.statSync(path.join(sb.codexHome, 'config.toml')).mtimeMs, before);
 });
 

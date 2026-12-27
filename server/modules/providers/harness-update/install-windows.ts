@@ -84,7 +84,6 @@ const DID_NOT_START: ReadonlySet<HarnessInstallJobErrorCode> = new Set(['program
 
 /** The job code of a cause that the shared steps report under a broader code. */
 function codeOfCause(cause: string): HarnessInstallJobErrorCode | undefined {
-  if (cause === 'below_min_signed') return 'version_too_old';
   if (cause === 'ENOSPC') return 'insufficient_space';
   if (HELD_CAUSES.has(cause)) return 'file_held';
   if (DOWNLOAD_CAUSES.has(cause) || /^(?:E(?:CONN|HOST|NET|TIMEDOUT|NOTFOUND|AI_)|UND_ERR)/u.test(cause)) return 'download_failed';
@@ -122,8 +121,6 @@ const SENTENCES: Readonly<Partial<Record<HarnessInstallJobErrorCode, Sentence>>>
     'لم يُجب Windows PowerShell، فتعذّر التحقق من توقيع البرنامج ولم يُثبَّت شيء.'),
   file_held: say('Another program, often an antivirus, kept holding a file. Wait a minute and try again.',
     'برنامج آخر، وغالباً مضاد الفيروسات، ظلّ ممسكاً بملف. انتظر دقيقة ثم أعد المحاولة.'),
-  version_too_old: say('The version the vendor offers now is older than Nassaj can run safely, so it was not downloaded.',
-    'الإصدار الذي تعرضه الشركة الآن أقدم مما يشغّله نسّاج بأمان، فلم يُنزَّل.'),
   program_blocked: say('Windows did not let the program start. A rule of your organisation or an antivirus may block it.',
     'لم يسمح ويندوز بتشغيل البرنامج. قد تمنعه سياسة جهة العمل أو مضاد الفيروسات.'),
   processor_unsupported: say('This program needs a processor with AVX2, and this computer has none.',

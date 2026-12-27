@@ -2968,13 +2968,16 @@ async function spawnClaudeSideQuery(params = {}, callbacks = {}) {
     // fork actually receives; the raw `prompt` guard above stays the empty-question
     // gate. Framing is guidance only — it changes no permission.
     const framedPrompt = frameBtwPrompt(prompt);
-    queryInstance = query({ prompt: windowsClaude ? windowsClaude.prompt(framedPrompt) : framedPrompt, options: sdkOptions });
+    const sidePrompt = windowsClaude ? redaction.holdPrompt(windowsClaude.prompt(framedPrompt)) : framedPrompt;
+    queryInstance = query({ prompt: sidePrompt, options: sdkOptions });
+    const pending = windowsClaude ? new AbortController() : null;
 
     // A-1: hand the caller an interrupt handle now that the fork exists, so a
     // socket close can tear it down mid-flight. Best-effort — interrupt failures
     // are swallowed (the generator + GC still reap the child).
     onStarted({
       interrupt: () => {
+        pending?.abort();
         if (queryInstance && typeof queryInstance.interrupt === 'function') {
           queryInstance.interrupt().catch(() => {});
         }
@@ -2984,6 +2987,7 @@ async function spawnClaudeSideQuery(params = {}, callbacks = {}) {
     // Hard lifetime cap: on overrun, mark failed and interrupt the fork.
     if (timeoutMs > 0) {
       timeoutHandle = setTimeout(() => {
+        pending?.abort();
         finish(onError, 'sdk_error', 'Side query timed out.');
         if (queryInstance && typeof queryInstance.interrupt === 'function') {
           queryInstance.interrupt().catch(() => {});
@@ -2992,6 +2996,7 @@ async function spawnClaudeSideQuery(params = {}, callbacks = {}) {
       timeoutHandle.unref?.();
     }
 
+    if (windowsClaude) await redaction.confirmHooks(queryInstance, pending.signal);
     let emittedText = false;
     // B-270: accumulate the full answer as it streams so the terminal onComplete
     // (and thus the `btw-complete` frame) can carry it. This makes the final text
@@ -3134,7 +3139,7 @@ async function spawnClaudeSideQuery(params = {}, callbacks = {}) {
     if (isResumeSessionMissingError(msg)) {
       finish(onError, 'session_not_found', 'The session could not be resumed.');
     } else if (error?.code === 'CREDENTIAL_NOT_LINKED' || isClaudeRedactionRefusal(error)) {
-      // ADR-152 A1 §3.5: the run profile's gate refused, or T-2273: the redaction gate; nothing was spawned.
+      // ADR-152 A1 §3.5: the run profile's gate refused, or T-2273: the redaction gate.
       finish(onError, error.code, msg, error.reason ? { reason: error.reason } : undefined);
     } else {
       finish(onError, 'sdk_error', msg);
@@ -3722,7 +3727,7 @@ async function loadMcpConfig(cwd, configDir) {
  * another member's. Never in plan mode, never without a persisted session.
  * An admitted steer changes no tool permission (ADR-250).
  */
-function armSteerRun({ ws, sdkOptions, sessionIdRef, sendAndBuffer, injectionArmed, onQueued }) {
+function armSteerRun({ ws, sdkOptions, sessionIdRef, sendAndBuffer, injectionArmed, onQueued, peerRun }) {
   const starterUserId = ws?.userId;
   if (!Number.isInteger(starterUserId) || sdkOptions.permissionMode === 'plan'
     || sdkOptions.persistSession === false) return null;
@@ -3730,7 +3735,7 @@ function armSteerRun({ ws, sdkOptions, sessionIdRef, sendAndBuffer, injectionArm
   // the pinned reader, authorised as the starter (no project-derived fallback).
   const scanner = createTranscriptScanner(steerTranscriptOpener(() => sessionIdRef() || '', starterUserId));
   return createSteerRun({
-    sessionId: sessionIdRef, turnId: crypto.randomUUID(), starterUserId,
+    sessionId: sessionIdRef, turnId: crypto.randomUUID(), starterUserId, peerRun,
     permissionMode: () => sdkOptions.permissionMode || 'default',
     injectionArmed,
     onQueued: (item) => { void scanner.mark(item.uuid); onQueued?.(); },
@@ -3774,6 +3779,8 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     : {};
   let turnStartedAt = null;
   let sawSuccessfulResult = false;
+  let lastTopLevelResultSucceeded = false;
+  let deferredCompletion = null;
   const permissionExecution = options.permissionExecution;
   let permissionConsumed = false;
   let permissionStarted = false;
@@ -4899,7 +4906,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     }
 
     steerRun = armSteerRun({
-      ws, sdkOptions, sessionIdRef: () => capturedSessionId || sessionId || null,
+      ws, sdkOptions, peerRun, sessionIdRef: () => capturedSessionId || sessionId || null,
       sendAndBuffer: (payload) => bufferThenSend(ws, capturedSessionId || sessionId || null, payload),
       injectionArmed: () => steerInjectionArmed,
       // M2: a steer landing while a close is ARMED (the run went quiet) must
@@ -5213,7 +5220,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       // ADR-248 (qa r1 M1): the grant relaunch's resume is synthetic, never a human message.
       synthetic: Boolean(peerDelivery) || options[GRANT_RELAUNCH_OPTION] === true,
     });
-    const makePromptStream = receiptPrompt.make;
+    const makePromptStream = windowsClaude ? () => redaction.holdPrompt(receiptPrompt.make()) : receiptPrompt.make;
     // ADR-173 qa condition 2: never spawn a CLI that could not register on its session,
     // nor one whose launch was cancelled (qa r2 #1: revoked = treated as a stop).
     if (launchReservations.isRevoked(runToken)) {
@@ -5287,6 +5294,8 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
         delete process.env.CLAUDE_CODE_STREAM_CLOSE_TIMEOUT;
       }
     }
+
+    if (windowsClaude) await redaction.confirmHooks(queryInstance, runAbortController.signal);
 
     // Track the query instance for abort capability
     const reportLimits = () => sendExecutionLimits(ws, { sessionId: capturedSessionId, ...clientMsgIdField },
@@ -5609,7 +5618,13 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       // T-1903: an injected message can start another invocation after a
       // `result`, and a `result` settles every injection yielded before it.
       if (steerRun?.everInjected()) continuationPossible = true;
-      if (steerRun && message.type === 'result' && !message.parent_tool_use_id) steerRun.onResult(message);
+      // A continuation needs its own success. A truncated invocation cannot reuse an earlier result.
+      if (!message.parent_tool_use_id && (wakeState.firedCommandUuid || message.type === 'assistant'
+        || message.type === 'user' || message.type === 'stream_event')) lastTopLevelResultSucceeded = false;
+      if (steerRun && message.type === 'result' && !message.parent_tool_use_id) {
+        lastTopLevelResultSucceeded = message.subtype === 'success' && message.is_error === false;
+        steerRun.onResult(message);
+      }
       const steerEcho = message.type === 'user' ? steerRun?.findByUuid(message.uuid) ?? null : null;
 
       // Transform and normalize message via adapter
@@ -5922,8 +5937,19 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     // T-1903: a steered run may produce several `result`s; the aggregate rides the terminal frame.
     const steerUsage = steerRun?.everInjected() ? { runUsage: steerRun.usage() } : {};
     const pendingWorkflowIds = [...unresolvedWorkflows];
-    sendAndBuffer(createNormalizedMessage({ kind: 'complete', exitCode: 0, isNewSession: !sessionId && !!command, sessionId: capturedSessionId, provider: 'claude', pendingWorkflows: pendingWorkflowIds.length, pendingWorkflowIds, ...clientMsgIdField, ...durableTiming, ...steerUsage }));
-    announceUnresolvedWorkflows(capturedSessionId || sessionId, pendingWorkflowIds, sendAndBuffer);
+    const complete = (released) => {
+      const completedSteer = released ? { steerTurnId: steerRun.turnId } : {};
+      sendAndBuffer(createNormalizedMessage({ kind: 'complete', exitCode: 0, isNewSession: !sessionId && !!command,
+        sessionId: capturedSessionId, provider: 'claude', pendingWorkflows: pendingWorkflowIds.length, pendingWorkflowIds,
+        ...clientMsgIdField, ...durableTiming, ...steerUsage, ...completedSteer }));
+      announceUnresolvedWorkflows(capturedSessionId || sessionId, pendingWorkflowIds, sendAndBuffer);
+    };
+    // B-2270: only a proven final answer may release a new send, after the run lets go of its lock.
+    if (steerRun?.hasDeferredAutoSteer() && turnAnswered && lastTopLevelResultSucceeded && !accountRefused && !grantAuthRejected) {
+      deferredCompletion = complete;
+    } else {
+      complete(false);
+    }
     // ADR-041: terminal state — flip the single source of truth to inactive and
     // schedule a deferred buffer drop (post-close replay window, not an immediate
     // drop). No-op when SESSION_REGISTRY_claude is off.
@@ -6124,54 +6150,66 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     });
     return { ok: false };
   } finally {
-    if (peerDelivery) for (const sid of [sessionId, capturedSessionId]) if (sid) peerDeliverySessions.delete(sid);
-    // ADR-269 G1: the CLI has exited; a replaced writer link is repaired and the writer told.
-    checkClaudeResumeBridgeAfterTurn(resumeBridge, {
-      userId: ws?.userId ?? null, sessionId: capturedSessionId || sessionId || '',
-      notify: (notice) => bufferThenSend(ws, notice.sessionId || null, createNormalizedMessage(notice)),
-    });
-    await agentSidecars.close().catch(() => undefined);
-    if (permissionExecution && permissionConsumed) {
-      try {
-        permissionExecution.settle(permissionOutcome
-          || (permissionStarted ? 'reconciled_unknown' : 'spawn_failed'));
-      } catch (permissionError) {
-        console.error('[Claude] permission terminal reconciliation required', {
-          code: permissionError?.code || permissionError?.message || 'PERMISSION_SETTLE_FAILED',
-        });
+    let clean = true;
+    let released = false;
+    try {
+      if (peerDelivery) for (const sid of [sessionId, capturedSessionId]) if (sid) peerDeliverySessions.delete(sid);
+      // ADR-269 G1: the CLI has exited; a replaced writer link is repaired and the writer told.
+      checkClaudeResumeBridgeAfterTurn(resumeBridge, {
+        userId: ws?.userId ?? null, sessionId: capturedSessionId || sessionId || '',
+        notify: (notice) => bufferThenSend(ws, notice.sessionId || null, createNormalizedMessage(notice)),
+      });
+      await agentSidecars.close().catch(() => { clean = false; });
+      if (permissionExecution && permissionConsumed) {
+        try {
+          permissionExecution.settle(permissionOutcome
+            || (permissionStarted ? 'reconciled_unknown' : 'spawn_failed'));
+        } catch (permissionError) {
+          clean = false;
+          console.error('[Claude] permission terminal reconciliation required', {
+            code: permissionError?.code || permissionError?.message || 'PERMISSION_SETTLE_FAILED',
+          });
+        }
+      } else if (permissionExecution) {
+        try {
+          permissionExecution.notStarted();
+        } catch (permissionError) {
+          clean = false;
+          console.error('[Claude] permission not-started reconciliation required', {
+            code: permissionError?.code || permissionError?.message || 'PERMISSION_NOT_STARTED_FAILED',
+          });
+        }
       }
-    } else if (permissionExecution) {
-      try {
-        permissionExecution.notStarted();
-      } catch (permissionError) {
-        console.error('[Claude] permission not-started reconciliation required', {
-          code: permissionError?.code || permissionError?.message || 'PERMISSION_NOT_STARTED_FAILED',
-        });
+      // B-117: never let a streaming-input prompt outlive the run. On EVERY exit
+      // (normal end, error, abort, early return) drop the pending close timer and
+      // release the generator so the SDK ends stdin and the CLI can exit. Without
+      // this a thrown/aborted run would park on `inputStreamRelease` forever and
+      // leak a live CLI process — which is also what would keep safe-restart's
+      // drain waiting.
+      disarmInputClose();
+      releaseInput('run-ended');
+      markPeerRunEnded(runPeerState);
+      unregisterWarmProcess();
+      // T-822 (§ج-4): release the per-conversation chat-turn lock on EVERY exit
+      // (success, error, any return in the loop). No-op when the seam left it null
+      // (flag off / new session / fail-open) so it is inert on the default path.
+      if (chatTurnLock) {
+        chatTurnLock.release();
       }
-    }
-    // B-117: never let a streaming-input prompt outlive the run. On EVERY exit
-    // (normal end, error, abort, early return) drop the pending close timer and
-    // release the generator so the SDK ends stdin and the CLI can exit. Without
-    // this a thrown/aborted run would park on `inputStreamRelease` forever and
-    // leak a live CLI process — which is also what would keep safe-restart's
-    // drain waiting.
-    disarmInputClose();
-    releaseInput('run-ended');
-    markPeerRunEnded(runPeerState);
-    unregisterWarmProcess();
-    // T-822 (§ج-4): release the per-conversation chat-turn lock on EVERY exit
-    // (success, error, any return in the loop). No-op when the seam left it null
-    // (flag off / new session / fail-open) so it is inert on the default path.
-    if (chatTurnLock) {
-      chatTurnLock.release();
-    }
-    // B-524: the credential file dies with the run. Reaching here means the
-    // message loop is over and stdin has been released, so the CLI is on its way
-    // out and has long since read the file. dispose() is idempotent and swallows
-    // ENOENT, so a double exit or a sweep that got there first is a no-op.
-    if (mcpConfigFile) {
-      mcpConfigFile.dispose();
-      mcpConfigFile = null;
+      // B-524: the credential file dies with the run. Reaching here means the
+      // message loop is over and stdin has been released, so the CLI is on its way
+      // out and has long since read the file. dispose() is idempotent and swallows
+      // ENOENT, so a double exit or a sweep that got there first is a no-op.
+      if (mcpConfigFile) {
+        mcpConfigFile.dispose();
+        mcpConfigFile = null;
+      }
+      released = clean && permissionOutcome === 'succeeded';
+    } finally {
+      // Preserve the terminal frame on cleanup errors, without inviting a new send.
+      const sid = capturedSessionId || sessionId;
+      deferredCompletion?.(released && !ws?.runFenceRevoked && !isOwnerStop(runAbortController, queryInstance)
+        && !activeSessions.has(sid) && !launchReservations.holder(sid));
     }
   }
 }

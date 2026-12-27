@@ -9,6 +9,7 @@ import type {
   SteerRejectCode,
   SteerTurnState,
 } from '../../../shared/session-steer.contract';
+import { createClientMsgId } from '../chat/utils/messageOutbox';
 import { readServerErrorCode } from '../chat/utils/serverErrorMessage';
 
 /**
@@ -28,9 +29,12 @@ import { readServerErrorCode } from '../chat/utils/serverErrorMessage';
  * صندوق الكتابة حتى انتهاء مهلة الانتظار.
  */
 
+/** A first-attempt rejection, before the server recorded or queued anything. */
+export type PeerTurnRefusal = Pick<SessionSteerRequest, 'sessionId' | 'turnId' | 'clientMsgId'>;
+
 export type SteerSendOutcome =
   | { ok: true; deliveryStatus: SteerDeliveryStatus }
-  | { ok: false; code: SteerRejectCode | 'disconnected' | 'timeout'; status?: number };
+  | { ok: false; code: SteerRejectCode | 'disconnected' | 'timeout'; status?: number; peerTurn?: PeerTurnRefusal };
 
 export interface ControlEventLogLike {
   events: readonly { seq: number; frame: unknown }[];
@@ -161,6 +165,7 @@ type PendingSteer = {
   resolve: (outcome: SteerSendOutcome) => void;
   timer: ReturnType<typeof setTimeout>;
   resent: boolean;
+  request: SessionSteerRequest;
 };
 
 /**
@@ -180,7 +185,7 @@ function dispatchSteer(
   const fail = (code: 'timeout' | 'disconnected' | 'attachments_too_long') => { pending.delete(clientMsgId); resolve({ ok: false, code }); };
   const attempt = (resent: boolean) => {
     const timer = setTimeout(() => onSilence(resent), SEND_TIMEOUT_MS);
-    pending.set(clientMsgId, { resolve, timer, resent });
+    pending.set(clientMsgId, { resolve, timer, resent, request });
     const result = send(request);
     if (result && result.ok === false) {
       clearTimeout(timer);
@@ -189,6 +194,9 @@ function dispatchSteer(
   };
   const onSilence = (resent: boolean) => {
     if (resent || !reconnect) { fail('timeout'); return; }
+    // A result racing the reconnect is already ambiguous, even before the second write.
+    const waiting = pending.get(clientMsgId);
+    if (waiting) waiting.resent = true;
     void reconnect().then((ready) => {
       // A late result (or an unmount) already settled this steer: never resend it.
       if (!pending.has(clientMsgId)) return;
@@ -199,7 +207,15 @@ function dispatchSteer(
 }
 
 /** A resend answered `duplicate` means the first send was already recorded. */
-function steerOutcome(result: SessionSteerResult, resent: boolean): SteerSendOutcome {
+function steerOutcome(result: SessionSteerResult, { resent, request }: PendingSteer): SteerSendOutcome {
+  if (result.code === 'peer_turn_active') {
+    const { sessionId, turnId, clientMsgId } = request;
+    if (resent || !request.autoSteer || result.ok !== false || result.status !== 409
+      || result.deliveryStatus !== 'rejected' || result.sessionId !== sessionId || result.turnId !== turnId) {
+      return { ok: false, code: 'timeout' };
+    }
+    return { ok: false, code: result.code, status: result.status, peerTurn: { sessionId, turnId, clientMsgId } };
+  }
   if (result.ok) return { ok: true, deliveryStatus: result.deliveryStatus ?? 'queued' };
   if (resent && result.code === 'duplicate') return { ok: true, deliveryStatus: 'queued' };
   // The server checks the turn before the duplicate, so this first send may have been recorded (B-2239).
@@ -213,7 +229,7 @@ function settleSteer(pending: Map<string, PendingSteer>, result: SessionSteerRes
   if (!waiting) return;
   clearTimeout(waiting.timer);
   pending.delete(result.clientMsgId);
-  waiting.resolve(steerOutcome(result, waiting.resent));
+  waiting.resolve(steerOutcome(result, waiting));
 }
 
 /**
@@ -366,7 +382,7 @@ export function useSessionSteer({
   );
 
   const sendSteer = useCallback(
-    (text: string, images?: unknown[], files?: SteerFileUpload[]): Promise<SteerSendOutcome> => {
+    (text: string, images?: unknown[], files?: SteerFileUpload[], autoSteer?: true): Promise<SteerSendOutcome> => {
       const trimmed = text.trim();
       // T-1903 (ADR-190 §backend fix 44e8ccc4e): turnId صار nullable — null
       // يعني «لا دورَ قابلاً للتوجيه إطلاقاً» (مزوّدٌ غير Claude، أو دورٌ غير
@@ -379,13 +395,15 @@ export function useSessionSteer({
       if (!trimmed && !hasImages && !hasFiles) {
         return Promise.resolve({ ok: false, code: 'text_empty' });
       }
-      const clientMsgId = generateClientMsgId();
+      // The optimistic message store can only withdraw/reconcile normal cmid_ identities.
+      const clientMsgId = autoSteer ? createClientMsgId() : generateClientMsgId();
       const request: SessionSteerRequest = {
         type: 'session-steer',
         sessionId,
         turnId: turnState.turnId,
         clientMsgId,
         text: trimmed,
+        ...(autoSteer ? { autoSteer } : {}),
         ...(hasImages ? { images } : {}),
         ...(hasFiles ? { files: files!.map(({ name }) => ({ name })) } : {}),
       };

@@ -387,6 +387,7 @@ test('H5 leak 5: simulated restart — other ownerId, absent → released; prese
 
 test('reclaimer: long-lived unreadable daemons (started before the lease) never block it', async () => {
   const { db, host, leases } = setup();
+  host.now += 3_600_000; // The 100 s old fake host must have booted before the hour-old daemon.
   await decide(leases, 'pe-old-hidden');
   leases.finish('pe-old-hidden', ended({ cleanup: { outcome: 'uncertain' } }));
   // ssh-agent / gpg-agent started an hour before the lease, as on the real host.

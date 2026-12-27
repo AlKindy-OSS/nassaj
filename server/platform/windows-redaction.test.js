@@ -6,6 +6,7 @@
 import '../shared/__tests__/sandbox-home.js';
 
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,7 +27,7 @@ import { ensureRedactionBundle, stopRedactionBundleDeployForTests } from '../ser
 
 import { onSimulatedWindows } from './__tests__/simulated-windows.js';
 import {
-    MIN_WINDOWS_CLAUDE, guardToolCall, redactToolResult, windowsRedactionCallbacks, windowsRedactionProblems,
+    guardToolCall, redactToolResult, windowsRedactionCallbacks,
 } from './windows-redaction.js';
 
 await initializeDatabase();
@@ -172,11 +173,32 @@ describe('T-2255: the callbacks of a run', () => {
     });
 });
 
+// Observe the SDK's actual writes, including frames queued just before a child is terminated.
+function syntheticClaude(reply, frames, dispatched) {
+    const cli = `
+        const reply = JSON.parse(process.argv[1]);
+        require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+            const { request, request_id } = JSON.parse(line);
+            if (request?.subtype !== 'initialize' || reply === 'timeout') return;
+            const result = reply === 'error' ? { subtype: 'error', error: 'synthetic failure' }
+                : { subtype: 'success', response: reply };
+            console.log(JSON.stringify({ type: 'control_response', response: { request_id, ...result } }));
+        });`;
+    const child = spawn(process.execPath, ['-e', cli, JSON.stringify(reply)], { cwd: folder, env: {} });
+    const write = child.stdin.write.bind(child.stdin);
+    child.stdin.write = (line, ...rest) => {
+        const frame = JSON.parse(line);
+        frames.push(frame);
+        if (frame.type === 'user') dispatched.resolve();
+        return write(line, ...rest);
+    };
+    return child;
+}
+
 describe('T-2255: the check before Claude starts on Windows', () => {
-    const current = async () => MIN_WINDOWS_CLAUDE;
     const start = ({ env = {}, ...windows } = {}) => onSimulatedWindows(() => prepareClaudeRedaction(
         { env: { ...process.env, ...env }, cwd: folder, userId: 1, sessionId: 's1' },
-        { logger: { warn() {}, info() {} }, windows: { claudeVersion: current, ...windows } },
+        { logger: { warn() {}, info() {} }, windows: { claudeInstalled: () => true, ...windows } },
     ));
     const refusedWith = (problem, reason) => (error) => {
         assert.ok(isClaudeRedactionRefusal(error), String(error.stack));
@@ -197,7 +219,8 @@ describe('T-2255: the check before Claude starts on Windows', () => {
     });
 
     test('a working check gives the run its callbacks and no warning', async () => {
-        const { warn, hooks, assertCallbacksRan } = await start();
+        const { warn, hooks, assertCallbacksRan, confirmHooks } = await start();
+        await confirmHooks({ initializationResult: async () => ({ hook_on_failure_supported: true, hooks_applied: true }) });
         assert.equal(warn, false);
         assert.deepEqual(Object.keys(hooks), ['UserPromptSubmit', 'PreToolUse', 'PostToolUse']);
         assert.equal(typeof assertCallbacksRan, 'function');
@@ -205,19 +228,80 @@ describe('T-2255: the check before Claude starts on Windows', () => {
         assert.deepEqual(refusals(), []);
     });
 
-    test('an old, unreadable or unknown Claude is refused with a reason the member can act on', async () => {
-        for (const version of ['2.1.294', '2.0.999', '1.9.999', null, 'unknown']) {
-            await assert.rejects(start({ claudeVersion: async () => version }), refusedWith('claude_outdated', 'claude_outdated'));
+    test('B-2273: missing method, malformed, rejected or late confirmation closes the query without consuming input', async () => {
+        const supported = { hooks_applied: true, hook_on_failure_supported: true };
+        const late = Promise.withResolvers();
+        const replies = [undefined, async () => ({ ...supported, hooks_applied: 1 }),
+            async () => ({ ...supported, hook_on_failure_supported: 'true' }),
+            async () => { throw new Error('synthetic failure'); }, () => late.promise];
+        for (const initializationResult of replies) {
+            let closed = 0;
+            const run = await start({ initializationTimeoutMs: 30 });
+            const input = run.holdPrompt((async function* () { yield 'private'; })()).next();
+            await assert.rejects(run.confirmHooks({ initializationResult, close: () => { closed++; } }),
+                { code: 'claude_redaction_unavailable', reason: 'hooks_unconfirmed' });
+            if (initializationResult === replies.at(-1)) late.resolve(supported);
+            assert.equal((await input).done, true);
+            assert.equal(closed, 1);
+            assert.equal(getClaudeHookDriftForUser(1).state, 'drift');
         }
-        for (const version of [MIN_WINDOWS_CLAUDE, '2.2.0', '3.0.0']) assert.ok((await start({ claudeVersion: async () => version })).hooks);
+        assert.equal(refusals().length, replies.length);
+        assert.doesNotMatch(JSON.stringify(refusals()), /private|synthetic failure/);
+    });
+
+    test('B-2273: an interrupt while waiting for confirmation ends the query without releasing the prompt', async () => {
+        const gate = await start();
+        const signal = new AbortController();
+        let closed = 0;
+        const query = { initializationResult: () => new Promise(() => {}), close: () => { closed++; } };
+        const waiting = gate.confirmHooks(query, signal.signal);
+        signal.abort();
+        await assert.rejects(waiting, { name: 'AbortError' });
+        assert.equal(closed, 1);
+        assert.equal((await gate.holdPrompt(['private']).next()).done, true);
+    });
+
+    test('B-2273: the real SDK hands a synthetic CLI a blocking matcher and no user frame until both confirmations', { timeout: 15_000 }, async () => {
+        switchOff();
+        const { query } = await import('@anthropic-ai/claude-agent-sdk');
+        const supported = { hook_on_failure_supported: true, hooks_applied: true };
+        for (const reply of [{ hooks_applied: true }, { hook_on_failure_supported: true },
+            { ...supported, hooks_applied: false }, 'error', 'timeout', supported]) {
+            const gate = await start({ initializationTimeoutMs: reply === 'timeout' ? 200 : 5_000 });
+            const frames = [];
+            const dispatched = Promise.withResolvers();
+            const abortController = new AbortController();
+            async function* input() {
+                yield { type: 'user', message: { role: 'user', content: 'synthetic text' } };
+            }
+            const run = query({ prompt: gate.holdPrompt(input()), options: {
+                hooks: gate.hooks, env: { HOME: folder }, cwd: folder, abortController,
+                spawnClaudeCodeProcess: () => syntheticClaude(reply, frames, dispatched),
+            } });
+            try {
+                if (reply === supported) {
+                    await gate.confirmHooks(run, abortController.signal);
+                    await dispatched.promise;
+                } else {
+                    await assert.rejects(gate.confirmHooks(run, abortController.signal), { reason: 'hooks_unconfirmed' });
+                }
+                const init = frames.find((frame) => frame.request?.subtype === 'initialize');
+                assert.equal(init.request.hooks.PreToolUse[0].onFailure, 'block');
+                assert.ok(init.request.hooks.PostToolUse.length);
+                assert.equal(JSON.stringify(init).includes('synthetic text'), false);
+                assert.equal(frames.filter((frame) => frame.type === 'user').length, reply === supported ? 1 : 0);
+            } finally {
+                run.close();
+            }
+        }
     });
 
     test('a Claude that is not on this computer is refused as not found, not as outdated', async () => {
-        await assert.rejects(start({ claudeVersion: async () => undefined }), refusedWith('claude_not_found', 'claude_not_found'));
+        await assert.rejects(start({ claudeInstalled: () => false }), refusedWith('claude_not_found', 'claude_not_found'));
         const before = process.env.CLAUDE_CLI_PATH;
         process.env.CLAUDE_CLI_PATH = path.join(folder, 'missing.exe');
         try {
-            await assert.rejects(start({ claudeVersion: undefined }), refusedWith('claude_not_found', 'claude_not_found'));
+            await assert.rejects(start({ claudeInstalled: undefined }), refusedWith('claude_not_found', 'claude_not_found'));
         } finally {
             if (before === undefined) delete process.env.CLAUDE_CLI_PATH;
             else process.env.CLAUDE_CLI_PATH = before;
@@ -246,12 +330,14 @@ describe('T-2255: the check before Claude starts on Windows', () => {
         assert.equal(fs.readFileSync(tries, 'utf8'), '2');
     });
 
-    test('the owner switch off: no self-test, but the version check and the callbacks stay', async () => {
+    test('the owner switch off: no self-test, but hook confirmation and the callbacks stay', async () => {
         switchOff();
         const { warn, hooks, assertCallbacksRan } = await start({ hookFile: engine('process.exit(1)') });
         assert.deepEqual([warn, assertCallbacksRan], [false, undefined]);
         assert.ok(hooks.PreToolUse && hooks.PostToolUse);
-        await assert.rejects(start({ claudeVersion: async () => '2.1.294' }), refusedWith('claude_outdated', 'claude_outdated'));
+        const run = await start();
+        await assert.rejects(run.confirmHooks({ initializationResult: async () => ({ hook_on_failure_supported: true }) }),
+            { code: 'claude_redaction_unavailable', reason: 'hooks_unconfirmed' });
         assert.deepEqual(await onSimulatedWindows(() => readRedactionPolicy()), { enabled: false, armed: true });
     });
 

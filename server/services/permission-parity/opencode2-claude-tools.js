@@ -102,7 +102,9 @@ function builtinClaudeCalls(tool, args, ctx, splits) {
  * @returns {Array<{ tool_name: string, tool_input: object, cls: string, bashCwd?: string, ambiguous?: boolean }>}
  */
 export function toClaudeCalls2({ tool, args }, ctx) {
-  const splits = typeof tool === 'string' ? splitMcpToolName(tool, ctx.mcpServers ?? []) : [];
+  // A member server named e.g. "opencode" must never reclassify a reserved catalog id as MCP.
+  const splits = typeof tool === 'string' && !OPENCODE2_TOOL_MAP.catalog.includes(tool)
+    ? splitMcpToolName(tool, ctx.mcpServers ?? []) : [];
   if (typeof tool === 'string' && Object.hasOwn(TOOLS, tool)) return builtinClaudeCalls(tool, args, ctx, splits);
   if (splits.length === 0) {
     throw new OpencodeToolDenied(OPENCODE_TOOL_CODES.unreviewed, `Tool "${tool}" is not reviewed for Claude parity.`);

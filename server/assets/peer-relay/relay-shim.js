@@ -1,5 +1,5 @@
 /**
- * ADR-280 R4 — nassaj's session relay for Antigravity: a stdio MCP server that forwards to
+ * ADR-280 R4 — nassaj's session relay for Antigravity and Codex SDK: a stdio MCP server that forwards to
  * nassaj's loopback listener. agy starts it from the plugin folder nassaj passes with `--add-dir`
  * (modules/providers/list/antigravity/agy-relay.ts); the file runs alone, from a copy.
  *
@@ -11,11 +11,13 @@
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
+// Codex waits for this required server. A failed exchange must fail startup before the model runs.
+const required = process.argv[2] === '--codex';
 const TIMEOUT_MS = 10_000;
 const { NASSAJ_RELAY_PLUGIN: plugin, NASSAJ_RELAY_URL: relayUrl, NASSAJ_RELAY_ENROLMENT: secret } = process.env;
 
 const post = (url, bearer, body) => fetch(url, {
-  method: 'POST',
+  method: 'POST', redirect: 'error',
   signal: AbortSignal.timeout(TIMEOUT_MS),
   headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
   body,
@@ -23,7 +25,7 @@ const post = (url, bearer, body) => fetch(url, {
 
 /** The credential the one-time secret buys, or null. */
 async function enrol() {
-  if (!relayUrl || !secret || plugin !== path.basename(import.meta.dirname)) return null;
+  if (!/^http:\/\/127\.0\.0\.1:\d+\/mcp$/u.test(relayUrl) || !secret || plugin !== path.basename(import.meta.dirname)) return null;
   try {
     const response = await post(new URL('/enrol', relayUrl), secret, '{}');
     return response.ok ? (await response.json()).token : null;
@@ -56,10 +58,13 @@ async function askRelay(token, line) {
 }
 
 const token = await enrol();
+if (required && !token) process.exit(1);
 createInterface({ input: process.stdin }).on('line', async (line) => {
   let message;
   try { message = JSON.parse(line); } catch { return; }
   if (message?.id === undefined) return; // A notification: the relay keeps no session to tell.
-  const answer = await askRelay(token, line) ?? { jsonrpc: '2.0', id: message.id, ...answerAlone(message) };
+  const reply = await askRelay(token, line);
+  if (required && !reply && ['initialize', 'tools/list'].includes(message.method)) process.exit(1);
+  const answer = reply ?? { jsonrpc: '2.0', id: message.id, ...answerAlone(message) };
   process.stdout.write(`${JSON.stringify(answer)}\n`);
 });

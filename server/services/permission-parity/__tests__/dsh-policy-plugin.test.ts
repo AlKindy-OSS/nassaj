@@ -53,8 +53,8 @@ describe('T-2089/T-2091 dsh policy plugin', async () => {
     // On a dsh bump this fails until, on the NEW version: dsh-policy-live.test.ts passes
     // (NASSAJ_TEST_DSH_LIVE_BIN=<fresh /var/tmp install>/node_modules/@deepseek-ai/dsh/lib/bin.js), the
     // inventory and tools are re-recorded into fixtures/dsh-policy-tools.json (provenance.package), the
-    // reviewed tool map (dsh-tool-map.json, with dsh-claude-tools.js) is re-reviewed, the plugin's
-    // engines.dsh range is checked, and the stage-0 fd and T-2091 capability probes are rerun.
+    // reviewed tool map (dsh-tool-map.json, with dsh-claude-tools.js) is re-reviewed,
+    // and the stage-0 fd and T-2091 capability probes are rerun.
     const locks = path.resolve(here, '..', '..', '..', 'harness-locks', 'dsh');
     const reviewed = fs.readdirSync(locks).filter((name) => fs.statSync(path.join(locks, name)).isDirectory()).sort();
     const verified = String(recorded.provenance.package).replace('@deepseek-ai/dsh@', '');

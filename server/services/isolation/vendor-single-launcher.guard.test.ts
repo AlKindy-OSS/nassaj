@@ -203,9 +203,6 @@ const RESOLVER_HOME_ALLOWLIST = new Set<string>([
   // (spawnSync of an arbitrary `command` with stdio:'ignore' — a presence check,
   // not a governed agent turn). Not a vendor-agent launch seam.
   'server/shared/utils.ts',
-  // `spawn.sync(resolveOpenCodeBinaryPath(), ['--version'], { stdio:'ignore' })` —
-  // a version/presence probe (no prompt, output discarded), not an agent turn.
-  'server/modules/providers/list/opencode/opencode-auth.provider.ts',
 ]);
 
 /**
@@ -250,11 +247,6 @@ const VENDOR_AGENT_LAUNCHER_REGISTRY: ReadonlyArray<{
     file: 'server/modules/providers/list/dsh/dsh-acp-runtime.js',
     sanitized: true,
     note: 'T-2086/ADR-224 dsh ACP launcher; allow-list env from prepareDshLaunch, sanitized last before spawn.',
-  },
-  {
-    file: 'server/modules/turn-supervisor/adapters/extended-cli-adapter.ts',
-    sanitized: true,
-    note: 'OpenCode ephemeral supervisor launcher; sanitizes its capture-only process environment.',
   },
 ];
 

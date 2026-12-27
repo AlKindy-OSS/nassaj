@@ -11,7 +11,7 @@ import { lastOpenCodeFill } from '@/modules/context-guard/adapters/opencode.adap
 import { resolveOpenCodeDatabasePathForUser } from '../opencode-home.js';
 
 import type { OpenCodeStore, OpenCodeTokenUsage } from './opencode-adapter.js';
-import { OPENCODE_STORE_AHEAD_CODE, type OpenCodeStoreHandle, openOpenCodeStoreForMajor } from './store-generation.js';
+import { OPENCODE_STORE_AHEAD_CODE, type OpenCodeStoreHandle, isWritableLegacyStore, openOpenCodeStoreForMajor } from './store-generation.js';
 
 type TokenRow = {
   inputTokens: number | null;
@@ -68,24 +68,26 @@ function readTokenRow(store: OpenCodeStoreHandle, sessionId: string): TokenRow |
 
 /** Server-side text (Arabic UI) of the turn refusal; the code is the contract. */
 export const OPENCODE_STORE_AHEAD_TEXT =
-  'لم تُرسَل: محادثات OpenCode لديك حفظتها نسخة أحدث من OpenCode المثبّت الآن. '
-  + 'أعد تثبيت النسخة الأحدث أو اطلب من المالك استرجاع محادثاتك للمتابعة';
+  'تعذّر التحقق من مخزن محادثات OpenCode أو من نسخته الاحتياطية. لم تبدأ العملية.';
 
 /** The refusal of a turn whose store is ahead of the installed binary. */
 function storeAheadError(): Error & { code: string } {
   return Object.assign(new Error(OPENCODE_STORE_AHEAD_TEXT), { code: OPENCODE_STORE_AHEAD_CODE });
 }
 
-/** Whether this generation refuses the store; a missing or unreadable one is OpenCode's to report. */
-function isRefused(dbPath: string, generation: number): boolean {
-  if (!fs.existsSync(dbPath)) return false;
+/** Only an absent file is safe to create. An existing legacy store needs an authorized backup. */
+async function assertWritableStore(dbPath: string): Promise<void> {
   try {
-    const opened = openOpenCodeStoreForMajor(dbPath, generation);
-    if (opened.ok) opened.store.db.close();
-    return !opened.ok;
-  } catch {
-    return false;
-  }
+    if (!fs.lstatSync(dbPath, { throwIfNoEntry: false })) return;
+    const opened = openOpenCodeStoreForMajor(dbPath, null);
+    if (!opened.ok) throw storeAheadError();
+    const legacy = opened.store.generation === 1 && isWritableLegacyStore(opened.store.db);
+    opened.store.db.close();
+    if (opened.store.generation === 2) return;
+    if (!legacy) throw storeAheadError();
+    const { hasOpenCodeStoreBackup } = await import('../../../harness-update/opencode-crossing/store-contract.js');
+    if (!hasOpenCodeStoreBackup(dbPath)) throw storeAheadError();
+  } catch { throw storeAheadError(); }
 }
 
 /** The store reads of one installed generation. */
@@ -114,8 +116,6 @@ export function createOpenCodeStore(generation: number): OpenCodeStore {
         return lastOpenCodeFill(rows).usedTokens;
       });
     },
-    assertTurnStore(dbPath) {
-      if (isRefused(dbPath, generation)) throw storeAheadError();
-    },
+    assertTurnStore: assertWritableStore,
   } satisfies OpenCodeStore);
 }

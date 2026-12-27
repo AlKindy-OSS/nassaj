@@ -32,6 +32,7 @@ describe('the relay server name', () => {
     fs.writeFileSync(path.join(scratch, 'opencode.json'), '{ "mcp": { "off": { "enabled": false } } }');
     fs.writeFileSync(path.join(scratch, 'opencode.jsonc'), '{ // mine\n "mcp": { "nassaj_relay": {}, }, }');
     assert.deepEqual(openCodeMcpNamesInUse(scratch, '{"mcp":{"inline":{}}}')?.sort(), ['inline', 'nassaj_relay', 'off']);
+    assert.ok(openCodeMcpNamesInUse(scratch, '{"mcp":{"servers":{"nested":{"disabled":true}}}}')?.includes('nested'));
     assert.deepEqual(openCodeMcpNamesInUse(path.join(scratch, 'none')), []);
     assert.equal(openCodeMcpNamesInUse(scratch, '{broken'), null);
   });

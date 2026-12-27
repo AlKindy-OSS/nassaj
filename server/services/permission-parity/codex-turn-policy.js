@@ -26,12 +26,13 @@ const REFUSALS = Object.freeze({
 
 /**
  * @param {{ engine: { decideTool: Function, setSession?: Function }, provider?: string, ownerUserId: unknown,
- *   writer?: unknown, cardMs: number, onTurnStop?: (reason: string, callId: string) => void, stopsAgents?: boolean }} input
+ *   writer?: unknown, cardMs: number, onTurnStop?: (reason: string, callId: string) => void, stopsAgents?: boolean,
+ *   classifyPeerClose?: Function }} input
  *   no `writer` means nobody can be asked: an ask is a denial; `onTurnStop` ends the turn where a
  *   PreToolUse hook says so (`toolDone` tells when its call is over), and without it that call is denied;
  *   `stopsAgents`: it is called for a sub-agent's call too, and ends only that sub-agent
  */
-export function createCodexTurnPolicy({ engine, provider = 'codex', ownerUserId, writer, cardMs, onTurnStop, stopsAgents = false }) {
+export function createCodexTurnPolicy({ engine, provider = 'codex', ownerUserId, writer, cardMs, onTurnStop, stopsAgents = false, classifyPeerClose }) {
   const runId = crypto.randomUUID();
   const endedTurns = new Set();
   /** Card run id → its turn, while a card is open. */
@@ -41,6 +42,24 @@ export function createCodexTurnPolicy({ engine, provider = 'codex', ownerUserId,
   const running = new Map();
   const state = { ended: false, sessionId: null, sequence: 0 };
   const over = (call) => state.ended || (!call.agentId && endedTurns.has(call.turnId)) || call.signal.aborted;
+
+  // The hook client normally disconnects as soon as it gets the verdict. At MCP
+  // time it is the member's connection, run and native turn that must still exist.
+  const currentClose = (call, run) => typeof call.peerClose === 'function' && !state.ended && !endedTurns.has(call.turnId)
+    && call.sessionId === state.sessionId && call.deadline > Date.now() && call.socket?.readyState === 1
+    && call.socket === writer?.ws && call.peerClose(run);
+
+  /** Preserve Claude's denials on both aliases. Only after rules and hooks have
+   * decided, require one real card even for bypass, saved rules or hook allows. */
+  async function decideTool(request) {
+    const verdict = await engine.decideTool(request);
+    const call = calls.get(request.sessionID);
+    if (!call?.peerClose || verdict.decision === 'deny') return verdict;
+    if (!currentClose(call) || !['allow', 'ask'].includes(verdict.decision)) {
+      return { ...verdict, decision: 'deny', reason: 'Nassaj: session control is unavailable for this call.' };
+    }
+    return { ...verdict, decision: 'ask' };
+  }
 
   /** One card, on what is left of the time limit. */
   async function askMember(card) {
@@ -52,16 +71,23 @@ export function createCodexTurnPolicy({ engine, provider = 'codex', ownerUserId,
     const cancel = () => cancelParityPermissionsForRun(cardRun);
     open.set(cardRun, call);
     call.signal.addEventListener('abort', cancel, { once: true });
+    const prompt = call.peerClose
+      ? { toolName: card.tool, input: structuredClone(card.args.input), requireInteractiveOwner: true }
+      : opencodePermissionCard({ ...card, args: { patchText: card.args.input?.command } });
     const how = await requestParityPermission({ provider, runId: cardRun, ownerUserId, sessionId: state.sessionId, writer,
-      timeoutMs: left, ...opencodePermissionCard({ ...card, args: { patchText: card.args.input?.command } }) });
+      timeoutMs: left, ...prompt });
     call.signal.removeEventListener('abort', cancel);
     open.delete(cardRun);
     call.refusal = how;
+    if (call.peerClose) {
+      call.humanApproved = how === 'allow' && currentClose(call);
+      return call.humanApproved ? 'approve' : 'reject';
+    }
     return how === 'allow' ? 'approve' : 'reject';
   }
 
   const broker = createParityBroker({
-    engine, askMember, onTurnStop, mainHasAgentId: stopsAgents, kill: () => end(), helloPolicy: { check: () => ({ ok: true }) },
+    engine: { ...engine, decideTool }, askMember, onTurnStop, mainHasAgentId: stopsAgents, kill: () => end(), helloPolicy: { check: () => ({ ok: true }) },
     onIncident: (incident) => console.warn('[policy] incident', { provider, userId: ownerUserId, ...incident }),
   });
 
@@ -78,6 +104,8 @@ export function createCodexTurnPolicy({ engine, provider = 'codex', ownerUserId,
       return { decision: 'deny', reason: 'Nassaj: the permission check got a request it does not know.' };
     }
     if (over(call)) return { decision: 'deny', reason: TURN_OVER };
+    const peerClose = classifyPeerClose?.(payload, state.sessionId);
+    if (peerClose) Object.assign(call, { peerClose, sessionId: state.sessionId, socket: writer?.ws });
     calls.set(key, call);
     try {
       const { decision, reason } = await broker.receive({
@@ -86,7 +114,7 @@ export function createCodexTurnPolicy({ engine, provider = 'codex', ownerUserId,
         agent: codexAgent(payload),
       });
       if (over(call)) return { decision: 'deny', reason: TURN_OVER };
-      if (decision === 'allow') {
+      if (decision === 'allow' && (!peerClose || call.humanApproved)) {
         running.set(payload.tool_use_id, { key, call, tool: payload.tool_name, input: payload.tool_name.startsWith('mcp__') ? payload.tool_input : undefined });
         return { decision };
       }
@@ -125,9 +153,19 @@ export function createCodexTurnPolicy({ engine, provider = 'codex', ownerUserId,
     consumeApproval(name, turnId, input) {
       for (const entry of running.values()) {
         if (entry.tool !== name || entry.call.turnId !== turnId || state.ended || endedTurns.has(turnId)) continue;
-        if (entry.consumed || !isDeepStrictEqual(entry.input, input)) continue;
+        if (entry.call.peerClose || entry.consumed || !isDeepStrictEqual(entry.input, input)) continue;
         entry.consumed = true;
         return true;
+      }
+      return false;
+    },
+    /** Consume only an authenticated answer to the exact registered close. */
+    consumePeerClose(name, run, turnId, input) {
+      for (const entry of running.values()) {
+        if (entry.consumed || !entry.call.humanApproved || entry.tool !== name || entry.call.turnId !== turnId) continue;
+        if (!isDeepStrictEqual(entry.input, input)) continue;
+        entry.consumed = true;
+        return currentClose(entry.call, run);
       }
       return false;
     },

@@ -11,20 +11,18 @@
  *  - the pure resolvers (config-home for a member, refusal for an anonymous id, neutral source).
  *  - ensureOpenCodeGovernance MATERIALIZES a real, read-only (0444) COPY — never a
  *    symlink — of the neutral source into the opencode config-home, and is idempotent.
- *  - it is FAIL-CLOSED: with NO neutral source it THROWS VendorGovernanceMissingError
+ *  - it is FAIL-CLOSED: without a copy in place it THROWS VendorGovernanceMissingError
  *    (code `governance_missing`), so a launcher that does not catch it cannot spawn an
  *    ungoverned carrier turn.
  */
 
 import assert from 'node:assert/strict';
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 
-// eslint-disable-next-line boundaries/no-unknown
-import { onSimulatedWindows } from '@/platform/__tests__/simulated-windows.js';
 import { bundledGovernanceSource } from '@/services/isolation/codex-governance-material.js';
 
 import {
@@ -77,16 +75,66 @@ describe('GL-5 — pure resolvers', () => {
   });
 
   it('resolves the neutral source to ~/.claude/AGENTS.md and filename AGENTS.md', () => {
+    seedNeutralSource();
     assert.equal(neutralOpenCodeGovernanceSource(), path.join(tempHome, '.claude', 'AGENTS.md'));
     assert.equal(OPENCODE_AGENTS_FILENAME, 'AGENTS.md');
   });
 
-  it('on Windows the file that comes with Nassaj stands in until the operator has one', async () => {
-    const { ok, governancePath } = await onSimulatedWindows(() => ensureOpenCodeGovernance(7));
+  it('B-2210: the file that comes with Nassaj stands in until the operator has one', () => {
+    const { ok, governancePath } = ensureOpenCodeGovernance(7);
     assert.equal(ok, true);
     assert.equal(readFileSync(governancePath, 'utf8'), readFileSync(bundledGovernanceSource(), 'utf8'));
     const own = seedNeutralSource();
-    assert.equal(await onSimulatedWindows(() => neutralOpenCodeGovernanceSource()), own);
+    assert.equal(neutralOpenCodeGovernanceSource(), own);
+    ensureOpenCodeGovernance(7);
+    assert.equal(readFileSync(governancePath, 'utf8'), GOVERNANCE_TEXT);
+  });
+});
+
+describe('B-2210 — the fallback to the bundled rules is logged', () => {
+  afterEach(() => mock.restoreAll());
+
+  /** Resolves the source twice; returns what each log level received. */
+  function resolveTwice() {
+    const warn = mock.method(console, 'warn', () => {});
+    const error = mock.method(console, 'error', () => {});
+    assert.equal(neutralOpenCodeGovernanceSource(), bundledGovernanceSource());
+    assert.equal(neutralOpenCodeGovernanceSource(), bundledGovernanceSource());
+    const lines = (spy: typeof warn) => spy.mock.calls.map((call) => JSON.stringify(call.arguments));
+    return { warns: lines(warn), errors: lines(error) };
+  }
+
+  /** The operator file's path, with its folder made. */
+  function operatorPath(): string {
+    mkdirSync(path.join(tempHome, '.claude'), { recursive: true });
+    return path.join(tempHome, '.claude', OPENCODE_AGENTS_FILENAME);
+  }
+
+  it('absent: one warning that the bundled rules are in use', () => {
+    const { warns, errors } = resolveTwice();
+    assert.equal(warns.length, 1);
+    assert.match(warns[0], /bundled/);
+    assert.deepEqual(errors, []);
+  });
+
+  it('dangling symlink: one error naming the path and the reason', () => {
+    const file = operatorPath();
+    symlinkSync(path.join(tempHome, 'gone'), file);
+    const { warns, errors } = resolveTwice();
+    assert.equal(errors.length, 1);
+    assert.ok(errors[0].includes(file));
+    assert.match(errors[0], /link target unreachable \(ENOENT\)/);
+    assert.deepEqual(warns, []);
+  });
+
+  it('empty file: one error naming the path and the reason', () => {
+    const file = operatorPath();
+    writeFileSync(file, '');
+    const { warns, errors } = resolveTwice();
+    assert.equal(errors.length, 1);
+    assert.ok(errors[0].includes(file));
+    assert.match(errors[0], /empty file/);
+    assert.deepEqual(warns, []);
   });
 });
 
@@ -112,8 +160,10 @@ describe('GL-5 — ensureOpenCodeGovernance materializes a governed COPY', () =>
 });
 
 describe('GL-5 — fail-closed', () => {
-  it('THROWS VendorGovernanceMissingError when no neutral source exists', () => {
-    // No ~/.claude/AGENTS.md seeded → cannot govern → fail-closed.
+  it('THROWS VendorGovernanceMissingError when the copy cannot be written', () => {
+    seedNeutralSource();
+    mkdirSync(path.join(tempHome, '.nassaj-users', '7'), { recursive: true });
+    writeFileSync(path.join(tempHome, '.nassaj-users', '7', '.config'), 'a file where the folder belongs');
     let caught: unknown;
     try {
       ensureOpenCodeGovernance(7);

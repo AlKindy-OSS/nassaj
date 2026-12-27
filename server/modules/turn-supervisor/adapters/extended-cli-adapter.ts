@@ -1,7 +1,6 @@
 import { access } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
 
-import { collectOpenCodeTurnSecrets, isSupportedOpenCodeVersion } from '@/modules/providers/index.js';
+import { collectOpenCodeTurnSecrets, openCodeFileIdentity } from '@/modules/providers/index.js';
 // eslint-disable-next-line boundaries/dependencies
 import { isSpawnBlockedForRunProvider } from '@/modules/providers/harness-update/spawn-admission.js';
 import { resolveModelRunEnv } from '@/services/isolation/credential-gate.js';
@@ -51,7 +50,6 @@ type AdapterOptions = Readonly<{
   cwd?: string;
   resolveEnv?: (userId: string | number, model?: string, credential?: Credential) => NodeJS.ProcessEnv;
   executableProbe?: (binary: string) => Promise<boolean>;
-  versionProbe?: (binary: string) => Promise<string>;
   /** opencode cell: the run flags exist and the zero-tools/deny config resolves (not a version pin). */
   opencodeCapabilityProbe?: (input: { binary: string; env: NodeJS.ProcessEnv; cwd: string }) => Promise<boolean>;
   createRoleHome?: () => Promise<EphemeralRoleHome>;
@@ -62,26 +60,6 @@ type AdapterOptions = Readonly<{
 async function executable(binary: string): Promise<boolean> {
   if (!binary.includes('/')) return true;
   try { await access(binary); return true; } catch { return false; }
-}
-
-function captureCommand(binary: string, args: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<IsolatedCliResult> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = ''; let stderr = '';
-    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => { stdout += chunk; });
-    child.stderr.on('data', (chunk: string) => { stderr += chunk; });
-    child.once('error', reject);
-    child.once('close', (code) => resolve({ code, stdout, stderr }));
-  });
-}
-
-async function defaultVersionProbe(binary: string): Promise<string> {
-  try {
-    const result = await captureCommand(binary, ['--version']);
-    if (result.code !== 0) return '';
-    return result.stdout.trim();
-  } catch { return ''; }
 }
 
 /** Flags the opencode cell passes to `opencode run` (see opencodeSpec). */
@@ -183,11 +161,10 @@ export function createExtendedCliAdapter(provider: ExtendedCliProvider, options:
   const resolveEnv = options.resolveEnv
     ?? ((userId, model, credential) => defaultResolvedEnv(userId, provider, model, credential));
   const executableProbe = options.executableProbe ?? executable;
-  const versionProbe = options.versionProbe ?? defaultVersionProbe;
   const createRole = options.createRoleHome ?? createEphemeralRoleHome;
   const cleanupRole = options.cleanupRoleHome ?? cleanupEphemeralRoleHome;
   const run = options.spawnCapture ?? spawnInIsolatedCliCage;
-  let pinnedAndSafe = false;
+  let pinned: string | null = null;
   // Resolved at probe time through the harness registry (T-1873) and pinned for
   // invoke; opencode's digest pin applies only when NASSAJ_VENDOR_BINARY_PIN is armed.
   let binary = '';
@@ -195,7 +172,7 @@ export function createExtendedCliAdapter(provider: ExtendedCliProvider, options:
     id: `${provider}-cli-supervisor-ephemeral`, capabilities: EXTENDED_CLI_CAPABILITIES,
     supports(candidate: string): candidate is ExtendedCliProvider { return candidate === provider; },
     async probe({ userId, credential }): Promise<boolean> {
-      pinnedAndSafe = false;
+      pinned = null;
       // T-1749/ADR-159: never probe (spawn) a binary that is being replaced.
       if (isSpawnBlockedForRunProvider(provider)) return false;
       try {
@@ -204,7 +181,8 @@ export function createExtendedCliAdapter(provider: ExtendedCliProvider, options:
       } catch {
         return false;
       }
-      if (!await executableProbe(binary) || !isSupportedOpenCodeVersion(await versionProbe(binary))) return false;
+      const key = openCodeFileIdentity(binary);
+      if (!key || !await executableProbe(binary)) return false;
       let env: NodeJS.ProcessEnv;
       try {
         env = resolveEnv(userId, undefined, credential);
@@ -213,11 +191,12 @@ export function createExtendedCliAdapter(provider: ExtendedCliProvider, options:
       }
       const capabilityProbe = options.opencodeCapabilityProbe ?? defaultOpencodeCapabilityProbe;
       if (!await capabilityProbe({ binary, env, cwd })) return false;
-      pinnedAndSafe = true;
+      if (key !== openCodeFileIdentity(binary)) return false;
+      pinned = key;
       return true;
     },
     async invoke(request): Promise<TurnAdapterResult> {
-      if (request.provider !== provider || !pinnedAndSafe) {
+      if (request.provider !== provider || !pinned || pinned !== openCodeFileIdentity(binary)) {
         throw new TurnAdapterError('provider_unavailable', `${provider} supervisor cell was not pinned and probed`);
       }
       if (request.persist !== false) throw new TurnAdapterError('invalid_persistence', 'supervised CLI roles are ephemeral');
@@ -234,6 +213,7 @@ export function createExtendedCliAdapter(provider: ExtendedCliProvider, options:
       }
       const role = await createRole();
       try {
+        if (!pinned || pinned !== openCodeFileIdentity(binary)) throw new TurnAdapterError('provider_unavailable', 'OpenCode changed');
         const common = {
           binary, cwd, env: resolveEnv(request.userId, request.model, request.credential), model: request.model,
           prompt: request.prompt, system: hiddenSystem(request),
@@ -261,5 +241,5 @@ export function createExtendedCliAdapter(provider: ExtendedCliProvider, options:
 
 export const extendedCliAdapterInternals = Object.freeze({
   ROLE_SYSTEM, opencodeSpec, parseOutput,
-  defaultVersionProbe, opencodeAgentIsToolless, OPENCODE_RUN_FLAGS,
+  opencodeAgentIsToolless, OPENCODE_RUN_FLAGS,
 });

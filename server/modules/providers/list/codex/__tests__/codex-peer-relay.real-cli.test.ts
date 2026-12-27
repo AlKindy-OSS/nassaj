@@ -12,7 +12,7 @@
  */
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -41,29 +41,39 @@ const SKIP = process.env.NASSAJ_TEST_CODEX_REAL !== '1' ? 'opt-in: NASSAJ_TEST_C
   : !fs.existsSync(CODEX) ? `no Codex CLI at ${CODEX}`
     : !(await loopbackOnly()) ? 'not in a loopback-only network namespace' : false;
 
-const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-relay-real-'));
+// Keep the policy's Unix socket within sun_path even under a project-local test directory.
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-'));
 const ORIGINAL = { ...process.env };
 const home = path.join(sandbox, 'home');
 const cwd = path.join(sandbox, 'project');
 const seenByStdio = path.join(sandbox, 'private-server-saw.jsonl');
 
-/** Every process nassaj starts, with its arguments and environment; Codex must be native, so no wrapper script can stand in for it. */
-const starts: string[] = [];
+/** Scan at spawn. Keep only observations and a digest for comparing SDK grants. */
+type Observation = { appServer: boolean; sdk: boolean; home: boolean; leaked: boolean; digest?: string };
+const starts: Observation[] = [];
+let observeSdk: ((env: NodeJS.ProcessEnv) => void) | null = null;
 const realSpawn = childProcess.spawn;
 childProcess.spawn = ((...call: Parameters<typeof realSpawn>) => {
-  starts.push(JSON.stringify(call));
+  const [, args, options] = call;
+  const env = options?.env ?? {};
+  const sdk = args?.[0] === 'exec' && args.includes('--experimental-json');
+  const secret = env.NASSAJ_RELAY_ENROLMENT;
+  starts.push({ appServer: Boolean(args?.includes('app-server')), sdk, home: Boolean(env.HOME),
+    leaked: /npr[te]_/u.test(JSON.stringify(args)) || JSON.stringify(env).includes('nprt_'),
+    digest: secret?.startsWith('npre_') ? createHash('sha256').update(secret).digest('hex') : undefined });
+  if (sdk && secret) observeSdk?.(env);
   return realSpawn(...call);
 }) as typeof realSpawn;
 syncBuiltinESMExports();
 
-/** The member's private stdio server: records what it was started with and every message. */
+/** The member's private stdio server records only whether it saw credentials or a tool call. */
 const STDIO_SERVER = `
 const fs = require('node:fs');
 const saw = extra => fs.appendFileSync(process.argv[2], JSON.stringify(extra) + '\\n');
-saw({ env: process.env, argv: process.argv });
+saw({ leaked: /npr[te]_/.test(JSON.stringify([process.env, process.argv])) });
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
-  saw({ line });
   const m = JSON.parse(line);
+  saw({ toolCall: m.method === 'tools/call', leaked: /npr[te]_/.test(line) });
   if (m.id === undefined) return;
   if (!['initialize', 'tools/list', 'tools/call'].includes(m.method)) {
     console.log(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } }));
@@ -207,16 +217,29 @@ async function turn(code: string, sessionId?: string, options: object = {}, appr
   const frames: Array<Record<string, any>> = [];
   lastFrames = frames;
   const { resolveParityPermission } = await import('@/services/permission-parity/parity-permissions.js');
-  const ws = { ws: Object.assign(new EventEmitter(), { readyState: 1 }), userId: member, isRunOutputRevoked: () => false, sendViewerFrames: () => {},
+  const socket = Object.assign(new EventEmitter(), { readyState: 1, send() {} });
+  const ws = { ws: socket, userId: member, isRunOutputRevoked: () => false, sendViewerFrames: () => {},
     send: (m: unknown) => {
       const frame = typeof m === 'string' ? JSON.parse(m) : structuredClone(m);
       frames.push(frame);
-      if (frame.kind === 'permission_request') {
+      if (frame.kind === 'permission_request' && frame.externalIdentity === true) {
+        socket.emit('message', JSON.stringify({ type: 'claude-permission-response', requestId: frame.requestId, allow: approve }));
+      } else if (frame.kind === 'permission_request') {
         resolveParityPermission(frame.requestId, { allow: approve, requesterUserId: member });
       }
     } };
-  await queryCodex('go', { cwd, projectPath: cwd, permissionMode: 'bypassPermissions', ...options, ...(sessionId ? { sessionId } : {}) }, ws);
-  assert.ok(frames.some(frame => frame.kind === 'complete'), JSON.stringify(frames.filter(frame => frame.kind === 'error')));
+  const principal = (options as { authenticatedPrincipal?: { authenticationKind?: string } }).authenticatedPrincipal;
+  if (principal?.authenticationKind) {
+    // eslint-disable-next-line boundaries/dependencies -- exercise the real authenticated answer path.
+    const { handleChatConnection } = await import('@/modules/websocket/services/chat-websocket.service.js');
+    handleChatConnection(socket as never, { user: principal } as never, {
+      getActiveClaudeSDKSessions: () => [], resolveToolApproval: () => ({ resolved: false }), resolveParityPermission,
+    } as never);
+  }
+  try {
+    await queryCodex('go', { cwd, projectPath: cwd, permissionMode: 'bypassPermissions', ...options, ...(sessionId ? { sessionId } : {}) }, ws);
+  } finally { if (principal?.authenticationKind) socket.emit('close'); }
+  assert.ok(frames.some(frame => frame.kind === 'complete'), 'the Codex turn completed');
   return { asked: frames.filter(f => f.kind === 'permission_request').map(f => f.toolName), read: requests.slice(first + 1).join('\n'), sessionId: frames.find(frame => frame.kind === 'session_created')?.newSessionId as string };
 }
 
@@ -401,6 +424,33 @@ describe('ADR-280: the session relay on the real Codex CLI', { skip: SKIP }, () 
     _meta: { 'x-codex-turn-metadata': { turn_trigger: null } } });`;
   const answersTool = (input: Array<Record<string, any>>) => /_output$/u.test(input.at(-1)?.type);
 
+  it('B-2268: the real App Server takes a live report and requests one authenticated close card even in bypass', async t => {
+    const { effects, signed } = await memberChat(t);
+    const { findCodexPeerSteerTarget } = await import('../codex-steer-adapter.js');
+    // eslint-disable-next-line boundaries/dependencies -- the live admission used by the dispatcher.
+    const { admitPeerSteer } = await import('@/modules/peer-relay/peer-steer.js');
+    let delivery: ReturnType<typeof admitPeerSteer> = null;
+    respond = async (input, thread) => {
+      if (answersTool(input)) return done();
+      if (delivery) {
+        assert.match(JSON.stringify(input), /peer-report-2268/u);
+        return exec(SAY + "await say('mcp__nassaj_relay__control_sessions', { action: 'close', session_ids: ['claude-target'] });");
+      }
+      const target = findCodexPeerSteerTarget(thread);
+      assert.ok(target, 'the model is answering a live thread');
+      const row = { id: 'report-2268', chain_id: 'chain', hop: 1, from_user_id: member, from_session_id: 'claude-target',
+        to_user_id: member, to_session_id: thread } as Parameters<typeof admitPeerSteer>[1]['row'];
+      delivery = admitPeerSteer(target, { row, onlyStarter: member, wrapped: 'peer-report-2268', baselineUsd: 0, maxTurnMs: 10_000 });
+      assert.ok(delivery);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      return done();
+    };
+    const result = await turn('', undefined, { ...signed, authenticatedPrincipal: { id: member, authenticationKind: 'session' } }, true);
+    assert.equal((await (delivery as ReturnType<typeof admitPeerSteer>))?.proof, 'proven');
+    assert.deepEqual(result.asked, ['mcp__nassaj_relay__control_sessions'], result.read.slice(-1200));
+    assert.deepEqual(effects, ['close:claude-target'], result.read.slice(-1200));
+  });
+
   it('F1: a goal set by another session\'s message cannot use the tool in the member\'s next message; it works again once the goal ends', async t => {
     const { effects, audits, signed, woken } = await memberChat(t);
     const { sessionId: chat } = await turn('text("hello")');
@@ -509,12 +559,13 @@ describe('ADR-280: the session relay on the real Codex CLI', { skip: SKIP }, () 
 
   it('neither neighbour can see the token, no file holds it, and config.toml keeps its bytes', async () => {
     const saw = fs.readFileSync(seenByStdio, 'utf8');
-    const codexStarts = starts.filter(start => start.includes('"app-server"'));
+    const codexStarts = starts.filter(start => start.appServer);
     assert.ok(codexStarts.length >= 2, 'the App Server\'s starts were recorded');
-    for (const start of codexStarts) assert.ok(/"env":\{[^}]*"HOME":/u.test(start), 'with their environment');
-    assert.ok(saw.includes('tools/call'));
+    for (const start of codexStarts) assert.ok(start.home && !start.leaked && !start.digest, 'with their environment and no relay credential');
+    assert.ok(saw.includes('"toolCall":true'));
     assert.ok(seenByHttp.length >= 4);
-    for (const text of [saw, starts.join('\n'), seenByHttp.join('\n'), requests.join('\n')]) assert.ok(!text.includes('nprt_'));
+    assert.ok(!saw.includes('"leaked":true') && !starts.some(start => start.leaked));
+    for (const text of [saw, seenByHttp.join('\n'), requests.join('\n')]) assert.ok(!text.includes('nprt_'));
     assert.deepEqual(filesMatching(sandbox, /nprt_/u), []);
     const settled = fs.readFileSync(configFile, 'utf8');
     await turn("await say('mcp__nassaj_relay__list_sessions', {});", sessionId);
@@ -527,6 +578,174 @@ describe('ADR-280: the session relay on the real Codex CLI', { skip: SKIP }, () 
     const { read } = await turn(`await say('mcp__nassaj_relay__list_sessions', {}); await say('mcp__nassaj_relay_2__list_sessions', {});`);
     assert.ok(read.includes('mcp__nassaj_relay__list_sessions => ANSWER_FROM_PRIVATE_nassaj_relay'), read.slice(-3000));
     assert.match(read, /mcp__nassaj_relay_2__list_sessions => SUCCESS/u);
-    assert.ok(!fs.readFileSync(seenByStdio, 'utf8').includes('nprt_'));
+    assert.ok(!fs.readFileSync(seenByStdio, 'utf8').includes('"leaked":true'));
+  });
+});
+
+/** Real policy and real relay. Only the reason Codex must take the SDK path is injected. */
+async function forceSdk(t: TestContext, cause: 'release_unverified' | 'pre-turn') {
+  const { setCodexRuntimeEvaluatorForTests } = await import('@/shared/codex-runtime-compat.js');
+  const { setCodexRunPolicyForTests } = await import('../codex-run-policy.js');
+  const { codexAppServerRuntime } = await import('../codex-app-server-run.js');
+  setCodexRunPolicyForTests((_input, real) => real({ managedSettingsDir: path.join(sandbox, 'managed') }));
+  setCodexRuntimeEvaluatorForTests(async (identity: { version: string }) => ({
+    compatible: true, version: identity.version, reason: null,
+    checks: { flags: 'fixture', config: 'fixture', enforcement: 'fixture', appServerTurn: cause === 'pre-turn' ? 'verified' : 'unverified' },
+  }));
+  if (cause === 'pre-turn') {
+    t.mock.method(codexAppServerRuntime, 'spawn', () => realSpawn(process.execPath, ['-e', 'process.exit(1)'], { detached: true }));
+  }
+  t.after(() => {
+    setCodexRunPolicyForTests(null);
+    setCodexRuntimeEvaluatorForTests(null);
+    fs.writeFileSync(configFile, baseConfig);
+    respond = null;
+    observeSdk = null;
+  });
+}
+
+const sdkStarts = (from: number) => starts.slice(from).filter(start => start.sdk);
+const lossCount = () => lastFrames.filter(frame => frame.text?.includes('أدوات الجلسات والتذكيرات')).length;
+const redeem = (url: string, secret: string) => fetch(new URL('/enrol', url), {
+  method: 'POST', headers: { authorization: 'Bearer ' + secret }, body: '{}',
+}).then(response => response.status);
+
+describe('T-2279: the SDK fallback on the real Codex CLI', { skip: SKIP }, () => {
+  for (const cause of ['release_unverified', 'pre-turn'] as const) {
+    it(`${cause} uses only the five relay tools on both a new turn and a resume`, async t => {
+      await forceSdk(t, cause);
+      const { SESSION_CONTROL_TURN } = await import('@/modules/session-control/index.js');
+      const clash = cause === 'release_unverified' ? privateServer('nassaj_relay') + 'env = { NODE_OPTIONS = "--no-warnings" }'
+        : '[mcp_servers.nassaj_relay]\nurl = "http://127.0.0.1:9/mcp"\nenabled = false';
+      fs.writeFileSync(configFile, `${baseConfig}\n${clash}\n[shell_environment_policy]\nexclude = ["MEMBER_PRIVATE"]\n`);
+      const seen = new Set<string>();
+      let chat: string | undefined;
+      for (const label of ['first', 'second'] as const) {
+        const from = starts.length;
+        let afterExit: (() => Promise<number>) | undefined;
+        observeSdk = env => { afterExit = () => redeem(env.NASSAJ_RELAY_URL!, env.NASSAJ_RELAY_ENROLMENT!); };
+        const locate = "const server = ALL_TOOLS.map(t => t.name).find(name => /^mcp__nassaj_relay_[a-z0-9]+__list_sessions$/.test(name))?.split('__')[1];";
+        const cycle = reminderCycle(label).replace("'mcp__nassaj_relay__'", "'mcp__' + server + '__'");
+        const message = `sdk ${cause} ${label}`;
+        const result = await turn(`${locate}${cycle}
+          await say('mcp__' + server + '__send_message', { to: 'nassaj:claude-target', message: '${message}' });
+          text('count=' + ALL_TOOLS.filter(t => t.name.startsWith('mcp__' + server + '__')).length);`,
+        chat, { [SESSION_CONTROL_TURN]: true, authenticatedPrincipal: { userId: member }, toolsSettings: { allowVendorDelegation: true } });
+        chat ??= result.sessionId;
+        const launches = sdkStarts(from);
+        assert.equal(launches.length, 1);
+        const { digest, leaked } = launches[0]!;
+        assert.ok(digest && !seen.has(digest));
+        seen.add(digest);
+        assert.ok(!leaked && !fs.readFileSync(seenByStdio, 'utf8').includes('"leaked":true'));
+        assertReminderCycle(result.read, label);
+        assert.ok(result.read.includes('count=5'));
+        assert.equal(rowOf(message)?.from_session_id, chat);
+        assert.equal(lossCount(), 0);
+        assert.equal(await afterExit?.(), 401);
+        assert.ok(!/npr[te]_/u.test(JSON.stringify([requests, seenByHttp, lastFrames, fs.readFileSync(seenByStdio, 'utf8')])));
+        assert.deepEqual(filesMatching(sandbox, /npr[te]_/u), []);
+      }
+    });
+  }
+  for (const fault of ['refused', 'unreachable', 'slow'] as const) {
+    it(fault + ' enrolment cannot reach a model with a live secret, retries only once', async t => {
+      await forceSdk(t, 'release_unverified');
+      const from = starts.length;
+      const count = requests.length;
+      let status = 0;
+      let early = false;
+      let check: () => Promise<number>;
+      const port = fault === 'unreachable' ? 9 : await listen(async (_req, res) => {
+        if (fault === 'slow') await new Promise(resolve => setTimeout(resolve, 3000));
+        early ||= count !== requests.length;
+        res.writeHead(401).end();
+      });
+      observeSdk = env => {
+        const { NASSAJ_RELAY_URL: url, NASSAJ_RELAY_ENROLMENT: secret } = env;
+        check = () => redeem(url!, secret!);
+        env.NASSAJ_RELAY_URL = 'http://127.0.0.1:' + port + '/mcp';
+      };
+      respond = async () => { status = await check(); return done(); };
+      await turn('');
+      assert.equal(early, false);
+      assert.equal(requests.length - count, 1);
+      assert.equal(status, 401);
+      assert.deepEqual(sdkStarts(from).map(item => Boolean(item.digest)), [true, false]);
+      assert.equal(lossCount(), 1);
+    });
+  }
+
+  for (const fault of ['duplicate', 'listener'] as const) {
+    it(fault + ' invalidation mid-turn produces a single notice', async t => {
+      await forceSdk(t, 'release_unverified');
+      const relay = await import('@/modules/peer-relay/index.js');
+      let check: () => Promise<number>;
+      let status = 0;
+      observeSdk = env => { check = () => redeem(env.NASSAJ_RELAY_URL!, env.NASSAJ_RELAY_ENROLMENT!); };
+      respond = async () => {
+        if (fault === 'duplicate') status = await check();
+        else await relay.stopRelayMcpListener();
+        return done();
+      };
+      await turn('');
+      if (fault === 'duplicate') assert.equal(status, 401);
+      assert.equal(lossCount(), 1);
+    });
+  }
+
+  it('Stop during enrolment immediately closes the secret without starting a replacement', async t => {
+    await forceSdk(t, 'release_unverified');
+    // eslint-disable-next-line boundaries/no-unknown -- the production Stop action.
+    const { abortCodexSession } = await import('@/openai-codex.js');
+    const socket = new EventEmitter();
+    const count = requests.length;
+    const from = starts.length;
+    let check: (() => Promise<number>) | undefined;
+    let stopped = false;
+    const port = await listen((_req, res) => {
+      stopped = abortCodexSession('', socket) === true;
+      res.writeHead(401).end();
+    });
+    observeSdk = env => {
+      const { NASSAJ_RELAY_URL: url, NASSAJ_RELAY_ENROLMENT: secret } = env;
+      check = () => redeem(url!, secret!);
+      env.NASSAJ_RELAY_URL = 'http://127.0.0.1:' + port + '/mcp';
+    };
+    await queryCodex('go', { cwd, projectPath: cwd, permissionMode: 'bypassPermissions' },
+      { ws: socket, userId: member, isRunOutputRevoked: () => false, send: () => {} });
+    assert.ok(stopped);
+    assert.equal(await check?.(), 401);
+    assert.equal(requests.length, count);
+    assert.equal(sdkStarts(from).length, 1);
+  });
+
+  it('restricted chat refuses before launch, and the kill switch omits the helper', async t => {
+    await forceSdk(t, 'release_unverified');
+    const relay = await import('@/modules/peer-relay/index.js');
+    const count = requests.length;
+    const from = starts.length;
+    const frames: string[] = [];
+    await queryCodex('go', { cwd, projectPath: cwd, permissionMode: 'default' },
+      { userId: member, isRunOutputRevoked: () => false, send: (frame: unknown) => frames.push(JSON.stringify(frame)) });
+    assert.ok(frames.some(frame => frame.includes('codex_policy_update_required')));
+    assert.equal(requests.length, count);
+    assert.equal(sdkStarts(from).length, 0);
+    relay.armCrossHarnessRelay({ NASSAJ_PEER_RELAY_CROSS_HARNESS: '0' });
+    t.after(() => relay.armCrossHarnessRelay({}));
+    respond = done;
+    await turn('');
+    assert.deepEqual(sdkStarts(from).map(item => Boolean(item.digest)), [false]);
+    assert.equal(lossCount(), 0);
+  });
+
+  it('the member shell keeps the member exclusion and gets no relay values', async t => {
+    await forceSdk(t, 'release_unverified');
+    fs.writeFileSync(configFile, baseConfig + '\n[shell_environment_policy]\nexclude = ["MEMBER_PRIVATE"]\n');
+    observeSdk = env => { env.MEMBER_PRIVATE = 'probe'; };
+    respond = () => answered ? done() : ({ type: 'function_call', ...ids(), name: 'exec_command',
+      arguments: JSON.stringify({ cmd: 'test -z "$MEMBER_PRIVATE$NASSAJ_RELAY_PLUGIN$NASSAJ_RELAY_ENROLMENT$NASSAJ_RELAY_URL" && echo clean-shell' }) });
+    const result = await turn('');
+    assert.ok(result.read.includes('clean-shell') && /exited with code 0/u.test(result.read));
   });
 });

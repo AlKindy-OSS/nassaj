@@ -118,7 +118,7 @@ export async function databaseSignature(databasePath: string): Promise<DatabaseS
 
 /** سبب الغياب حين رحّلت نسخةٌ أحدث من OpenCode المثبّت القاعدةَ (ADR-268 §5). */
 const STORE_AHEAD_REASON =
-  'This OpenCode database was migrated by a newer OpenCode than the one installed, so its cost cannot be measured.';
+  'This OpenCode database has an incompatible schema, so its cost cannot be measured.';
 
 /**
  * يفتح القاعدة **للقراءة فقط ودون إنشاء** بقارئ جيلها (ADR-268 §5: بعد الترحيل

@@ -116,9 +116,14 @@ describe('B-2038 App Server transport (fake App Server)', () => {
 
   it('I-9: falls back to the SDK when the App Server child cannot start', async () => {
     Object.assign(codexAppServerRuntime, { spawn: (command: string, args: string[], options: object) => fakeSpawn(command, ['nonsense'], options) });
-    const { thread, sdkThread } = makeThread();
+    let handoffs = 0;
+    const { thread, sdkThread } = makeThread({}, {
+      onSdkFallback: () => { handoffs++; },
+      onRelayUnavailable: () => assert.fail('the SDK may still attach its relay'),
+    });
     await collect(thread);
     assert.equal(sdkThread.runs.length, 1);
+    assert.equal(handoffs, 1, 'even when the first relay failed to attach');
   });
 
   it('ADR-275 S13: a late fallback tells the member which hooks he lost, and a guarded run is refused by name', async () => {

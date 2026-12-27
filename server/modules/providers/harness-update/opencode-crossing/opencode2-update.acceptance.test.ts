@@ -13,6 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 
+import Database from 'better-sqlite3';
+
 import { initializeDatabase } from '@/modules/database/index.js';
 
 import { batchSkipReason } from '../../../../../shared/harness-update-batch.js';
@@ -62,6 +64,7 @@ function registry(version: string, over: { integrity?: string; tarball?: string 
 
 function deps(fetchImpl: typeof fetch, over: Partial<CrossingDeps> = {}): Partial<CrossingDeps> {
   return {
+    installedContract: async () => ({ verdict: 'passed', check: null }),
     newestAsset: () => newestGen2Release(fetchImpl),
     installAsset: (opts) => installCompatAsset({ ...opts, stagingParent: w.root, fetchImpl }),
     selfTest: async () => ({ verdict: 'passed', check: null }),
@@ -86,7 +89,7 @@ function assertOldKeepsWorking(job: Awaited<ReturnType<typeof update>>): void {
   assert.equal(job.status, 'rolled_back', JSON.stringify(job.error));
   assert.equal(liveVersion(binary), '2.6.4');
   assert.equal(isHarnessRecoveryBlocked('opencode'), false);
-  assert.equal(fs.readFileSync(store, 'utf8'), 'conversations');
+  assert.ok(fs.readFileSync(store).includes('conversations'));
 }
 
 before(async () => { await initializeDatabase(); });
@@ -105,7 +108,13 @@ beforeEach(() => {
   latest = '2.6.7';
   binary = installSingleFile(w, '.opencode/bin/opencode', 'opencode v2.6.4');
   store = path.join(w.home, '.nassaj-users', '1', '.local', 'share', 'opencode', 'opencode.db');
-  writeFixtureFile(store, 'conversations');
+  writeFixtureFile(store, '');
+  const db = new Database(store);
+  db.exec('CREATE TABLE session_v2(id,parent_id,directory,title,time_created,time_updated);'
+    + 'CREATE TABLE session_message(id,session_id,time_created,time_updated,type,data);'
+    + 'CREATE TABLE session_part(ordinal,message_id,session_id,time_created,time_updated,data);'
+    + "INSERT INTO session_v2(title) VALUES ('conversations')");
+  db.close();
   _setCrossingDepsOverrides(deps(registry(latest)));
 });
 
@@ -124,7 +133,7 @@ test('S4a: the button brings the newest OpenCode 2; no conversation is copied or
   assert.deepEqual([job.fromVersion, job.toVersion, liveVersion(binary)], ['2.6.4', '2.6.7', '2.6.7']);
   assert.deepEqual(w.commands, [], 'the vendor updater is not run on OpenCode 2');
   assert.equal(loadManifest(jobSnapshotDir(w.snapshotRoot, 'opencode', job.jobId)).stores, null);
-  assert.equal(fs.readFileSync(store, 'utf8'), 'conversations');
+  assert.ok(fs.readFileSync(store).includes('conversations'));
   assert.equal((await status())?.upToDate, true);
 });
 
@@ -150,20 +159,39 @@ test('S4a: already on the newest: nothing is downloaded', async () => {
   assert.deepEqual(requested, [META]);
 });
 
-test('S4a: a new OpenCode generation is named as such: not installed, and no failure is reported', async () => {
-  latest = '3.0.0';
+test('ADR-269: the ordinary button accepts a new major with the same working contract and can go back', async () => {
+  latest = '31.0.0';
   _setCrossingDepsOverrides(deps(registry(latest)));
   const row = await status();
-  assert.deepEqual([row?.latestVersion, row?.updatable, row?.reason], [null, false, 'new-generation']);
-  assert.equal(batchSkipReason(row!), 'new_generation');
+  assert.deepEqual([row?.latestVersion, row?.updatable, row?.reason], [latest, true, 'update-available']);
   const job = await update();
-  assert.deepEqual([job.status, job.error, liveVersion(binary)], ['noop', null, '2.6.4']);
-  assert.match(job.log.join('\n'), /new OpenCode generation/u);
-  assert.deepEqual(requested, [META]);
+  assert.deepEqual([job.status, liveVersion(binary)], ['succeeded', latest]);
+  assert.deepEqual(requested, [META, tarballUrl(latest)]);
+  const back = await startManualRollback({ harness: 'opencode', jobId: job.jobId, userId: 1, scope: 'binary', acks: undefined });
+  await _awaitHarnessJob(back.jobId);
+  assert.equal(liveVersion(binary), '2.6.4');
+});
+
+test('ADR-269: an older version with the working contract also uses the ordinary button', async () => {
+  fs.writeFileSync(binary, 'opencode 1.19.6');
+  assert.equal((await status())?.updatable, true);
+  assert.equal((await update()).status, 'succeeded');
+});
+
+test('ADR-269: the installed binary must still match the exact verified candidate after the probe', async () => {
+  _setCrossingDepsOverrides(deps(registry(latest), {
+    selfTest: async () => {
+      fs.writeFileSync(binary, 'other program 2.6.8');
+      return { verdict: 'passed', check: null };
+    },
+  }));
+  assertOldKeepsWorking(await update());
 });
 
 test('the update center points an older installation at the latest migration, outside the patch batch', async () => {
-  fs.writeFileSync(binary, 'opencode 1.19.6');
+  _setCrossingDepsOverrides(deps(registry(latest), {
+    installedContract: async () => ({ verdict: 'failed', check: 'hello' }),
+  }));
   const row = await status();
   assert.equal(row?.latestVersion, latest);
   assert.equal(row?.crossing?.toVersion, latest);
@@ -184,7 +212,7 @@ test('S4b: a new version that fails the self-test is taken out and the old one k
 });
 
 test('S4b: a self-test that could not run does not refuse the new version', async () => {
-  for (const selfTest of [async () => ({ verdict: 'not_run', check: 'scratch' }) as const, async () => { throw new Error('no disk'); }]) {
+  for (const selfTest of [async () => ({ verdict: 'not_run', check: 'scratch' }) as const]) {
     fs.writeFileSync(binary, 'opencode v2.6.4');
     _setCrossingDepsOverrides(deps(registry(latest), { selfTest }));
     const job = await update();
@@ -195,11 +223,13 @@ test('S4b: a self-test that could not run does not refuse the new version', asyn
 
 test('S4b: going back after a good update returns the program only', async () => {
   const updated = await update();
-  fs.writeFileSync(store, 'conversations and newer ones');
+  const db = new Database(store);
+  db.exec("INSERT INTO session_v2(title) VALUES ('conversations and newer ones')");
+  db.close();
   const { jobId } = await startManualRollback({ harness: 'opencode', jobId: updated.jobId, scope: 'binary', acks: undefined, userId: 1 });
   await _awaitHarnessJob(jobId);
   assert.equal(liveVersion(binary), '2.6.4', JSON.stringify(getHarnessUpdateJob(jobId)?.error));
-  assert.equal(fs.readFileSync(store, 'utf8'), 'conversations and newer ones');
+  assert.ok(fs.readFileSync(store).includes('conversations and newer ones'));
 });
 
 test('S4b: "Update all" updates OpenCode 2 and says so', async () => {
@@ -214,4 +244,18 @@ test('S4b: "Update all" updates OpenCode 2 and says so', async () => {
   while (batches.current(1)?.status !== 'finished') await new Promise((resolve) => { setTimeout(resolve, 5); });
   const row = batches.current(1)?.rows.find((entry) => entry.provider === 'opencode');
   assert.deepEqual([row?.status, row?.reason, row?.fromVersion, row?.toVersion], ['updated', null, '2.6.4', '2.6.7']);
+});
+
+test('ADR-269: unclassified probe exceptions never grant an update', async () => {
+  _setCrossingDepsOverrides(deps(registry(latest), { selfTest: async () => { throw new Error('unexpected'); } }));
+  assertOldKeepsWorking(await update());
+});
+
+test('ADR-269: a familiar working binary cannot bypass a new member’s uncovered legacy store', async () => {
+  const db = new Database(store);
+  db.exec('DROP TABLE session_v2; CREATE TABLE session(id,title)');
+  db.close();
+  assert.equal((await status())?.reason, 'new-generation');
+  await assert.rejects(update(), { code: 'CROSSING_UNAVAILABLE' });
+  assert.deepEqual(requested, []);
 });

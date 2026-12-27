@@ -78,7 +78,7 @@ export const isVanishedError = (error: unknown): boolean => {
   return code === 'ENOENT' || code === 'ESRCH';
 };
 
-export type ProcStat = Readonly<{ comm: string; state: string; ppid: number; startTicks: string }>;
+export type ProcStat = Readonly<{ comm: string; state: string; ppid: number; threads: number; startTicks: string }>;
 
 /** Parses /proc/<pid>/stat (comm may hold spaces or ')'); throws when unreadable. */
 export const readProcStat = (pid: number, deps: Pick<ProcScanDeps, 'readFile'>): ProcStat => {
@@ -88,11 +88,13 @@ export const readProcStat = (pid: number, deps: Pick<ProcScanDeps, 'readFile'>):
   if (open === -1 || close === -1) throw new Error('PROC_STAT_MALFORMED');
   const fields = stat.slice(close + 2).split(' ');
   const ppid = Number(fields[1]);
+  const threads = Number(fields[17]); // field 20 (num_threads), after pid and comm
   const startTicks = fields[19];
+  if (!Number.isSafeInteger(threads) || threads < 1) throw new Error('PROC_STAT_MALFORMED');
   if (!Number.isSafeInteger(ppid) || !startTicks || !/^\d+$/u.test(startTicks)) {
     throw new Error('PROC_STAT_MALFORMED');
   }
-  return { comm: stat.slice(open + 1, close), state: fields[0], ppid, startTicks };
+  return { comm: stat.slice(open + 1, close), state: fields[0], ppid, threads, startTicks };
 };
 
 /** Real/effective/saved/fs uids from a /proc status text, or null when absent. */
@@ -161,6 +163,7 @@ type Lineage = 'server' | 'pm2' | 'other' | 'unknown';
 /** Read-once view of the host used by one scan; caches stat lookups for ancestry walks. */
 class HostView {
   private readonly stats = new Map<number, ProcStat | null>();
+  readonly unreadable = new Set<number>();
   readonly serverChain = new Set<number>();
   private readonly daemonPids: Set<number>;
 
@@ -179,7 +182,10 @@ class HostView {
 
   stat(pid: number): ProcStat | null {
     if (!this.stats.has(pid)) {
-      try { this.stats.set(pid, readProcStat(pid, this.deps)); } catch { this.stats.set(pid, null); }
+      try { this.stats.set(pid, readProcStat(pid, this.deps)); } catch (error) {
+        if (!isVanishedError(error)) this.unreadable.add(pid);
+        this.stats.set(pid, null);
+      }
     }
     return this.stats.get(pid) ?? null;
   }
@@ -235,6 +241,11 @@ const classify = (
   const mayBelong = (target: TaggedScanTarget): boolean => (
     started === null || started >= target.notBeforeMs - TAGGED_START_SLACK_MS
   );
+  // A zombie leader can still have live threads. Its empty environ cannot rule them out.
+  if (candidate.stat.state === 'Z') {
+    if (candidate.stat.threads > 1 && targets.some(mayBelong)) acc.hidden = true;
+    return;
+  }
   let environ: Buffer;
   try { environ = deps.readFile(`/proc/${candidate.pid}/environ`); } catch (error) {
     if (isVanishedError(error)) return;
@@ -273,14 +284,15 @@ const readCandidate = (name: string, ownUid: number, view: HostView, deps: ProcS
   if (own === null) { acc.uncertain = true; return null; }
   if (!own) return null;
   const stat = view.stat(pid);
-  if (!stat) return null;
-  if (stat.state === 'Z') return null;
+  if (!stat) {
+    if (view.unreadable.has(pid)) acc.uncertain = true;
+    return null;
+  }
   return { pid, status, stat };
 };
 
 /**
- * One host-wide pass over /proc for every target. A zombie has exited and is never a
- * candidate. The server pid itself is skipped. Never throws.
+ * One host-wide pass over /proc for every target. Zombie leaders are never signalled. The server pid itself is skipped. Never throws.
  */
 export const scanTaggedProcesses = (
   targets: readonly TaggedScanTarget[],
@@ -319,14 +331,14 @@ export const isSameTaggedProcess = (
   } catch { return false; }
 };
 
-/** True while the exact process (pid + start ticks) exists and is not a zombie. */
+/** True while the exact process (pid + start ticks) exists or its threads may still be alive. */
 export const isProcessAlive = (
   proc: Pick<TaggedProcess, 'pid' | 'startTicks'>,
   deps: Pick<ProcScanDeps, 'readFile'> = defaultProcScanDeps(),
 ): boolean => {
   try {
     const stat = readProcStat(proc.pid, deps);
-    return stat.startTicks === proc.startTicks && stat.state !== 'Z';
+    return stat.startTicks === proc.startTicks && (stat.state !== 'Z' || stat.threads > 1);
   } catch (error) {
     return !isVanishedError(error);
   }

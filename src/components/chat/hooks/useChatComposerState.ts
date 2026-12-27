@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type {
   ChangeEvent,
   ClipboardEvent,
@@ -99,6 +99,7 @@ import { isArabicCodexSideAlias, normalizeArabicSlashCommand } from '../utils/co
 import { clearPendingCodexPermissionStamp, writePendingCodexPermissionStamp } from '../utils/codexPermissionMode';
 import { isReservedSteerCommand, isSameSteerDraft, parseSteerText } from '../utils/steerCommand';
 import { getImageLimits, subscribeStoragePolicy } from '../../../utils/storagePolicy';
+import type { PeerTurnRefusal } from '../../session-steer/useSessionSteer';
 
 import { resolveStickyEffortMode } from './stickyEffortMode';
 import { readSessionEngineProvider, writePendingEngineStamp } from './useChatProviderState';
@@ -114,7 +115,7 @@ import { applySessionNotes } from '../../chat-notes/sessionNoteStore';
 import { useNoteAddressees } from '../../chat-notes/useNoteAddressees';
 import { useFileMentions } from './useFileMentions';
 import { usePromptRecall } from './usePromptRecall';
-import { useSteerResend, type RefusedSteer } from './useSteerResend';
+import { useSteerResend, type PeerSubmit, type RefusedSteer, type SteerContext } from './useSteerResend';
 import {
   isBtwSlashEntry,
   isOpenCodePassthroughCommand,
@@ -281,7 +282,9 @@ interface UseChatComposerStateArgs {
    * النصّ هنا بدل مسار الرسائل العادي — يُرسل كإطار `session-steer` لا
    * كرسالة محادثة.
    */
-  onSteerSend?: (text: string, images?: unknown[], files?: SteerFileUpload[]) => Promise<boolean | 'turn_not_active'> | void;
+  onSteerSend?: (text: string, images?: unknown[], files?: SteerFileUpload[], autoSteer?: true)
+    => Promise<boolean | 'turn_not_active' | PeerTurnRefusal> | void;
+  steerContext?: SteerContext;
   /** B-2239: a steer refused with `turn_not_active` could not go out as a normal message either. */
   onSteerTurnEnded?: (text: string) => void;
   /** T-1903: أهلية إظهار مدخلة «/steer» — من useSessionSteer.canSteer. */
@@ -535,6 +538,7 @@ export function useChatComposerState({
   sendMessage,
   onBtwQuery,
   onSteerSend,
+  steerContext,
   onSteerTurnEnded,
   steerAvailable = false,
   onSessionActive,
@@ -636,7 +640,8 @@ export function useChatComposerState({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const inputHighlightRef = useRef<HTMLDivElement>(null);
   const handleSubmitRef = useRef<
-    ((event: FormEvent<HTMLFormElement> | MouseEvent | TouchEvent | KeyboardEvent<HTMLTextAreaElement>) => Promise<void>) | null
+    ((event: FormEvent<HTMLFormElement> | MouseEvent | TouchEvent | KeyboardEvent<HTMLTextAreaElement>,
+      peer?: PeerSubmit) => Promise<void>) | null
   >(null);
   const inputValueRef = useRef(input);
   const setDraftInput = useCallback((text: string) => {
@@ -1021,6 +1026,15 @@ export function useChatComposerState({
   const steerSendingRef = useRef(false);
   const releaseSteerLock = useCallback(() => { steerSendingRef.current = false; }, []);
   const [refusedSteer, setRefusedSteer] = useState<RefusedSteer | null>(null);
+  const autoSteerRef = useRef(false);
+  useLayoutEffect(() => { autoSteerRef.current = false; }, [draftKey, authUserId]);
+  const submitComposer = useCallback((peer?: PeerSubmit) => handleSubmitRef.current?.(createFakeSubmitEvent(), peer), []);
+  const { track, settle, cancelPeerSend, peerSendStatus } = useSteerResend({
+    refused: refusedSteer, setRefused: setRefusedSteer, release: releaseSteerLock, currentDraftKey,
+    input, setInput: setDraftInput, images: attachedImages, files: attachedFiles,
+    isRunActive: isLoading || steerAvailable, steerAvailable, submit: submitComposer, onGiveUp: onSteerTurnEnded,
+    context: steerContext, sessionId: activeCommandSessionId, userId: authUserId,
+  });
 
   const syncInputOverlayScroll = useCallback((target: HTMLTextAreaElement) => {
     if (!inputHighlightRef.current || !target) {
@@ -1793,8 +1807,11 @@ export function useChatComposerState({
   const handleSubmit = useCallback(
     async (
       event: FormEvent<HTMLFormElement> | MouseEvent | TouchEvent | KeyboardEvent<HTMLTextAreaElement>,
+      peer?: PeerSubmit,
     ) => {
       event.preventDefault();
+      // A completion can strip the prefix before the steer result reaches the composer.
+      if ((steerSendingRef.current && !peer) || peer?.cancelled) return;
       const hasAttachments = attachedImages.length > 0 || attachedFiles.length > 0;
       const submitDraftKey = currentDraftKey();
       // Recheck restored drafts and attachments selected before a policy change.
@@ -1834,6 +1851,8 @@ export function useChatComposerState({
         sideChannelProvider,
         i18n?.language,
       );
+      if (peer && (currentInput.trimStart().startsWith('/') || currentInput.trim().toLowerCase() === 'help'
+        || noteAddresseesRef.current || isComposerShellModeActive() || selectedProject?.canWrite === false)) return;
 
       // T-849: اعتراض «/btw <سؤال>» — قناة جانبية على سياق الجلسة تُجاب في overlay
       // ولا تدخل مسار الرسائل العادي إطلاقاً (لا سجلّ محادثة ولا دور). يسبق بوابة
@@ -1911,6 +1930,9 @@ export function useChatComposerState({
         const sentInput = inputValueRef.current;
         const sentImages = attachedImages;
         const sentFiles = attachedFiles;
+        const snapshot = { draftKey: submitDraftKey, input: sentInput, text: steerText, images: sentImages, files: sentFiles };
+        const autoSteer = autoSteerRef.current;
+        if (autoSteer) track(snapshot);
         let steerImages: unknown[] = [];
         let steerFiles: SteerFileUpload[] = [];
         steerSendingRef.current = true;
@@ -1926,20 +1948,24 @@ export function useChatComposerState({
           }
         } catch (error) {
           steerSendingRef.current = false;
+          settle();
           reportAttachmentFailure('upload', describeChatUploadFailure(error, t));
           setSendError(t(sentFiles.length > 0 ? 'steer.errors.file_rejected' : 'steer.errors.image_rejected'));
           if (sendErrorTimerRef.current) clearTimeout(sendErrorTimerRef.current);
           sendErrorTimerRef.current = setTimeout(() => setSendError(null), 6000);
           return;
         }
-        let outcome: boolean | 'turn_not_active' | void = false;
+        let outcome: boolean | 'turn_not_active' | PeerTurnRefusal | void = false;
         try {
-          outcome = await onSteerSend(steerText, steerImages, steerFiles);
+          outcome = autoSteer ? await onSteerSend(steerText, steerImages, steerFiles, true)
+            : await onSteerSend(steerText, steerImages, steerFiles);
         } finally {
-          if (outcome !== 'turn_not_active') steerSendingRef.current = false;
+          if (outcome !== 'turn_not_active') settle(typeof outcome === 'object' ? outcome : undefined);
+          if (outcome !== 'turn_not_active' && typeof outcome !== 'object') steerSendingRef.current = false;
         }
+        if (typeof outcome === 'object') return;
         if (outcome === 'turn_not_active') {
-          setRefusedSteer({ draftKey: submitDraftKey, input: sentInput, text: steerText, images: sentImages, files: sentFiles });
+          setRefusedSteer(snapshot);
           return;
         }
         if (outcome === false) return;
@@ -2132,6 +2158,12 @@ export function useChatComposerState({
         if (hasAttachments) reportAttachmentFailure('send', reason);
         return;
       }
+      if (peer?.cancelled) {
+        submitSealRef.current = false;
+        setIsSubmitSealed(false);
+        setAttachmentSendStatus(null);
+        return;
+      }
       if (hasAttachments) setAttachmentSendStatus({ phase: 'uploaded' });
 
       const effectiveSessionId = currentSessionId || selectedSession?.id;
@@ -2139,7 +2171,7 @@ export function useChatComposerState({
       // This id is the immutable identity of both the optimistic bubble and
       // the wire-level run. Stream events echo it, so latency never relies on
       // “the most recent user message” (which fails for history and branches).
-      const clientMsgId = createClientMsgId();
+      const clientMsgId = peer?.clientMsgId ?? createClientMsgId();
       const sendIntentProvider = resolveSendProvider(
         Boolean(effectiveSessionId),
         selectedSession?.__provider,
@@ -2209,6 +2241,14 @@ export function useChatComposerState({
         },
       });
 
+      if (peer?.cancelled) {
+        submitSealRef.current = false;
+        setIsSubmitSealed(false);
+        setAttachmentSendStatus(null);
+        withdrawOptimisticUserMessage?.(withdrawKey, clientMsgId);
+        if (savedOutbox) await removeOutboxEntryExplicit(clientMsgId);
+        return;
+      }
       if (!savedOutbox) {
         // الحفظ فشل: تُسحب الفقاعة من نفس المفتاح الذي أُضيفت تحته، ويبقى
         // الإدخال والمرفقات كما كانا (لم يُمسحا بعد) — المستخدم يستطيع إعادة
@@ -2296,6 +2336,11 @@ export function useChatComposerState({
         }
         // فشلُ نقلٍ صريح: الإدخال يُرفع إلى بطاقةٍ فوراً — لا انتظار لحكمٍ من
         // خادمٍ لم تصله الرسالة أصلاً.
+        if (peer) {
+          withdrawOptimisticUserMessage?.(withdrawKey, clientMsgId);
+          await removeOutboxEntryExplicit(clientMsgId);
+          return;
+        }
         markOutboxFailed(clientMsgId, { code: 'transport' });
         // وتُسحب الفقاعة المتفائلة التي أُضيفت قبل الإرسال: إبقاؤها يعرض رسالةً
         // «مُرسَلة» لم تُرسَل، فينتظر المستخدم رداً لن يأتي ثم يعيد الإرسال
@@ -2318,6 +2363,7 @@ export function useChatComposerState({
         return;
       }
 
+      if (peer) peer.dispatched = true;
       setSendError(null);
       setAttachmentSendStatus(null);
       if (sendErrorTimerRef.current) {
@@ -2366,6 +2412,8 @@ export function useChatComposerState({
       isLoading,
       onBtwQuery,
       onSteerSend,
+      track,
+      settle,
       provider,
       onSessionActive,
       onSessionProcessing,
@@ -2778,17 +2826,9 @@ export function useChatComposerState({
     [currentSessionId, selectedSession?.id, verifyMessageDelivered],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     handleSubmitRef.current = handleSubmit;
   }, [handleSubmit]);
-
-  // After the effect above, so it submits with this render's handleSubmit.
-  const submitComposer = useCallback(() => { void handleSubmitRef.current?.(createFakeSubmitEvent()); }, []);
-  useSteerResend({
-    refused: refusedSteer, setRefused: setRefusedSteer, release: releaseSteerLock, currentDraftKey,
-    input, setInput: setDraftInput, images: attachedImages, files: attachedFiles,
-    isRunActive: isLoading || steerAvailable, submit: submitComposer, onGiveUp: onSteerTurnEnded,
-  });
 
   // T-904 (بند 6): تصفير thinkingMode عند تبدّل مزوّد الجلسة المفتوحة (session
   // = selectedSession?.__provider ?? العام، لا العام وحده — نفس الاشتقاق
@@ -2924,7 +2964,7 @@ export function useChatComposerState({
     [sessionProviderForThinkingReset],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     inputValueRef.current = input;
   }, [input]);
 
@@ -3267,6 +3307,7 @@ export function useChatComposerState({
     if (!canAbortSession || isAborting) {
       return;
     }
+    cancelPeerSend();
 
     const targetSessionId = currentSessionId || selectedSession?.id || null;
 
@@ -3306,7 +3347,7 @@ export function useChatComposerState({
     setIsAborting(true);
     if (abortTimerRef.current) clearTimeout(abortTimerRef.current);
     abortTimerRef.current = setTimeout(() => setIsAborting(false), 10000);
-  }, [canAbortSession, isAborting, currentSessionId, provider, selectedSession?.id, sendMessage, t]);
+  }, [canAbortSession, isAborting, currentSessionId, provider, selectedSession?.id, sendMessage, t, cancelPeerSend]);
 
   const handleGrantToolPermission = useCallback(
     (suggestion: { entry: string; toolName: string }) => {
@@ -3424,6 +3465,9 @@ export function useChatComposerState({
     isDragActive,
     openImagePicker: open,
     handleSubmit,
+    autoSteerRef,
+    cancelPeerSend,
+    peerSendStatus,
     handleInputChange,
     insertTextAtCursor,
     handleKeyDown,

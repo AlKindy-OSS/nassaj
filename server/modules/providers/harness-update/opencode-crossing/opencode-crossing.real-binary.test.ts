@@ -145,7 +145,6 @@ before(async () => {
   _setSnapshotRuntimeOverrides({ ...w.rt, runVersion: async (cmd, args) => cli(cmd, args).catch(() => null) });
   _setCrossingDepsOverrides({
     // The release that carries S2 to S6 with the supported set {1, 2}; this one still says no.
-    releaseSupportsGen2: () => true,
     bridgeReady: () => true,
     platformRefusal: () => hostPlatformRefusal(),
     newestAsset: async () => release,

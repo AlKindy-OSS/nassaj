@@ -30,6 +30,43 @@ const secret = `ghp_${crypto.randomBytes(18).toString('hex')}`;
 /** Offered tools that return nothing from the computer, so there is nothing to hide. The write test uses `write`. */
 const WITHOUT_OUTPUT = ['edit', 'write', 'todowrite', 'skill', 'question', 'websearch', 'opencode_worktree_remove'];
 
+/** A fresh server checks the listener, then a guarded turn in scratch, before the actual chat. */
+function assertTurnChildren(children, cwd, program, alive) {
+  const probes = children.filter((child) => child.cwd !== cwd);
+  const chat = children.filter((child) => child.cwd === cwd);
+  assert.deepEqual(probes.map(({ command }) => command), ['serve', 'serve', 'run']);
+  assert.deepEqual(chat.map(({ command }) => command), ['serve', 'run']);
+  const scratch = probes[0].cwd;
+  assert.match(path.relative(os.tmpdir(), scratch), /^nassaj-opencode2-selftest-[\w-]+[/\\]work$/u);
+  for (const child of children) {
+    assert.equal(child.file, program);
+    assert.ok(Number.isSafeInteger(child.pid) && child.pid > 4);
+    assert.ok(child.cwd === cwd || child.cwd === scratch);
+    assert.equal(alive(child.pid), child.cwd === cwd, `unexpected state for ${child.command} ${child.pid}`);
+  }
+  assert.notEqual(chat[0].pid, chat[1].pid);
+}
+
+test('a killed server must have a live serve and run of the chat, apart from its finished startup checks', () => {
+  const cwd = path.join(os.tmpdir(), 'project مشروع');
+  const probe = path.join(os.tmpdir(), 'nassaj-opencode2-selftest-abc123', 'work');
+  const program = path.join(os.tmpdir(), 'opencode.exe');
+  const children = ['serve', 'serve', 'run', 'serve', 'run'].map((command, i) => ({
+    command, pid: 100 + i, cwd: i < 3 ? probe : cwd, file: program,
+  }));
+  const check = (entries, alive = (pid) => pid >= 103) => assertTurnChildren(entries, cwd, program, alive);
+  check(children);
+  assert.throws(() => check(children.slice(0, -1)));
+  assert.throws(() => check([...children, { ...children[4], pid: 105 }]));
+  assert.throws(() => check(children.with(3, { ...children[3], command: 'run' })));
+  assert.throws(() => check(children.with(4, { ...children[4], pid: 103 })));
+  assert.throws(() => check(children.with(4, { ...children[4], file: 'other.exe' })));
+  assert.throws(() => check(children.with(0, { ...children[0], cwd })));
+  assert.throws(() => check(children.with(1, { ...children[1], cwd: 'another folder' })));
+  assert.throws(() => check(children, () => true));
+  assert.throws(() => check(children, () => false));
+});
+
 describe('OpenCode on Windows', { skip: !(SERVER && PROGRAM) && elsewhere('Requires a server build and OpenCode') }, () => {
   if (isWindows) process.env.TEMP = process.env.TMP = fs.realpathSync.native(os.tmpdir());
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'nassaj opencode ')));
@@ -308,17 +345,22 @@ describe('OpenCode on Windows', { skip: !(SERVER && PROGRAM) && elsewhere('Requi
 
   test('a server that is killed alone takes OpenCode with it', { skip: elsewhere('belongs on the Windows runner') }, async () => {
     scripts['server-killed'] = [slow];
-    const holder = childProcess.spawn(process.execPath, ['--experimental-test-module-mocks', SERVER_TO_KILL, root, home, cwd],
-      { cwd, env: process.env, stdio: ['ignore', 'pipe', 'inherit'] });
-    let output = '';
-    holder.stdout.on('data', (part) => { output += part; });
-    await fileAppears('started');
-    const pids = [...output.matchAll(/^opencode (\d+)$/gm)].map(([, pid]) => Number(pid));
-    assert.equal(pids.length, 2);
-    const asked = turns().length;
-    // Without /T: only the server itself.
-    childProcess.execFileSync(`${process.env.SystemRoot}\\System32\\taskkill.exe`, ['/F', '/PID', String(holder.pid)]);
-    await assertCut(asked, [holder.pid, ...pids]);
+    const { killWindowsChild } = await server.load('platform/kill-tree.js');
+    const holder = childProcess.fork(SERVER_TO_KILL, [root, home, cwd],
+      { cwd, execArgv: ['--experimental-test-module-mocks'] });
+    const children = [];
+    holder.on('message', (child) => children.push(child));
+    try {
+      const tool = await fileAppears('started');
+      assertTurnChildren(children, cwd, PROGRAM, isAlive);
+      const asked = turns().length;
+      // Without /T: only the server itself.
+      childProcess.execFileSync(`${process.env.SystemRoot}\\System32\\taskkill.exe`, ['/F', '/PID', String(holder.pid)]);
+      await assertCut(asked, [holder.pid, tool, ...children.map(({ pid }) => pid)]);
+    } catch (error) {
+      await killWindowsChild(holder);
+      throw error;
+    }
   });
 
   test('the self-test of an OpenCode 2 that was just installed passes', async () => {

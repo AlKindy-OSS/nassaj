@@ -136,7 +136,6 @@
       "digest_mismatch": "The downloaded file does not match what the vendor published. We deleted it and did not run it. Please retry.",
       "signature_rejected": "The downloaded file does not carry the vendor's correct signature. We deleted it and did not run it.",
       "file_held": "Another program, often an antivirus, is blocking access to the install file. Wait a moment and retry.",
-      "version_too_old": "The version available now is older than Nassaj can run. Nothing was installed.",
       "program_blocked": "Windows did not allow the program to start. An antivirus or your organization's settings may be blocking it.",
       "processor_unsupported": "This computer's processor is older than this tool needs. Nothing was installed."
     },

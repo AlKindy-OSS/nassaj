@@ -23,7 +23,7 @@ import { createResults, selectGroups, Unproven } from './windows-updates-results
 
 const CLAUDE_RELEASES = 'https://downloads.claude.ai/claude-code-releases';
 const OLD_CLAUDE = '2.1.355';
-const BELOW_FLOOR = '2.1.200';
+const EARLIER_RELEASE = '2.1.200';
 const STAND_IN_OPENCODE = '2.6.99';
 const REFUSED_AGENTS = ['codex', 'antigravity', 'dsh'];
 const PROXY = { address: 'proxy.example:8080', password: 'example-proxy-password' };
@@ -59,7 +59,7 @@ export const CHECKS = {
   refusals: ['B9 Codex, agy and dsh say why they are not available', 'B9 no agent is updated by Nassaj',
     'B10 a member sees the offers and cannot install'],
   faults: ['B6 a changed byte in Claude', 'B6 a changed byte in OpenCode', 'B6 another signer', 'B6 no signature', 'B6 a full disk',
-    'B6 a cut network', 'B6 a cut network behind a proxy', 'B6 a held file', 'B6 a version that is too old', 'B6 a file held for a moment', 'B7 Nassaj closed by force during an install',
+    'B6 a cut network', 'B6 a cut network behind a proxy', 'B6 a held file', 'B6 another signer on an earlier release', 'B6 a file held for a moment', 'B7 Nassaj closed by force during an install',
     'B8 a second press during an install', 'B8 a press when it is installed', 'B8 a damaged program stays as it is', 'B8 what the user installs during a download that fails stays', 'B8 what the user installs during a download that succeeds stays',
     'B14 an installer that takes too long is ended', 'B14 an installer that cannot be stopped'],
   outside: ['Outside service: a real model answers a chat of Nassaj', 'Outside service: a secret in a file is hidden from that model'],
@@ -436,7 +436,7 @@ function faultsOf({ signedByOthers, unsigned, archive, holder }, version) {
     { agent: 'opencode', code: 'download_failed', offer: { opencode, cut: true } },
     { agent: 'opencode', code: 'download_failed', offer: { opencode, cut: true }, env: { HTTPS_PROXY: `http://someone:${PROXY.password}@${PROXY.address}` } },
     { agent: 'opencode', code: 'file_held', offer: { opencode }, faults: { held: { file: 'opencode.exe', program: holder, ms: LONG_HOLD_MS } } },
-    { agent: 'claude', code: 'version_too_old', offer: { claude: { version: BELOW_FLOOR, bytes: signedByOthers } } },
+    { agent: 'claude', code: 'signature_rejected', offer: { claude: { version: EARLIER_RELEASE, bytes: signedByOthers } } },
   ];
 }
 
@@ -453,7 +453,7 @@ async function meetFault(world, stand, { agent, code, offer, faults, env }) {
     assertFailed(job, code);
     await traces.assertNone();
     if (code === 'signature_rejected') assert.ok(!fs.existsSync(stand.started), 'The program was started before its signature was checked');
-    if (code === 'version_too_old') assert.ok(!vendor.requests.some((url) => url.endsWith('.exe')), 'The old version was downloaded');
+    if (offer.claude?.version === EARLIER_RELEASE) assert.ok(vendor.requests.some((url) => url.endsWith('.exe')), 'The earlier release never reached signature verification');
     if (env) {
       const said = JSON.stringify([job.error, job.log]);
       for (const text of [job.error.message, job.error.messageAr]) assert.ok(text.includes(PROXY.address), `The proxy is not named: ${text}`);

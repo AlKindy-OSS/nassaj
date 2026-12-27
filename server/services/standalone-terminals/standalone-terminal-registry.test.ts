@@ -202,6 +202,8 @@ mock.module('@/modules/database/index.js', {
 });
 
 const registry = await import('./standalone-terminal-registry.js');
+const { onSimulatedWindows } = await import('@/platform/__tests__/simulated-windows.js');
+const { isClaudeHomeInUse } = await import('@/services/isolation/claude-homes-in-use.js');
 
 const testWriterLease = Object.freeze({ release() {} });
 const createTerminal = (input: Omit<Parameters<typeof registry.createStandaloneTerminal>[0], 'writerLease'>) =>
@@ -292,6 +294,31 @@ test('ownership: foreign user cannot list/rename/delete; wire carries NO userId'
     assert.equal(spawnCalls[0].fake.killed, 1, 'delete killed the live PTY');
     assert.deepEqual(registry.listStandaloneTerminals(1), []);
   } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('B-2243: on Windows an open terminal keeps the Claude folder of its member in use until it ended', async () => {
+  resetAll();
+  const cwd = makeTempCwd('term-home-');
+  const home = '/member-one/.claude';
+  const savedHome = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = home; // The resolver of this file passes it on.
+  try {
+    await onSimulatedWindows(() => {
+      const created = createTerminal({ userId: 1, cwd }) as { ok: true; terminal: { id: string } };
+      assert.equal(created.ok, true);
+      assert.equal(isClaudeHomeInUse(home), true);
+      registry.deleteStandaloneTerminal(1, created.terminal.id);
+      assert.equal(isClaudeHomeInUse(home), true, 'its PowerShell still runs');
+      spawnCalls[0].fake.emitExit({ exitCode: 0 });
+      assert.equal(isClaudeHomeInUse(home), false);
+    });
+    createTerminal({ userId: 1, cwd });
+    assert.equal(isClaudeHomeInUse(home), false, 'Linux asks the process table');
+  } finally {
+    if (savedHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = savedHome;
     fs.rmSync(cwd, { recursive: true, force: true });
   }
 });

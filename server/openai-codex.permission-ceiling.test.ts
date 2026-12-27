@@ -592,12 +592,24 @@ describe('queryCodex live spawn — sandbox ceiling regression (T-884)', () => {
     assert.equal(config?.['features.multi_agent'], true, 'ADR-206 S9: v1 on for a B = 1 turn');
   });
 
-  it('ADR-134 A2: with the session relay on, the SDK launch still pins MCP empty and carries no relay entry', async () => {
+  it('ADR-134 A2 / T-2279: the SDK adds only the required stdio helper with five tools, never a bearer', async () => {
     const { armCrossHarnessRelay } = await import('@/modules/peer-relay/index.js');
     armCrossHarnessRelay({});
     try { await spawnAndCapture({}); } finally { armCrossHarnessRelay(null); }
-    assert.deepEqual(codexStarts.at(-1)?.config?.mcp_servers, {});
-    assert.doesNotMatch(JSON.stringify(codexStarts.at(-1)), /nassaj_relay|nprt_/u);
+    const { config, env } = codexStarts.at(-1)!;
+    const names = Object.keys(config.mcp_servers);
+    assert.equal(names.length, 1);
+    assert.match(names[0]!, /^nassaj_relay_[a-f0-9]{24}$/u);
+    const entry = config.mcp_servers[names[0]!];
+    assert.equal(entry.required, true);
+    assert.equal(entry.command, process.execPath);
+    assert.equal(entry.args[1], '--codex');
+    assert.equal(entry.url, undefined);
+    assert.equal(entry.http_headers, undefined);
+    assert.deepEqual(entry.enabled_tools, ['list_sessions', 'send_message', 'set_reminder', 'list_reminders', 'cancel_reminder']);
+    assert.ok(env.NASSAJ_RELAY_ENROLMENT?.startsWith('npre_'));
+    assert.ok(!JSON.stringify(env).includes('nprt_'));
+    assert.ok(!/npr[te]_/u.test(JSON.stringify(config)));
   });
 
   // B-1616, owner decision 2026-10-13: Nassaj applies no sub-agent count cap. Every launch

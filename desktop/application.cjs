@@ -27,6 +27,8 @@ class Application {
   #updater = null;
   #dialogs = null;
   #language = null;
+  /** Started as administrator, and the user has not been told yet. */
+  #mustWarn = false;
   #screen = null;
   #held = null;
   #closing = false;
@@ -46,7 +48,8 @@ class Application {
     });
     this.#channel = createChannel({
       input, output,
-      onHello: ({ language }) => {
+      onHello: ({ language, elevated }) => {
+        this.#mustWarn = elevated;
         this.#language = language;
         this.#dialogs = createDialogs(this.#channel, language);
         void this.#begin();
@@ -148,6 +151,9 @@ class Application {
     this.#screen = null;
     this.#hold(null);
     this.#channel.send('open', { port: Number(new URL(origin).port) });
+    // After `open`, which would take a question of the launcher page away.
+    if (this.#mustWarn) void this.#dialogs.warnOfRaisedRights();
+    this.#mustWarn = false;
   }
 
   #showScreen(screen) {

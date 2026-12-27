@@ -11,13 +11,13 @@
 import { removeSandbox, sandboxRoot } from '@/modules/providers/tests/helpers/hermetic-sandbox.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import Database from 'better-sqlite3';
 import path from 'node:path';
 import { after, beforeEach, describe, it } from 'node:test';
 
 import { STORE_FIXTURE, writeLegacyStore, writeMigratedStore } from './__tests__/store-fixture.js';
 
 const { initializeDatabase, closeConnection, sessionsDb } = await import('@/modules/database/index.js');
-const { installedVersionCache } = await import('../installed-version.js');
 const { createOpenCodeStore } = await import('../store-readers.js');
 const { OPENCODE_GEN2_ADAPTER } = await import('./index.js');
 const { OPENCODE_STORE_AHEAD_CODE } = await import('../store-generation.js');
@@ -37,16 +37,7 @@ const dbPath = operatorOpenCodeDatabasePath();
 const legacyPath = path.join(sandboxRoot, 'legacy', 'opencode.db');
 const ROOTS = [STORE_FIXTURE.migrated, STORE_FIXTURE.fresh];
 
-/** The installed version this process last read (what the store readers go by). */
-function installed(version: string | null): void {
-  installedVersionCache.clear();
-  if (version) installedVersionCache.set('/opt/opencode|test', version);
-}
-
-beforeEach(() => {
-  writeMigratedStore(dbPath);
-  installed('2.6.4');
-});
+beforeEach(() => { writeMigratedStore(dbPath); });
 
 const texts = (history: { messages: Array<{ kind: string; content?: unknown }> }) =>
   history.messages.filter((message) => message.kind === 'text').map((message) => String(message.content ?? ''));
@@ -115,8 +106,12 @@ describe('after the migration', () => {
   });
 });
 
-describe('a migrated store under an installed gen 1 (binary rolled back without the DB)', () => {
-  beforeEach(() => installed('1.19.6'));
+describe('a migrated store with an incompatible current schema', () => {
+  beforeEach(() => {
+    const db = new Database(dbPath);
+    db.exec('ALTER TABLE session_part RENAME COLUMN ordinal TO changed');
+    db.close();
+  });
 
   it('the list skips it and the history read fails, nothing is read from the frozen tables', async () => {
     const synced = await new OpenCodeSessionSynchronizer().synchronizeFile(dbPath);
@@ -125,14 +120,14 @@ describe('a migrated store under an installed gen 1 (binary rolled back without 
     assert.equal(history.readFailed, true);
   });
 
-  it('a turn is refused with the typed code', () => {
-    assert.throws(() => createOpenCodeStore(1).assertTurnStore(dbPath), { code: OPENCODE_STORE_AHEAD_CODE });
+  it('a turn is refused with the typed code', async () => {
+    await assert.rejects(createOpenCodeStore(2).assertTurnStore(dbPath), { code: OPENCODE_STORE_AHEAD_CODE });
   });
 
   it('cost names the refusal instead of a number', () => {
     const outcome = extractOpenCodeSessionUsage(dbPath, STORE_FIXTURE.migrated);
     assert.equal(outcome.available, false);
-    assert.match(outcome.available ? '' : outcome.reason, /newer OpenCode/u);
+    assert.match(outcome.available ? '' : outcome.reason, /OpenCode/u);
   });
 });
 

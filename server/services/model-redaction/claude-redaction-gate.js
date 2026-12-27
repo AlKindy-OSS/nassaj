@@ -18,7 +18,7 @@
 import os from 'node:os';
 import path from 'node:path';
 
-import { MIN_WINDOWS_CLAUDE, windowsRedactionCallbacks, windowsRedactionProblems } from '../../platform/windows-redaction.js';
+import { windowsRedactionCallbacks, windowsRedactionProblems } from '../../platform/windows-redaction.js';
 import { applyOperatorPolicy } from '../isolation/claude-managed-settings.js';
 
 import {
@@ -216,12 +216,12 @@ function recordState(userId, { result, problems }, logger) {
 
 /** The refusal on Windows, with a reason where the general text of the client would be wrong or useless. */
 function windowsRefusal(problems) {
-  const reason = ['claude_not_found', 'claude_outdated', 'callbacks_not_run'].find((problem) => problems.includes(problem));
+  const reason = ['claude_not_found', 'hooks_unconfirmed', 'callbacks_not_run'].find((problem) => problems.includes(problem));
   const texts = {
     claude_not_found: 'Claude was not started and nothing was sent: Claude Code was not found on this computer. Install it from its official page, then send again. '
       + 'لم يبدأ Claude ولم يُرسَل شيء: لم نجد Claude Code على هذا الجهاز. ثبّته من صفحته الرسمية ثم أعد الإرسال.',
-    claude_outdated: `Claude was not started and nothing was sent: on Windows, Nassaj needs Claude Code ${MIN_WINDOWS_CLAUDE} or newer. Update it, then send again. `
-      + `لم يبدأ Claude ولم يُرسَل شيء: يحتاج نسّاج على ويندوز إلى Claude Code ${MIN_WINDOWS_CLAUDE} أو أحدث. حدّثه ثم أعد الإرسال.`,
+    hooks_unconfirmed: 'Your message was not sent. Claude Code on Windows did not confirm the protection checks. Update it and try again. '
+      + 'لم تُرسل رسالتك. لم يؤكّد Claude Code على ويندوز تفعيل فحوص الحماية. حدّثه ثم أعد المحاولة.',
     callbacks_not_run: 'Claude was stopped. Your message was sent, but Claude did not run the check that hides secrets from the model. '
       + 'Update Claude Code; if it happens again, report it. '
       + 'أُوقف Claude. أُرسلت رسالتك، لكن Claude لم يشغّل فحص إخفاء الأسرار عن النموذج. حدّث Claude Code، وإن تكرر فأبلغ عنه.',
@@ -234,23 +234,57 @@ function windowsRefusal(problems) {
 }
 
 /**
- * Windows (T-2255, ADR-276 D7): no shell hook runs there, so the run gets callbacks that do the same work.
- * There is no warning instead of a refusal. With the owner switch off only the version is checked.
+ * The SDK can consume the stream before initialize answers. Hold the entire stream (including receipt
+ * binding and steering) until this query explicitly confirms both capabilities. A late reply cannot
+ * reverse a denial. Even a CLI that supports onFailure may ignore a particular set of hooks.
  */
+function windowsPromptGate(refuse, timeoutMs = 15_000) {
+  const decision = Promise.withResolvers();
+  async function* holdPrompt(input) {
+    if (await decision.promise) yield* input;
+  }
+  async function confirmHooks(query, signal) {
+    let confirmed = false;
+    const deadline = Promise.withResolvers();
+    const timer = setTimeout(deadline.resolve, timeoutMs, null);
+    signal?.addEventListener('abort', deadline.resolve, { once: true });
+    try {
+      const reply = await Promise.race([query.initializationResult(), deadline.promise]);
+      confirmed = reply?.hook_on_failure_supported === true && reply?.hooks_applied === true;
+    } catch { /* No proof. The SDK error may contain private data. */ }
+    finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', deadline.resolve);
+    }
+    if (confirmed && !signal?.aborted) return decision.resolve(true);
+    decision.resolve(false);
+    try { query.close?.(); } catch { /* The SDK may have closed on its own refusal. */ }
+    signal?.throwIfAborted();
+    await refuse(['hooks_unconfirmed']);
+  }
+  return { holdPrompt, confirmHooks };
+}
+
+/** Windows always verifies the actual query, including when the owner's masking switch is off. */
 async function prepareOnWindows({ env, userId, sessionId }, { logger, windows = {} }) {
   const redactionOn = await modelRedactionSwitchOn(env.HOME);
   const refuse = async (problems) => {
+    recordClaudeHookDrift(userId, { state: 'drift', problems, checkedAt: new Date().toISOString() });
     const facts = { problems, repairs: [], sessionId };
     log(logger, 'warn', { event: 'claude_start_refused', userId, ...facts });
     (await loadDatabase())?.auditLogDb.record('model_redaction_start_refused', { userId, metadata: facts });
     throw windowsRefusal(problems);
   };
   const problems = await windowsRedactionProblems({ ...windows, redactionOn });
-  recordClaudeHookDrift(userId, { state: problems.length > 0 ? 'drift' : 'ok', problems, checkedAt: new Date().toISOString() });
   if (problems.length > 0) await refuse(problems);
   const { hooks, hasRun } = windowsRedactionCallbacks();
-  if (!redactionOn) return { warn: false, hooks };
-  return { warn: false, hooks, assertCallbacksRan: async (message, claude) => {
+  const gate = windowsPromptGate(refuse, windows.initializationTimeoutMs);
+  const prepared = { warn: false, hooks, holdPrompt: gate.holdPrompt, confirmHooks: async (query, signal) => {
+    await gate.confirmHooks(query, signal);
+    recordClaudeHookDrift(userId, { state: 'ok', problems: [], checkedAt: new Date().toISOString() });
+  } };
+  if (!redactionOn) return prepared;
+  return { ...prepared, assertCallbacksRan: async (message, claude) => {
     if (hasRun() || !isModelReply(message)) return;
     claude?.close?.();
     await refuse(['callbacks_not_run']);
@@ -268,8 +302,9 @@ const isModelReply = ({ type, message }) => type === 'assistant' && message?.mod
  * @param {{logger?: {warn: Function, info: Function}, managedSettingsDir?: string, spawnShell?: Function,
  *   testLimitMs?: number, windows?: object}} [deps] test seams (`managedSettingsDir` replaces /etc/claude-code)
  * @returns {Promise<{warn: boolean, reason?: 'unprotected'|'foreign_hook'|'stale'|'busy', hooks?: object,
- *   assertCallbacksRan?: Function}>} `warn`: start, and tell the member that protection is incomplete and why.
- *   Windows only: `hooks` belong in the run's options, and `assertCallbacksRan(message, query)` gets every message
+ *   holdPrompt?: Function, confirmHooks?: Function, assertCallbacksRan?: Function}>} `warn`: start, and tell the member that protection is incomplete and why.
+ *   Windows only: pass `hooks` and `holdPrompt(stream)` into query, then await `confirmHooks(query)`.
+ *   When enabled, `assertCallbacksRan(message, query)` gets every message.
  * @throws a refusal (isClaudeRedactionRefusal): Claude must not start
  */
 export async function prepareClaudeRedaction({ env, cwd = null, userId = null, sessionId = null, sideQuestion = false }, deps = {}) {

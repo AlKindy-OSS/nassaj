@@ -20,14 +20,15 @@
 // B-1771: FIRST import — HOME, CLAUDE_CONFIG_DIR and provider credential env move
 // into a sandbox, so an ad-hoc run cannot touch the operator's live logins.
 import '../../../shared/__tests__/sandbox-home.js';
-// T-1873: harness CLIs resolve to sandbox stubs, never the host's installs.
-import '../../../shared/__tests__/stub-harness-binaries.js';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, beforeEach, mock, test } from 'node:test';
+
+// T-1873: harness CLIs resolve to sandbox stubs, never the host's installs.
+import { HARNESS_STUB_DIR } from '../../../shared/__tests__/stub-harness-binaries.js';
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-isolation-b1284-'));
 const ORIGINAL_DB = process.env.DATABASE_PATH;
@@ -82,7 +83,14 @@ const { AntigravityProviderModels } = await import('./antigravity/antigravity-mo
 const { __resetAgyModelsCliCircuit } = await import('./antigravity/antigravity-models-cli.client.js');
 const { __resetAntigravityCatalogCircuit } = await import('./antigravity/antigravity-catalog.client.js');
 const { OpenCodeProviderModels } = await import('./opencode/opencode-models.provider.js');
+const { probeOpenCodeRuntime } = await import('./opencode/opencode-version-gate.js');
 const { resolveCatalogEnv } = await import('@/services/isolation/resolve-provider-env.js');
+
+// The sandbox stub has no parity server. Admit just its identity through the real probe cache.
+const openCodeStub = path.join(HARNESS_STUB_DIR, 'opencode', 'opencode');
+assert.equal(process.env.OPENCODE_PATH, openCodeStub);
+const observed = await probeOpenCodeRuntime(openCodeStub, async () => ({ verdict: 'passed', check: null }));
+assert.equal(observed.verdict, 'passed');
 
 const antigravity = new AntigravityProviderModels();
 const opencode = new OpenCodeProviderModels();
@@ -129,17 +137,24 @@ test('B-1284: `agy models` runs under each member\'s own HOME, without host secr
   assert.equal(firstEnv.JWT_SECRET, undefined, 'B-1375: JWT_SECRET must never reach the probe');
 });
 
-test('B-1284: `opencode models` runs under each member\'s own XDG data home, without host secrets', async () => {
-  await opencode.getSupportedModels(1);
-  const firstEnv = onlySpawnEnv();
+async function openCodeCatalogEnv(member: number): Promise<NodeJS.ProcessEnv> {
   spawns.length = 0;
-  await opencode.getSupportedModels(2);
-  const secondEnv = onlySpawnEnv();
+  const catalog = await opencode.getSupportedModels(member);
+  const env = onlySpawnEnv();
+  assert.equal(spawns[0].command, openCodeStub);
+  assert.deepEqual(spawns[0].args, ['models', '--standalone']);
+  assert.ok(!catalog.degraded, 'the CLI catalog is served');
+  assert.equal(env.JWT_SECRET, undefined, 'B-1375: JWT_SECRET must never reach the probe');
+  return env;
+}
+
+test('B-1284: `opencode models` runs under each member\'s own XDG data home, without host secrets', async () => {
+  const firstEnv = await openCodeCatalogEnv(1);
+  const secondEnv = await openCodeCatalogEnv(2);
 
   assert.notEqual(firstEnv.XDG_DATA_HOME, secondEnv.XDG_DATA_HOME, 'two members must not read one auth.json');
   assert.match(firstEnv.XDG_DATA_HOME ?? '', /nassaj-users[/\\]1[/\\]\.local[/\\]share$/u);
   assert.match(secondEnv.XDG_DATA_HOME ?? '', /nassaj-users[/\\]2[/\\]\.local[/\\]share$/u);
-  assert.equal(firstEnv.JWT_SECRET, undefined, 'B-1375: JWT_SECRET must never reach the probe');
 });
 
 test('B-1284 / ADR-152 A1: a probe with no member spawns nothing and degrades (no operator HOME)', async () => {

@@ -48,7 +48,7 @@ import { activeHarnessJobId, isHarnessLeased } from './lease.js';
 import { UPDATE_TIMEOUT_MS, type UnregisteredLaunch } from './run-command.js';
 import { startNpmLockUpdate } from './npm-lock/npm-lock-jobs.js';
 import { pinBreakFacts, pinOf, verifyActionAcks } from './acks.js';
-import { keepsOpenCodeGeneration, openCodeUpdateFor, requireOpenCode2 } from './opencode-crossing/ordinary-update.js';
+import { ordinaryOpenCodeUpdate } from './opencode-crossing/ordinary-update.js';
 import { snapshotError } from './snapshot/errors.js';
 import type { VersionFacts } from './snapshot/manifest.js';
 import { resolveSnapshotRuntime, type SnapshotRuntime } from './snapshot-runtime.js';
@@ -213,13 +213,12 @@ async function startSnapshotUpdate(
     rt,
     userId: opts.userId,
     trigger: opts.trigger,
-    mutation: {
+    mutation: descriptor.majorCrossing === 'opencode-2' ? ordinaryOpenCodeUpdate(judgeUpdate) : {
       kind: 'update',
-      validateSource: descriptor.majorCrossing === 'opencode-2' ? requireOpenCode2 : undefined,
-      mutate: openCodeUpdateFor(descriptor, (ctx) => rt.runCommand(argv.cmd, argv.args, {
+      mutate: (ctx) => rt.runCommand(argv.cmd, argv.args, {
         env, cwd: argv.cwd, timeoutMs: UPDATE_TIMEOUT_MS, onSpawn: (pid) => recordUpdaterGroup(ctx, pid),
-      })),
-      judge: keepsOpenCodeGeneration(descriptor, judgeUpdate),
+      }),
+      judge: judgeUpdate,
     },
   });
 }

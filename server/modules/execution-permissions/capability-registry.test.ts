@@ -173,6 +173,31 @@ test('Codex runtime and measurement bind the same machine identity object', asyn
 });
 
 
+test('Codex launches and fingerprints the exact prerelease/build without granting parity to unmeasured bytes', {
+  skip: process.platform !== 'linux' || process.arch !== 'x64',
+}, () => {
+  const version = '0.200.0-alpha.9+build.001';
+  const fixture = createCodexMachineFixture(path.join(machineRoot, 'preview'), version);
+  process.env.CODEX_PATH = fixture.launcher;
+  try {
+    const identity = acquireCodexLaunchIdentity();
+    const probe = resolveInstalledCodexBuildFingerprint(identity);
+    assert.equal(identity.version, version);
+    assert.equal(probe.cliFingerprint, 'codex-cli@0.200.0-alpha.9+build.001');
+    const other = resolveInstalledCodexBuildFingerprint({ ...identity, version: '0.200.0-alpha.9+build.002' });
+    assert.notEqual(other.buildFingerprint, probe.buildFingerprint);
+    const candidate = resolveMeasuredPermissionCandidate({ ...context, body: 'codex' }, measuredCodex.evidence.measuredAt, probe);
+    assert.equal(evaluateParity(CLAUDE_REFERENCE_VECTOR_V1, candidate).kind, 'deny');
+  } finally { process.env.CODEX_PATH = machine.launcher; }
+});
+
+test('Codex refuses malformed versions even in a supplied launch identity', () => {
+  const identity = machineIdentity();
+  for (const version of ['1.2.3-alpha..3', 'v1.2.3', '1.2.3-00', '1.2.3+build\n', '1.2.3+' + 'x'.repeat(251)]) {
+    assert.throws(() => resolveInstalledCodexBuildFingerprint({ ...identity, version }), /CLI_VERSION_INVALID/u);
+  }
+});
+
 test('Codex build fingerprint changes when release bytes change with the same reported version', () => {
   const identity = machineIdentity();
   const before = resolveInstalledCodexBuildFingerprint(identity);

@@ -15,6 +15,8 @@ const TEXTS = {
     ready: (version) => `نسّاج ${version} جاهز، ويُثبَّت حين تغلق نسّاج. اضغط هنا لتثبيته الآن.`,
     manual: (version) => `تعذّر تثبيت نسّاج ${version} تلقائياً. اضغط هنا لفتح صفحة التنزيل.`,
     ok: 'حسناً',
+    raised: 'نسّاج يعمل بصلاحيات المسؤول',
+    raisedText: 'قد لا تفتح نافذة اختيار الملفات والمجلدات ما دام نسّاج يعمل بهذه الصلاحيات. لتختار ملفاً، أغلق نسّاج ثم افتحه فتحاً عادياً من دون «تشغيل كمسؤول».',
     notInstalled: 'لم يُثبَّت الإصدار الجديد',
     problems: {
       busy: 'تعمل مهمة الآن في نسّاج، ولم يتغيّر شيء. سيسألك نسّاج مرة أخرى عندما تنتهي المهمة.',
@@ -38,6 +40,8 @@ const TEXTS = {
     ready: (version) => `Nassaj ${version} is ready. It installs when you close Nassaj. Click here to install it now.`,
     manual: (version) => `Nassaj ${version} could not be installed by itself. Click here to open the download page.`,
     ok: 'OK',
+    raised: 'Nassaj is running as administrator',
+    raisedText: 'The window for choosing files and folders may not open while Nassaj has these rights. To choose a file, close Nassaj and open it the usual way, without "Run as administrator".',
     notInstalled: 'The new version was not installed',
     problems: {
       busy: 'Nassaj is running a task, and nothing was changed. Nassaj asks you again when the task is finished.',
@@ -54,10 +58,8 @@ const TEXTS = {
 function createDialogs(channel, language) {
   const texts = TEXTS[language];
 
-  const tell = (problem) => channel.ask({
-    title: texts.notInstalled, text: texts.problems[problem] ?? texts.problems.failed,
-    buttons: [{ id: 'ok', label: texts.ok }], default: 'ok', cancel: 'ok',
-  });
+  const inform = (title, text) => channel.ask({ title, text, buttons: [{ id: 'ok', label: texts.ok }], default: 'ok', cancel: 'ok' });
+  const tell = (problem) => inform(texts.notInstalled, texts.problems[problem] ?? texts.problems.failed);
 
   /** 'restart' or 'later'; while a task runs there is nothing to choose, so its reason is told. */
   async function askToRestart({ version, busy, terminals }) {
@@ -73,6 +75,8 @@ function createDialogs(channel, language) {
 
   return {
     tell, askToRestart,
+    /** B-2246: WebView2 was seen to open no file dialog in a program with raised rights. */
+    warnOfRaisedRights: () => inform(texts.raised, texts.raisedText),
     /** True when the user stops the running task by closing. */
     askToClose: async () => await channel.ask({
       title: texts.running, text: texts.closeText,

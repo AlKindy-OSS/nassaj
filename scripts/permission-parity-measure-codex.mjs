@@ -7,7 +7,7 @@ import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { Codex } from '@openai/codex-sdk';
-import { acquireCodexLaunchIdentity, codexFingerprintFields, codexLaunchOptions } from '../server/shared/codex-executable.js';
+import { acquireCodexLaunchIdentity, codexFingerprintFields, codexLaunchOptions, parseCodexVersion } from '../server/shared/codex-executable.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE_ID = 'codex-production-sdk-full-delegation-v1';
@@ -74,7 +74,7 @@ export async function resolveMeasurementRuntime(runtimeRoot) {
 }
 
 const normalizeCliFingerprint = value => {
-  const version = String(value).match(/\b(\d+\.\d+\.\d+)\b/u)?.[1];
+  const version = parseCodexVersion(value, 'codex-cli ');
   if (!version) throw new Error('PERMISSION_CODEX_CLI_VERSION_INVALID');
   return `codex-cli@${version}`;
 };
@@ -259,7 +259,7 @@ function validateIntegrationMeasurement(measurement, reviewed, validators, refer
       .every(key => measurement.probeSummary?.[key] === true)
     || !/^sha256:[a-f0-9]{64}$/u.test(reviewed?.expectedFingerprint || '')
     || !/^openai-codex-sdk@\d+\.\d+\.\d+$/u.test(measurement.sdkFingerprint || '')
-    || !/^codex-cli@\d+\.\d+\.\d+$/u.test(measurement.cliFingerprint || '')
+    || !parseCodexVersion(measurement.cliFingerprint, 'codex-cli@')
     || measurement.sdkFingerprint !== reviewed.registry?.sdkFingerprint
     || measurement.cliFingerprint !== reviewed.registry?.cliFingerprint
     || reviewed.registry?.buildFingerprint !== reviewed.expectedFingerprint

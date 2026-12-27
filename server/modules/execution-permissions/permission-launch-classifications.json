@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedSiteDigest": "sha256:0555139ae05db98145257d249ee6745865ffb38af76c27d7c238520ba3e3c1f0",
+  "reviewedSiteDigest": "sha256:c38f45e19902c3ed5092ab3293e5797db401f13bd386a9268a7222ec63ebe512",
   "exact": {
     "server/platform/kill-tree.js#child_process.execFile#1": {
       "classification": "infrastructure_effect",
@@ -37,15 +37,6 @@
       "gate": "fixed %SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe with -NoProfile -NonInteractive, shell false, 20 s timeout; the command text is fixed but for the process number, an integer above 4; it reads only the start time, and the answer must be digits; reached on win32 only",
       "adapter": "readWindowsProcessIdentity",
       "test": "server/platform/windows-harness-channel.test.js, and windows-process-identity.test.js on the Windows runner"
-    },
-    "server/platform/windows-redaction.js#child_process.execFile#1": {
-      "classification": "read_only_process_query",
-      "owner": "Windows secret redaction (T-2255, ADR-276 D7)",
-      "purpose": "claude_version_probe",
-      "actorSource": "admitted chat or /btw run on Windows; no caller-controlled arguments",
-      "gate": "execFile without a shell of resolveHarnessBinary('claude') with the fixed argument --version, 10 s timeout; the output is only matched for a version number; reached on win32 only",
-      "adapter": "installedClaudeVersion",
-      "test": "server/platform/windows-redaction.test.js"
     },
     "server/platform/windows-redaction.js#child_process.spawn#1": {
       "classification": "bounded_local_compute",
@@ -433,7 +424,7 @@
       "owner": "T-1872 machine Codex launch identity",
       "purpose": "codex_machine_version_query",
       "actorSource": "server-side launch identity acquisition before admission and spawn; no user input reaches argv",
-      "gate": "machine-release realpath inside the validated versioned release; fixed --version argv; shell false; empty environment; 5000 ms timeout; exact codex-cli X.Y.Z match equal to codex-package.json",
+      "gate": "machine-release realpath inside the validated versioned release; fixed --version argv; shell false; empty environment; 5000 ms timeout; exact codex-cli SemVer match including prerelease/build equal to codex-package.json",
       "adapter": "readCodexCliVersion",
       "test": "codex-executable.test.js and permission inventory classification regression"
     },
@@ -653,14 +644,23 @@
       "adapter": "spawnAgyAcpChild",
       "test": "server/agy-cli.acp.acceptance.test.ts and server/agy-cli.acp.guards.test.ts"
     },
-    "server/assets/agy-relay/relay-shim.js#http.fetch#1": {
+    "server/modules/providers/list/codex/codex-sdk-relay.ts#codex_sdk.runStreamed#1": {
       "classification": "provider_effect_enclosed",
-      "owner": "Antigravity session relay shim, T-2262/ADR-280 R4",
+      "owner": "Codex SDK relay fallback (T-2279)",
+      "purpose": "sdk_turn",
+      "actorSource": "authenticated WS principal of the enclosing queryCodex turn",
+      "gate": "same consumed ADR-134 permit and single SDK constructor, unrestricted turns only. One retry without relay only after confirmed required-server startup failure and exit before any event or readiness, after grant closure and fresh identity, fence, abort and drain checks",
+      "adapter": "codexSdkRelayThread",
+      "test": "codex-sdk-relay.test.ts and codex-peer-relay.real-cli.test.ts"
+    },
+    "server/assets/peer-relay/relay-shim.js#http.fetch#1": {
+      "classification": "provider_effect_enclosed",
+      "owner": "Antigravity and Codex SDK session relay shim, T-2262/T-2279 ADR-280",
       "purpose": "spawn",
-      "actorSource": "the member turn that started this agy process; nassaj reads sender, member and mode from the live run behind the credential, never from the request",
-      "gate": "runs only as a stdio MCP child of an agy process nassaj launched (caller ADR-134 LaunchPermit); posts only to NASSAJ_RELAY_URL, the http://127.0.0.1:<port> listener of this nassaj, and only when NASSAJ_RELAY_PLUGIN names its own folder; one-time enrolment secret (60 s, revoked when presented twice) exchanged for a run credential kept in memory; 10 s timeout; no shell, no file writes",
+      "actorSource": "the member turn that started this harness process; nassaj reads sender, member and mode from the live run behind the credential, never from the request",
+      "gate": "runs only as a stdio MCP child of an agy or Codex SDK process nassaj launched (caller ADR-134 LaunchPermit); posts only to NASSAJ_RELAY_URL, the http://127.0.0.1:<port> listener of this nassaj, and only when NASSAJ_RELAY_PLUGIN names its own folder; one-time enrolment secret (60 s, revoked when presented twice) exchanged for a run credential kept in memory; 10 s timeout; no shell, no file writes",
       "adapter": "post",
-      "test": "server/modules/providers/list/antigravity/__tests__/agy-relay.test.ts and agy-peer-relay.real-binary.test.ts"
+      "test": "server/modules/providers/list/antigravity/__tests__/agy-relay.test.ts, agy-peer-relay.real-binary.test.ts and codex-peer-relay.real-cli.test.ts"
     },
     "server/modules/providers/list/antigravity/agy-policy-probe.ts#child_process.spawn#1": {
       "classification": "provider_effect_enclosed",

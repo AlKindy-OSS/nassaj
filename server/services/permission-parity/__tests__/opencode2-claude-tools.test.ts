@@ -35,6 +35,15 @@ test('every tool the 2.6.4 binary lists is either mapped or refused', () => {
   for (const id of catalog) assert.match(denialOf(id) ?? '', /not reviewed for Claude parity/u, id);
 });
 
+test('catalog ids stay reserved even if their prefixes are configured MCP servers', () => {
+  for (const tool of OPENCODE2_TOOL_MAP.catalog) {
+    const server = tool.split('_')[0]!;
+    const ctx = { ...CTX, mcpServers: [server] };
+    assert.throws(() => toClaudeCalls2({ tool, args: {} }, ctx), /not reviewed for Claude parity/u, tool);
+    assert.equal(toClaudeCalls2({ tool: `${server}_ordinary`, args: {} }, ctx)[0].tool_name, `mcp__${server}__ordinary`);
+  }
+});
+
 test('Code Mode `execute` is refused whatever its arguments', () => {
   for (const args of [{}, { code: 'fetch("https://example.com")' }]) {
     assert.match(denialOf('execute', args) ?? '', /Code Mode \(execute\) is not available/u);

@@ -176,8 +176,8 @@ export async function startOpenCodeServe(start: ServeStart) {
 /** Forces the per-directory plugin load for `cwd` (true when serve answered for that directory). */
 export async function triggerPluginLoad(url: string, password: string, cwd: string): Promise<boolean> {
   try {
-    // OpenCode decodes this header. Non-Latin characters cannot be sent directly.
-    const directory = process.platform === 'win32' ? encodeURIComponent(cwd) : cwd;
+    // OpenCode decodes this header, so a path with `%` changes when sent as it is, and `fetch` refuses non-Latin characters (B-2210).
+    const directory = encodeURIComponent(cwd);
     const response = await fetch(`${url}/api/location`, { headers: {
       authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`, 'x-opencode-directory': directory,
     } });

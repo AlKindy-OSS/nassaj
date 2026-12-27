@@ -62,6 +62,32 @@ export function shareEntryOnWindows(target, link) {
     }
 }
 
+/** Puts back the junction that was removed for a rename that then failed; the caller reports that failure. */
+function restoreJunction(target, link) {
+    try {
+        whileHeldSync(() => fs.symlinkSync(target, link, 'junction'));
+    } catch (error) {
+        console.warn('[shared-entry] the old folder link could not be put back', { link, code: error?.code });
+    }
+}
+
+/**
+ * Puts the folder link `staged` in the place of `link`, in one step where the system can. Windows takes a junction for
+ * a folder and may refuse a rename over it, so there the old link goes first; its target is not touched. A rename
+ * that fails brings the old link back. After a crash in between there is no link, and the next check makes it.
+ */
+export function replaceFolderLink(staged, link) {
+    const isJunction = process.platform === 'win32' && fs.lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink();
+    const oldTarget = isJunction ? fs.readlinkSync(link) : null;
+    if (isJunction) whileHeldSync(() => fs.unlinkSync(link));
+    try {
+        whileHeldSync(() => fs.renameSync(staged, link));
+    } catch (error) {
+        if (isJunction) restoreJunction(oldTarget, link);
+        throw error;
+    }
+}
+
 /** True when `link` leads to `target`. Windows may spell the path of a junction differently, so there the folders are compared. */
 export function linkLeadsTo(link, target) {
     if (process.platform !== 'win32') return fs.readlinkSync(link) === target;

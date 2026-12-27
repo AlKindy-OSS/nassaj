@@ -141,6 +141,24 @@ function readReleaseManifest(manifestPath) {
   }
 }
 
+/**
+ * Parse one bounded SemVer identity without normalizing any digits, case or build suffix.
+ * Kept in the sealed resolver so measurement and launch use the same grammar.
+ * @param {unknown} value
+ * @param {string} [prefix]
+ * @returns {string | null}
+ */
+export function parseCodexVersion(value, prefix = '') {
+  if (typeof value !== 'string' || value.length > prefix.length + 256 || !value.startsWith(prefix)) return null;
+  const version = value.slice(prefix.length);
+  const match = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/u.exec(version);
+  if (!match) return null;
+  const [, prerelease, build] = match;
+  if (prerelease?.split('.').some(id => !id || /^0\d+$/u.test(id))) return null;
+  if (build?.split('.').some(id => !id)) return null;
+  return version;
+}
+
 /** Resolve a manifest-relative directory and require a real (non-symlink) directory inside the release. */
 function releaseDirectory(releaseRoot, relative) {
   if (typeof relative !== 'string' || !relative || path.isAbsolute(relative)) {
@@ -173,7 +191,7 @@ export function resolveCodexMachineRuntime({ platform = process.platform, arch =
   if (manifest?.layoutVersion !== 1 || manifest.target !== triple
     || typeof manifest.entrypoint !== 'string' || path.isAbsolute(manifest.entrypoint)
     || path.join(releaseRoot, manifest.entrypoint) !== executablePath
-    || typeof manifest.version !== 'string' || !/^\d+\.\d+\.\d+$/u.test(manifest.version)) {
+    || !parseCodexVersion(manifest.version)) {
     throw codexError('PERMISSION_CODEX_LAYOUT_INVALID');
   }
   releaseDirectory(releaseRoot, manifest.resourcesDir);
@@ -236,8 +254,8 @@ const lstatIdentity = filename => fileIdentity(fs.lstatSync(filename, { bigint: 
 export function readCodexCliVersion(executablePath) {
   const output = String(execFileSync(executablePath, ['--version'], {
     encoding: 'utf8', shell: false, timeout: 5000, env: {}, stdio: ['ignore', 'pipe', 'pipe'],
-  })).trim();
-  const version = output.match(/^codex-cli (\d+\.\d+\.\d+)$/u)?.[1];
+  })).replace(/\r?\n$/u, '');
+  const version = parseCodexVersion(output, 'codex-cli ');
   if (!version) throw codexError('PERMISSION_CODEX_CLI_VERSION_INVALID');
   return version;
 }

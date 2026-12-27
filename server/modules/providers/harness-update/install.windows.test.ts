@@ -85,7 +85,10 @@ const FAILURES: Record<string, Failure> = {
   'the disk fills up': { code: 'insufficient_space', reads: /1\.5 GB/,
     arrange: () => { mock.method(fs, 'writeSync', () => { throw fullDisk; }); } },
   'no network': { code: 'download_failed', reads: /could not be reached.*does not use a proxy\./, arrange: (w) => { w.deps.fetchImpl = noNetwork; } },
-  'a version below the floor': { code: 'version_too_old', reads: /older than/, arrange: (w) => { w.deps.fetchImpl = bucket(w, { version: '2.1.294' }); } },
+  'a low version with another signer': { code: 'signature_rejected', reads: /signature/, arrange: (w) => {
+    w.deps.fetchImpl = bucket(w, { version: '1.0.0' });
+    w.signature = () => signedBy(CERTIFICATES.otherCompany);
+  } },
   'Windows blocks the program': { code: 'program_blocked', reads: /did not let the program start/, isBeforeFirstRun: false,
     arrange: (w) => { w.install = () => ended({ code: null, spawnError: 'EACCES' }); } },
   'an old processor': { code: 'processor_unsupported', reads: /AVX2/, isBeforeFirstRun: false,
@@ -123,10 +126,12 @@ test('B6: a cut network names the proxy of the computer without its user and pas
   assert.doesNotMatch(JSON.stringify([error, log, world.audits]), /salem|hunter2/);
 });
 
-test('a version below the floor is refused before the program is downloaded', async () => {
-  world.deps.fetchImpl = bucket(world, { version: '2.1.294' });
-  await install(world);
-  assert.deepEqual(world.fetched.map((url) => url.split('/').at(-1)), ['latest']);
+test('B-2273: Windows accepts a low version after publisher, file and installed version checks', async () => {
+  world.deps.fetchImpl = bucket(world, { version: '1.0.0' });
+  world.version = () => ended({ stdout: '1.0.0 (Claude Code)' });
+  const job = await install(world);
+  assert.deepEqual([job.status, job.toVersion], ['succeeded', '1.0.0']);
+  assert.deepEqual(world.runs.map(({ args }) => args[0]), ['-NoProfile', 'install', '--version']);
 });
 
 test('B8: a program that is there is refused and stays as it is, healthy or damaged', async () => {

@@ -155,8 +155,6 @@ export type HarnessInstallJobErrorCode =
   | 'signature_rejected'
   /** Windows: another program (often an antivirus) kept holding a file. */
   | 'file_held'
-  /** Windows: the vendor's version is below the floor Nassaj can run safely. */
-  | 'version_too_old'
   /** Windows: a policy or antivirus did not let the program start. */
   | 'program_blocked'
   /** The processor lacks an instruction set the vendor's build needs (AVX2). */

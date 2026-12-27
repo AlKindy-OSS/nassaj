@@ -54,6 +54,8 @@ export function decideAutoSteer(
 interface UseAutoSteerPrefixArgs {
   input: string;
   setInput: Dispatch<SetStateAction<string>>;
+  /** Only the prefix inserted here may mark an ordinary message as automatic. */
+  autoSteerRef?: { current: boolean };
   canSteer: boolean;
   /** True while an image or file is attached; attaching to an empty composer counts as its first content. */
   hasAttachments?: boolean;
@@ -66,7 +68,7 @@ interface UseAutoSteerPrefixArgs {
  * shifts the caret by the inserted or removed length.
  */
 export function useAutoSteerPrefix({
-  input, setInput, canSteer, hasAttachments = false, textareaRef,
+  input, setInput, canSteer, hasAttachments = false, textareaRef, autoSteerRef,
 }: UseAutoSteerPrefixArgs): void {
   const stateRef = useRef<AutoSteerState>({
     prevInput: input, prevCanSteer: canSteer, prevHasAttachments: hasAttachments, optedOut: false,
@@ -83,11 +85,14 @@ export function useAutoSteerPrefix({
 
     const { state, nextInput } = decideAutoSteer(stateRef.current, input, canSteer, hasAttachments);
     stateRef.current = state;
+    if (autoSteerRef && (!isReservedSteerCommand(input) || !canSteer)) {
+      autoSteerRef.current = canSteer && nextInput !== null;
+    }
     if (nextInput == null || nextInput === input) return;
     if (el) {
       const shift = nextInput.length - input.length;
       pendingCaretRef.current = Math.max(0, (el.selectionStart ?? input.length) + shift);
     }
     setInput(nextInput);
-  }, [input, canSteer, hasAttachments, setInput, textareaRef]);
+  }, [input, canSteer, hasAttachments, setInput, textareaRef, autoSteerRef]);
 }

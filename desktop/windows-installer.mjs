@@ -26,6 +26,8 @@ import {
 import { assertLeavesRunningAlone, runInstaller } from './windows-installer-running.mjs';
 import { applicationTitle, closeLikeUser, stagedExecutable, startProgram } from './windows-program.mjs';
 import { createOwner } from './windows-smoke.mjs';
+import { pressButton, windowWith, windows } from './window/test/desktop.mjs';
+import { elevationType } from './window/test/session.mjs';
 
 const run = promisify(execFile);
 const INSTALL_TIMEOUT_MS = 600_000;
@@ -143,6 +145,20 @@ async function assertOpensOffline(nassaj, { folder, missing, env }) {
   assert.equal(stdout.trim(), 'offline', 'The launcher was not offline, so this proves nothing');
 }
 
+/** B-2246: with raised rights Nassaj says once that files may not be chosen, and goes on after OK; with ordinary ones it says nothing. */
+async function assertWarnsOnlyWhenRaised(nassaj) {
+  const warning = /^(Nassaj is running as administrator|نسّاج يعمل بصلاحيات المسؤول)$/;
+  await nassaj.application();
+  if (await elevationType() === 2) {
+    const { parts } = await windowWith(nassaj.pid, 'OK').catch(() => windowWith(nassaj.pid, 'حسناً'));
+    assert.ok(parts.some(({ text }) => warning.test(text)), `Another question: ${JSON.stringify(parts)}`);
+    await pressButton(nassaj.pid, parts.some(({ text }) => text === 'OK') ? 'OK' : 'حسناً');
+  }
+  await delay(3000);
+  const shown = (await windows(nassaj.pid)).flatMap(({ visible, parts }) => (visible ? parts.map(({ text }) => text) : []));
+  assert.ok(!shown.some((text) => warning.test(text)), 'The warning is open');
+}
+
 /** Runs inside the application page. */
 const signIn = async (credentials) => {
   const response = await fetch('/api/auth/login', {
@@ -241,6 +257,7 @@ async function exerciseInstaller(installer, checks, credentials, times) {
   const copy = { ...steps, ...first };
   await useInstalled(copy, { name: 'first installation', begin: answerFirstQuestions,
     more: (stillWorks) => assertLeavesRunningAlone({ installer, folder: first.folder, checks, stillWorks }) });
+  await useInstalled(copy, { name: 'with its real rights', variables: { NASSAJ_TEST_RAISED: '' }, begin: assertWarnsOnlyWhenRaised });
   const note = path.join(userData, 'kept.txt');
   fs.writeFileSync(note, credentials.password);
   const attempt = { installer, folder: first.folder, title: applicationTitle(first.folder), inspect };

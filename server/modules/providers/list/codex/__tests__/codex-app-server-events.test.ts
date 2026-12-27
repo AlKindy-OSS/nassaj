@@ -101,5 +101,6 @@ describe('B-2038 App Server → SDK events', () => {
     mapper.markHookStopped();
     const { events, ended } = mapper.map(note('turn/completed', turn('turn-1', 'interrupted')));
     assert.deepEqual([ended, events.map((event) => event.type), mapper.completionHeld], [true, ['turn.completed'], false]);
+    assert.equal(events[0].hookStopped, true, 'a hook stop cannot trigger a deferred ordinary send');
   });
 });

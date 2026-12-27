@@ -116,6 +116,38 @@ const props = (overrides: Partial<ComponentProps<typeof ChatComposer>> = {}) =>
 
 afterEach(cleanup);
 
+it('keeps the last line visible when the keyboard shrinks a focused draft without moving selections', () => {
+  const draft = 'رسالة طويلة\n'.repeat(24);
+  const callbacks = new Map<Element, () => void>();
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private callback: () => void) {}
+    observe(el: Element) { callbacks.set(el, this.callback); }
+    disconnect() {}
+  });
+  try {
+    const { container } = render(<ChatComposer {...props({ input: draft })} />);
+    const field = container.querySelector('textarea')!;
+    let height = 300;
+    Object.defineProperties(field, {
+      clientHeight: { get: () => height },
+      scrollHeight: { value: 520 },
+    });
+    field.focus();
+    field.setSelectionRange(draft.length, draft.length);
+    callbacks.get(field)?.();
+    height = 150;
+    callbacks.get(field)?.();
+    expect(field.scrollTop).toBeGreaterThanOrEqual(520 - height);
+    field.setSelectionRange(4, draft.length);
+    field.scrollTop = 10;
+    height = 120;
+    callbacks.get(field)?.();
+    expect(field.scrollTop).toBe(10);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 /** Visible below `sm` only. */
 const isMobileOnly = (el: Element) => el.classList.contains('sm:hidden');
 /** Hidden below `sm`, shown from `sm` up — on the control itself or on its own wrapper in the row. */

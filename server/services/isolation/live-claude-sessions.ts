@@ -15,12 +15,20 @@
  * command line or other variable is logged or returned. Processes of other uids
  * are unreadable (EACCES) and skipped — they cannot run this user's tree anyway.
  *
+ * Windows has no such table to read. The desktop server is the only one that starts
+ * anything with a member's config dir there, so its own notes answer
+ * (claude-homes-in-use.js); any other process on Windows gets "live".
+ *
  * FAIL-CLOSED: if the process table cannot be read at all (no /proc), the answer
  * is "live", so the repoint waits rather than racing a session it cannot see.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
+
+import { desktopProfileActive } from '@/platform/desktop-profile.js';
+
+import { isClaudeHomeInUse } from './claude-homes-in-use.js';
 
 const CONFIG_KEY = 'CLAUDE_CONFIG_DIR=';
 /**
@@ -34,7 +42,7 @@ type LiveProbe = (configDir: string) => boolean;
 
 let probeOverride: LiveProbe | null = null;
 
-/** Test seam: replace the probe (null restores the /proc scan). */
+/** Test seam: replace the probe (null restores the real one). */
 export function setLiveClaudeSessionProbeForTest(probe: LiveProbe | null): void {
   probeOverride = probe;
 }
@@ -120,5 +128,7 @@ export function scanLiveClaudeSessions(configDir: string, procRoot = '/proc'): b
 
 /** True when another live Claude process uses `configDir` (or it cannot be told). */
 export function hasLiveClaudeSession(configDir: string): boolean {
-  return probeOverride ? probeOverride(configDir) : scanLiveClaudeSessions(configDir);
+  if (probeOverride) return probeOverride(configDir);
+  if (process.platform === 'win32' && desktopProfileActive()) return isClaudeHomeInUse(configDir);
+  return scanLiveClaudeSessions(configDir);
 }

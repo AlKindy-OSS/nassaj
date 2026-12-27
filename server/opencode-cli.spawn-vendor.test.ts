@@ -106,7 +106,7 @@ mock.module(url('./shared/utils.js'), {
   namedExports: {
     createNormalizedMessage: (payload: object) => payload,
     stampCoordinatorId: (payload: object) => payload,
-    resolveOpenCodeBinaryPath: () => '/fake/opencode',
+    resolveOpenCodeBinaryPath: () => process.env.OPENCODE_PATH!,
   },
 });
 // ADR-280: the session relay is not under test here (its own suite: opencode-cli.peer-relay.acceptance.test.ts).
@@ -139,11 +139,7 @@ mock.module(url('./services/provider-run-presence.js'), {
 mock.module(url('./modules/providers/harness-update/spawn-admission.js'), {
   namedExports: { refuseSpawnIfHarnessUpdating: () => false },
 });
-// B-2080: the OpenCode version gate's probe; a gen-1 answer keeps the real run-command
-// (and its command-board/database imports) out of this unit's module graph.
-mock.module(url('./modules/providers/harness-update/run-command.js'), {
-  namedExports: { defaultRunVersion: async () => 'opencode v2.6.4' },
-});
+
 mock.module(url('./services/isolation/opencode-baseurl-guard.js'), {
   namedExports: {
     ...realGuard,
@@ -198,6 +194,10 @@ mock.module(url('./modules/providers/list/opencode/opencode-run-permissions.js')
 });
 mock.module(url('./modules/providers/list/opencode/opencode-parity-runtime.js'), { namedExports: fakeOpenCodeParityRuntime });
 // The suite injects one fake child, without a separate server.
+// A single-child fixture has no listener. The separate self-test suite exercises real serve + run.
+mock.module(new URL('./modules/providers/list/opencode/adapter/gen2/self-test.js', import.meta.url).href, {
+  namedExports: { runOpenCode2ParitySelfTest: async () => ({ verdict: 'passed', check: null }) },
+});
 mock.module(url('./modules/providers/list/opencode/adapter/gen2/index.js'), {
   namedExports: { OPENCODE_GEN2_ADAPTER: (await import('./modules/providers/list/opencode/adapter/__tests__/single-child.js')).fixtureAdapter },
 });
@@ -233,8 +233,9 @@ async function launch(userId: number | null = 7) {
   const ws = { userId, send: (frame: Record<string, unknown>) => { frames.push(frame); }, setSessionId: () => undefined };
   const run = spawnOpenCode('hello', { cwd: process.cwd(), sessionId: 'ses-s8' }, ws as never)
     .then(() => null, (error: unknown) => error);
-  await new Promise((resolve) => setImmediate(resolve));
-  await new Promise((resolve) => setImmediate(resolve));
+  for (let i = 0; i < 100 && !spawned.length && !frames.length; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
   return { frames, run };
 }
 

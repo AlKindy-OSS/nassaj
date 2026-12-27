@@ -6,7 +6,7 @@ const test = require('node:test');
 
 const { createChannel } = require('./channel.cjs');
 
-const HELLO = { type: 'hello', protocol: 1, language: 'ar' };
+const HELLO = { type: 'hello', protocol: 1, language: 'ar', elevated: false };
 const settle = () => new Promise((resolve) => { setTimeout(resolve, 5); });
 
 /** A channel whose window side is this test: `tell` writes to it, `told` holds what it sent. */
@@ -53,7 +53,7 @@ test('a line outside the set ends the conversation once, and its text is never w
 
 test('the first message must be a greeting of this protocol', async (t) => {
   t.mock.method(console, 'error', () => {});
-  for (const first of [{ type: 'retry' }, { ...HELLO, protocol: 2 }, { ...HELLO, language: 'fr' }]) {
+  for (const first of [{ type: 'retry' }, { ...HELLO, protocol: 2 }, { ...HELLO, language: 'fr' }, { ...HELLO, elevated: undefined }]) {
     const { got, tell } = conversation({ greet: false });
     await tell(first);
     assert.deepEqual(got, ['lost']);

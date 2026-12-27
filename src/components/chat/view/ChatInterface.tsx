@@ -41,7 +41,7 @@ import { authenticatedFetch } from '../../../utils/api';
 import { COMPACT_COMMAND, guardModelSwitch } from '../utils/contextGuard';
 import { useContextFitNotice } from '../hooks/useContextFitNotice';
 import { useBtwSideChannel } from '../hooks/useBtwSideChannel';
-import { useSessionSteer } from '../../session-steer/useSessionSteer';
+import { useSessionSteer, type PeerTurnRefusal } from '../../session-steer/useSessionSteer';
 import { isDuplicateSteerInjectionMatch } from '../../session-steer/steerDuplicateDetection';
 import { useSteerQueuedInsertion } from '../../session-steer/useSteerQueuedInsertion';
 import SteerStarterNotice from '../../session-steer/SteerStarterNotice';
@@ -866,11 +866,13 @@ function ChatInterface({
   const latestSteerEventForStarter = steerEvents.length > 0 ? steerEvents[steerEvents.length - 1] : null;
   const [steerSendFeedback, setSteerSendFeedback] = useState<{ code: string; text: string } | null>(null);
   const handleSteerSend = useCallback(
-    (text: string, images?: unknown[], files?: SteerFileUpload[]): Promise<boolean | 'turn_not_active'> => {
+    (text: string, images?: unknown[], files?: SteerFileUpload[], autoSteer?: true):
+      Promise<boolean | 'turn_not_active' | PeerTurnRefusal> => {
       setSteerSendFeedback(null);
       // F7: the composer keeps its text and attachments unless this resolves true.
-      return sendSteer(text, images, files).then((outcome) => {
+      return sendSteer(text, images, files, autoSteer).then((outcome) => {
         if (outcome.ok) return true;
+        if (outcome.peerTurn) return outcome.peerTurn;
         // B-2239: the composer sends it as a normal message, or asks for the notice below.
         if (outcome.code === 'turn_not_active') return outcome.code;
         setSteerSendFeedback({ code: outcome.code, text });
@@ -938,6 +940,9 @@ function ChatInterface({
     enterSends,
     input,
     setInput,
+    autoSteerRef,
+    peerSendStatus,
+    cancelPeerSend,
     textareaRef,
     inputHighlightRef,
     isTextareaExpanded,
@@ -1036,6 +1041,7 @@ function ChatInterface({
     sendMessage,
     onBtwQuery: startBtwQuery,
     onSteerSend: handleSteerSend,
+    steerContext: { controlEvents, turnId: steerTurnState?.turnId, connected: isConnected, epoch: reconnectEpoch },
     onSteerTurnEnded: handleSteerTurnEnded,
     steerAvailable: canSteer,
     onSessionActive,
@@ -1066,7 +1072,7 @@ function ChatInterface({
   // صندوق كتابة ذكي: أثناء دورٍ قابلٍ للتوجيه يُسبَق «/steer » لأوّل نصّ يُكتب،
   // ويُزال حين ينتهي الدور قبل الإرسال (تفاصيل القواعد في الخطّاف).
   useAutoSteerPrefix({
-    input, setInput, canSteer, hasAttachments: attachedImages.length + attachedFiles.length > 0, textareaRef,
+    input, setInput, canSteer, autoSteerRef, hasAttachments: attachedImages.length + attachedFiles.length > 0, textareaRef,
   });
 
   const excerptPreview = useSessionExcerptPreview({
@@ -1107,6 +1113,8 @@ function ChatInterface({
   // T-1904 (ADR-190): زرّ التوجيه في شريط الحالة يضع «/steer » في صندوق
   // الكتابة ويُركِّز عليه — لا إرسال تلقائي.
   const handleSteerButtonClick = useCallback(() => {
+    autoSteerRef.current = false;
+    cancelPeerSend();
     // غير مُدمِّر وغير مكرِّر: يُسبَق «/steer » للنصّ الموجود، ونقرة ثانية على
     // إدخال يبدأ به أصلاً تكتفي بالتركيز.
     setInput((current) => withSteerPrefix(current));
@@ -1117,7 +1125,7 @@ function ChatInterface({
       const el = textareaRef.current;
       if (el) el.setSelectionRange(el.value.length, el.value.length);
     });
-  }, [setInput, textareaRef]);
+  }, [setInput, textareaRef, autoSteerRef, cancelPeerSend]);
 
   // T-2027 (ADR-209): زرّ ردّ سريع يملأ صندوق الكتابة ويُركّز عليه — لا إرسال.
   const handleQuickReply = useQuickReplyInsert(setInput, textareaRef, currentSessionId ?? selectedSession?.id ?? null);
@@ -1789,9 +1797,11 @@ function ChatInterface({
         {/* T-1956: for the starter's own turn the `/steer` hint moved into a
             tooltip on the running bar (showSteerHint below); the composer keeps
             only the quota-attribution note for a non-starter. */}
-        {canSteer && steerStarterName && !isKnownStarter && (
-          <SteerComposerNote starterName={steerStarterName} />
-        )}
+        <SteerComposerNote
+          starterName={canSteer && !isKnownStarter ? steerStarterName : null}
+          peerSendStatus={peerSendStatus}
+          onCancel={cancelPeerSend}
+        />
 
         {sharedWritingNotice && (
           <SharedWritingNotice
@@ -1800,7 +1810,7 @@ function ChatInterface({
             providerName={getProviderDisplayName(
               sharedWritingNotice.kind === 'unsupported' ? sharedWritingNotice.provider : displayProvider,
             )}
-            onStop={handleStopStuckTurn}
+            onStop={() => { cancelPeerSend(); handleStopStuckTurn(); }}
             onFork={sharedWritingForkTarget ? () => forkFromMessage(sharedWritingForkTarget) : undefined}
             isForking={isForkingMessage}
             onDismiss={dismissSharedWritingNotice}

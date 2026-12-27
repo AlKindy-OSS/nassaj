@@ -118,7 +118,7 @@ test('ADR-275 C1: a 423 STORE_IN_USE body names its holders as { pid, comm } onl
     });
     _setCrossingDepsOverrides({
       newestAsset: async () => OPENCODE_GEN2_RELEASE,
-      bridgeReady: () => true, platformRefusal: () => null, dataHomeOverridden: () => false, releaseSupportsGen2: () => true,
+      bridgeReady: () => true, platformRefusal: () => null, dataHomeOverridden: () => false, installedContract: async () => ({ verdict: 'failed', check: 'store' }),
     });
     const url = '/api/providers/opencode/cross';
     const asked = await call('POST', url, { id: 1, role: 'owner' }, {});
@@ -147,6 +147,7 @@ test('ADR-275 I3: a rollback to the other OpenCode generation answers its code o
     _setSnapshotRuntimeOverrides(w.rt);
     const { jobId } = await historicalOpenCodeSnapshot();
     await _awaitHarnessJob(jobId);
+    _setCrossingDepsOverrides({ installedContract: async () => ({ verdict: 'passed', check: null }) });
     fs.writeFileSync(binary, 'opencode v2.6.4');
     const res = await call('POST', '/api/providers/opencode/rollback', { id: 77, role: 'owner' }, { jobId, scope: 'binary' });
     assert.equal(res.status, 409);
@@ -155,6 +156,7 @@ test('ADR-275 I3: a rollback to the other OpenCode generation answers its code o
     });
   } finally {
     _setSnapshotRuntimeOverrides(null);
+    _setCrossingDepsOverrides(null);
     _resetHarnessLeases();
     process.env.HOME = savedHome;
     removeFixture(w.root);
@@ -173,6 +175,7 @@ test('B-2104: every OpenCode generation refusal answers a top-level code, not th
   try {
     const binary = installSingleFile(w, '.opencode/bin/opencode', 'opencode v2.6.4');
     _setSnapshotRuntimeOverrides(w.rt);
+    _setCrossingDepsOverrides({ installedContract: async () => ({ verdict: 'passed', check: null }) });
     await refused('restore-compatible', {}, 'RESTORE_COMPATIBLE_CROSSED');
     _setCrossingDepsOverrides({ bridgeReady: () => false });
     fs.writeFileSync(binary, 'opencode 1.18.32');

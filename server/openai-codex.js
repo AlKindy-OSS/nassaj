@@ -84,6 +84,7 @@ import { prepareCodexRedaction } from './services/model-redaction/codex-redactio
 import { modelRedactionSwitchOn, REDACTION_HOOK_DRIFT_NOTICE_CODE } from './services/model-redaction/claude-hook-drift.js';
 import { SESSION_CONTROL_TURN } from './modules/session-control/index.js';
 import { codexMemberTools } from './modules/providers/list/codex/codex-member-tools.js';
+import { codexSdkRelayThread } from './modules/providers/list/codex/codex-sdk-relay.js';
 import { selectCodexTurnTransport } from './modules/providers/list/codex/codex-turn-transport.js';
 import { isCodexPolicyRefusal, openCodexRunPolicy } from './modules/providers/list/codex/codex-run-policy.js';
 import { codexTurnWebSearch, codexWebSearchNotice } from './modules/providers/list/codex/codex-web-search.js';
@@ -605,7 +606,9 @@ export function queryCodex(command, options = {}, ws) {
     // A synchronous entry has no suspended formal-argument register retaining command's backing string.
     const running = queryCodexUnlocked(command, options, ws, run);
     command = undefined;
+    let failed = false;
     const turn = running.catch(error => {
+      failed = true;
       if (run.status === 'aborted' && !run.entered) { givePermissionBack(options.permissionExecution); return; }
       if (!(error instanceof HistoryBudgetError)) throw error;
       options.permissionExecution?.notStarted();
@@ -614,7 +617,16 @@ export function queryCodex(command, options = {}, ws) {
         sessionId: lockKey, ...clientMsgIdField,
         ...(error.code === 'HISTORY_BUSY' ? { retryAfter: 1 } : {}),
       }));
-    }).finally(() => { codexRuns.end(run); if (lockKey) activeCodexTurnLocks.delete(lockKey); });
+    }).finally(() => {
+      codexRuns.end(run);
+      if (lockKey) activeCodexTurnLocks.delete(lockKey);
+      // B-2270: only this completion can trigger a new send. Release the lock first,
+      // preserving the original proof-bearing frame even when cleanup rejected.
+      if (!run.deferredCompletion) return;
+      const { frame, steerTurnId } = run.deferredCompletion;
+      if (!failed && !run.abortController.signal.aborted && !ws?.runFenceRevoked) frame.steerTurnId = steerTurnId;
+      sendMessage(ws, frame);
+    });
     if (lock) lock.done = turn.then(() => {}, () => {});
     return turn;
   } catch (error) {
@@ -909,9 +921,12 @@ async function queryCodexOwned(invocation) {
   let hooksNotice = null;
   let limitsReported = false;
   let relayUnavailable = false;
+  let relayTransportKnown = false;
+  let relayLossReported = false;
   const reportRelayNotice = () => {
-    if (!limitsReported || !relayUnavailable) return;
+    if (!limitsReported || !relayTransportKnown || !relayUnavailable) return;
     relayUnavailable = false;
+    relayLossReported = true;
     sendMessage(ws, createNormalizedMessage({
       kind: 'status', sessionId: capturedSessionId, provider: 'codex', canInterrupt: true,
       text: thread?.transport === 'app-server'
@@ -935,6 +950,7 @@ async function queryCodexOwned(invocation) {
   let turnAborted = false;
   // ADR-206 §6: an error cleans up only before the turn's first completed agent reply.
   let sawCompletedReply = false;
+  let naturalCompletion = false;
   // ADR-206 S3: the breaker registration of this turn (from the SDK effect seam on).
   let breakerTurn = null;
   let launchMs = null;
@@ -1162,6 +1178,11 @@ async function queryCodexOwned(invocation) {
         identity: launchIdentity, userId: requesterUserId, cwd: workingDirectory, env: spawnEnv,
         codexHome: spawnEnv.CODEX_HOME || path.join(spawnEnv.HOME || os.homedir(), '.codex'),
         request: codexPolicyRequest(options, permissionMode), writer: ws,
+        memberOrigin: memberTurn && turnTransport.transport === 'app-server' ? {
+          principal: options.authenticatedPrincipal, signal: abortController.signal,
+          peerRun: () => relayRun?.peerRun() ?? null,
+          currentTurnId: (id) => thread?.peerTurnId?.(id) ?? null,
+        } : undefined,
         notice: (text) => { hooksNotice = text; if (limitsReported) reportHooksNotice(); },
         transport: turnTransport.transport, transportReason: turnTransport.reason,
       }), (late) => late?.end());
@@ -1195,26 +1216,6 @@ async function queryCodexOwned(invocation) {
       docsWritableRoots,
       localConfig: localRun ? localRun.config : null,
     });
-    codex = new Codex({
-      ...codexLaunchOptions(codexRunEnv, launchIdentity),
-      // ADR-206 S1: `agents.max_depth = 10` (T-1601) rides every launch but binds v1 models
-      // only; on v2 the only mechanical bound is the slot count: Codex's own limit for
-      // B = 1 (Nassaj sets none, owner decision 2026-10-13), root-only for B = 0.
-      //
-      // T-1315 (الموجة الثانية) — **لم يُرفع عمداً.** كان المطلوب أن يتبع مستوى
-      // التنسيق صعوداً (1 → 2) عند `delegate_review`، وهذا بالضبط نقضٌ لضابط أمني
-      // قائم لا سدُّ ثغرة: رفعه يسمح للحفيد بالولادة على uid مشترك. تعديل قرارٍ
-      // أمني سابق يستوجب إذن مالك مستقلاً بعينه (لم يُمنح)، فبقي 1 غير مشروط،
-      // ودرجةُ إنفاذ كودكس أُعلنت **نصّية** في الواصف — لا وعدَ بحدٍّ لا يُفرض.
-      //
-      // ADR-174: no product-derived path may widen the sandbox into governance.
-      // B-1616: no thread-cap key by default (owner decision 2026-10-13); both keys only
-      // under an operator NASSAJ_CODEX_AGENT_CAP override (see codex-multi-agent.ts).
-      // ADR-206 S1: a B = 0 turn pins root-only slots here, for this launch only.
-      // T-1315 slot; ADR-206 §2.2: when B = 0 the notice replaces the level directive.
-      config: codexRunConfig,
-    });
-
     // Thread options with sandbox and approval settings. networkAccessEnabled is
     // included ONLY when the operator flag enabled it (workspace-write); omitting it
     // leaves the SDK from emitting any network_access config, so the default is OFF.
@@ -1232,24 +1233,59 @@ async function queryCodexOwned(invocation) {
       ...(modelReasoningEffort ? { modelReasoningEffort } : {}),
     };
 
-    // Start or resume thread
-    if (sessionId && !isCrossHomeBranch) {
-      thread = codex.resumeThread(sessionId, threadOptions);
-    } else {
-      thread = codex.startThread(threadOptions);
-    }
-    // `sdk` leaves the thread above untouched (only an unrestricted run gets here with it); the App
-    // Server thread falls back to it only for such a run and before turn/start is written.
+    const createSdkThread = (extra) => {
+      codex = new Codex({
+        ...codexLaunchOptions(extra ? { ...codexRunEnv, ...extra.env } : codexRunEnv, launchIdentity),
+        // ADR-206 S1: `agents.max_depth = 10` (T-1601) rides every launch but binds v1 models
+        // only; on v2 the only mechanical bound is the slot count: Codex's own limit for
+        // B = 1 (Nassaj sets none, owner decision 2026-10-13), root-only for B = 0.
+        //
+        // T-1315 (الموجة الثانية) — **لم يُرفع عمداً.** كان المطلوب أن يتبع مستوى
+        // التنسيق صعوداً (1 → 2) عند `delegate_review`، وهذا بالضبط نقضٌ لضابط أمني
+        // قائم لا سدُّ ثغرة: رفعه يسمح للحفيد بالولادة على uid مشترك. تعديل قرارٍ
+        // أمني سابق يستوجب إذن مالك مستقلاً بعينه (لم يُمنح)، فبقي 1 غير مشروط،
+        // ودرجةُ إنفاذ كودكس أُعلنت **نصّية** في الواصف — لا وعدَ بحدٍّ لا يُفرض.
+        //
+        // ADR-174: no product-derived path may widen the sandbox into governance.
+        // B-1616: no thread-cap key by default (owner decision 2026-10-13); both keys only
+        // under an operator NASSAJ_CODEX_AGENT_CAP override (see codex-multi-agent.ts).
+        // ADR-206 S1: a B = 0 turn pins root-only slots here, for this launch only.
+        // T-1315 slot; ADR-206 §2.2: when B = 0 the notice replaces the level directive.
+        config: extra ? { ...codexRunConfig, ...extra.config } : codexRunConfig,
+      });
+      return sessionId && !isCrossHomeBranch ? codex.resumeThread(sessionId, threadOptions) : codex.startThread(threadOptions);
+    };
+    const relayInput = {
+      userId: requesterUserId, sessionId: capturedSessionId || null, cwd: workingDirectory,
+      ...relayMode(), delivery: peerDelivery, signal: abortController.signal,
+      foreignSenders: () => codexSteer?.run.foreignSenderUserIds() ?? [],
+    };
+    const offered = isRelayOffered(requesterUserId);
+    const endAppRelay = () => {
+      relayRun?.end();
+      relayRun = null;
+    };
+    const unavailable = () => {
+      relayUnavailable = true;
+      reportRelayNotice();
+    };
+    // The SDK policy gate has already refused restricted direct runs. The App Server
+    // enforces the same condition before handing off. Neither path passes member tools.
+    thread = offered ? codexSdkRelayThread({
+      run: relayInput, create: createSdkThread, unavailable,
+      verify: () => assertCodexIdentityUnchanged(launchIdentity),
+      active: (retry) => !ws?.runFenceRevoked && (retry
+        ? ws?.isRunOutputRevoked?.(capturedSessionId) === false
+        : !ws?.isRunOutputRevoked?.(capturedSessionId)),
+    }) : createSdkThread();
     if (turnTransport.transport === 'app-server') {
       relayRun = await attachRelayToRun({
-        userId: requesterUserId, sessionId: capturedSessionId || null, cwd: workingDirectory,
-        ...relayMode(),
+        ...relayInput,
         memberTools: memberTurn
           ? codexMemberTools({ principal: options.authenticatedPrincipal, signal: abortController.signal,
-            consumeApproval: runPolicy?.consumeMemberApproval }, options.toolsSettings?.allowVendorDelegation === true)
+            consumeApproval: runPolicy?.consumeMemberApproval, consumePeerClose: runPolicy?.consumePeerClose },
+          options.toolsSettings?.allowVendorDelegation === true)
           : undefined,
-        delivery: peerDelivery, signal: abortController.signal,
-        foreignSenders: () => codexSteer?.run.foreignSenderUserIds() ?? [],
       });
       thread = createCodexAppServerThread({
         identity: launchIdentity,
@@ -1261,12 +1297,11 @@ async function queryCodexOwned(invocation) {
         expectedHookTrust: trustedHooks.map(({ key, hash }) => ({ key, hash })),
         sdkThread: thread,
         relay: relayRun ?? undefined,
+        onSdkFallback: () => { endAppRelay(); relayUnavailable = false; },
         onRelayUnavailable: () => {
           if (!relayRun) return;
-          relayRun.end();
-          relayRun = null;
-          relayUnavailable = true;
-          reportRelayNotice();
+          endAppRelay();
+          unavailable();
         },
         policy: runPolicy,
         redaction: redaction?.trust ? { ...redaction, untrusted: () => { redactionFailed = true; } } : undefined,
@@ -1274,6 +1309,7 @@ async function queryCodexOwned(invocation) {
       });
       codexSteer = armCodexSteerRun({
         thread, starterUserId: ws?.userId, permissionMode,
+        peerRun: relayRun?.peerRun() ?? (peerDelivery ? { autoSteerBoundary: 'peer_woken' } : null),
         sessionId: () => capturedSessionId || sessionId || null,
         send: (frame) => sendMessage(ws, frame),
         peer: {
@@ -1288,7 +1324,7 @@ async function queryCodexOwned(invocation) {
       });
     }
 
-    relayUnavailable = !relayRun && isRelayOffered(requesterUserId);
+    relayUnavailable = turnTransport.transport === 'app-server' && !relayRun && offered;
     const registerSession = (id) => {
       if (!id) {
         return;
@@ -1408,6 +1444,8 @@ async function queryCodexOwned(invocation) {
       }
       // Capture thread/session id lazily from the stream (Codex emits this asynchronously).
       if (event.type === 'thread.started') {
+        relayTransportKnown = true;
+        reportRelayNotice();
         const discoveredSessionId = event.thread_id || event.id || null;
         subagentTail.onThreadStarted(discoveredSessionId, Boolean(sessionId && !isCrossHomeBranch),
           turnBaseline?.filePath ?? null);
@@ -1489,6 +1527,12 @@ async function queryCodexOwned(invocation) {
       if (capturedSessionId && !checkedRedaction) {
         checkedRedaction = true;
         const sdk = turnTransport.transport === 'sdk' || thread.transport === 'sdk';
+        if (sdk && offered && memberTurn && !relayUnavailable && !relayLossReported) {
+          sendMessage(ws, createNormalizedMessage({
+            kind: 'status', sessionId: capturedSessionId, provider: 'codex', canInterrupt: true,
+            text: 'تعمل الرسالة عبر SDK دون التحكم بالجلسات أو التفويض. / This SDK turn lacks session control and delegation.',
+          }));
+        }
         if (turnTransport.reason === 'member_relay' && !sdk && relayRun) {
           sendMessage(ws, createNormalizedMessage({
             kind: 'status', sessionId: capturedSessionId, provider: 'codex', canInterrupt: true,
@@ -1572,6 +1616,7 @@ async function queryCodexOwned(invocation) {
       }
 
       if (event.type === 'turn.completed') {
+        naturalCompletion = event.hookStopped !== true;
         // B-726: Codex has already attested terminal success here, but its
         // process may disappear before the stream closes and before the single
         // normalized `complete` frame below is emitted. Latch only the verdict
@@ -1706,14 +1751,19 @@ async function queryCodexOwned(invocation) {
           });
         }
       }
-      sendMessage(ws, attachCodexCompletionProof(createNormalizedMessage({
+      const completion = attachCodexCompletionProof(createNormalizedMessage({
         kind: 'complete',
         actualSessionId: capturedSessionId || thread.id || sessionId || null,
         sessionId: capturedSessionId || sessionId || null,
         provider: 'codex',
         ...clientMsgIdField,
         ...durableTiming,
-      }), codexUserProof));
+      }), codexUserProof);
+      if (naturalCompletion && codexSteer?.run.hasDeferredAutoSteer()) {
+        run.deferredCompletion = { frame: completion, steerTurnId: codexSteer.run.turnId };
+      } else {
+        sendMessage(ws, completion);
+      }
       notifyRunStopped({
         userId: ws?.userId || null,
         provider: 'codex',
@@ -1980,7 +2030,10 @@ async function runCodexTurnCleanup(reason, tag, launchMs) {
   } catch {
     result = { outcome: 'uncertain', stopped: [] };
   }
-  console.log('[Codex] turn cleanup', { reason, outcome: result.outcome, stopped: result.stopped.length });
+  console.log('[Codex] turn cleanup', {
+    reason, outcome: result.outcome, stopped: result.stopped.length,
+    ...(result.finalScans ? { finalScans: result.finalScans } : {}),
+  });
   return result;
 }
 

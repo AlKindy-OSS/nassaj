@@ -30,12 +30,15 @@ before(async () => {
   await writeFile(
     fakeBinary,
     '#!/usr/bin/env node\n'
+      + 'if (process.argv.slice(2).join(" ") !== "models --standalone") process.exit(2);\n'
       + 'const out = process.env.FAKE_OPENCODE_STDOUT || "";\n'
       + 'if (out) process.stdout.write(out);\n'
       + 'process.exit(Number(process.env.FAKE_OPENCODE_EXIT || "0"));\n',
   );
   await chmod(fakeBinary, 0o755);
 
+  const { mockFixtureProbe } = await import('./adapter/gen2/__tests__/credential-cli.js');
+  await mockFixtureProbe(file => file === fakeBinary);
   const realUtils = await import('@/shared/utils.js');
   mock.module('@/shared/utils.js', {
     namedExports: {

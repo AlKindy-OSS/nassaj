@@ -45,7 +45,7 @@ that case `NO_PROXY` may lack the local addresses, so the launcher must send its
 
 | `type` | Fields | When |
 |---|---|---|
-| `hello` | `protocol`: `1`, `language`: `"ar"` or `"en"` (display language of Windows) | Always the first line, once |
+| `hello` | `protocol`: `1`, `language`: `"ar"` or `"en"` (display language of Windows), `elevated`: `true` after "Run as administrator" while account control is on, otherwise `false` | Always the first line, once |
 | `install-component` | none | Button of the launcher page |
 | `create-owner` | `username`, `password`: strings | Form of the launcher page; the launcher checks the lengths |
 | `restore-database` | none | Button of the launcher page |
@@ -72,6 +72,7 @@ The launcher acts on a page action only when it fits what it showed last, as `la
 
 - Texts come ready in the language of `hello`; the window has only the few of its own that it needs without a launcher.
 - **`ask` always gets exactly one `answer`** unless one side ends. Escape, the X of the question, and a `screen` or `open` that replaces the window behind it answer with `cancel`. Enter presses `default`. One question at a time: a second `ask` before the answer is a defect. An information without a choice (`updater.tell`) is an `ask` with one button.
+- After `hello` with `elevated: true` the launcher sends one `ask` with one button right after the first `open`: file dialogs may not open with raised rights (B-2246).
 - `preparing` is `busy-preparing` of D1.
 - A restart of the crashed server: with the launcher page in between (`screen` "starting", then `open`) the user loses the page; with nothing but `open` for the same port, the page stays and connects again by itself (proved as P3). Recommended: send no `screen` while the first automatic restart runs, unless it takes longer than a few seconds.
 

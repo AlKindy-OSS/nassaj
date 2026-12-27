@@ -36,7 +36,6 @@ const SENTENCES: Record<HarnessInstallRefusalCode | HarnessInstallJobErrorCode |
   digest_mismatch: true,
   signature_rejected: true,
   file_held: true,
-  version_too_old: true,
   program_blocked: true,
   processor_unsupported: true,
 };

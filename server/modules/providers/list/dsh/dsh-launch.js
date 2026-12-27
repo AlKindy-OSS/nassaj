@@ -62,11 +62,11 @@ export const DSH_GOVERNANCE_FILENAME = 'AGENTS.md';
 export const DSH_LAYER_SHA256 = 'c3930bffd7a20fcaa591a890a506e3b81432c2c35d48dfce7ca8d85df18ead44';
 /**
  * sha256 of each file of server/governance/dsh-policy-plugin/ (T-2091): index.mjs is the plugin,
- * package.json carries the engines.dsh range dsh enforces. An edit there must update the pin.
+ * package.json declares its entry point. An edit to either file must update its pin.
  */
 export const DSH_POLICY_PLUGIN_SHA256 = Object.freeze({
-  'index.mjs': '60d8ed0557f1ed34cd13fdfa6760e30269de8f14be0763a5467dac07d385c9e3',
-  'package.json': '0e7af14ef92d72406398229290863cbb947cc8c04927b1f1e59f80999c7bf984',
+  'index.mjs': '5a531e6e160cbb3f68cbe5ad694ffe69717cee9bd103cb4ea66f45229bf63143',
+  'package.json': 'bc0e304db9aeb8fbc3c59992c0fb5ed183db5fdfb90ffbfce29a9fe8529e7ba4',
 });
 
 /** The exact env keys a dsh child receives (sorted). */

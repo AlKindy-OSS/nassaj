@@ -1,11 +1,4 @@
-/**
- * ADR-268 §5: opens a member's `opencode.db` for a reader outside the adapter seam. The
- * installed generation comes from the version this process last read (`--version` is never
- * run here); with none read yet the database's tables decide. Readers then name
- * `store.relations.*` instead of a table, so one query serves both generations, and a store
- * migrated by a newer OpenCode than the installed one is refused with a typed code.
- */
-import { installedMajorHint } from './adapter/installed-version.js';
+/** OpenCode readers follow the actual schema even before the first launch. */
 import {
   type OpenCodeStoreHandle,
   type OpenCodeStoreOpening,
@@ -20,7 +13,7 @@ export { OPENCODE_STORE_AHEAD_CODE } from './adapter/store-generation.js';
  * Opens `dbPath` read-only and picks its reader. Throws like `new Database` when the file is
  * missing or unreadable; the caller closes `store.db`.
  */
-export function openOpenCodeStore(dbPath: string, installedMajor = installedMajorHint()): OpenCodeStoreOpening {
+export function openOpenCodeStore(dbPath: string, installedMajor: number | null = null): OpenCodeStoreOpening {
   return openOpenCodeStoreForMajor(dbPath, installedMajor);
 }
 

@@ -144,6 +144,8 @@ export interface SteerConsentState extends SteerConsent {
 export interface SessionSteerRequest {
   type: 'session-steer';
   sessionId: string;
+  /** Ordinary composer send while busy. Explicit /steer leaves this absent. Confers no authority. */
+  autoSteer?: true;
   /** The `turnId` announced by `steer-turn-state` for the running turn. */
   turnId: string;
   /** Sender-generated idempotency id, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/. */
@@ -169,6 +171,8 @@ export type SteerRejectCode =
   | 'not_writable'
   | 'steer_unsupported'
   | 'turn_not_active'
+  /** Nothing was queued. Only a successful complete for this session and steerTurnId can release a fresh send. */
+  | 'peer_turn_active'
   | 'starter_unknown'
   | 'plan_mode'
   | 'steer_unavailable'

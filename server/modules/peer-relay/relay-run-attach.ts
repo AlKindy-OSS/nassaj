@@ -15,7 +15,7 @@ import { REMINDER_INSTRUCTIONS } from '@/modules/reminders/index.js';
 import type { PeerModeCategory } from './peer-policy.js';
 import { createPeerRunState, markPeerRunEnded, type PeerDeliveryTurn, type PeerRunState } from './peer-run.js';
 import { readActiveMemberCount } from './peer-relay.service.js';
-import { RELAY_TOOL_NAMES, relayMcpServer, relayMcpUrl, REMINDER_TOOL_NAMES } from './relay-mcp.js';
+import { RELAY_TOOL_NAMES, relayMcpServer, relayMcpListener, REMINDER_TOOL_NAMES } from './relay-mcp.js';
 import { issueRelayRunToken, type RelayProcess, type RelayRunGrant } from './relay-run-token.js';
 import { RELAY_LIST_TOOL, RELAY_SEND_TOOL } from './relay-tools.service.js';
 
@@ -37,6 +37,10 @@ export type RelayRunInput = {
   /** The harness process that reaches the relay with a credential of its own; the attachment's `token` is then empty. */
   process?: RelayProcess;
   memberTools?: RelayRunGrant['memberTools'];
+  /** Called once on the first authenticated tools/list. */
+  onReady?: () => void;
+  /** The offered relay failed to attach or its listener stopped during this run. */
+  onLost?: () => void;
   /** See `RelayRunGrant.beforeCall`. */
   beforeCall?: RelayRunGrant['beforeCall'];
 };
@@ -80,7 +84,7 @@ function logAttachFailure(error: unknown): void {
 /** Where a run of this member would reach the relay, and its tools; null when it would run without it. Never throws. */
 export async function relayAddressFor(userId: number | null): Promise<Pick<RelayRunAttachment, 'url' | 'toolNames'> | null> {
   try {
-    return isRelayOffered(userId) ? { url: await relayMcpUrl(), toolNames: RELAY_TOOL_NAMES } : null;
+    return isRelayOffered(userId) ? { url: (await relayMcpListener()).url, toolNames: RELAY_TOOL_NAMES } : null;
   } catch (error) {
     logAttachFailure(error);
     return null;
@@ -96,24 +100,42 @@ export async function attachRelayToRun(input: RelayRunInput): Promise<RelayRunAt
       tools: RELAY_TOOLS, delivery: input.delivery, mcpRelay: true });
     if (run.userId === null) return null;
     run.foreignSenders = input.foreignSenders;
-    const url = await relayMcpUrl();
+    const { url, closed } = await relayMcpListener();
     const memberTools = input.delivery ? undefined : input.memberTools;
     let ended = false;
-    const grant = { run, memberTools, cwd: input.cwd, beforeCall: async () => {
+    let ready = false;
+    const onReady = () => {
+      if (ended || ready) return;
+      ready = true;
+      input.onReady?.();
+    };
+    const grant = { run, memberTools, cwd: input.cwd, onReady, onLost: () => lost(), beforeCall: async () => {
       await input.beforeCall?.();
       // The body of a request admitted before revocation may arrive after the turn ends.
       if (ended) throw new Error('relay_run_ended');
     } };
     const { token, revoke } = input.process?.serve(grant) ?? issueRelayRunToken(grant);
     run.hookArmed = true;
-    const end = () => { ended = true; run.hookArmed = false; revoke(); markPeerRunEnded(run); };
+    const end = () => {
+      if (ended) return;
+      ended = true;
+      closed.removeEventListener('abort', lost);
+      input.signal.removeEventListener('abort', end);
+      run.hookArmed = false;
+      revoke();
+      markPeerRunEnded(run);
+    };
+    const lost = () => { end(); input.onLost?.(); };
+    if (input.onLost) closed.addEventListener('abort', lost, { once: true });
     if (input.signal.aborted) end();
+    else if (closed.aborted) lost();
     else input.signal.addEventListener('abort', end, { once: true });
     return { url, token, toolNames: RELAY_TOOL_NAMES, end, peerRun: () => ended ? null : run,
       memberToolNames: memberTools?.map(({ definition }) => definition.name),
       bindSession: (sessionId) => { run.sessionId ??= sessionId; } };
   } catch (error) {
     logAttachFailure(error);
+    input.onLost?.();
     return null;
   }
 }

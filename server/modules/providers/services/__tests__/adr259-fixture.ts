@@ -74,21 +74,23 @@ export function writeStore(home: string, provider: LLMProvider, id: string): str
 
 const openCodeDbPath = () => path.join(operatorOpenCodeDataHome(), 'opencode.db');
 
-/** The real `session`/`project` tables of opencode.db (shape of b1880-opencode). */
+/** The real `session_v2`/`project` tables of opencode.db (shape of b1880-opencode). */
 function ensureOpenCodeDb(): Database.Database {
   fs.mkdirSync(operatorOpenCodeDataHome(), { recursive: true });
   const db = new Database(openCodeDbPath());
   db.exec(`CREATE TABLE IF NOT EXISTS project (id text PRIMARY KEY, worktree text NOT NULL, vcs text, name text,
     icon_url text, icon_url_override text, icon_color text, time_created integer NOT NULL, time_updated integer NOT NULL,
     time_initialized integer, sandboxes text NOT NULL, commands text)`);
-  db.exec(`CREATE TABLE IF NOT EXISTS session (id text PRIMARY KEY, project_id text NOT NULL, workspace_id text,
+  db.exec(`CREATE TABLE IF NOT EXISTS session_v2 (id text PRIMARY KEY, project_id text NOT NULL, workspace_id text,
     parent_id text, slug text NOT NULL, directory text NOT NULL, path text, title text NOT NULL, version text NOT NULL,
     share_url text, summary_additions integer, summary_deletions integer, summary_files integer, summary_diffs text,
     metadata text, cost real DEFAULT 0 NOT NULL, tokens_input integer DEFAULT 0 NOT NULL, tokens_output integer DEFAULT 0 NOT NULL,
     tokens_reasoning integer DEFAULT 0 NOT NULL, tokens_cache_read integer DEFAULT 0 NOT NULL,
     tokens_cache_write integer DEFAULT 0 NOT NULL, revert text, permission text, agent text, model text,
     time_created integer NOT NULL, time_updated integer NOT NULL, time_compacting integer, time_archived integer,
-    FOREIGN KEY (project_id) REFERENCES project(id) ON DELETE CASCADE)`);
+    FOREIGN KEY (project_id) REFERENCES project(id) ON DELETE CASCADE);
+    CREATE TABLE IF NOT EXISTS session_message(id,session_id,time_created,time_updated,type,data);
+    CREATE TABLE IF NOT EXISTS session_part(ordinal,message_id,session_id,time_created,time_updated,data)`);
   return db;
 }
 
@@ -98,7 +100,7 @@ export function plantOpenCodeSession(id: string): void {
   try {
     db.prepare('INSERT OR IGNORE INTO project (id, worktree, time_created, time_updated, sandboxes) VALUES (?,?,1,1,?)')
       .run('prj_adr259', os.tmpdir(), '[]');
-    db.prepare(`INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated)
+    db.prepare(`INSERT INTO session_v2 (id, project_id, slug, directory, title, version, time_created, time_updated)
       VALUES (?, 'prj_adr259', 's', ?, 'adr259', '1', 1, 1)`).run(id, os.tmpdir());
   } finally {
     db.close();
@@ -110,7 +112,7 @@ export function openCodeHas(id: string): boolean {
   if (!fs.existsSync(openCodeDbPath())) return false;
   const db = new Database(openCodeDbPath(), { readonly: true });
   try {
-    return Boolean(db.prepare('SELECT 1 FROM session WHERE id = ?').get(id));
+    return Boolean(db.prepare('SELECT 1 FROM session_v2 WHERE id = ?').get(id));
   } finally {
     db.close();
   }
@@ -137,7 +139,7 @@ export function installFakeOpenCode(work: string): string {
   const driver = createRequire(import.meta.url).resolve('better-sqlite3');
   fs.writeFileSync(file, openCodeDeletePrelude + `const Database = require(${JSON.stringify(driver)});\n`
     + `const db = new Database(${JSON.stringify(openCodeDbPath())}, { fileMustExist: true });\n`
-    + "try { db.prepare('DELETE FROM session WHERE id = ?').run(process.argv[5]); } finally { db.close(); }\n",
+    + "try { db.prepare('DELETE FROM session_v2 WHERE id = ?').run(process.argv[5]); } finally { db.close(); }\n",
   { mode: 0o755 });
   process.env.OPENCODE_PATH = file;
   return file;

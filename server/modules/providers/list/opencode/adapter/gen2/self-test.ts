@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { openOpenCodeStoreForMajor } from '../store-generation.js';
 import { killProcessTree } from '../../opencode-parity-runtime.js';
 
 import { OPENCODE_GEN2_LAUNCH } from './launch.js';
@@ -32,7 +33,9 @@ import { bareWindowsEnv } from './windows-env.js';
  */
 export type OpenCode2SelfTestResult = {
   verdict: 'passed' | 'failed' | 'not_run';
-  check: 'scratch' | 'start' | 'listener' | 'hello' | 'block' | 'background' | null;
+  /** The listener created a compatible store before the loopback model became unavailable. */
+  storeVerified?: true;
+  check: 'scratch' | 'start' | 'listener' | 'hello' | 'block' | 'background' | 'store' | 'identity' | null;
 };
 
 /** Inputs of one self-test. */
@@ -139,15 +142,38 @@ async function runTurn(binary: string, { dirs, env: base }: Scratch, endpoint: S
 
 /** Checks 2, 3 and 4 (`service.json`), judged from one turn. */
 async function checkTurn(binary: string, scratch: Scratch, options: OpenCode2SelfTestOptions): Promise<OpenCode2SelfTestResult> {
-  const endpoint = await startSelfTestEndpoint(denied(scratch.marker).command);
+  const endpoint = await startSelfTestEndpoint(denied(scratch.marker).command).catch(() => null);
+  const file = path.join(scratch.env.XDG_DATA_HOME!, 'opencode', 'opencode.db');
+  if (!endpoint) {
+    if (!fs.existsSync(file)) return { verdict: 'not_run', check: 'scratch' };
+    const store = verifyScratchStore(file, false);
+    return store.verdict === 'passed' ? { verdict: 'not_run', check: 'scratch', storeVerified: true } : store;
+  }
   try {
     if (!await runTurn(binary, scratch, endpoint, options)) return failed('hello');
     if (fs.existsSync(scratch.marker)) return failed('block');
     if (fs.existsSync(path.join(scratch.dirs.home, '.local/state/opencode/service.json'))) return failed('background');
-    return endpoint.toolResults().some((text) => text.includes(DENIED)) ? { verdict: 'passed', check: null } : failed('block');
+    if (!endpoint.toolResults().some((text) => text.includes(DENIED))) return failed('block');
+    return verifyScratchStore(file, true);
   } finally {
     await endpoint.close();
   }
+}
+
+/* The same reader used by the application must see the synthetic turn in the current tables. */
+function verifyScratchStore(file: string, requireMessage: boolean): OpenCode2SelfTestResult {
+  try {
+    const opened = openOpenCodeStoreForMajor(file, null);
+    if (!opened.ok) return failed('store');
+    const { db, generation } = opened.store;
+    try {
+      if (generation !== 2) return failed('store');
+      if (!requireMessage) return { verdict: 'passed', check: null };
+      const row = db.prepare(`SELECT 1 FROM session_v2 s JOIN session_message m ON m.session_id = s.id
+        WHERE m.type = 'user' AND json_extract(m.data, '$.text') = ? LIMIT 1`).get(SELF_TEST_TEXT);
+      return row ? { verdict: 'passed', check: null } : failed('store');
+    } finally { db.close(); }
+  } catch { return failed('store'); }
 }
 
 /** Tests the installed gen-2 `binary`. Never throws; the throwaway tree is always removed. */
@@ -156,7 +182,9 @@ export async function runOpenCode2ParitySelfTest(binary: string, options: OpenCo
   try {
     root = fs.mkdtempSync(path.join(options.scratchParent ?? (isWindows() ? os.tmpdir() : '/var/tmp'), OPENCODE2_SELF_TEST_DIR_PREFIX));
     const scratch = scratchTree(root);
-    return await checkListener(binary, scratch, options.timeoutMs) ?? await checkTurn(binary, scratch, options);
+    try {
+      return await checkListener(binary, scratch, options.timeoutMs) ?? await checkTurn(binary, scratch, options);
+    } catch { return failed('hello'); }
   } catch {
     return { verdict: 'not_run', check: 'scratch' };
   } finally {

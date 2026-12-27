@@ -1,126 +1,81 @@
-/** ADR-268: a turn needs a known, supported OpenCode generation before spawn. */
+import { removeSandbox, sandboxRoot } from '../../tests/helpers/hermetic-sandbox.js';
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import fs from 'node:fs';
+import path from 'node:path';
+import { after, test } from 'node:test';
 
-import {
-  OPENCODE_MAJOR_UNSUPPORTED_CODE,
-  OPENCODE_NOT_FOUND_CODE,
-  openCodeMajorOf,
-  resolveOpenCodeAdapter,
-  type OpenCodeVersionGateDeps,
-} from './opencode-version-gate.js';
+import { OPENCODE_GEN2_ADAPTER } from './adapter/gen2/index.js';
+import { resolveOpenCodeAdapter, probeOpenCodeRuntime } from './opencode-version-gate.js';
 
-/** ADR-268: the gate now answers with the adapter or the refusal; these checks read the refusal. */
-async function openCodeMajorRefusal(value: OpenCodeVersionGateDeps, cache: Map<string, string>) {
-  return (await resolveOpenCodeAdapter(value, cache)).refusal;
-}
+after(removeSandbox);
 
-function deps(output: string | null, overrides: Partial<OpenCodeVersionGateDeps> = {}) {
-  const calls: string[] = [];
-  const value: OpenCodeVersionGateDeps = {
-    resolveBinary: () => '/home/op/.opencode/bin/opencode',
-    runVersion: async (cmd, args) => {
-      calls.push(`${cmd} ${args.join(' ')}`);
-      return output;
-    },
-    fileKey: () => 'ino:1:size:2:mtime:3',
-    ...overrides,
+const file = path.join(sandboxRoot, 'binary');
+const resolveBinary = () => file;
+const passed = { verdict: 'passed', check: null } as const;
+const failed = { verdict: 'failed', check: 'hello' } as const;
+const unavailable = { verdict: 'not_run', check: 'scratch' } as const;
+
+test('a missing binary is distinct from an incompatible one', async () => {
+  const result = await resolveOpenCodeAdapter({ resolveBinary: () => { throw new Error('missing'); } });
+  assert.equal(result.refusal?.code, 'opencode_not_found');
+});
+
+test('one isolated probe per digest, including concurrent requests; replacement revokes admission', async () => {
+  fs.writeFileSync(file, 'unversioned compatible binary');
+  let probes = 0;
+  const probe = async () => { probes++; return passed; };
+  const deps = { resolveBinary, probe };
+  const [first, next] = await Promise.all([resolveOpenCodeAdapter(deps), resolveOpenCodeAdapter(deps)]);
+  assert.equal(first.adapter, OPENCODE_GEN2_ADAPTER);
+  assert.equal(next.adapter, first.adapter);
+  assert.equal(first.current(), true);
+  assert.equal(probes, 1);
+  fs.writeFileSync(file, 'new incompatible build');
+  assert.equal(first.current(), false);
+  const rejected = await resolveOpenCodeAdapter({ resolveBinary, probe: async () => failed });
+  assert.equal(rejected.refusal?.code, 'opencode_runtime_incompatible');
+  assert.equal((await probeOpenCodeRuntime(file, async () => unavailable, true)).verdict, 'failed');
+  const copy = path.join(sandboxRoot, 'moved');
+  fs.copyFileSync(file, copy);
+  assert.equal((await probeOpenCodeRuntime(copy, async () => passed)).verdict, 'failed');
+});
+
+test('a replacement during the probe never inherits the passed result', async () => {
+  fs.writeFileSync(file, 'original');
+  const result = await resolveOpenCodeAdapter({
+    resolveBinary, probe: async () => { fs.writeFileSync(file, 'replacement'); return passed; },
+  });
+  assert.equal(result.adapter, null);
+  assert.equal(result.current(), false);
+});
+
+test('unavailable probes never seed a success and are retried', async () => {
+  fs.writeFileSync(file, 'unprobed');
+  const pending = await resolveOpenCodeAdapter({ resolveBinary, probe: async () => unavailable });
+  assert.equal(pending.refusal?.code, 'opencode_probe_unavailable');
+  const verified = await resolveOpenCodeAdapter({ resolveBinary, probe: async () => ({ ...unavailable, storeVerified: true }) });
+  assert.equal(verified.adapter, OPENCODE_GEN2_ADAPTER);
+  assert.equal((await probeOpenCodeRuntime(file, async () => failed)).verdict, 'failed');
+});
+
+test('a simultaneous waiter cannot inherit a raced success or a transient error', async () => {
+  fs.writeFileSync(file, 'first race');
+  const probe = async () => {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    fs.writeFileSync(file, 'after race');
+    return passed;
   };
-  return { value, calls };
-}
-
-test('openCodeMajorOf parses plain and banner version output', () => {
-  assert.equal(openCodeMajorOf('1.18.32\n'), 1);
-  assert.equal(openCodeMajorOf('opencode v2.6.4'), 2);
-  assert.equal(openCodeMajorOf('10.0.0'), 10);
-  assert.equal(openCodeMajorOf(''), null);
-  assert.equal(openCodeMajorOf(null), null);
-  assert.equal(openCodeMajorOf('unknown'), null);
+  const results = await Promise.all([probeOpenCodeRuntime(file, probe), probeOpenCodeRuntime(file, probe)]);
+  assert.ok(results.every(result => result.check === 'identity'));
+  assert.equal((await probeOpenCodeRuntime(file, async () => { throw new Error('transient'); })).check, 'identity');
+  assert.equal((await probeOpenCodeRuntime(file, async () => passed)).verdict, 'passed');
 });
 
-test('only a whole gen-1 or gen-2 version line parses; stray numbers are unreadable', () => {
-  assert.equal(openCodeMajorOf('1.19.6'), 1);
-  assert.equal(openCodeMajorOf('1.19.6-beta.2\n'), 1);
-  assert.equal(openCodeMajorOf('opencode v2.6.4'), 2);
-  assert.equal(openCodeMajorOf('opencode v2.6.4-rc.1'), 2);
-  for (const raw of [
-    'Usage: opencode run [message..]\n  --port  default 4096, retries 2.5 times',
-    '{"type":"text","sessionID":"oc-perm-1","time":"2026.12.19"}',
-    'opencode 2.6.4', 'v2.6.4', '2.6', '1.19.6 extra', 'opencode v2.6.4\n1.19.6',
-  ]) assert.equal(openCodeMajorOf(raw), null, raw);
-});
-
-test('a binary that prints a usage text with digits is refused', async () => {
-  const usage = deps('Usage: opencode [command]\n  --port <n>  2.0.0 compatible, timeout 30.5s');
-  assert.ok(await openCodeMajorRefusal(usage.value, new Map()));
-});
-
-test('a future OpenCode major is refused with the typed code and Arabic text', async () => {
-  const { value, calls } = deps('3.0.0\n');
-  const refusal = await openCodeMajorRefusal(value, new Map());
-  assert.ok(refusal instanceof Error);
-  assert.equal(refusal.code, OPENCODE_MAJOR_UNSUPPORTED_CODE);
-  assert.equal(refusal.installedVersion, '3.0.0');
-  assert.match(refusal.message, /OpenCode/u);
-  assert.match(refusal.message, /غير مدعوم/u);
-  assert.deepEqual(calls, ['/home/op/.opencode/bin/opencode --version']);
-});
-
-test('OpenCode 1.x requires an upgrade', async () => {
-  assert.ok(await openCodeMajorRefusal(deps('1.18.32').value, new Map()));
-  assert.ok(await openCodeMajorRefusal(deps('1.19.6').value, new Map()));
-});
-
-test('T-2255: on Windows an OpenCode that is not there is refused as not found; elsewhere as before', async () => {
-  const missing = deps(null, { resolveBinary: () => { throw new Error('not installed'); } }).value;
-  const onWindows = (await resolveOpenCodeAdapter({ ...missing, platform: 'win32' }, new Map())).refusal;
-  assert.equal(onWindows?.code, OPENCODE_NOT_FOUND_CODE);
-  assert.match(onWindows?.message ?? '', /غير موجود/u);
-  assert.equal((await resolveOpenCodeAdapter({ ...missing, platform: 'linux' }, new Map())).refusal?.code, OPENCODE_MAJOR_UNSUPPORTED_CODE);
-  assert.equal((await resolveOpenCodeAdapter({ ...deps('1.19.6').value, platform: 'win32' }, new Map())).refusal?.code,
-    OPENCODE_MAJOR_UNSUPPORTED_CODE);
-});
-
-test('an unreadable or unresolvable version refuses launch', async () => {
-  assert.ok(await openCodeMajorRefusal(deps(null).value, new Map()));
-  assert.ok(await openCodeMajorRefusal(deps('garbage').value, new Map()));
-  const unresolved = deps('2.0.0', { resolveBinary: () => { throw new Error('not installed'); } });
-  assert.ok(await openCodeMajorRefusal(unresolved.value, new Map()));
-  assert.deepEqual(unresolved.calls, []);
-  const failing = deps('2.0.0', { runVersion: async () => { throw new Error('spawn EACCES'); } });
-  assert.ok(await openCodeMajorRefusal(failing.value, new Map()));
-});
-
-test('the version is read once per binary identity and re-read after it changes', async () => {
-  const cache = new Map();
-  let key = 'k1';
-  const { value, calls } = deps('1.18.32', { fileKey: () => key });
-  assert.equal((await resolveOpenCodeAdapter(value, cache)).refusal?.installedVersion, '1.18.32');
-  assert.equal((await resolveOpenCodeAdapter(value, cache)).refusal?.installedVersion, '1.18.32');
-  assert.equal(calls.length, 1);
-  key = 'k2';
-  const updated = deps('opencode v2.6.4', { fileKey: () => key });
-  assert.equal((await resolveOpenCodeAdapter(updated.value, cache)).adapter?.generation, 2);
-  assert.equal(updated.calls.length, 1);
-});
-
-test('an unreadable version is not cached, so the next spawn reads again', async () => {
-  const cache = new Map();
-  const { value, calls } = deps(null);
-  await openCodeMajorRefusal(value, cache);
-  await openCodeMajorRefusal(value, cache);
-  assert.equal(calls.length, 2);
-});
-
-test('spawnOpenCode refuses on the gate before the permission resolver and any spawn', async () => {
-  const fs = await import('node:fs');
-  const source = fs.readFileSync(new URL('../../../../opencode-cli.js', import.meta.url), 'utf8');
-  const gate = source.indexOf('const { adapter: openCode, refusal: majorRefusal } = await resolveOpenCodeAdapter(');
-  const promise = source.indexOf('return new Promise((resolve, reject) => {', gate);
-  const thrown = source.indexOf('if (majorRefusal) throw majorRefusal;');
-  const resolver = source.indexOf('permissionLaunch = openCode.permissions.resolveLaunch(', thrown);
-  const spawned = source.indexOf('openCode.launch.spawnTurn({');
-  assert.ok(gate > 0 && promise > gate, 'gate is awaited before the run promise');
-  assert.ok(thrown > promise && resolver > thrown && resolver - thrown < 120, 'refusal precedes the resolver');
-  assert.ok(spawned > resolver, 'no spawn before the refusal');
+test('a successful executable cannot authorize a wrapper at a different location', async () => {
+  fs.writeFileSync(file, 'same bytes, different surrounding installation');
+  assert.equal((await probeOpenCodeRuntime(file, async () => passed)).verdict, 'passed');
+  const copy = path.join(sandboxRoot, 'copy');
+  fs.copyFileSync(file, copy);
+  assert.equal((await probeOpenCodeRuntime(copy, async () => failed)).verdict, 'failed');
+  assert.equal((await probeOpenCodeRuntime(file, async () => passed)).verdict, 'failed');
 });

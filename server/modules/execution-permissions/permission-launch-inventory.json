@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "generatedBy": "scripts/permission-launch-inventory.mjs",
-  "siteDigest": "sha256:0555139ae05db98145257d249ee6745865ffb38af76c27d7c238520ba3e3c1f0",
-  "digest": "sha256:b3a5cc6f3981fb429bba7e18fe641a5b4b1d9d17994cc60d8051dfd70a96bf6e",
+  "siteDigest": "sha256:c38f45e19902c3ed5092ab3293e5797db401f13bd386a9268a7222ec63ebe512",
+  "digest": "sha256:18e45d302a433650f6b9b73bc8e4324906eb962bd61c30ff99978f74adc6273c",
   "entries": [
     {
       "id": "runtime#claude.managed-launcher",
@@ -343,19 +343,6 @@
       "test": "missing"
     },
     {
-      "id": "server/assets/agy-relay/relay-shim.js#http.fetch#1",
-      "file": "server/assets/agy-relay/relay-shim.js",
-      "primitive": "http.fetch",
-      "expression": "fetch",
-      "classification": "provider_effect_enclosed",
-      "owner": "Antigravity session relay shim, T-2262/ADR-280 R4",
-      "purpose": "spawn",
-      "actorSource": "the member turn that started this agy process; nassaj reads sender, member and mode from the live run behind the credential, never from the request",
-      "gate": "runs only as a stdio MCP child of an agy process nassaj launched (caller ADR-134 LaunchPermit); posts only to NASSAJ_RELAY_URL, the http://127.0.0.1:<port> listener of this nassaj, and only when NASSAJ_RELAY_PLUGIN names its own folder; one-time enrolment secret (60 s, revoked when presented twice) exchanged for a run credential kept in memory; 10 s timeout; no shell, no file writes",
-      "adapter": "post",
-      "test": "server/modules/providers/list/antigravity/__tests__/agy-relay.test.ts and agy-peer-relay.real-binary.test.ts"
-    },
-    {
       "id": "server/assets/design-tools/impeccable/scripts/live-browser.js#http.fetch#1",
       "file": "server/assets/design-tools/impeccable/scripts/live-browser.js",
       "primitive": "http.fetch",
@@ -653,6 +640,19 @@
       "gate": "page scripts the pinned offline design engine injects into a member's own page; no server process loads them, and the vendored tree is scanned for downloaders by the design-skill fast check; exact file only (qa M1): a fetch in any other vendored file stays unreviewed",
       "adapter": "none",
       "test": "design-skill.acceptance.test.js"
+    },
+    {
+      "id": "server/assets/peer-relay/relay-shim.js#http.fetch#1",
+      "file": "server/assets/peer-relay/relay-shim.js",
+      "primitive": "http.fetch",
+      "expression": "fetch",
+      "classification": "provider_effect_enclosed",
+      "owner": "Antigravity and Codex SDK session relay shim, T-2262/T-2279 ADR-280",
+      "purpose": "spawn",
+      "actorSource": "the member turn that started this harness process; nassaj reads sender, member and mode from the live run behind the credential, never from the request",
+      "gate": "runs only as a stdio MCP child of an agy or Codex SDK process nassaj launched (caller ADR-134 LaunchPermit); posts only to NASSAJ_RELAY_URL, the http://127.0.0.1:<port> listener of this nassaj, and only when NASSAJ_RELAY_PLUGIN names its own folder; one-time enrolment secret (60 s, revoked when presented twice) exchanged for a run credential kept in memory; 10 s timeout; no shell, no file writes",
+      "adapter": "post",
+      "test": "server/modules/providers/list/antigravity/__tests__/agy-relay.test.ts, agy-peer-relay.real-binary.test.ts and codex-peer-relay.real-cli.test.ts"
     },
     {
       "id": "server/bootstrap-startup-context.js#child_process.spawn#1",
@@ -1318,6 +1318,19 @@
       "test": "codex-app-server-run.test.ts"
     },
     {
+      "id": "server/modules/providers/list/codex/codex-sdk-relay.ts#codex_sdk.runStreamed#1",
+      "file": "server/modules/providers/list/codex/codex-sdk-relay.ts",
+      "primitive": "codex_sdk.runStreamed",
+      "expression": "sdk.runStreamed",
+      "classification": "provider_effect_enclosed",
+      "owner": "Codex SDK relay fallback (T-2279)",
+      "purpose": "sdk_turn",
+      "actorSource": "authenticated WS principal of the enclosing queryCodex turn",
+      "gate": "same consumed ADR-134 permit and single SDK constructor, unrestricted turns only. One retry without relay only after confirmed required-server startup failure and exit before any event or readiness, after grant closure and fresh identity, fence, abort and drain checks",
+      "adapter": "codexSdkRelayThread",
+      "test": "codex-sdk-relay.test.ts and codex-peer-relay.real-cli.test.ts"
+    },
+    {
       "id": "server/modules/providers/list/dsh/dsh-acp-runtime.js#child_process.spawn#1",
       "file": "server/modules/providers/list/dsh/dsh-acp-runtime.js",
       "primitive": "child_process.spawn",
@@ -1502,19 +1515,6 @@
     {
       "id": "server/modules/turn-supervisor/adapters/codex-cli-adapter.ts#child_process.spawn#1",
       "file": "server/modules/turn-supervisor/adapters/codex-cli-adapter.ts",
-      "primitive": "child_process.spawn",
-      "expression": "spawn",
-      "classification": "provider_effect_enclosed",
-      "owner": "turn supervisor",
-      "purpose": "external_agent_dispatch",
-      "actorSource": "enclosed WS supervisor caller",
-      "gate": "caller ADR-134 LaunchPermit plus supervisor controls",
-      "adapter": "turn supervisor adapter",
-      "test": "chat websocket lifecycle and supervisor tests"
-    },
-    {
-      "id": "server/modules/turn-supervisor/adapters/extended-cli-adapter.ts#child_process.spawn#1",
-      "file": "server/modules/turn-supervisor/adapters/extended-cli-adapter.ts",
       "primitive": "child_process.spawn",
       "expression": "spawn",
       "classification": "provider_effect_enclosed",
@@ -1719,19 +1719,6 @@
       "gate": "fixed %SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe with -NoProfile -NonInteractive, shell false, 20 s timeout; the command text is fixed but for the process number, an integer above 4; it reads only the start time, and the answer must be digits; reached on win32 only",
       "adapter": "readWindowsProcessIdentity",
       "test": "server/platform/windows-harness-channel.test.js, and windows-process-identity.test.js on the Windows runner"
-    },
-    {
-      "id": "server/platform/windows-redaction.js#child_process.execFile#1",
-      "file": "server/platform/windows-redaction.js",
-      "primitive": "child_process.execFile",
-      "expression": "execFile",
-      "classification": "read_only_process_query",
-      "owner": "Windows secret redaction (T-2255, ADR-276 D7)",
-      "purpose": "claude_version_probe",
-      "actorSource": "admitted chat or /btw run on Windows; no caller-controlled arguments",
-      "gate": "execFile without a shell of resolveHarnessBinary('claude') with the fixed argument --version, 10 s timeout; the output is only matched for a version number; reached on win32 only",
-      "adapter": "installedClaudeVersion",
-      "test": "server/platform/windows-redaction.test.js"
     },
     {
       "id": "server/platform/windows-redaction.js#child_process.spawn#1",
@@ -2457,7 +2444,7 @@
       "owner": "T-1872 machine Codex launch identity",
       "purpose": "codex_machine_version_query",
       "actorSource": "server-side launch identity acquisition before admission and spawn; no user input reaches argv",
-      "gate": "machine-release realpath inside the validated versioned release; fixed --version argv; shell false; empty environment; 5000 ms timeout; exact codex-cli X.Y.Z match equal to codex-package.json",
+      "gate": "machine-release realpath inside the validated versioned release; fixed --version argv; shell false; empty environment; 5000 ms timeout; exact codex-cli SemVer match including prerelease/build equal to codex-package.json",
       "adapter": "readCodexCliVersion",
       "test": "codex-executable.test.js and permission inventory classification regression"
     },

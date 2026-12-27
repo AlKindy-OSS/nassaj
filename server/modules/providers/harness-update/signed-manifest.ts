@@ -28,8 +28,6 @@ export interface SignedManifestSource {
   maxRedirects: number;
   keyFingerprint: string;
   keyringBase64: string;
-  /** Oldest release accepted: the first with a published manifest signature (2.1.89), or a later floor. */
-  minSignedVersion: string;
   /** File name of the program in the bucket. */
   programName: string;
   /** Cap of `latest`, the manifest and the signature (ش3: ≤ 64 KB). */
@@ -53,17 +51,6 @@ export class SignedManifestError extends Error {
 
 const reject = (cause: string) => new SignedManifestError('script_rejected', cause);
 const VERSION = /^(\d+)\.(\d+)\.(\d+)$/u;
-
-/** True when `a` ≥ `b` (both plain x.y.z). */
-export function versionAtLeast(a: string, b: string): boolean {
-  const pa = VERSION.exec(a);
-  const pb = VERSION.exec(b);
-  if (!pa || !pb) return false;
-  for (let i = 1; i <= 3; i += 1) {
-    if (Number(pa[i]) !== Number(pb[i])) return Number(pa[i]) > Number(pb[i]);
-  }
-  return true;
-}
 
 /** Facts the platform name is derived from (injectable for tests). */
 export interface PlatformFacts {
@@ -102,11 +89,10 @@ async function fetchSmall(source: SignedManifestSource, url: string, fetchImpl: 
   }
 }
 
-/** Reads `latest`; it must be a plain x.y.z at or above the first signed release. */
+/** Reads `latest`; it must be a plain x.y.z for the release path. Authenticity is verified separately. */
 export async function fetchLatestVersion(source: SignedManifestSource, fetchImpl: typeof fetch, signal: AbortSignal): Promise<string> {
   const version = (await fetchSmall(source, `${source.baseUrl}/latest`, fetchImpl, signal)).toString('utf8').trim();
   if (!VERSION.test(version)) throw reject('bad_version');
-  if (!versionAtLeast(version, source.minSignedVersion)) throw reject('below_min_signed');
   return version;
 }
 

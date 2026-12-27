@@ -35,6 +35,7 @@ import {
   writeProviderSessionActiveModelChange,
 } from '@/shared/utils.js';
 
+import { gen2StandaloneArgv } from './adapter/gen2/argv.js';
 import { resolveOpenCodeDatabasePathForUser } from './opencode-home.js';
 import { openOpenCodeStore } from './opencode-store.js';
 
@@ -513,7 +514,7 @@ const runOpenCodeModelsCommand = (env: NodeJS.ProcessEnv): Promise<string> => ne
   // OC-06: OPENCODE_PATH knob → ~/.opencode/bin/opencode → PATH fallback.
   let openCodeProcess;
   try {
-    openCodeProcess = spawnFunction(resolveOpenCodeBinaryPath(), ['models'], {
+    openCodeProcess = spawnFunction(resolveOpenCodeBinaryPath(), gen2StandaloneArgv(['models']), {
       cwd: process.cwd(), env,
     });
   } catch (error) {
@@ -593,6 +594,11 @@ export class OpenCodeProviderModels implements IProviderModels {
       if (!env) {
         return { ...withGlmCarrierModels(OPENCODE_FALLBACK_MODELS), degraded: true };
       }
+      const { admitOpenCodeTerminal } = await import('./opencode-version-gate.js');
+      const admission = await admitOpenCodeTerminal();
+      if (admission.refusal) throw admission.refusal;
+      await admission.checkStore(env);
+      if (!admission.current()) throw new Error('OpenCode changed before listing models');
       const stdout = await runOpenCodeModelsCommand(env);
       const ids = parseOpenCodeModelsStdout(stdout);
       if (ids.length === 0) {

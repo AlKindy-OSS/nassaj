@@ -151,7 +151,7 @@ mock.module(url('./shared/utils.js'), {
   namedExports: {
     createNormalizedMessage: (payload: object) => payload,
     stampCoordinatorId: (payload: object) => payload,
-    resolveOpenCodeBinaryPath: () => '/fake/opencode',
+    resolveOpenCodeBinaryPath: () => process.env.OPENCODE_PATH!,
   },
 });
 // ADR-280: the session relay is not under test here (its own suite: opencode-cli.peer-relay.acceptance.test.ts).
@@ -173,8 +173,11 @@ mock.module(url('./services/provider-run-presence.js'), {
 mock.module(url('./modules/providers/harness-update/spawn-admission.js'), {
   namedExports: { refuseSpawnIfHarnessUpdating: () => false },
 });
-// B-2080: the OpenCode version gate's probe; a gen-1 answer keeps the real run-command
-// (and its command-board/database imports) out of this unit's module graph.
+let compatible = true;
+mock.module(url('./modules/providers/list/opencode/adapter/gen2/self-test.js'), {
+  namedExports: { runOpenCode2ParitySelfTest: async () => compatible
+    ? { verdict: 'passed', check: null } : { verdict: 'failed', check: 'hello' } },
+});
 let installedVersion: string | null = 'opencode v2.6.4';
 mock.module(url('./modules/providers/harness-update/run-command.js'), {
   namedExports: { defaultRunVersion: async () => installedVersion },
@@ -240,7 +243,9 @@ after(() => {
 });
 
 beforeEach(() => {
+  compatible = true;
   installedVersion = 'opencode v2.6.4';
+  writeFileSync(process.env.OPENCODE_PATH!, installedVersion);
   spawned = []; child = null; resolvedModel = MODEL; localWindow = null;
   localTierError = null; localOutputReserve = 4096; sessionDbPath = '/nonexistent/opencode.db';
 });
@@ -259,17 +264,26 @@ async function launch(prompt: string, options: Record<string, unknown> = {}) {
 }
 
 for (const version of [null, '1.19.6', 'opencode v3.0.0']) {
-  test(`ADR-268: send refuses ${version ?? 'unknown version'} with a typed error before spawn`, { timeout: 3000 }, async () => {
+  test(`ADR-269: a compatible OpenCode sends a message even with ${version ?? 'no version'}`, async () => {
     installedVersion = version;
-    const { frames, run } = await launch('hello');
-    assert.equal(spawned.length, 0);
-    const error = await run as Error & { code: string };
-    assert.equal(error.code, 'opencode_major_unsupported');
-    assert.match(error.message, /OpenCode/u);
-    assert.deepEqual(frames.filter(frame => frame.kind === 'error').map(frame => frame.code),
-      ['opencode_major_unsupported']);
+    writeFileSync(process.env.OPENCODE_PATH!, version ?? '');
+    const { run } = await launch('hello');
+    assert.equal(spawned.length, 1);
+    child?.emit('close', 0);
+    assert.equal(await run, null);
   });
 }
+
+test('ADR-269: incompatible behavior blocks a familiar version before any member spawn', async () => {
+  compatible = false;
+  writeFileSync(process.env.OPENCODE_PATH!, 'incompatible v2.6.4');
+  const { frames, run } = await launch('hello');
+  assert.equal(spawned.length, 0);
+  const error = await run as Error & { code: string };
+  assert.equal(error.code, 'opencode_runtime_incompatible');
+  assert.deepEqual(frames.filter(frame => frame.kind === 'error').map(frame => frame.code),
+    ['opencode_runtime_incompatible']);
+});
 
 /** opencode 1.19.5 `run [message..]` declaration, under its `populate--` parser config. */
 function parseLikeOpenCode(argv: string[]) {

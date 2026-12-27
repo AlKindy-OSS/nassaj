@@ -22,7 +22,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { isOpenCodeCrossed } from '@/modules/providers/list/opencode/adapter/install-layout.js';
 import { AppError } from '@/shared/utils.js';
 
 import type {
@@ -45,19 +44,20 @@ import {
   memberDataRestoreFacts,
   offersCrossingData,
 } from './opencode-crossing/crossing-rollback.js';
-import { assertSameOpenCodeGeneration } from './opencode-crossing/ordinary-update.js';
+import { legacyRestoreSafe, snapshotReadsMigratedStores, storesReadyForOrdinaryUpdate } from './opencode-crossing/store-contract.js';
 import { assertNoOriginConflict, verifyBinarySnapshot } from './snapshot/binary-snapshot.js';
 import { snapshotError } from './snapshot/errors.js';
 import {
+  listHarnessManifests,
   loadManifest,
   persistRestore,
   transitionManifest,
   type HarnessSnapshotManifest,
   type VersionFacts,
 } from './snapshot/manifest.js';
-import { harnessSnapshotDir, jobSnapshotDir } from './snapshot/paths.js';
+import { jobSnapshotDir } from './snapshot/paths.js';
 import { resumeStoreRestore, returnLostAsides, storeCheckPaths } from './snapshot/store-backup.js';
-import { readInstalledVersion, resolveDescriptorBinary, resolveSnapshotRuntime, type SnapshotRuntime } from './snapshot-runtime.js';
+import { resolveDescriptorBinary, resolveSnapshotRuntime, type SnapshotRuntime } from './snapshot-runtime.js';
 import {
   assertNotRecoveryBlocked,
   holdHarness,
@@ -78,27 +78,7 @@ import {
 } from './update-jobs.js';
 import { invalidateInstalledVersion } from './version-status.service.js';
 
-/** A manifest found on disk (or the fact that it could not be read). */
-export type FoundManifest =
-  | { dir: string; manifest: HarnessSnapshotManifest }
-  | { dir: string; manifest: null };
-
-/** Every job dir of `harness`, oldest first; unreadable manifests are reported, not thrown. */
-export function listHarnessManifests(root: string, harness: string): FoundManifest[] {
-  const hdir = harnessSnapshotDir(root, harness);
-  if (!fs.existsSync(hdir)) return [];
-  const found: FoundManifest[] = fs.readdirSync(hdir, { withFileTypes: true })
-    .filter((e) => e.isDirectory())
-    .map((e) => {
-      const dir = path.join(hdir, e.name);
-      try {
-        return { dir, manifest: loadManifest(dir) };
-      } catch {
-        return { dir, manifest: null };
-      }
-    });
-  return found.sort((a, b) => (a.manifest?.createdAt ?? 0) - (b.manifest?.createdAt ?? 0));
-}
+export { listHarnessManifests, type FoundManifest } from './snapshot/manifest.js';
 
 /** The snapshot-backed descriptor of `harness`, else 404 SNAPSHOT_NOT_FOUND. */
 function snapshotDescriptor(harness: string): HarnessDescriptor {
@@ -159,7 +139,7 @@ export async function startManualRollback(req: ManualRollbackRequest, perCall: P
   const scope = parseScope(req.scope);
   const rt = resolveSnapshotRuntime(perCall);
   const target = loadRollbackTarget(rt, d, req.jobId);
-  await assertSameGeneration(rt, d, target.m);
+  await assertOrdinaryRestoreSafe(rt, d, target.m);
   verifyBinarySnapshot(target.m.binary!, target.dir);
   assertNoOriginConflict(target.m.binary!);
   // ADR-268: a crossing restores member stores only with their own permission, every time.
@@ -184,7 +164,7 @@ export async function startManualRollback(req: ManualRollbackRequest, perCall: P
       hold.release();
       return skippedLiveSessionJob(rt, d, trackingId, req.userId, 'manual', blocker);
     }
-    await assertSameGeneration(rt, d, target.m);
+    await assertOrdinaryRestoreSafe(rt, d, target.m);
     if (crossing) assertHeldCrossing(rt, d, target, scope, { userId: req.userId, confirmed: memberDataRestore });
     const stores = crossing ? crossingDataRestoreRecord(target.m, target.dir, rt.home) : target.m.stores;
     if (withData && stores) rt.assertNoHolders(storeCheckPaths(stores));
@@ -195,9 +175,11 @@ export async function startManualRollback(req: ManualRollbackRequest, perCall: P
   }
 }
 
-function assertSameGeneration(rt: SnapshotRuntime, d: HarnessDescriptor, m: HarnessSnapshotManifest): Promise<void> {
-  const crossed = listHarnessManifests(rt.snapshotRoot, d.id).some((f) => f.manifest?.kind === 'crossing' && f.manifest.state === 'succeeded');
-  return assertSameOpenCodeGeneration(rt, d, m, crossed);
+async function assertOrdinaryRestoreSafe(rt: SnapshotRuntime, d: HarnessDescriptor, m: HarnessSnapshotManifest): Promise<void> {
+  if (d.majorCrossing === null || m.kind === 'crossing') return;
+  const safe = snapshotReadsMigratedStores(m)
+    ? storesReadyForOrdinaryUpdate(rt) : await legacyRestoreSafe(resolveDescriptorBinary(d), rt);
+  if (!safe) throw snapshotError('ROLLBACK_GENERATION_CHANGED');
 }
 
 /**
@@ -270,13 +252,9 @@ function judgeCompat(pin: { version: string; sha256: string }) {
   };
 }
 
-/**
- * B-2083: on OpenCode 2 the gen-1 asset would leave every migrated member store unreadable
- * (`opencode_store_ahead_of_binary`); going back is the crossing rollback, with its data rules.
- * An install that does not answer `--version` is left to the asset's own verification.
- */
+/* The historical asset cannot read migrated stores. Repeat this under the lease before mutation. */
 async function assertNotCrossed(rt: SnapshotRuntime, d: HarnessDescriptor): Promise<void> {
-  if (isOpenCodeCrossed(await readInstalledVersion(rt, d))) throw snapshotError('RESTORE_COMPATIBLE_CROSSED');
+  if (!await legacyRestoreSafe(resolveDescriptorBinary(d), rt)) throw snapshotError('RESTORE_COMPATIBLE_CROSSED');
 }
 
 /**
@@ -301,9 +279,9 @@ export async function startRestoreCompatible(
     trigger: 'manual',
     mutation: {
       kind: 'restore-compatible',
+      validateSource: async () => assertNotCrossed(rt, d),
       mutate: async (ctx) => {
-        // Read again under the lease: a crossing may have finished since the request was checked.
-        if (isOpenCodeCrossed(ctx.manifest.from.version)) return assetResult(1);
+        if (!await legacyRestoreSafe(ctx.layout.binaryPath, rt)) return assetResult(1);
         try {
           await rt.installCompatAsset({
             jobId: ctx.job.jobId,

@@ -1,7 +1,11 @@
 import { useTranslation } from 'react-i18next';
 
+import { Button } from '../../shared/view/ui/Button';
+
 export interface SteerComposerNoteProps {
-  starterName: string;
+  starterName: string | null;
+  peerSendStatus?: 'waiting' | 'cancelled' | null;
+  onCancel?: () => void;
 }
 
 /**
@@ -11,14 +15,27 @@ export interface SteerComposerNoteProps {
  * هنا — صار تلميحاً على مؤشّر في شريط الدور الجاري (RunStatusSteerHint) لأنّ
  * ظهوره الدائم كان مزعجاً.
  */
-export default function SteerComposerNote({ starterName }: SteerComposerNoteProps) {
+export default function SteerComposerNote({ starterName, peerSendStatus, onCancel }: SteerComposerNoteProps) {
   const { t } = useTranslation('chat');
   return (
-    <p className="mx-3 mt-1 text-xs text-muted-foreground sm:mx-0" data-testid="steer-composer-note">
-      {t('steer.composerNote', {
-        starter: starterName,
-        defaultValue: 'Runs under {{starter}}’s name.',
-      })}
-    </p>
+    <>
+      {starterName && (
+        <p className="mx-3 mt-1 text-xs text-muted-foreground sm:mx-0" data-testid="steer-composer-note">
+          {t('steer.composerNote', { starter: starterName, defaultValue: 'Runs under {{starter}}’s name.' })}
+        </p>
+      )}
+      <div className={peerSendStatus ? 'mx-3 flex flex-wrap items-center justify-between gap-x-2 py-1 text-sm leading-relaxed text-foreground sm:mx-0' : undefined}>
+        <span role="status" className="min-w-0 grow basis-48">
+          {peerSendStatus === 'waiting' && t('steer.peerWaiting')}
+          {peerSendStatus === 'cancelled' && t('steer.peerCancelled')}
+        </span>
+        {peerSendStatus === 'waiting' && (
+          <Button type="button" variant="ghost" size="smWrap" className="min-h-11 underline underline-offset-4 sm:min-h-9"
+            onMouseDown={event => event.preventDefault()} onClick={onCancel}>
+            {t('steer.cancelPeerSend')}
+          </Button>
+        )}
+      </div>
+    </>
   );
 }

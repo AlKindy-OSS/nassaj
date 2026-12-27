@@ -80,7 +80,7 @@ async function createComputer(t, { offer = null, installed = true } = {}) {
       tell('answer', { id: question.id, choice });
       return question;
     }
-    return { events, messages, tell, input, seen, answer, hello: (language = 'en') => tell('hello', { protocol: 1, language }) };
+    return { events, messages, tell, input, seen, answer, hello: ({ language = 'en', elevated = false } = {}) => tell('hello', { protocol: 1, language, elevated }) };
   }
   const log = () => fs.readFileSync(path.join(data, 'logs', 'server.log'), 'utf8');
   return { open, data, log, updates: path.join(folders.local, UPDATER_CACHE), releases };
@@ -91,7 +91,7 @@ const order = (events) => events.filter((event) => event !== 'notify');
 
 async function openedOn(computer, options) {
   const launch = computer.open(options);
-  launch.hello();
+  launch.hello(options);
   await launch.seen('open');
   return launch;
 }
@@ -216,8 +216,8 @@ test('Windows shutting down in the middle of "Restart now" keeps the installer f
 
 test('the error page offers the newer version; its actions count only there', async (t) => {
   const computer = await createComputer(t, { offer: NEXT });
-  const { messages, tell, answer, seen } = computer.open({ modes: ['die'] });
-  tell('hello', { protocol: 1, language: 'ar' });
+  const { messages, tell, answer, seen, hello } = computer.open({ modes: ['die'] });
+  hello({ language: 'ar' });
   await seen('screen error');
   await until(() => messages.some(({ state }) => state?.offer));
   const { state } = messages.findLast(({ type }) => type === 'screen');
@@ -236,6 +236,39 @@ test('the error page offers the newer version; its actions count only there', as
   working.tell('closing', { by: 'user' });
   await working.seen('exit');
   assert.ok(!working.events.includes('ask') && !working.events.includes('show server.log'));
+});
+
+test('started as administrator, Nassaj says once over the open page that files may not be chosen', async (t) => {
+  const titles = { ar: 'نسّاج يعمل بصلاحيات المسؤول', en: 'Nassaj is running as administrator' };
+  for (const [language, title] of Object.entries(titles)) {
+    const computer = await createComputer(t, { offer: NEXT });
+    const launch = await openedOn(computer, { language, elevated: true, install: async () => { throw new Error('spawn EACCES'); } });
+    const warning = await launch.answer('ok');
+    assert.equal(warning.title, title);
+    assert.match(warning.text, language === 'ar' ? /أغلق نسّاج/ : /close Nassaj/);
+    assert.deepEqual([warning.buttons.length, warning.default, warning.cancel], [1, 'ok', 'ok']);
+    // The page opens again after the failed update: the user has read it already.
+    await launch.answer('open');
+    await launch.answer('restart');
+    await launch.answer('ok');
+    assert.equal(launch.messages.filter(({ type }) => type === 'open').length, 2);
+    launch.tell('closing', { by: 'user' });
+    await launch.seen('exit');
+    assert.equal(launch.messages.filter((message) => message.title === title).length, 1);
+  }
+});
+
+test('the warning about the rights holds back neither closing nor its question', async (t) => {
+  const idle = await openedOn(await createComputer(t), { elevated: true });
+  await idle.seen('ask');
+  idle.tell('closing', { by: 'user' });
+  await idle.seen('exit');
+  const busy = await openedOn(await createComputer(t), { elevated: true, modes: ['busy'] });
+  await busy.seen('ask');
+  busy.tell('closing', { by: 'user' });
+  await busy.answer('ok');
+  assert.match((await busy.answer('close')).text, /task stops/);
+  await busy.seen('exit');
 });
 
 test('a copy that no installer placed never looks for updates', async (t) => {

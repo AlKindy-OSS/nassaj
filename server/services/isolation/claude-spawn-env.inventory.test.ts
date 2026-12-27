@@ -38,7 +38,7 @@ const CLAUDE_SPAWN_SITES: ReadonlyArray<{ file: string; guard: RegExp }> = [
 
 /** Files that match the discovery pattern but never spawn the Claude body themselves. */
 const EXEMPT: Readonly<Record<string, string>> = {
-  'platform/windows-redaction.js': 'Claude version probe only, checked separately below',
+  'platform/windows-redaction.js': 'Claude file existence check only, checked separately below',
   'services/isolation/provider-cage-wiring.js': 'launch helper; every caller is guarded first',
   'shared/claude-cli-path.ts': 'runs where.exe to locate claude on Windows; never the harness',
 };
@@ -90,12 +90,12 @@ test('discovery: a file that resolves claude and spawns is enumerated or exempte
   assert.deepEqual(offenders, [], 'new Claude spawn site(s) are not enumerated with their routing guard');
 });
 
-test('the Windows redaction check only probes Claude version and runs its own Node hook', () => {
+test('the Windows redaction check only checks for an installed Claude and runs its own Node hook', () => {
   const source = read('platform/windows-redaction.js');
-  assert.deepEqual(source.match(new RegExp(SPAWNS, 'g')), ['spawn(', 'execFile(']);
+  assert.deepEqual(source.match(new RegExp(SPAWNS, 'g')), ['spawn(']);
   assert.ok(source.includes('spawn(process.execPath, [hookFile],'));
   assert.ok(source.includes("const program = resolveHarnessBinary('claude');"));
-  assert.ok(source.includes("execFile(program, ['--version'],"));
+  assert.ok(source.includes('path.isAbsolute(program) && fs.existsSync(program)'));
 });
 
 test('the raw-env detector catches both raw forms and ignores a guarded copy', () => {

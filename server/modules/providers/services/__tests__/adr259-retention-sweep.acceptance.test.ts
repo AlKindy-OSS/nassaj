@@ -86,7 +86,9 @@ before(async () => {
   projectPath = path.join(work, 'trip');
   fs.mkdirSync(projectPath);
   projectsDb.createProjectPath(projectPath, 'ADR259 Trip', owner.id);
-  installFakeOpenCode(work);
+  const { mockFixtureProbe } = await import('../../list/opencode/adapter/gen2/__tests__/credential-cli.js');
+  const binary = installFakeOpenCode(work);
+  await mockFixtureProbe(file => file === binary);
   configureRetentionSweep({
     now: () => clock,
     notifyOwner: (notice) => { notices.push(notice); },

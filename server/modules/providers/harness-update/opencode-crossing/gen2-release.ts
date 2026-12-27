@@ -1,10 +1,10 @@
 /**
- * ADR-275 S4: the newest OpenCode 2 its registry publishes. The npm metadata names the version, the
+ * ADR-275 S4: the newest OpenCode build its registry publishes. The npm metadata names the version, the
  * tarball and its sha512 (`dist.integrity`); everything else about the asset (host, archive layout)
  * is the measured layout of the crossing's release. Anything unexpected throws, and the
  * update job then keeps the installed version.
  */
-import { OPENCODE_GEN2_RELEASE, changesOpenCodeGeneration } from '@/modules/providers/list/opencode/adapter/install-layout.js';
+import { OPENCODE_GEN2_RELEASE } from '@/modules/providers/list/opencode/adapter/install-layout.js';
 
 import { readCapped } from '../bounded-fetch.js';
 import { fetchAllowed, type ReleaseAssetSpec } from '../opencode-asset.js';
@@ -33,12 +33,12 @@ const SHA512 = /^sha512-([A-Za-z0-9+/]{86}==)$/u;
 type Metadata = { version?: unknown; dist?: { tarball?: unknown; integrity?: unknown } };
 
 /**
- * Reads the registry's `latest` of the build for `host` and returns its verified-by-sha512 asset; null when it is
- * another generation. The install, the ordinary update and the crossing all take their package from here.
+ * Reads the registry's `latest` of the build for `host` and returns its verified-by-sha512 asset.
+ * The install, the ordinary update and the crossing all take their package from here.
  */
 export async function newestGen2Release(
   fetchImpl: typeof fetch = fetch, host: { platform: string; arch: string } = process,
-): Promise<ReleaseAssetSpec | null> {
+): Promise<ReleaseAssetSpec> {
   const release = buildFor(host);
   if (!release) throw new Error('OpenCode has no build for this computer');
   const packageUrl = `https://registry.npmjs.org/@opencode/${release.build}`;
@@ -47,7 +47,6 @@ export async function newestGen2Release(
   const response = await fetchAllowed({ url: `${packageUrl}/latest`, allowedHosts, maxRedirects }, fetchImpl, signal);
   const { version, dist } = JSON.parse(Buffer.from(await readCapped(response, METADATA_MAX_BYTES, signal)).toString('utf8')) as Metadata;
   if (typeof version !== 'string' || !RELEASE.test(version)) throw new Error('the registry named no OpenCode release');
-  if (changesOpenCodeGeneration(OPENCODE_GEN2_RELEASE.version, version)) return null;
   const url = `${packageUrl}/-/${release.build}-${version}.tgz`;
   const tarballSha512 = SHA512.exec(String(dist?.integrity))?.[1];
   if (dist?.tarball !== url || !tarballSha512) throw new Error('the OpenCode release has no usable address or fingerprint');

@@ -382,3 +382,30 @@ test('T-2045: a reattach resize that throws still completes the reattach', async
     }
   });
 });
+
+test('B-2243: on Windows a project terminal keeps the Claude folder of its member in use until its own end', async () => {
+  const { onSimulatedWindows } = await import(
+    // eslint-disable-next-line boundaries/no-unknown -- shared Windows simulation of the platform tests.
+    '@/platform/__tests__/simulated-windows.js'
+  );
+  const { isClaudeHomeInUse } = await import('@/services/isolation/claude-homes-in-use.js');
+  const home = '/member-one/.claude';
+  const savedHome = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = home; // The resolver of this file passes it on.
+  try {
+    await withIsolatedDatabase(() => onSimulatedWindows(() => {
+      spawnedPtys.length = 0;
+      connect(1899);
+      connect(1899, { forceRestart: true });
+      const [oldPty, newPty] = spawnedPtys as [FakePty, FakePty];
+      assert.equal(isClaudeHomeInUse(home), true);
+      newPty.exitListener?.({ exitCode: 0 });
+      assert.equal(isClaudeHomeInUse(home), true, 'the replaced PowerShell still runs');
+      oldPty.exitListener?.({ exitCode: 1 });
+      assert.equal(isClaudeHomeInUse(home), false);
+    }));
+  } finally {
+    if (savedHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = savedHome;
+  }
+});

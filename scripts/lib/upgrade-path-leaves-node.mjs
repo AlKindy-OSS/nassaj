@@ -33,6 +33,8 @@ const PM2_TIMEOUT_MS = 60 * 1000;
 const PM2_KILL_TIMEOUT_MS = 20 * 1000;
 // sun_path is 108 bytes on Linux; keep a margin for pm2's own socket names.
 const MAX_SOCKET_PATH = 100;
+/** The node looks for a new release this often; its default of 5 min would only be waited out (T-2286). */
+export const GATE_DISCOVERY_TTL_MS = 5000;
 /** Ports the gate never binds: the live service and the server's default. */
 const RESERVED_PORTS = new Set([3001, 3004]);
 
@@ -235,8 +237,8 @@ function configureNode(layout, { port, processName, releaseSource }) {
     // node.env wins in the generated ecosystem, so the sandbox port survives any
     // env the restart path rebuilds (safe-restart.sh --update-env paths).
     const ports = Object.entries(sandboxPortEnvironment(port)).map(([key, value]) => `${key}=${value}\n`).join('');
-    writeFileSync(path.join(config, 'node.env'), `NASSAJ_RELEASE_SOURCE=${releaseSource}\nTMPDIR=${layout.tmp}\n${ports}`,
-        { mode: 0o600 });
+    writeFileSync(path.join(config, 'node.env'), `NASSAJ_RELEASE_SOURCE=${releaseSource}\nTMPDIR=${layout.tmp}\n`
+        + `NASSAJ_RELEASE_DISCOVERY_TTL_MS=${GATE_DISCOVERY_TTL_MS}\n${ports}`, { mode: 0o600 });
     return runNodeProgram(layout, { program: ECOSYSTEM_PROGRAM, args: [String(port), layout.database, processName],
         label: 'ecosystem', env: buildEnvironment(layout) });
 }

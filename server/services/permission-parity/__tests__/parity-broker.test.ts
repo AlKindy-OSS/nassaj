@@ -53,6 +53,23 @@ describe('ADR-226 parity broker core', () => {
     assert.equal((await unset.instance.receive(HELLO)).ok, false, 'no expected value: refused, never open');
   });
 
+  it('requires one explicit relay acknowledgement after hello and before any tool', async () => {
+    for (const attached of [true, false]) {
+      const acknowledgements: boolean[] = [];
+      const { instance } = broker({ helloPolicy: { check: () => ({ ok: true,
+        acknowledgeRelay: (value: boolean) => acknowledgements.push(value) }) } });
+      await instance.receive({ type: 'relay', attached: true });
+      await instance.receive(HELLO);
+      await instance.receive({ type: 'relay', attached: 'yes' });
+      assert.equal((await pre(instance, 's', 'c')).decision, 'deny');
+      assert.deepEqual(acknowledgements, []);
+      assert.ok((await instance.receive({ type: 'relay', attached })).ok);
+      assert.equal(await instance.handshake, true);
+      await instance.receive({ type: 'relay', attached: !attached });
+      assert.deepEqual(acknowledgements, [attached]);
+    }
+  });
+
   it('a sub-agent about to end: the member\'s hooks answer, not for one a hook ended, nor after the turn was ended', async () => {
     const asked: Row[] = [];
     const { instance } = broker({ onTurnStop: () => {}, onAgentStop: async (end: Row) => { asked.push(end); return 'go on'; } });

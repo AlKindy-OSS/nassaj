@@ -4,7 +4,7 @@
  * same unchanged hook.js. A result that could not be checked is withheld: Claude drops a replacement of the
  * wrong shape without a word and sends the raw text, so every path here ends in a shape the tool knows.
  */
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -25,8 +25,6 @@ const KILL_AFTER_MS = 4_000;
 const MAX_ANSWER_BYTES = 32 * 1024 * 1024;
 /** Seconds. Claude sends the raw output when a callback is late, so this is far beyond any deadline here. */
 const CALLBACK_TIMEOUT_S = 600;
-/** The first Claude Code that blocks the tool when a callback with `onFailure: 'block'` fails. */
-export const MIN_WINDOWS_CLAUDE = '2.1.295';
 const READ_TOOLS = 'Bash|PowerShell|Read|WebFetch|Agent|Task|Grep|Glob|mcp__.*|ReadMcpResourceTool';
 const WRITE_TOOLS = 'Edit|Write|MultiEdit|NotebookEdit|Monitor';
 
@@ -191,35 +189,19 @@ async function guardsItsFolder() {
     return output.hookSpecificOutput?.permissionDecision === 'deny';
 }
 
-/** The version the installed Claude reports, null when it reports none, or undefined when there is no Claude. */
-async function installedClaudeVersion() {
+function isClaudeInstalled() {
     const program = resolveHarnessBinary('claude');
-    if (!path.isAbsolute(program) || !fs.existsSync(program)) return undefined;
-    return new Promise((resolve) => {
-        execFile(program, ['--version'], { timeout: 10_000, windowsHide: true },
-            (error, stdout) => resolve(error ? null : /\d+\.\d+\.\d+/.exec(stdout)?.[0] ?? null));
-    });
-}
-
-function isSupportedClaude(version) {
-    const parts = String(version ?? '').split('.').map(Number);
-    const wanted = MIN_WINDOWS_CLAUDE.split('.').map(Number);
-    if (parts.length !== wanted.length) return false;
-    const at = wanted.findIndex((number, index) => parts[index] !== number);
-    return at === -1 || parts[at] > wanted[at];
+    return path.isAbsolute(program) && fs.existsSync(program);
 }
 
 /**
- * Why Claude may not start on Windows; empty when it may. The gate (claude-redaction-gate.js) refuses with it.
- * With the owner's switch off only the version counts: the callbacks need it.
- * @param {{redactionOn: boolean, hookFile?: string, killAfterMs?: number, claudeVersion?: Function}} options
+ * Local checks before a Windows launch. The actual query must also confirm its hooks before taking input.
+ * @param {{redactionOn: boolean, hookFile?: string, killAfterMs?: number, claudeInstalled?: Function}} options
  *   everything but `redactionOn` is for tests
  * @returns {Promise<string[]>} problem codes
  */
-export async function windowsRedactionProblems({ redactionOn, claudeVersion = installedClaudeVersion, ...engine }) {
-    const version = await claudeVersion();
-    if (version === undefined) return ['claude_not_found'];
-    if (!isSupportedClaude(version)) return ['claude_outdated'];
+export async function windowsRedactionProblems({ redactionOn, claudeInstalled = isClaudeInstalled, ...engine }) {
+    if (!claudeInstalled()) return ['claude_not_found'];
     if (!redactionOn) return [];
     const problems = [];
     if (!await guardsItsFolder()) problems.push('self_test:write_check');

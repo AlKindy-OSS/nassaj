@@ -1,22 +1,15 @@
 /**
  * ADR-268 §6: what the OpenCode 2 crossing depends on, and whether this node may cross now.
  *
- * Preflight, in order: the platform has a supported build (linux-x64 with AVX2, glibc; the
- * official installer would pick a baseline or musl build otherwise), this release runs
- * OpenCode 2 (the adapter's supported set holds 2), nassaj-core carries the V1+V2 bridge marker
- * (item 7), and the node is still on gen 1. The same answer drives the status offer and the
- * action, so the button never offers what the action refuses.
+ * Offer and execution share the same contract check. The bridge marker and platform
+ * guard are independent of the CLI version.
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import { resolveGovernanceDir } from '@/modules/providers/list/claude/claude-projects-roots.js';
-import { type OpenCode2SelfTestResult, runOpenCode2ParitySelfTest } from '@/modules/providers/list/opencode/adapter/gen2/self-test.js';
-import {
-  isOpenCodeCrossed,
-  openCodeReleaseRunsGen2,
-} from '@/modules/providers/list/opencode/adapter/install-layout.js';
+import type { OpenCode2SelfTestResult } from '@/modules/providers/list/opencode/adapter/gen2/self-test.js';
 
 import type { HarnessCrossingOffer, HarnessCrossingRefusal } from '../../../../../shared/harness-update.contract.js';
 import { installCompatAsset, type AssetInstallOptions, type ReleaseAssetSpec } from '../opencode-asset.js';
@@ -25,14 +18,15 @@ import { newestGen2Release } from './gen2-release.js';
 
 /** Injected effects of the crossing (tests replace them; never a request field). */
 export interface CrossingDeps {
-  releaseSupportsGen2: () => boolean;
+  /** Cached by installed file identity. The candidate gets a separate fresh self-test. */
+  installedContract: (binary: string) => Promise<OpenCode2SelfTestResult>;
   bridgeReady: () => boolean;
   /** Null when the supported build runs here, else a short machine reason. */
   platformRefusal: () => string | null;
   /** True when the server's own XDG_DATA_HOME puts the operator store outside the snapshot. */
   dataHomeOverridden: () => boolean;
-  /** The newest gen-2 release its registry publishes, null when its newest is another generation. */
-  newestAsset: () => Promise<ReleaseAssetSpec | null>;
+  /** The newest release of the trusted platform package. */
+  newestAsset: () => Promise<ReleaseAssetSpec>;
   installAsset: (opts: AssetInstallOptions) => Promise<void>;
   /** ADR-268 §6 step 5, ADR-275 §4: the self-test of the installed binary. */
   selfTest: (binary: string) => Promise<OpenCode2SelfTestResult>;
@@ -83,13 +77,19 @@ export function serverDataHomeOverridden(env: NodeJS.ProcessEnv = process.env, h
 }
 
 const DEFAULT_DEPS: CrossingDeps = Object.freeze({
-  releaseSupportsGen2: openCodeReleaseRunsGen2,
+  installedContract: async (binary: string) => {
+    const { probeOpenCodeRuntime } = await import('@/modules/providers/list/opencode/opencode-version-gate.js');
+    return probeOpenCodeRuntime(binary);
+  },
   bridgeReady: () => bridgeMarkerReady(),
   platformRefusal: () => hostPlatformRefusal(),
   dataHomeOverridden: () => serverDataHomeOverridden(),
   newestAsset: () => newestGen2Release(),
   installAsset: installCompatAsset,
-  selfTest: (binary: string) => runOpenCode2ParitySelfTest(binary),
+  selfTest: async (binary: string) => {
+    const { probeOpenCodeRuntime } = await import('@/modules/providers/list/opencode/opencode-version-gate.js');
+    return probeOpenCodeRuntime(binary, undefined, true);
+  },
 });
 
 let overrides: Partial<CrossingDeps> | null = null;
@@ -104,22 +104,20 @@ export function resolveCrossingDeps(): CrossingDeps {
   return { ...DEFAULT_DEPS, ...(overrides ?? {}) };
 }
 
-/** Why `installedVersion` may not cross now, or null when it may. */
-export function crossingRefusal(installedVersion: string | null, deps: CrossingDeps = resolveCrossingDeps()): HarnessCrossingRefusal | null {
-  if (installedVersion === null) return 'not_installed';
-  if (isOpenCodeCrossed(installedVersion)) return 'crossed';
+/** Why this installation may not cross now, or null when it may. */
+export function crossingRefusal(ordinary: boolean, deps: CrossingDeps = resolveCrossingDeps()): HarnessCrossingRefusal | null {
+  if (ordinary) return 'crossed';
   if (deps.platformRefusal()) return 'platform_unsupported';
   if (deps.dataHomeOverridden()) return 'data_home_override';
-  if (!deps.releaseSupportsGen2()) return 'release_unsupported';
   if (!deps.bridgeReady()) return 'bridge_missing';
   return null;
 }
 
 /** The status-row offer, shown apart from the ordinary update (never part of "update all"). */
-export function openCodeCrossingOffer(installedVersion: string, latest: string | null): HarnessCrossingOffer | null {
+export function openCodeCrossingOffer(installedVersion: string, latest: string | null, ordinary: boolean): HarnessCrossingOffer | null {
   const deps = resolveCrossingDeps();
-  const reason = crossingRefusal(installedVersion, deps);
+  const reason = crossingRefusal(ordinary, deps);
   if (reason === 'crossed') return { toVersion: installedVersion, available: false, reason };
-  if (!latest || !/^2\.\d+\.\d+$/u.test(latest)) return null;
+  if (!latest) return null;
   return { toVersion: latest, available: reason === null, reason };
 }

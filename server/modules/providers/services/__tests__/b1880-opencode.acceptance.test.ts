@@ -52,31 +52,32 @@ let app: ReturnType<typeof startApp>;
 const dataHome = () => operatorOpenCodeDataHome();
 const openCodeDb = () => path.join(dataHome(), 'opencode.db');
 
-/** A minimal opencode.db with the real `session`/`project` shape the synchronizer reads. */
+/** A minimal opencode.db with the real `session_v2`/`project` shape the synchronizer reads. */
 function ensureOpenCodeDb(): void {
   fs.mkdirSync(dataHome(), { recursive: true });
   const db = new Database(openCodeDb());
   db.exec(`CREATE TABLE IF NOT EXISTS project (id text PRIMARY KEY, worktree text NOT NULL, vcs text, name text,
     icon_url text, icon_url_override text, icon_color text, time_created integer NOT NULL, time_updated integer NOT NULL,
     time_initialized integer, sandboxes text NOT NULL, commands text)`);
-  db.exec(`CREATE TABLE IF NOT EXISTS session (id text PRIMARY KEY, project_id text NOT NULL, workspace_id text,
+  db.exec(`CREATE TABLE IF NOT EXISTS session_v2 (id text PRIMARY KEY, project_id text NOT NULL, workspace_id text,
     parent_id text, slug text NOT NULL, directory text NOT NULL, path text, title text NOT NULL, version text NOT NULL,
     share_url text, summary_additions integer, summary_deletions integer, summary_files integer, summary_diffs text,
     metadata text, cost real DEFAULT 0 NOT NULL, tokens_input integer DEFAULT 0 NOT NULL, tokens_output integer DEFAULT 0 NOT NULL,
     tokens_reasoning integer DEFAULT 0 NOT NULL, tokens_cache_read integer DEFAULT 0 NOT NULL,
     tokens_cache_write integer DEFAULT 0 NOT NULL, revert text, permission text, agent text, model text,
     time_created integer NOT NULL, time_updated integer NOT NULL, time_compacting integer, time_archived integer,
-    FOREIGN KEY (project_id) REFERENCES project(id) ON DELETE CASCADE)`);
+    FOREIGN KEY (project_id) REFERENCES project(id) ON DELETE CASCADE);
+    CREATE TABLE IF NOT EXISTS session_message(id,session_id,time_created,time_updated,type,data);
+    CREATE TABLE IF NOT EXISTS session_part(ordinal,message_id,session_id,time_created,time_updated,data)`);
   db.close();
 }
 
 /** Plants a parent with two children in opencode.db and indexes the parent in our DB. */
-async function seedOpenCodeSession(parentId: string, title: string, migrated = false): Promise<void> {
+async function seedOpenCodeSession(parentId: string, title: string): Promise<void> {
   const db = new Database(openCodeDb());
   db.prepare('INSERT OR IGNORE INTO project (id, worktree, time_created, time_updated, sandboxes) VALUES (?,?,1,1,?)')
     .run('prj_b1880', projectDir, '[]');
-  const table = migrated ? 'session_v2' : 'session';
-  const insert = db.prepare(`INSERT INTO ${table} (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
+  const insert = db.prepare(`INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
     VALUES (?, 'prj_b1880', ?, 's', ?, ?, '1', ?, ?)`);
   const now = Date.now();
   insert.run(parentId, null, projectDir, title, now, now);
@@ -88,10 +89,10 @@ async function seedOpenCodeSession(parentId: string, title: string, migrated = f
   participantsDb.recordSpawn(parentId, alice.id);
 }
 
-function openCodeIds(migrated = false): string[] {
+function openCodeIds(): string[] {
   const db = new Database(openCodeDb(), { readonly: true });
   try {
-    return (db.prepare(migrated ? 'SELECT id FROM session_v2 ORDER BY id' : 'SELECT id FROM session ORDER BY id').all() as Array<{ id: string }>).map((row) => row.id);
+    return (db.prepare('SELECT id FROM session_v2 ORDER BY id').all() as Array<{ id: string }>).map((row) => row.id);
   } finally {
     db.close();
   }
@@ -119,6 +120,8 @@ before(async () => {
   projectDir = path.join(work, 'project-elsewhere');
   fs.mkdirSync(projectDir);
   alice = userDb.createUser('b1880_oc_alice', 'hash', 'owner') as TestUser;
+  const { mockFixtureProbe } = await import('../../list/opencode/adapter/gen2/__tests__/credential-cli.js');
+  await mockFixtureProbe(file => path.dirname(file) === work && path.basename(file).startsWith('fake-opencode-'));
   ensureOpenCodeDb();
   app = startApp([['/api/providers', providerRouter]]);
 });
@@ -238,7 +241,7 @@ function sideEffectBinary(name: string, sessionId: string, sql: string): string 
   fs.writeFileSync(file, openCodeDeletePrelude
     + `if (args[3] !== ${JSON.stringify(sessionId)}) process.exit(64);\n`
     + `const Database = require(${JSON.stringify(driver)});\n`
-    + `{ ${run(openCodeDb(), 'DELETE FROM session WHERE id LIKE ?', `${sessionId}%`)} }\n`
+    + `{ ${run(openCodeDb(), 'DELETE FROM session_v2 WHERE id LIKE ?', `${sessionId}%`)} }\n`
     + `try { ${run(dbPath, sql)} } catch { /* replayed by a later test */ }\n`, { mode: 0o755 });
   return file;
 }
@@ -280,10 +283,10 @@ test('AT11: a deleted OpenCode chat (children included) does not come back', { s
     env: { HOME: SANDBOX_HOME, PATH: '/usr/bin:/bin', XDG_DATA_HOME: process.env.XDG_DATA_HOME, LANG: 'C.UTF-8' },
   });
   assert.equal(init.status, 0, init.stderr);
-  await seedOpenCodeSession('ses_fixturerealcase', 'Real case', true);
+  await seedOpenCodeSession('ses_fixturerealcase', 'Real case');
   const response = await call('/api/providers/sessions/ses_fixturerealcase?force=true', { confirm: 'Real case' });
   assert.equal(response.status, 200, JSON.stringify(response.json));
-  assert.deepEqual(openCodeIds(true).filter((id) => id.startsWith('ses_fixturerealcase')), [], 'parent and children gone');
+  assert.deepEqual(openCodeIds().filter((id) => id.startsWith('ses_fixturerealcase')), [], 'parent and children gone');
   const listed = spawnSync(REAL_BINARY, ['session', 'list', '--standalone', '--format', 'json'], {
     cwd: projectDir, encoding: 'utf8', timeout: 60_000,
     env: { HOME: SANDBOX_HOME, PATH: '/usr/bin:/bin', XDG_DATA_HOME: path.dirname(dataHome()), LANG: 'C.UTF-8' },

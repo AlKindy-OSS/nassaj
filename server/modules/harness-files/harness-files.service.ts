@@ -12,6 +12,7 @@
  */
 
 import * as database from '@/modules/database/index.js';
+import { availabilityRefusal } from '@/modules/harness-availability/index.js';
 import {
   harnessFilesStateChanged,
   resolveHarnessFilesState,
@@ -30,6 +31,8 @@ import {
 } from '@/services/isolation/private-skills-store.js';
 import { invalidateProvisioned } from '@/services/isolation/provision-user-dirs.js';
 import { AppError } from '@/shared/utils.js';
+
+import { HARNESS_NOT_READY_ON_WINDOWS_CODE } from '../../../shared/harness-availability.contract.js';
 
 const { auditLogDb, harnessFilesModeDb } = database;
 
@@ -121,6 +124,9 @@ function claudeLinkState(userId: string | number | null): HarnessFilesView['me']
   }
 }
 
+/** Codex skills come from nassaj-core, which a Windows installation lacks. Codex does not start there yet, and its first launch seeds its store. */
+const runsCodex = (): boolean => availabilityRefusal('codex')?.code !== HARNESS_NOT_READY_ON_WINDOWS_CODE;
+
 /**
  * Seeds both private stores (never overwriting). Store faults map to stable
  * codes: caps → 422, unsafe path → 422, unverifiable shared source → 503.
@@ -128,7 +134,7 @@ function claudeLinkState(userId: string | number | null): HarnessFilesView['me']
 function prepareStores(userId: string | number): void {
   try {
     seedPrivateSkillsStore(userId, 'claude');
-    seedPrivateSkillsStore(userId, 'codex');
+    if (runsCodex()) seedPrivateSkillsStore(userId, 'codex');
   } catch (err) {
     if (!(err instanceof PrivateStoreError)) {
       // fs errors carry absolute paths in their message: log the errno only and

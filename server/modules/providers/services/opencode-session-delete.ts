@@ -36,6 +36,7 @@ import { isProviderCredentialEnvName } from '@/services/isolation/provider-crede
 import { tryResolveHarnessBinary } from '@/shared/harness-binaries.js';
 import { AppError } from '@/shared/utils.js';
 
+import { openCodeFileIdentity } from '../list/opencode/adapter/installed-version.js';
 import type { OpenCodeAdapter } from '../list/opencode/adapter/opencode-adapter.js';
 import { locateOpenCodeSessionForDelete } from '../list/opencode/opencode-home.js';
 import { type OpenCodeStoreHandle, openOpenCodeStore } from '../list/opencode/opencode-store.js';
@@ -105,9 +106,10 @@ function deleteEnv(dbPath: string, scratch: string): NodeJS.ProcessEnv {
 }
 
 async function runDeletes(
-  binary: string, adapter: OpenCodeAdapter, ids: readonly string[], env: NodeJS.ProcessEnv, cwd: string,
+  binary: string, adapter: OpenCodeAdapter, ids: readonly string[], env: NodeJS.ProcessEnv, cwd: string, current: () => boolean,
 ): Promise<void> {
   for (const id of ids) {
+    if (!current()) throw retry('OpenCode changed before launch');
     try {
       await run(binary, adapter.sessionDelete.argv(id), { cwd, env, timeout: DELETE_TIMEOUT_MS, maxBuffer: 1024 * 1024 });
     } catch (error) {
@@ -128,17 +130,11 @@ function resolveBinary(): string {
   try { return fs.realpathSync(binary); } catch { throw retry('opencode CLI not found'); }
 }
 
-/**
- * The installed generation's adapter (B-2078 version gate); 409 when that generation is not
- * supported. Loaded lazily: the gate and its runner reach back into the provider registry.
- */
+/** An isolated functional failure must precede any change in the member's store. */
 async function installedAdapter(binary: string): Promise<OpenCodeAdapter> {
-  const [{ resolveOpenCodeAdapter }, { defaultRunVersion }] = await Promise.all([
-    import('../list/opencode/opencode-version-gate.js'),
-    import('../harness-update/run-command.js'),
-  ]);
-  const { adapter } = await resolveOpenCodeAdapter({ resolveBinary: () => binary, runVersion: defaultRunVersion });
-  if (!adapter) throw retry('unsupported OpenCode version');
+  const { resolveOpenCodeAdapter } = await import('../list/opencode/opencode-version-gate.js');
+  const { adapter } = await resolveOpenCodeAdapter({ resolveBinary: () => binary });
+  if (!adapter) throw retry('OpenCode runtime unavailable');
   return adapter;
 }
 
@@ -162,14 +158,15 @@ export async function removeOpenCodeSession(
   const children = listChildren(dbPath, sessionId);
   if (children.some((id) => !OPENCODE_SESSION_ID.test(id))) throw retry('unexpected child session id');
   const binary = resolveBinary();
+  const key = openCodeFileIdentity(binary);
+  const current = () => key !== null && resolveBinary() === binary && openCodeFileIdentity(binary) === key;
   const adapter = await adapterFor(binary);
-  // The installed generation, not the cached hint, decides whether this store may be touched.
-  readStore(dbPath, () => undefined, adapter.generation);
+  await adapter.store.assertTurnStore(dbPath);
   const scratch = fs.mkdtempSync(path.join(NEUTRAL_ROOT, 'nassaj-opencode-delete-'));
   try {
     const env = { ...deleteEnv(dbPath, scratch), ...adapter.sessionDelete.env(scratch) };
     assertAnthropicBaseUrlAllowed(env);
-    await runDeletes(binary, adapter, [...children, sessionId], env, scratch);
+    await runDeletes(binary, adapter, [...children, sessionId], env, scratch, current);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }

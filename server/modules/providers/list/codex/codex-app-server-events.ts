@@ -200,7 +200,7 @@ export function createCodexAppServerEventMapper(threadId: string, options: Codex
     if (!ours(params) || typeof turn?.id !== 'string') return NONE;
     if (turn.id !== boundTurnId) return { events: [], foreignTurnId: turn.id };
     const events = closePlan();
-    if (hookStopped && turn.status !== 'failed') events.push({ type: 'turn.completed', usage: usageOf(lastTotal) });
+    if (hookStopped && turn.status !== 'failed') events.push({ type: 'turn.completed', hookStopped: true, usage: usageOf(lastTotal) });
     else if (turn.status === 'completed' && options.holdCompletion?.()) heldCompletion = { type: 'turn.completed', usage: usageOf(lastTotal) };
     else if (turn.status === 'completed') events.push({ type: 'turn.completed', usage: usageOf(lastTotal) });
     else if (turn.status === 'interrupted' && interruptRequested) { /* our own stop: the abort path reports it */ }

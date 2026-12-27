@@ -33,7 +33,6 @@ import {
   gpgvStatusValid,
   parseVerifiedManifest,
   verifyManifestSignature,
-  versionAtLeast,
   type SignedManifestSource,
 } from './signed-manifest.js';
 import { _resetHarnessJobs, getHarnessUpdateJob, type RunResult } from './update-jobs.js';
@@ -42,7 +41,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.join(HERE, '__fixtures__', 'claude-2.1.304');
 const SOURCE = HARNESS_INSTALL_SOURCES.claude as SignedManifestSource;
 const BASE = 'https://downloads.claude.ai/claude-code-releases';
-const V = '2.1.304';
+// B-2273: the synthetic release deliberately predates the first public signature.
+const V = '1.0.0';
 const BIN = Buffer.from('#!/bin/sh\necho fake claude\n');
 const BIN_SHA = createHash('sha256').update(BIN).digest('hex');
 const GPGV = '/usr/bin/gpgv';
@@ -164,14 +164,6 @@ test('I-3: one platform detector for glibc/musl and x64/arm64', () => {
   assert.equal(detectClaudePlatform({ platform: 'linux', arch: 'ia32', musl: false }), null);
 });
 
-test('versionAtLeast compares numerically and rejects non x.y.z', () => {
-  assert.equal(versionAtLeast('2.1.89', '2.1.89'), true);
-  assert.equal(versionAtLeast('2.1.100', '2.1.89'), true);
-  assert.equal(versionAtLeast('2.1.88', '2.1.89'), false);
-  assert.equal(versionAtLeast('3.0.0', '2.9.9'), true);
-  assert.equal(versionAtLeast('2.1', '2.1.89'), false);
-});
-
 test('ش3: gpgv status needs VALIDSIG with the full pinned primary fingerprint and no bad line', () => {
   assert.equal(gpgvStatusValid(VALIDSIG, CLAUDE_SIGNING_FINGERPRINT), true);
   const other = 'A'.repeat(40);
@@ -209,7 +201,7 @@ test('M-3 (real gpgv): the vendored keyring verifies the real 2.1.304 manifest; 
     const dirs = [fresh(), fresh(), fresh()];
     try {
       await verifyManifestSignature(SOURCE, dirs[0], manifest, sig, deps);
-      const parsed = parseVerifiedManifest(manifest, V, 'linux-x64', SOURCE.binaryCapBytes);
+      const parsed = parseVerifiedManifest(manifest, '2.1.304', 'linux-x64', SOURCE.binaryCapBytes);
       assert.match(parsed.checksum, /^[0-9a-f]{64}$/u);
       const tampered = Buffer.from(manifest);
       tampered[tampered.indexOf('"size"') + 9] ^= 1;
@@ -255,7 +247,6 @@ test('ش3: the embedded keyring equals dearmored keys/claude-code.asc and the de
   assert.deepEqual(Buffer.from(CLAUDE_SIGNING_KEYRING_BASE64, 'base64'), committed);
   assert.equal(SOURCE.keyFingerprint, '31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE');
   assert.equal(SOURCE.keyringBase64, CLAUDE_SIGNING_KEYRING_BASE64);
-  assert.equal(SOURCE.minSignedVersion, '2.1.89');
   assert.deepEqual([...SOURCE.allowedHosts], ['downloads.claude.ai']);
   assert.equal(SOURCE.maxRedirects, 0);
   assert.equal(SOURCE.smallCapBytes, 64 * 1024);
@@ -332,10 +323,10 @@ test('ش3: a bad signature, a timeout or a wrong-key VALIDSIG is script_rejected
   }
 });
 
-test('ش1/ش3: latest and manifest checks (bad pointer, below 2.1.89, version mismatch, no platform)', async () => {
+test('ش1/ش3: latest and manifest checks (bad pointer, version mismatch, no platform)', async () => {
   const cases: Array<[Record<string, () => Response>, string, Partial<InstallDeps>?]> = [
     [{ '/latest': () => respond(200, '<html>oops</html>') }, 'bad_version'],
-    [{ '/latest': () => respond(200, '2.1.88') }, 'below_min_signed'],
+    [{ '/latest': () => respond(200, '1.2.3/../../evil') }, 'bad_version'],
     [{ [`/${V}/manifest.json`]: () => respond(200, manifestFor({ version: '2.1.303' })) }, 'version_mismatch'],
     [{}, 'platform_unsupported', { claudePlatform: () => null }],
     [{ '/latest': () => respond(302, '', { location: 'https://evil.example/latest' }) }, 'ASSET_REDIRECT_LIMIT'],

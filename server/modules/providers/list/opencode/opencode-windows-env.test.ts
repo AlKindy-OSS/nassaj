@@ -54,13 +54,15 @@ test('elsewhere nothing of this is set', () => {
   assert.equal(env.TEMP, undefined);
 });
 
-test('an Arabic Windows workspace survives the plugin location header', async (t) => {
-  const cwd = String.raw`C:\مشاريع\نساج 100%`;
-  let directory = '';
-  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
-    directory = new Headers(options.headers).get('x-opencode-directory') ?? '';
-    return new Response(null);
+for (const [name, cwd] of [['win32', String.raw`C:\مشاريع\نساج 100%`], ['linux', '/srv/مشاريع/نساج 100%20']] as const) {
+  test(`B-2210: an Arabic workspace survives the plugin location header (${name})`, async (t) => {
+    Object.defineProperty(process, 'platform', { ...platform, value: name });
+    let directory = '';
+    t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+      directory = new Headers(options.headers).get('x-opencode-directory') ?? '';
+      return new Response(null);
+    });
+    assert.equal(await triggerPluginLoad('http://127.0.0.1:1', 'fixture', cwd), true);
+    assert.equal(decodeURIComponent(directory), cwd);
   });
-  assert.equal(await triggerPluginLoad('http://127.0.0.1:1', 'fixture', cwd), true);
-  assert.equal(decodeURIComponent(directory), cwd);
-});
+}

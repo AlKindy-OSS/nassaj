@@ -14,7 +14,7 @@
  * dsh-tools-host.mjs emulates that API and simulates other dsh versions (script options).
  *
  * Contracts fixed for S2+ (variable specifiers: absent today):
- *   server/governance/dsh-policy-plugin/index.mjs (+ package.json, engines.dsh) — the rebuilt plugin;
+ *   server/governance/dsh-policy-plugin/index.mjs (+ package.json) — the rebuilt plugin;
  *     hello `{ type: 'hello', protocol: 2, probes: { P1, P2, P3 }, tools: [{ name, schema }] }`.
  *   @/services/permission-parity/dsh-parity-broker.js — createParityBroker as today; codes
  *     dsh_cap_tools_api, dsh_cap_gate, dsh_cap_channel (refuse launch), dsh_cap_restrict (non-fatal),
@@ -208,9 +208,9 @@ describe('T-2091 updating DeepSeek must not break the Nassaj integration (accept
   });
 
   describe('4b. ADR-269 G4: no version range holds a dsh update (was: engines.dsh upper bound)', () => {
-    it('the plugin\'s engines.dsh has no upper bound, and no Nassaj pre-check reads it', () => {
+    it('the plugin has no dsh version bound and no Nassaj pre-check reads it', () => {
       const pkg = JSON.parse(fs.readFileSync(path.join(appRoot, 'server', 'governance', 'dsh-policy-plugin', 'package.json'), 'utf8'));
-      assert.equal(pkg.engines?.dsh, '>=0.2.2-rc.1');
+      assert.equal(pkg.engines?.dsh, undefined);
       assert.equal(mods.contract?.checkPluginEngines, undefined, 'the engines pre-check is retired (ADR-269 G4)');
       const sha = need('launch', 'DSH_POLICY_PLUGIN_SHA256');
       assert.equal(need('launch', 'verifyNassajDshPolicyPlugin')(path.dirname(PLUGIN), sha), path.dirname(PLUGIN));

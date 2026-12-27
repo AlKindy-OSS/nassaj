@@ -13,3 +13,7 @@ export * from './runtime-release-identity.js';
 export * from './session-fence-acknowledgement.js';
 export { environHasExactPair, scanServiceProcessesForTags, type ServiceTagScan } from './process-tag-identity.js';
 export { describeFences } from './permission-fence.js';
+export {
+  defaultProcScanDeps, isProcessAlive, isSameTaggedProcess, procClockNowMs, scanTaggedProcesses,
+  type ProcScanDeps, type TaggedProcess,
+} from './tagged-process-scan.js';

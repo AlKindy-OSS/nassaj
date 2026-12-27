@@ -58,10 +58,11 @@ const codexSay = (text) => ({ type: 'message', id: `msg_${shortId()}`, role: 'as
 const codexSend = (input) => ({ type: 'custom_tool_call', id: `ct_${shortId()}`, call_id: `call_${shortId()}`, status: 'completed', name: 'exec',
   input: `const r = await tools.mcp__nassaj_relay__send_message(${JSON.stringify(input)}); text(r.content[0].text);` });
 
-/** Refuse only the sender's synthetic login for the two quota probes, never their initial TELL. */
+/** Refuse only B's synthetic login on a direct quota probe or a relayed question, never the initial TELL. */
 function quotaRefusal(entry, res) {
   const { text, account, model } = entry;
-  if (!text.includes(PEER_OPEN) || !text.includes(`QUESTION exhausted_${model}`)) return false;
+  const relayed = text.includes(PEER_OPEN) && text.includes(`QUESTION exhausted_${model}`);
+  if (!relayed && !text.includes(`DIRECT ${model} exhausted`)) return false;
   if (account !== (model === 'claude' ? 'Bearer made-up-token-2' : 'Bearer made-up-key-2')) return false;
   entry.status = 429;
   const message = 'You have hit your limit';

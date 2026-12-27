@@ -47,11 +47,10 @@ describe('T-2273: Claude was not started because secrets would not be hidden', (
     expect(say(en, own)).not.toMatch(/owner/);
   });
 
-  it('tells the member to update a Claude Code too old for Windows', () => {
-    const outdated = { ...broken, reason: 'claude_outdated' };
-    for (const locale of [ar, en]) expect(say(locale, outdated)).toContain('2.1.295');
-    expect(say(en, outdated)).toMatch(/nothing was sent.*Update/);
-    expect(say(ar, outdated)).toMatch(/لم يُرسَل شيء.*حدّث/);
+  it('explains the missing Windows protection confirmation in the current language', () => {
+    const frame = { ...broken, reason: 'hooks_unconfirmed' };
+    expect(say(ar, frame)).toBe('لم تُرسل رسالتك. لم يؤكّد Claude Code على ويندوز تفعيل فحوص الحماية. حدّثه ثم أعد المحاولة.');
+    expect(say(en, frame)).toBe('Your message was not sent. Claude Code on Windows did not confirm the protection checks. Update it and try again.');
   });
 
   it('tells the member to install a Claude Code that is not there, not to update it', () => {

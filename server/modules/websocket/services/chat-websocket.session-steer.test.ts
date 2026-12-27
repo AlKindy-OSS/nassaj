@@ -38,7 +38,7 @@ mock.module('@/modules/database/index.js', {
       getVisibleProjectPaths: () => [],
       isProjectWritableByUser: (_p: string, userId: number | null) => userId === WRITER || userId === STARTER,
     },
-    participantsDb: { isParticipant: () => false },
+    participantsDb: { isParticipant: () => false, resolveStrictSpawnOwnerUserId: () => WRITER },
     userDb: { getUserById: (id: number) => ({ id, username: `user${id}` }), getFirstUser: () => null },
     sessionOutcomesDb: { getOutcomeForBroadcast: () => null },
     appConfigDb: { get: () => policyValue, set: () => {} },
@@ -47,6 +47,7 @@ mock.module('@/modules/database/index.js', {
     },
     auditLogDb: { recordStrict: (_a: string, o: Record<string, unknown>) => { audits.push(o); }, record: () => {} },
     messageCoordinationDb: {
+      readDelivery: ({ clientMsgId }: { clientMsgId: string }) => inserts.find(row => row.clientMsgId === clientMsgId),
       insertSteer: (row: Record<string, unknown>) => { inserts.push(row); return 'inserted'; },
       updateSteerStatus: () => true,
     },
@@ -174,9 +175,9 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
   return deps as unknown as Parameters<typeof handleChatConnection>[2];
 }
 
-function connect(userId: number, overrides: Record<string, unknown> = {}) {
+function connect(userId: number, overrides: Record<string, unknown> = {}, authenticationKind = 'session') {
   const ws = makeFakeWs();
-  handleChatConnection(ws as never, { user: { id: userId, role: 'user', authenticationKind: 'session',
+  handleChatConnection(ws as never, { user: { id: userId, role: 'user', authenticationKind,
     authorizationGeneration: 1 } } as never, makeDeps(overrides));
   return ws;
 }
@@ -185,12 +186,15 @@ const flush = async () => { for (let i = 0; i < 5; i++) await new Promise(r => s
 let findRunCalls = 0;
 let armedRun = true;
 let run: ReturnType<typeof steer.createSteerRun>;
+let boundary: 'peer_woken' | 'hop_limit' | null;
 const events: Array<Record<string, unknown>> = [];
 
 beforeEach(() => {
   inserts.length = 0; audits.length = 0; events.length = 0; findRunCalls = 0;
   policyValue = null; starterConsents = true; armedRun = true;
+  boundary = null;
   run = steer.createSteerRun({
+    peerRun: { get autoSteerBoundary() { return boundary; } },
     sessionId: () => SID, turnId: TURN, starterUserId: STARTER, permissionMode: () => 'bypassPermissions',
     injectionArmed: () => true, broadcast: (e) => { events.push(e as never); }, persistStatus: () => {},
     confirmDelivery: async () => true,
@@ -204,6 +208,61 @@ beforeEach(() => {
 const steerMsg = (extra: Record<string, unknown> = {}) => JSON.stringify({
   type: 'session-steer', sessionId: SID, turnId: TURN, clientMsgId: `m-${Math.random().toString(36).slice(2)}`,
   text: 'please use tabs', ...extra,
+});
+
+test('B-2270: ordinary sends by the chat owner wait for a peer-woken turn without reaching its model', async () => {
+  boundary = 'peer_woken';
+  const ws = connect(WRITER, {}, 'device_session');
+  ws.emit('message', steerMsg({ autoSteer: true, clientMsgId: 'owner-msg' }));
+  await flush();
+  assert.deepEqual(ws.sent.find(frame => frame.type === 'session-steer-result'), {
+    type: 'session-steer-result', sessionId: SID, turnId: TURN, clientMsgId: 'owner-msg',
+    ok: false, status: 409, code: 'peer_turn_active', deliveryStatus: 'rejected',
+  });
+  assert.equal(inserts.length + events.length, 0);
+  assert.equal(run.hasPendingWork(), false);
+  assert.equal((audits[0].metadata as Record<string, unknown>).result, 'peer_turn_active');
+  const payer = connect(STARTER);
+  payer.emit('message', steerMsg({ autoSteer: true, senderUserId: WRITER }));
+  ws.emit('message', steerMsg());
+  await flush();
+  assert.deepEqual(inserts.map(row => row.userId), [STARTER, WRITER], 'payer and explicit /steer keep their current path');
+});
+
+test('B-2270: only an interactive starter at the live hop limit gets a new turn, never a duplicate', async () => {
+  const ws = connect(STARTER);
+  const send = async (fields: Record<string, unknown> = {}) => {
+    ws.emit('message', steerMsg({ autoSteer: true, ...fields }));
+    await flush();
+    return ws.sent.filter(frame => frame.type === 'session-steer-result').at(-1);
+  };
+  assert.equal((await send({ clientMsgId: 'prior', peerWoken: true, peerHop: 4 }))?.ok, true);
+  boundary = 'hop_limit';
+  assert.equal((await send({ clientMsgId: 'prior' }))?.code, 'duplicate');
+  assert.equal((await send({ autoSteer: 'true' }))?.code, 'invalid_request');
+  assert.equal((await send({ text: '   ' }))?.code, 'text_empty');
+  assert.equal((await send({ turnId: TURN.replace('a', 'b') }))?.code, 'turn_not_active');
+  assert.equal((await send())?.code, 'peer_turn_active');
+  const other = connect(WRITER);
+  const service = connect(STARTER, {}, 'internal_service');
+  for (const socket of [other, service]) {
+    socket.emit('message', steerMsg({ autoSteer: true, interactive: true, authenticationKind: 'session', userId: STARTER }));
+    await flush();
+    assert.equal(socket.sent.find(frame => frame.type === 'session-steer-result')?.ok, true);
+  }
+  assert.equal(inserts.length, 3);
+});
+
+test('B-2270: consent and write checks still take precedence over the peer boundary', async () => {
+  boundary = 'peer_woken';
+  starterConsents = false;
+  for (const [user, code] of [[READER, 'not_writable'], [WRITER, 'steer_not_consented']] as const) {
+    const ws = connect(user);
+    ws.emit('message', steerMsg({ autoSteer: true }));
+    await flush();
+    assert.equal(ws.sent.find(frame => frame.type === 'session-steer-result')?.code, code);
+  }
+  assert.equal(events.length + inserts.length, 0);
 });
 
 test('sender identity is the JWT principal; payload identity fields are ignored', async () => {

@@ -32,12 +32,16 @@ const TURN_ID = /^[0-9a-f-]{36}$/u;
 const STATUS: Record<SteerRejectCode, number> = {
   invalid_request: 400, text_empty: 400, not_writable: 403, steer_not_consented: 403,
   steer_unsupported: 409, turn_not_active: 409, starter_unknown: 409, plan_mode: 409, steer_unavailable: 409,
-  duplicate: 409, turn_aborted: 409, image_rejected: 400, file_rejected: 400, text_too_long: 413, attachments_too_long: 413, steer_rate_limited: 429, steer_turn_limit: 429,
+  peer_turn_active: 409, duplicate: 409, turn_aborted: 409, image_rejected: 400, file_rejected: 400,
+  text_too_long: 413, attachments_too_long: 413, steer_rate_limited: 429, steer_turn_limit: 429,
   steer_queue_full: 429, internal_error: 500,
 };
 
 export type SteerContext = {
   senderUserId: number | null;
+  /** Server principal only. A peer-woken run's payer need not own this conversation. */
+  interactive?: boolean;
+  sessionOwner?: (sessionId: string) => number | null;
   isWritable: (sessionId: string, userId: number) => boolean;
   getSessionProvider: (sessionId: string) => string | null;
   getDisplayName: (userId: number) => string | null;
@@ -102,14 +106,15 @@ export function __resetSteerRateLimitForTests(): void {
   recent.clear();
 }
 
-type Request = { sessionId: string; turnId: string; clientMsgId: string; text: unknown };
+type Request = { sessionId: string; turnId: string; clientMsgId: string; text: unknown; autoSteer: boolean };
 
 function readRequest(data: unknown): Request | null {
   const d = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
   if (typeof d.sessionId !== 'string' || !d.sessionId || Buffer.byteLength(d.sessionId) > 256
+    || (d.autoSteer !== undefined && d.autoSteer !== true)
     || typeof d.turnId !== 'string' || !TURN_ID.test(d.turnId)
     || typeof d.clientMsgId !== 'string' || !CLIENT_MSG_ID.test(d.clientMsgId)) return null;
-  return { sessionId: d.sessionId, turnId: d.turnId, clientMsgId: d.clientMsgId, text: d.text };
+  return { sessionId: d.sessionId, turnId: d.turnId, clientMsgId: d.clientMsgId, text: d.text, autoSteer: d.autoSteer === true };
 }
 
 function reply(req: Partial<Request>, code: SteerRejectCode | null): SessionSteerResult {
@@ -183,6 +188,14 @@ function gateRefusal(run: SteerRun, g: GateInput): SteerRejectCode | null {
   return run.precheck();
 }
 
+/** Only a human starter, or the proven conversation owner on a peer wake, may wait for their own turn. */
+function needsFreshTurn(req: Request, run: SteerRun, ctx: SteerContext, senderId: number): boolean {
+  if (!req.autoSteer || ctx.interactive !== true) return false;
+  const boundary = run.autoSteerBoundary();
+  if (boundary === 'peer_woken') return ctx.sessionOwner?.(req.sessionId) === senderId;
+  return boundary === 'hop_limit' && run.starterUserId === senderId;
+}
+
 /**
  * Admits one steer request. Order: shape → write access → provider capability
  * → live run → known starter → plan mode → consent (others only) →
@@ -240,6 +253,16 @@ export function handleSessionSteer(data: unknown, ctx: SteerContext): SessionSte
     const images = readSteerImageRefs(ctx.images);
     const payloadSha256 = adapter.payloadHash(wrapped, images);
     if (!payloadSha256) return refuse('text_too_long', clean.text);
+    if (needsFreshTurn(req, run, ctx, senderId)) {
+      // A retry of an already accepted note must never become a second, ordinary turn.
+      const receipt = databaseModule.messageCoordinationDb.readDelivery({
+        sessionId: req.sessionId, clientMsgId: req.clientMsgId, userId: senderId, provider: provider as string,
+      });
+      if (receipt) return refuse('duplicate', clean.text);
+      const result = refuse('peer_turn_active', clean.text);
+      run.markAutoSteerDeferred();
+      return result;
+    }
     return admit(req, run, { provider: provider as string, senderId, senderName, text: clean.text,
       images, files: readSteerFileRefs(files.files), wrapped, payloadSha256, record, refuse,
       receiptIdentity: adapter.receiptIdentity === true, onPersisted: () => recordRate(rateKey, now) });

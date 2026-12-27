@@ -516,8 +516,6 @@ const SINK_ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({
   // extended-cli-adapter pins from the registry at probe() time.
   'modules/turn-supervisor/adapters/isolated-cli-cage.ts#systemdRun': 'systemd-run unit wrapping the spec binary',
   'modules/turn-supervisor/adapters/isolated-cli-cage.ts#systemctl': 'systemctl control of that unit',
-  // Extended adapter: `binary` is pinned by probe() from resolveOpenCodeBinaryPath.
-  'modules/turn-supervisor/adapters/extended-cli-adapter.ts#binary': 'pinned at probe() from resolveOpenCodeBinaryPath',
   // ADR-268 S2: gen-2 serve runs the `binary` spawnOpenCode resolved from the registry and
   // handed unchanged through launch.spawnTurn (the same value gen 1 spawns).
   'modules/providers/list/opencode/adapter/gen2/serve.ts#binary': 'registry opencode binary passed through launch.spawnTurn',

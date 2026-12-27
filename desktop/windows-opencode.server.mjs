@@ -1,6 +1,6 @@
 /**
  * A server with one running OpenCode, for windows-opencode.test.mjs to kill:
- * `node windows-opencode.server.mjs <root> <home> <project>`. Prints the process number of each OpenCode it starts.
+ * Forked with <root> <home> <project>. Report only spawn identity over IPC, never credentials or arguments.
  */
 import { MODEL, startServer } from './windows-opencode.support.mjs';
 
@@ -10,7 +10,10 @@ const { processes, spawnOpenCode } = await startServer({ folder: process.env.NAS
 process.env.OPENCODE_CONFIG_CONTENT = inline;
 const push = processes.push.bind(processes);
 processes.push = (entry) => {
-  if (['run', 'serve'].includes(entry.args?.[0])) process.stdout.write(`opencode ${entry.child.pid}\n`);
+  const command = entry.args?.[0];
+  if (['run', 'serve'].includes(command)) {
+    process.send({ command, pid: entry.child.pid, cwd: entry.cwd, file: entry.file });
+  }
   return push(entry);
 };
 await spawnOpenCode('[[case:server-killed]] go', { cwd, model: MODEL, permissionMode: 'bypassPermissions' },

@@ -79,7 +79,31 @@ test('reported version must equal codex-package.json version', () => withMachine
     /PERMISSION_CODEX_VERSION_MISMATCH/u);
 }));
 
-test('reported version output must be exactly codex-cli X.Y.Z', { skip: !canExecFixture }, () => {
+test('Codex accepts exact SemVer labels and rejects a different prerelease or build', { skip: !canExecFixture }, () => {
+  for (const version of ['0.157.0-rc.1', '1.2.3+001', '1.2.3-0.01a.abc-2+linux.x64']) {
+    withMachine((f) => {
+      const identity = acquireCodexLaunchIdentity();
+      assert.equal(identity.version, version);
+      rewriteManifest(f, { version: '1.2.3-0.01a.abc-2+linux.arm64' });
+      assert.throws(() => assertCodexIdentityUnchanged(identity), { code: 'CODEX_RUNTIME_CHANGED' });
+      assert.throws(() => acquireCodexLaunchIdentity(), { code: 'PERMISSION_CODEX_VERSION_MISMATCH' });
+    }, { version });
+  }
+});
+
+test('manifest and CLI both reject malformed and oversized identities', { skip: !canExecFixture }, () => withMachine((f) => {
+  for (const version of ['01.2.3', '1.02.3', '1.2.03', '1.2.3-01', '1.2.3-a..b', '1.2.3-',
+    '1.2.3+', '1.2.3+build..a', '1.2.3+a+b', '1.2.3-x_y', '1.2.3 rc', '1.2.3 ', '1.2.3\n',
+    '1.2.3\ncodex-cli 1.2.3', '1.2.3-تجريبي', '1.2.3+' + 'x'.repeat(251)]) {
+    rewriteManifest(f, { version });
+    assert.throws(() => resolveCodexMachineRuntime(), { code: 'PERMISSION_CODEX_LAYOUT_INVALID' });
+    const release = writeCodexRelease(path.join(f.root, 'invalid'), '0.156.0', { reportedVersion: version });
+    assert.throws(() => readCodexCliVersion(path.join(release, 'bin', 'codex')), { code: 'PERMISSION_CODEX_CLI_VERSION_INVALID' });
+    fs.rmSync(release, { recursive: true });
+  }
+}));
+
+test('reported version output must be exactly codex-cli followed by a version', { skip: !canExecFixture }, () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-version-'));
   try {
     const release = writeCodexRelease(path.join(root, 'pkg'), '0.156.0', { reportedVersion: 'x' });

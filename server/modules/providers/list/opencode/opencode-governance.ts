@@ -86,11 +86,45 @@ const operatorHome = (): string => readOptionalString(process.env.HOME) ?? os.ho
  * Claude CLAUDE.md/NASSAJ.md and Codex governance use. Resolves (via the ~/.claude ->
  * the governance repo bootstrap symlink) to the governance repo's AGENTS.md, the build-agents neutral
  * output. Reads follow the symlink chain (safe); only writes-through are the risk.
- * A Windows PC has no governance repo, so there the file that comes with Nassaj stands in, as it does for Codex.
+ * A host without a governance repo has no such file; there the one that comes with Nassaj stands in, as it does for Codex.
  */
 export function neutralOpenCodeGovernanceSource(): string {
   const operators = path.join(operatorHome(), '.claude', OPENCODE_AGENTS_FILENAME);
-  return process.platform === 'win32' && !hasUsableSource(operators) ? bundledGovernanceSource() : operators;
+  if (hasUsableSource(operators)) return operators;
+  reportBundledFallback(operators);
+  return bundledGovernanceSource();
+}
+
+/** Fallback lines already logged, so that a chat start does not repeat them. */
+const reportedFallbacks = new Set<string>();
+
+/** Why the path that is there cannot be used; null when nothing is there. Never reads contents. */
+function operatorSourceFault(file: string): string | null {
+  let present = false;
+  try {
+    fs.lstatSync(file);
+    present = true;
+    return fs.statSync(file).isFile() ? 'empty file' : 'not a regular file';
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? 'unknown error';
+    if (present) return `link target unreachable (${code})`;
+    return code === 'ENOENT' ? null : code;
+  }
+}
+
+/** Logs, once per process and reason, why the bundled rules stand in for the operator's file. */
+function reportBundledFallback(file: string): void {
+  const reason = operatorSourceFault(file);
+  const key = `${file}: ${reason}`;
+  if (reportedFallbacks.has(key)) return;
+  reportedFallbacks.add(key);
+  if (reason === null) {
+    console.warn('[opencode] no operator instructions file; the bundled rules are in use', { path: file });
+  } else {
+    console.error('[opencode] operator instructions file is unusable; the bundled rules are in use', {
+      path: file, reason,
+    });
+  }
 }
 
 /**

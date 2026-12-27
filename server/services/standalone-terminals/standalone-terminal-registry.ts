@@ -51,6 +51,7 @@ import { prioritizeUserNpmGlobalBin } from '@/modules/websocket/services/shell-w
 import { CageDatabaseRefusal } from '@/services/isolation/provider-cage-refusal.js';
 import { resolveCagedLaunch } from '@/services/isolation/provider-cage-wiring.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
+import { holdClaudeHome } from '@/services/isolation/claude-homes-in-use.js';
 import { reconcileClaudeSkillsForEnv } from '@/services/isolation/claude-skills-link.js';
 import {
   installManagedClaudeTerminalEnv,
@@ -557,6 +558,7 @@ export function createStandaloneTerminal(
     encoding: 'utf8',
   });
   entry.pty = child;
+  const releaseClaudeHome = holdClaudeHome(isolatedEnv.CLAUDE_CONFIG_DIR);
   if (broker) bindManagedClaudeTerminal(broker.selector, child.pid);
   terminals.set(entry.id, entry);
 
@@ -567,6 +569,7 @@ export function createStandaloneTerminal(
   });
 
   child.onExit(({ exitCode, signal }) => {
+    releaseClaudeHome();
     entry.status = 'exited';
     entry.exitCode = typeof exitCode === 'number' ? exitCode : null;
     entry.signal = typeof signal === 'number' ? signal : null;

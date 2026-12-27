@@ -333,7 +333,7 @@ describe('delegation block — single Codex construction disables native multi-a
     // B-2038 stage 3: composed once into codexRunConfig, which both transports receive.
     assert.match(codexSrc, /const codexRunConfig = composeCodexLaunchConfig\(\{[\s\S]{0,200}multiAgentConfig,/,
       'the Codex config must carry the pinned multi-agent config');
-    assert.match(codexSrc, /new Codex\(\{[\s\S]{0,1500}config: codexRunConfig,/, 'the single construction uses that config');
+    assert.match(codexSrc, /new Codex\(\{[\s\S]{0,1500}config: extra \? \{ \.\.\.codexRunConfig, \.\.\.extra.config \} : codexRunConfig,/, 'SDK additions preserve the complete base config');
     assert.match(codexSrc, /createCodexAppServerThread\(\{[\s\S]{0,200}config: codexRunConfig,/, 'the App Server run uses the same config');
     const composed = composeCodexLaunchConfig({
       multiAgentConfig: { 'features.multi_agent': false }, developerInstructions: 'x',

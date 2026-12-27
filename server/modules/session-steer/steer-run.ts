@@ -15,6 +15,8 @@
  * no retry path: a lost reply is `unknown`, and a resend could deliver twice.
  */
 
+import type { PeerRunState } from '@/modules/peer-relay/index.js';
+
 import type {
   SteerDeliveryStatus, SteerEvent, SteerFileRef, SteerImageRef, SteerRejectCode,
 } from '../../../shared/session-steer.contract.js';
@@ -50,6 +52,8 @@ export type SteerRunDeps = {
   sessionId: () => string | null;
   turnId: string;
   starterUserId: number | null;
+  /** Live run state, never a value copied from a client or a snapshot of the initial hop. */
+  peerRun?: Pick<PeerRunState, 'autoSteerBoundary'> | null;
   permissionMode: () => string | null;
   /** The run can take an injection at all (controller armed, streaming input). Gates every sender. */
   injectionArmed: () => boolean;
@@ -80,6 +84,7 @@ export function createSteerRun(deps: SteerRunDeps) {
   let waiter: ((item: SteerItem | null) => void) | null = null;
   let closedReason: SteerRejectCode | null = null;
   let accepted = 0;
+  let deferredAutoSteer = false;
   // ADR-254: steers accepted from anyone but the starter (session control is then denied).
   let foreignAccepted = 0;
   // ADR-219 qa H2/C1: every such sender, latest last (a relay send needs all their write rights).
@@ -133,6 +138,10 @@ export function createSteerRun(deps: SteerRunDeps) {
   return {
     turnId: deps.turnId,
     starterUserId: deps.starterUserId,
+    autoSteerBoundary: () => deps.peerRun?.autoSteerBoundary ?? null,
+    /** Nothing is queued here. The client holds the send until a proven successful end. */
+    markAutoSteerDeferred: () => { deferredAutoSteer = true; },
+    hasDeferredAutoSteer: () => deferredAutoSteer,
     everInjected: () => accepted > 0,
     everForeignInjected: () => foreignAccepted > 0,
     /** Every accepted sender other than the starter (peer rows included), each once, the latest last. */

@@ -652,10 +652,29 @@ if (process.argv.includes('--mutation-test')) {
       adapter: 'readCodexCliVersion',
       start: 'export function readCodexCliVersion(executablePath) {', end: 'export const codexResolverDigest',
       guards: ["execFileSync(executablePath, ['--version']", 'shell: false', 'timeout: 5000', 'env: {}',
-        '/^codex-cli (\\d+\\.\\d+\\.\\d+)$/u'],
-      gateTerms: ['machine-release', '--version', 'shell false', 'empty environment', '5000 ms'],
+        String.raw`)).replace(/\r?\n$/u, '');`,
+        "const version = parseCodexVersion(output, 'codex-cli ');",
+        "if (!version) throw codexError('PERMISSION_CODEX_CLI_VERSION_INVALID');", 'return version;'],
+      gateTerms: ['machine-release', '--version', 'shell false', 'empty environment', '5000 ms',
+        'exact codex-cli SemVer match including prerelease/build equal to codex-package.json'],
     },
   ];
+  // B-2273: the shared parser must retain the complete identity, including both suffixes.
+  const codexIdentityIntact = source => source.replaceAll('\r\n', '\n').includes([
+    "export function parseCodexVersion(value, prefix = '') {",
+    "if (typeof value !== 'string' || value.length > prefix.length + 256 || !value.startsWith(prefix)) return null;",
+    'const version = value.slice(prefix.length);',
+    String.raw`const match = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/u.exec(version);`,
+    'if (!match) return null;',
+    'const [, prerelease, build] = match;',
+    String.raw`if (prerelease?.split('.').some(id => !id || /^0\d+$/u.test(id))) return null;`,
+    "if (build?.split('.').some(id => !id)) return null;",
+    'return version;',
+  ].join('\n  ') + '\n}')
+    && source.includes('!parseCodexVersion(manifest.version)')
+    && source.includes('version: manifest.version,')
+    && source.includes('if (cachedCliVersion(executablePath, nativeDigest, entryIdentity, readVersion) !== runtime.version) {')
+    && source.includes("throw codexError('PERMISSION_CODEX_VERSION_MISMATCH');");
   const classifications = readClassifications();
   for (const control of reviewedControls) {
     const entry = baseline.entries.find(site => site.id === control.id);
@@ -672,6 +691,14 @@ if (process.argv.includes('--mutation-test')) {
       || offset <= start || offset >= end || control.guards.some(guard => !body.includes(guard))
       || control.gateTerms.some(term => !entry.gate?.includes(term))) {
       throw new Error(`PERMISSION_LAUNCH_EXACT_CONTROL_REGRESSION:${control.id}`);
+    }
+    if (control.purpose === 'codex_machine_version_query') {
+      if (!codexIdentityIntact(source)
+        || codexIdentityIntact(source.replace('if (!match) return null;', 'if (!match) return version;'))
+        || codexIdentityIntact(source.replace('value.slice(prefix.length);', "value.slice(prefix.length).split('+')[0];"))
+        || codexIdentityIntact(source.replace('!== runtime.version)', "!== runtime.version.split('-')[0])"))) {
+        throw new Error(`PERMISSION_LAUNCH_EXACT_CONTROL_REGRESSION:${control.id}`);
+      }
     }
     if (classificationFor(control.id.replace(/#1$/, '#999'), classifications).classification
       !== 'unreviewed') {

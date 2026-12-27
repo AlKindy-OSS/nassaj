@@ -114,6 +114,8 @@ export function unbindCodexSteerSession(sessionId: string | null, run: SteerRun 
 
 export type CodexSteerArmInput = {
   thread: Pick<CodexAppServerThread, 'steer' | 'steerReady' | 'setSteerObserver' | 'peerTurnId'>;
+  /** Retain the original run's boundary even if its MCP grant is later withdrawn. */
+  peerRun?: Pick<PeerRunState, 'autoSteerBoundary'> | null;
   peer?: { current: () => PeerRunState | null; interrupt: () => void };
   starterUserId: unknown;
   permissionMode: string;
@@ -146,6 +148,7 @@ export function armCodexSteerRun(input: CodexSteerArmInput): CodexSteerHandle | 
   let boundSessionId: string | null = null;
   let announced: Record<string, unknown> | null = null;
   const run = createSteerRun({
+    peerRun: input.peerRun,
     sessionId: () => boundSessionId ?? input.sessionId(), turnId: randomUUID(), starterUserId: starterUserId as number,
     permissionMode: () => input.permissionMode,
     injectionArmed: () => input.thread.steerReady(),

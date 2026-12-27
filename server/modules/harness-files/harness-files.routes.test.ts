@@ -27,6 +27,8 @@ import {
   resolveHarnessFilesState,
 } from '@/services/isolation/harness-files-mode.js';
 import { withHarnessFilesLock } from '@/services/isolation/harness-files-lock.js';
+// eslint-disable-next-line boundaries/no-unknown -- shared Windows simulation of the platform tests.
+import { onSimulatedWindows } from '@/platform/__tests__/simulated-windows.js';
 import { setLiveClaudeSessionProbeForTest } from '@/services/isolation/live-claude-sessions.js';
 import { privateSkillsStoreRoot } from '@/services/isolation/private-skills-store.js';
 import { AppError } from '@/shared/utils.js';
@@ -360,6 +362,24 @@ test('missing nassaj-core root → 503 and no row', async () => {
     assert.equal(res.json.code, 'HARNESS_FILES_SEED_SOURCE_UNAVAILABLE');
     assert.deepEqual(modeRows(), []);
   } finally {
+    process.env.NASSAJ_CORE_DIR = core;
+  }
+});
+
+test('Windows, where Codex does not start yet: private works without the skills of nassaj-core (B-2243)', async () => {
+  process.env[PRIVATE_SKILLS_FLAG] = '1';
+  const core = process.env.NASSAJ_CORE_DIR;
+  delete process.env.NASSAJ_CORE_DIR;
+  setLiveClaudeSessionProbeForTest(() => false);
+  try {
+    const link = claudeFixture(owner);
+    const res = await onSimulatedWindows(() => call('PUT', '/me', owner, { mode: 'private' })) as Awaited<ReturnType<typeof call>>;
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    assert.equal(res.json.claudeLink, 'repointed');
+    assert.equal(fs.readlinkSync(link), path.join(sandboxHome, '.nassaj-users', String(owner.id), '.nassaj-private', 'claude', 'skills'));
+    assert.equal(fs.existsSync(path.join(sandboxHome, '.nassaj-users', String(owner.id), '.nassaj-private', 'codex')), false);
+  } finally {
+    setLiveClaudeSessionProbeForTest(null);
     process.env.NASSAJ_CORE_DIR = core;
   }
 });

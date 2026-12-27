@@ -26,8 +26,6 @@
 import path from 'node:path';
 
 import type { InstallableHarnessId } from '../../../../shared/harness-install.contract.js';
-// eslint-disable-next-line boundaries/no-unknown -- the Windows launch gate owns the oldest Claude it accepts.
-import { MIN_WINDOWS_CLAUDE } from '../../../platform/windows-redaction.js';
 
 import { DSH_NPM_LOCK_SOURCE, type NpmLockInstallSource } from './npm-lock/pins.js';
 import { CLAUDE_KEY, type SignedManifestSource } from './signed-manifest.js';
@@ -170,7 +168,6 @@ export const HARNESS_INSTALL_SOURCES: Readonly<Record<InstallableHarnessId, Harn
     maxRedirects: 0,
     keyFingerprint: CLAUDE_KEY.fingerprint,
     keyringBase64: CLAUDE_KEY.keyringBase64,
-    minSignedVersion: '2.1.89',
     programName: 'claude',
     smallCapBytes: 64 * 1024,
     binaryCapBytes: 400 * 1024 * 1024,
@@ -192,8 +189,6 @@ export const HARNESS_INSTALL_SOURCES: Readonly<Record<InstallableHarnessId, Harn
 export const WINDOWS_INSTALL_SOURCES: Readonly<Partial<Record<InstallableHarnessId, WindowsInstallSource>>> = Object.freeze({
   claude: Object.freeze({
     ...(HARNESS_INSTALL_SOURCES.claude as SignedManifestSource),
-    // An older Claude is refused before its download: its chats would be refused as well.
-    minSignedVersion: MIN_WINDOWS_CLAUDE,
     programName: 'claude.exe',
     ownedPaths: claudeWindowsOwnedPaths,
     finalPath: claudeOnWindows,

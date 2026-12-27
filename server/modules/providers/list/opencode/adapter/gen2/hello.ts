@@ -7,6 +7,8 @@
 import { isSamePath, realPathSync } from '@/platform/windows-paths.js';
 import { BROKER_CODES } from '@/services/permission-parity/parity-broker.js';
 
+import type { OpenCodeRelay } from '../../opencode-relay.js';
+
 /** The protocol literal; the same string is in server/assets/opencode/v2/index.js. */
 export const OPENCODE2_PARITY_PROTOCOL = 'nassaj-opencode-parity/2';
 
@@ -16,7 +18,7 @@ export const OPENCODE2_PLUGIN_HOOKS = Object.freeze([
 ]);
 
 type HelloFrame = { nonce?: unknown; pluginDigest?: unknown; protocol?: unknown; hooks?: unknown; directory?: unknown; projectID?: unknown };
-type Verdict = { ok: true } | { ok: false; code: string; detail: { reason: string } };
+type Verdict = { ok: true; reply?: object; acknowledgeRelay?: (attached: boolean) => void } | { ok: false; code: string; detail: { reason: string } };
 
 const refused = (reason: string): Verdict => ({ ok: false, code: BROKER_CODES.helloRefused, detail: { reason } });
 
@@ -31,7 +33,7 @@ function sameDirectory(reported: unknown, cwd: string): boolean {
 }
 
 /** The broker hello policy of one gen-2 turn. */
-export function gen2HelloPolicy(expected: { nonce: string; pluginDigest: string; cwd: string }) {
+export function gen2HelloPolicy(expected: { nonce: string; pluginDigest: string; cwd: string; relay?: OpenCodeRelay | null }) {
   return {
     check(frame: HelloFrame): Verdict {
       if (frame?.nonce !== expected.nonce) return refused('hello nonce mismatch');
@@ -43,7 +45,9 @@ export function gen2HelloPolicy(expected: { nonce: string; pluginDigest: string;
       }
       if (!sameDirectory(frame.directory, expected.cwd)) return refused('hello directory is not the turn\'s cwd');
       if (typeof frame.projectID !== 'string' || frame.projectID === '') return refused('hello carries no project id');
-      return { ok: true };
+      if (!expected.relay?.gate) return { ok: true };
+      const { server, url, token, gate } = expected.relay;
+      return { ok: true, reply: { relay: { server, url, token } }, acknowledgeRelay: gate.acknowledge };
     },
   };
 }

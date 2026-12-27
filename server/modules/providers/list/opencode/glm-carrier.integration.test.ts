@@ -22,7 +22,7 @@
  *      .opencode encloses auth.json → the GLM key (a JSON entry inside it) is masked
  *      when a different provider is caged.
  *   6. Governance fail-closed (GL-5, "رفض غير المحكوم"): ensureOpenCodeGovernance
- *      throws VendorGovernanceMissingError when no neutral source exists.
+ *      throws VendorGovernanceMissingError when the copy cannot be written.
  *   7. Binary digest deviation (SL-7): verifyVendorBinaryDigest with enforced:true warns and
  *      audits a sha256 mismatch, never refuses (ADR-269 G5). Only the opt-in NASSAJ_VENDOR_BINARY_PIN arms it;
  *      the carrier no longer forces it (owner decision 2026-09-29).
@@ -503,8 +503,9 @@ describe('GL-10 — governance fail-closed (GL-5)', () => {
     return src;
   }
 
-  it('THROWS VendorGovernanceMissingError when no neutral source exists (carrier is refused)', () => {
-    // No ~/.claude/AGENTS.md — the carrier must not spawn.
+  it('THROWS VendorGovernanceMissingError when the copy cannot be written (carrier is refused)', () => {
+    seedNeutralSource();
+    fs.writeFileSync(path.join(govTempHome, '.config'), 'a file where the folder belongs');
     let caught: unknown;
     try {
       ensureOpenCodeGovernance(MEMBER);

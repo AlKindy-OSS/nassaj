@@ -22,9 +22,9 @@ import {
   procClockNowMs,
   scanTaggedProcesses,
   type ProcScanDeps,
+  type ServiceTagScan,
   type TaggedProcess,
-} from '../../../execution-permissions/tagged-process-scan.js';
-import type { ServiceTagScan } from '../../../execution-permissions/process-tag-identity.js';
+} from '../../../execution-permissions/index.js';
 
 /** Abort reason the memory breaker passes to the turn's abortController. */
 export const CODEX_BREAKER_ABORT_REASON = 'codex_resource_breach';
@@ -36,6 +36,7 @@ const NEWCOMER_GRACE_MS = 2_000;
 export const CODEX_CLEANUP_RESCAN_ROUNDS = 2;
 const KILL_SETTLE_MS = 1_000;
 const POLL_MS = 100;
+const HIDDEN_RECHECK_MS = 1_000;
 
 export type CodexCleanupReason = 'user_abort' | 'breaker' | 'error';
 
@@ -44,6 +45,8 @@ export type StoppedProcess = Readonly<{ pid: number; comm: string }>;
 export type CodexCleanupResult = Readonly<{
   outcome: ServiceTagScan;
   stopped: readonly StoppedProcess[];
+  /** Only on a hidden final scan: aggregate outcomes, without process or run identity. */
+  finalScans?: Readonly<Record<ServiceTagScan, number>>;
 }>;
 
 /** The turn launch time in the /proc start-time clock domain (see procClockNowMs). */
@@ -134,8 +137,33 @@ async function waitGone(procs: readonly TaggedProcess[], budgetMs: number, deps:
 function finalOutcome(tag: string, launchMs: number, deps: CleanupDeps): ServiceTagScan {
   const scan = scanTaggedProcesses([{ tag, notBeforeMs: launchMs }], deps.scan);
   if ((scan.byTag.get(tag)?.length ?? 0) > 0) return 'present';
-  if (scan.hidden) return 'hidden';
-  return scan.uncertain ? 'uncertain' : 'absent';
+  if (scan.uncertain) return 'uncertain';
+  return scan.hidden ? 'hidden' : 'absent';
+}
+
+/**
+ * B-2260: environ can be unreadable for a moment during exit. Only retry hidden,
+ * requiring two consecutive clean scans. Never signal a process found in this window.
+ */
+async function verifyFinalOutcome(tag: string, launchMs: number, deps: CleanupDeps): Promise<Omit<CodexCleanupResult, 'stopped'>> {
+  const first = finalOutcome(tag, launchMs, deps);
+  if (first !== 'hidden') return { outcome: first };
+  const finalScans = { hidden: 1, absent: 0, present: 0, uncertain: 0 };
+  const deadline = deps.now() + HIDDEN_RECHECK_MS;
+  let consecutiveAbsent = 0;
+  // Bound attempts too, in case the wall clock moves backwards.
+  for (let poll = 0; poll < HIDDEN_RECHECK_MS / POLL_MS; poll += 1) {
+    if (deps.now() + POLL_MS > deadline) break;
+    await deps.sleep(POLL_MS);
+    if (deps.now() > deadline) break;
+    const outcome = finalOutcome(tag, launchMs, deps);
+    finalScans[outcome] += 1;
+    consecutiveAbsent = outcome === 'absent' ? consecutiveAbsent + 1 : 0;
+    if (outcome === 'present' || outcome === 'uncertain' || consecutiveAbsent === 2) {
+      return { outcome, finalScans };
+    }
+  }
+  return { outcome: 'hidden', finalScans };
 }
 
 /** One TERM → grace → KILL → settle round over `procs`; returns those SIGTERMed. */
@@ -171,9 +199,10 @@ export async function cleanupCodexTurnProcesses(
       for (const proc of newcomers) handled.add(procKey(proc));
       termed.push(...await stopRound(newcomers, input.tag, NEWCOMER_GRACE_MS, deps));
     }
+    const verified = await verifyFinalOutcome(input.tag, input.launchMs, deps);
     const stopped = termed.filter(proc => !isProcessAlive(proc, deps.scan))
       .map(proc => Object.freeze({ pid: proc.pid, comm: proc.comm }));
-    return Object.freeze({ outcome: finalOutcome(input.tag, input.launchMs, deps), stopped });
+    return Object.freeze({ ...verified, stopped });
   } catch {
     return Object.freeze({ outcome: 'uncertain', stopped: [] });
   }

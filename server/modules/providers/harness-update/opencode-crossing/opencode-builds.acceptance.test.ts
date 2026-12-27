@@ -63,6 +63,7 @@ beforeEach(() => {
   _setSharedSpawnLedger(world.ledger);
   _setCrossingDepsOverrides({
     bridgeReady: () => true, platformRefusal: () => null, dataHomeOverridden: () => false,
+    installedContract: async () => ({ verdict: 'passed', check: null }),
     selfTest: async () => ({ verdict: 'passed', check: null }),
     installAsset: (options) => installCompatAsset({ ...options, stagingParent: world.root }),
   });
@@ -111,6 +112,12 @@ for (const [processor, build] of [['x64', 'cli-linux-x64'], ['arm64', 'cli-linux
   test(`the crossing on Linux ${processor} installs ${build}`, async () => {
     const program = installSingleFile(world, '.opencode/bin/opencode', 'opencode 1.19.6');
     onProcessor(processor, build);
+    _setCrossingDepsOverrides({
+      bridgeReady: () => true, platformRefusal: () => null, dataHomeOverridden: () => false,
+      installedContract: async () => ({ verdict: 'failed', check: 'hello' }),
+      selfTest: async () => ({ verdict: 'passed', check: null }),
+      installAsset: (options) => installCompatAsset({ ...options, stagingParent: world.root }),
+    });
     const { status, error } = await finished((await cross()).jobId);
     assert.equal(status, 'succeeded', JSON.stringify(error));
     assert.equal(liveVersion(program), VERSION);

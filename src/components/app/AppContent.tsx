@@ -591,6 +591,9 @@ function AppContentInner() {
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
+    const { virtualKeyboard } = navigator as Navigator & {
+      virtualKeyboard?: EventTarget & { readonly boundingRect: DOMRectReadOnly };
+    };
     const root = document.documentElement;
     let frame = 0;
     const write = () => {
@@ -601,7 +604,7 @@ function AppContentInner() {
       // ignores `user-scalable=no`, so this is reachable despite the meta tag.
       // The 1.05 is float tolerance, not a behavioural threshold — the
       // smallest deliberate pinch lands well above it.
-      const geometry = getShellVisualViewportGeometry(vv);
+      const geometry = getShellVisualViewportGeometry(vv, virtualKeyboard?.boundingRect);
       if (!geometry) {
         root.style.removeProperty('--vv-top');
         root.style.removeProperty('--vv-height');
@@ -636,11 +639,13 @@ function AppContentInner() {
     };
     write();
     vv.addEventListener('resize', onResize);
+    virtualKeyboard?.addEventListener('geometrychange', onResize);
     vv.addEventListener('scroll', scheduleSettled);
     return () => {
       clearTimeout(settle);
       if (frame) cancelAnimationFrame(frame);
       vv.removeEventListener('resize', onResize);
+      virtualKeyboard?.removeEventListener('geometrychange', onResize);
       vv.removeEventListener('scroll', scheduleSettled);
       root.style.removeProperty('--vv-top');
       root.style.removeProperty('--vv-height');
@@ -662,6 +667,9 @@ function AppContentInner() {
       style={{
         top: 'calc(var(--vv-top, 0px) + var(--shell-safe-top, 0px))',
         height: 'calc(var(--vv-height, 100%) - var(--shell-safe-top, 0px))',
+        // The layout can shrink before visualViewport reports the keyboard.
+        // Cap the fixed shell at the space remaining below its current top.
+        maxHeight: 'calc(100% - var(--vv-top, 0px) - var(--shell-safe-top, 0px))',
         bottom: 'auto',
       }}
     >

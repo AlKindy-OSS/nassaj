@@ -14,6 +14,7 @@
 // T-1873: harness CLIs resolve to sandbox stubs, never the host's installs.
 import './shared/__tests__/stub-harness-binaries.js';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -161,6 +162,81 @@ afterEach(async () => {
   closeConnection();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+for (const end of ['success', 'stop', 'error', 'unknown', 'truncated', 'unrelated'] as const) {
+  test(`B-2270: a fresh Claude turn waits for this exact exhausted run, end=${end}`, async () => {
+    const failed = { ...result(0.2, 11), subtype: 'error_during_execution', is_error: true };
+    const endings = { success: [result(0.1, 10)], error: [result(0.1, 10), failed], stop: [], unknown: [],
+      truncated: [result(0.1, 10), text('starting another invocation')],
+      unrelated: [{ ...result(0.1, 10), origin: { kind: 'task-notification' } }] };
+    prepare([endings[end]]);
+    const { run } = await startRun();
+    const { turnId } = turnState()!;
+    const { peerRun } = sdk.findClaudePeerSteerTarget(SID);
+    const submit = (clientMsgId: string) => steer.handleSessionSteer({
+      sessionId: SID, turnId, clientMsgId, text: 'send my next message', autoSteer: true,
+    }, { ...steerCtx(1), interactive: true });
+    try {
+      for (const hop of [0, 1, 2, 3]) {
+        peerRun.peerHop = hop;
+        assert.equal(submit(`hop-${hop}`).ok, true);
+        await promptIterator!.next();
+      }
+      peerRun.peerHop = 4;
+      assert.equal(submit('hop-4').code, 'peer_turn_active');
+      assert.equal(peerRun.peerHop, 4);
+      assert.equal(messageCoordinationDb.listSteerBySession(SID).length, 4);
+      assert.equal(sent.some(p => p.clientMsgId === 'hop-4'), false);
+      if (end === 'stop') await sdk.abortClaudeSDKSession(SID);
+    } finally {
+      gates[0]();
+      releaseStream();
+      await run;
+    }
+    const markers = sent.filter(p => p.steerTurnId).map(p => [p.kind, p.sessionId, p.steerTurnId]);
+    assert.deepEqual(markers, end === 'success' ? [['complete', SID, turnId]] : []);
+  });
+}
+
+test('B-2270: an immediate Claude follow-up starts after settlement and the chat lock release',
+  { skip: process.platform !== 'linux' }, async (t) => {
+    const env = { WORKFLOW_SUPERVISOR: '1', WORKFLOW_SUPERVISOR_CHAT_LOCK: '1', WORKFLOW_SUPERVISOR_STATE_DIR: tmp };
+    for (const [key, value] of Object.entries(env)) {
+      const previous = process.env[key];
+      process.env[key] = value;
+      t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+    }
+    const lock = path.join(tmp, 'chat-locks', `${SID}.lock`);
+    const lockProbe = () => spawnSync('flock', ['-n', lock, 'true']).status;
+    const trace: string[] = [];
+    prepare([[result(0.1, 10)]]);
+    const { run, ws } = await startRun({ permissionExecution: {
+      consume() {}, markStarted() {}, settle: (outcome: string) => trace.push(outcome), notStarted() {},
+    } });
+    assert.equal(lockProbe(), 1, 'the live turn holds the real advisory lock');
+    const { peerRun, steer: live } = sdk.findClaudePeerSteerTarget(SID);
+    peerRun.peerHop = 4;
+    const { turnId } = turnState()!;
+    const verdict = steer.handleSessionSteer({ sessionId: SID, turnId, clientMsgId: 'cmid_after_lock', text: 'next',
+      autoSteer: true }, { ...steerCtx(1), interactive: true });
+    assert.equal(verdict.code, 'peer_turn_active');
+    let followUp: Promise<void> | undefined;
+    ws.send = (frame) => {
+      sent.push(frame);
+      if (frame.steerTurnId !== turnId) return;
+      trace.push(`closed=${live.isClosed()},flock=${lockProbe()}`);
+      prepare([]);
+      scripted = [init, text('fresh'), result(0.1, 10)];
+      followUp = sdk.queryClaudeSDK('next', { cwd: tmp, sessionId: SID, clientMsgId: verdict.clientMsgId }, makeWs());
+    };
+    gates[0]();
+    releaseStream();
+    await run;
+    await followUp;
+    assert.deepEqual(trace, ['succeeded', 'closed=true,flock=0']);
+    assert.equal(sent.filter(p => p.kind === 'complete' && p.clientMsgId === verdict.clientMsgId).length, 1);
+    assert.equal(sent.some(p => p.code === 'session_busy'), false);
+  });
 
 test('armed run: turn announced, injection yielded by the same generator with our uuid', async () => {
   prepare([[result(0.1, 10)], [text('adjusted'), result(0.3, 7)]]);

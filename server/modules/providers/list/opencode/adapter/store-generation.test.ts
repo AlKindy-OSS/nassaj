@@ -6,11 +6,11 @@
 import { removeSandbox, sandboxRoot } from '@/modules/providers/tests/helpers/hermetic-sandbox.js';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import { after, describe, it } from 'node:test';
 
 import {
   OPENCODE_STORE_AHEAD_CODE,
-  OPENCODE_STORE_UNSUPPORTED_CODE,
   openOpenCodeStoreForMajor,
   resolveOpenCodeStoreGeneration,
   type OpenCodeStoreHandle,
@@ -40,23 +40,22 @@ describe('resolveOpenCodeStoreGeneration (ADR-268 §5 table)', () => {
   it('installed 2, session_v2: gen 2', () => {
     assert.equal(resolveOpenCodeStoreGeneration(2, MIGRATED).generation, 2);
   });
-  it('installed 1, session_v2: refused, the store is ahead of the binary', () => {
-    const selected = resolveOpenCodeStoreGeneration(1, MIGRATED);
-    assert.equal(selected.generation, null);
-    assert.equal(selected.refusal, OPENCODE_STORE_AHEAD_CODE);
-  });
-  it('an unknown installed major goes by the tables', () => {
-    assert.equal(resolveOpenCodeStoreGeneration(null, LEGACY).generation, 1);
-    assert.equal(resolveOpenCodeStoreGeneration(null, MIGRATED).generation, 2);
-  });
-  it('a major above 2 has no reader', () => {
-    assert.equal(resolveOpenCodeStoreGeneration(3, LEGACY).refusal, OPENCODE_STORE_UNSUPPORTED_CODE);
+  it('all installed versions use the schema, never frozen tables', () => {
+    for (const version of [null, 0, 1, 2, 3, 33]) {
+      assert.equal(resolveOpenCodeStoreGeneration(version, LEGACY).generation, 1);
+      assert.equal(resolveOpenCodeStoreGeneration(version, MIGRATED).generation, 2);
+    }
   });
 });
 
 describe('openOpenCodeStoreForMajor on the captured store', () => {
-  it('a migrated store on gen 1 is refused and closed', () => {
-    assert.deepEqual(openOpenCodeStoreForMajor(migratedDb, 1), { ok: false, refusal: OPENCODE_STORE_AHEAD_CODE });
+  it('refuses unknown and incomplete schemas without reading the frozen tables', () => {
+    const isolated = writeMigratedStore(path.join(sandboxRoot, 'partial', 'opencode.db'));
+    const db = new Database(isolated);
+    db.exec('ALTER TABLE session_part RENAME COLUMN ordinal TO changed');
+    db.close();
+    assert.deepEqual(openOpenCodeStoreForMajor(isolated, 2), { ok: false, refusal: OPENCODE_STORE_AHEAD_CODE });
+    assert.equal(resolveOpenCodeStoreGeneration(null, new Set(['session_v3', ...MIGRATED])).generation, null);
   });
 
   it('after migration the old conversation lists with its gen-2 turn; the frozen legacy row does not', () => {

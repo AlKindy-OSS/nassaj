@@ -103,6 +103,8 @@ export type CodexAppServerThreadInput = {
   /** ADR-280: the session relay of this run, given to Codex in the thread params only. */
   relay?: CodexRelayAccess;
   onRelayUnavailable?: () => void;
+  /** Revoke the App Server grant without announcing loss during transport handover. */
+  onSdkFallback?: () => void;
   codexHome: string;
   /** Hooks ensureCodexHomeHookTrust trusted for this home (empty for a local run). */
   expectedHookTrust: readonly CodexHookTrustEntry[];
@@ -595,7 +597,8 @@ export function createCodexAppServerThread(input: CodexAppServerThreadInput): Co
       }
       fellBack = true;
       input.policy?.ranUnguarded();
-      if (input.relay) input.onRelayUnavailable?.();
+      if (input.onSdkFallback) input.onSdkFallback();
+      else if (input.relay) input.onRelayUnavailable?.();
       console.warn('[Codex] App Server transport unavailable before the turn; running this turn on the SDK', {
         reason: error.reason, cause: (error.cause as Error)?.message ?? null,
       });

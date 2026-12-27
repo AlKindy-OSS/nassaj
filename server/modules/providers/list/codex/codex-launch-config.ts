@@ -4,6 +4,9 @@
  * spawn chokepoint (server/openai-codex.js) builds.
  */
 
+import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
 export type CodexLaunchConfigInput = {
   /** codexMultiAgentConfig(...) for this turn (ADR-206 S1, B-1616). */
   multiAgentConfig: Readonly<Record<string, unknown>>;
@@ -96,4 +99,22 @@ export function codexEffectivePermissionMode(sandboxMode: string, approvalPolicy
  */
 export function codexDeliveryLaunchMode(mode: string): string {
   return mode === 'acceptEdits' || mode === 'bypassPermissions' ? mode : 'default';
+}
+
+/** T-2279. Codex merges same-name tables, so never reuse a predictable server name.
+ * Only variable names reach argv. Blank those values in model shells without changing member exclusions. */
+export function codexSdkRelayLaunch(relay: Pick<CodexRelayAccess, 'url' | 'toolNames'>, secret: string) {
+  const name = CODEX_RELAY_SERVER + '_' + randomBytes(12).toString('hex');
+  const shim = fileURLToPath(new URL('../../../../assets/peer-relay/relay-shim.js', import.meta.url));
+  const env = { NASSAJ_RELAY_PLUGIN: 'peer-relay', NASSAJ_RELAY_URL: relay.url, NASSAJ_RELAY_ENROLMENT: secret };
+  const variables = Object.keys(env);
+  const config = {
+    shell_environment_policy: { set: Object.fromEntries(variables.map(key => [key, ''])) },
+    mcp_servers: { [name]: {
+      command: process.execPath, args: [shim, '--codex'], env_vars: variables,
+      enabled_tools: [...relay.toolNames], default_tools_approval_mode: 'approve',
+      startup_timeout_sec: 5, tool_timeout_sec: 30, required: true,
+    } },
+  };
+  return { name, env, config };
 }

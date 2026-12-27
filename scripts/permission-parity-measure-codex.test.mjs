@@ -19,7 +19,7 @@ const REGISTRY_ENTRY = 'server/modules/execution-permissions/capability-registry
 
 // T-1872: measurement targets the machine Codex release; a fixture stands in for it.
 const codexMachineRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-codex-machine-'));
-const codexMachine = createCodexMachineFixture(codexMachineRoot);
+const codexMachine = createCodexMachineFixture(codexMachineRoot, '0.156.0-rc.1+build.007');
 process.env.CODEX_PATH = codexMachine.launcher;
 process.on('exit', () => fs.rmSync(codexMachineRoot, { recursive: true, force: true }));
 
@@ -62,6 +62,7 @@ test('Codex probe reads markers and removes its temporary directory', async () =
       },
     });
     assert.equal(result.candidate.body, 'codex');
+    assert.equal(result.cliFingerprint, 'codex-cli@0.156.0-rc.1+build.007');
     assert.deepEqual(fs.readdirSync(temporaryParent), []);
   } finally {
     fs.rmSync(temporaryParent, { recursive: true, force: true });
@@ -168,7 +169,7 @@ test('measurement integration rejects bad evidence and preserves unrelated body 
     const now = artifact.reference.evidence.measuredAt;
     const fingerprint = `sha256:${'a'.repeat(64)}`;
     const probeSummary = { readHost: true, writeHost: true, processHost: true, networkExternal: true, noApproval: true };
-    const measurement = { schemaVersion: 1, sdkFingerprint: 'openai-codex-sdk@0.153.2', cliFingerprint: 'codex-cli@0.153.2', probeSummary,
+    const measurement = { schemaVersion: 1, sdkFingerprint: 'openai-codex-sdk@0.153.2', cliFingerprint: 'codex-cli@0.153.2-rc.1+build.007', probeSummary,
       candidate: buildMeasuredCodexCandidate({ measuredAt: now, buildFingerprint: fingerprint, observation: probeSummary }) };
     const reviewed = { expectedFingerprint: fingerprint, registry: { buildFingerprint: fingerprint,
       sdkFingerprint: measurement.sdkFingerprint, cliFingerprint: measurement.cliFingerprint } };
@@ -185,6 +186,8 @@ test('measurement integration rejects bad evidence and preserves unrelated body 
       x => { x.measurement.sdkFingerprint = 'wrong'; },
       x => { delete x.measurement.sdkFingerprint; delete x.reviewed.registry.sdkFingerprint; },
       x => { x.measurement.cliFingerprint = 'wrong'; },
+      x => { x.measurement.cliFingerprint = 'codex-cli@0.153.2-rc.1+build.008'; },
+      x => { x.reviewed.registry.cliFingerprint = x.measurement.cliFingerprint = 'codex-cli@0.153.2-rc..1'; },
       x => { x.reviewed.expectedFingerprint = `sha256:${'b'.repeat(64)}`; },
       x => { x.measurement.candidate.evidenceDigest = fingerprint; },
       x => { x.now = '2099-01-01T00:00:00.000Z'; },

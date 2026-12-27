@@ -205,7 +205,7 @@ mock.module(url('./modules/providers/list/opencode/opencode-run-permissions.js')
 mock.module(url('./modules/providers/list/opencode/opencode-parity-runtime.js'), { namedExports: fakeOpenCodeParityRuntime });
 const { OPENCODE_GEN2_EVENTS } = await import(url('./modules/providers/list/opencode/adapter/gen2/events.js'));
 mock.module(url('./modules/providers/list/opencode/opencode-version-gate.js'), {
-  namedExports: { resolveOpenCodeAdapter: async () => ({ adapter: { ...(await import('./modules/providers/list/opencode/adapter/__tests__/single-child.js')).fixtureAdapter, events: OPENCODE_GEN2_EVENTS }, refusal: null }) },
+  namedExports: { resolveOpenCodeAdapter: async () => ({ adapter: { ...(await import('./modules/providers/list/opencode/adapter/__tests__/single-child.js')).fixtureAdapter, events: OPENCODE_GEN2_EVENTS }, refusal: null, current: () => true }) },
 });
 const { spawnOpenCode } = await import('./opencode-cli.js');
 

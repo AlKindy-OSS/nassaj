@@ -303,6 +303,24 @@ test('admission makes the row the run\'s chain and parent and never lowers its h
   assert.equal(peerRun.parentId, id);
 });
 
+test('B-2270: a peer-woken run always needs a separate owner turn, a human run only at exhaustion', async () => {
+  const resumed = await liveRun({ peerWoken: true });
+  try {
+    const human = live!.target.peerRun;
+    const peer = resumed.target.peerRun;
+    assert.equal(human.autoSteerBoundary, null);
+    for (const hop of [1, 2, 3, 4]) {
+      human.peerHop = hop;
+      peer.peerHop = hop;
+      assert.equal(human.autoSteerBoundary, hop === 4 ? 'hop_limit' : null);
+      assert.equal(peer.autoSteerBoundary, 'peer_woken');
+      assert.deepEqual([human.peerHop, peer.peerHop], [hop, hop]);
+    }
+  } finally {
+    resumed.end();
+  }
+});
+
 test('wall-clock backstop: a peer-woken run still going past the cap from a steered row\'s admission is stopped', async () => {
   live = await liveRun({ peerWoken: true });
   const id = queue();

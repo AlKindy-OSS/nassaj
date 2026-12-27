@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Pure machine-release identity utility; does not import a runtime or database module.
-import { codexFingerprintFields } from '../../shared/codex-executable.js';
+import { codexFingerprintFields, parseCodexVersion } from '../../shared/codex-executable.js';
 // Registry of the one installed CLI per harness (T-1873); pure path resolution.
 import { resolveHarnessBinary } from '../../shared/harness-binaries.js';
 
@@ -144,8 +144,8 @@ export const resolveInstalledCodexBuildFingerprint = (
 ): Readonly<{ buildFingerprint: string; sdkFingerprint: string; cliFingerprint: string }> => {
   const serverSource = fs.readFileSync(new URL('../../openai-codex.js', import.meta.url), 'utf8');
   const sdkVersion = installedPackageVersion('@openai/codex-sdk');
-  const cliVersion = identity?.version;
-  if (typeof cliVersion !== 'string' || !/^\d+\.\d+\.\d+$/u.test(cliVersion)) {
+  const cliVersion = parseCodexVersion(identity?.version);
+  if (!cliVersion) {
     throw new Error('PERMISSION_CODEX_CLI_VERSION_INVALID');
   }
   return Object.freeze({

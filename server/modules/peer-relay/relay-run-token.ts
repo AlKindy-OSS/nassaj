@@ -37,6 +37,10 @@ export type RelayRunGrant = {
   readonly run: PeerRunState;
   readonly cwd: string | null;
   readonly memberTools?: readonly RelayMemberTool[];
+  /** First authenticated list for the active run. */
+  readonly onReady?: () => void;
+  /** A duplicate enrolment revoked the token of the currently served run. */
+  readonly onLost?: () => void;
   /** Awaited before each tool call: a run whose session only becomes known while it works. */
   readonly beforeCall?: () => Promise<void>;
 };

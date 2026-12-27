@@ -74,6 +74,24 @@ const lastRow = (sessionId: string) => peerMessagesDb.listForSession(sessionId, 
 
 const FIVE = ['list_sessions', 'send_message', 'set_reminder', 'list_reminders', 'cancel_reminder'];
 
+test('only the authenticated first list marks this grant ready, and only active grants report listener loss', async () => {
+  const events: string[] = [];
+  const relay = await run({ onReady: () => events.push('ready'), onLost: () => events.push('lost') });
+  const other = await run({ onLost: () => events.push('other') });
+  await post(other, rpc('tools/list'));
+  await post(relay, rpc('tools/list'), { Authorization: 'Bearer invalid' });
+  await post(relay, rpc('tools/list', { cursor: 1 }));
+  assert.deepEqual(events, []);
+  await post(relay, rpc('tools/list'));
+  await post(relay, rpc('tools/list'));
+  assert.deepEqual(events, ['ready']);
+  other.end();
+  await stopRelayMcpListener();
+  assert.deepEqual(events, ['ready', 'lost']);
+  assert.equal(relay.peerRun(), null);
+  assert.equal((await post({ ...relay, url: (await run()).url }, rpc('tools/list'))).status, 401);
+});
+
 test('offers exactly five tools, with their own names', async () => {
   const relay = await run();
   const reply = await post(relay, rpc('tools/list'));
@@ -337,4 +355,14 @@ test('ADR-281: a turn another session woke, or another member wrote into, cannot
   const own = await run({ foreignSenders: () => [world.alice] });
   assert.equal((await callTool(own, 'list_reminders', {})).isError, false, 'the member\'s own steer is not another writer');
   assert.equal(count(), before);
+});
+
+test('a duplicate helper revokes the process and notifies its active turn exactly once', async () => {
+  const process = openRelayProcess();
+  let notices = 0;
+  const relay = await run({ process, onLost: () => { notices++; } });
+  assert.equal((await enrol(relay.url, process.enrolmentSecret)).status, 200);
+  for (let i = 0; i < 2; i++) assert.equal((await enrol(relay.url, process.enrolmentSecret)).status, 401);
+  assert.equal(notices, 1);
+  assert.equal(relay.peerRun(), null);
 });

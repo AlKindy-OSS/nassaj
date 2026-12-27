@@ -1,7 +1,7 @@
 /**
  * ADR-206 S3/S4 test fixture: an in-memory /proc. No real process is read or signalled.
  */
-import type { ProcScanDeps } from '../../../../execution-permissions/tagged-process-scan.js';
+import type { ProcScanDeps } from '../../../../execution-permissions/index.js';
 
 export const OWN_UID = 1000;
 export const SERVER_PID = 500;
@@ -16,6 +16,7 @@ export type FakeProc = {
   ppid: number;
   comm?: string;
   state?: string;
+  threads?: number;
   uid?: number;
   startTicks: number;
   env?: string[];
@@ -49,7 +50,7 @@ export class FakeProcFs {
       return Buffer.from(`Name:\t${proc.comm ?? 'x'}\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\nVmRSS:\t${proc.rssKb ?? 0} kB\n`);
     }
     if (leaf === 'stat') {
-      const rest = [proc.state ?? 'S', proc.ppid, ...Array(17).fill(0), proc.startTicks, 0].join(' ');
+      const rest = [proc.state ?? 'S', proc.ppid, ...Array(15).fill(0), proc.threads ?? 1, 0, proc.startTicks, 0].join(' ');
       return Buffer.from(`${pid} (${proc.comm ?? 'x'}) ${rest}`);
     }
     if (leaf === 'environ') {

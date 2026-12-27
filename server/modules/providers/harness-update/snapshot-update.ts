@@ -77,7 +77,7 @@ export type SnapshotVerdict = 'succeeded' | 'noop' | 'rollback';
 export interface SnapshotMutation {
   kind: ManifestKind;
   /** Check the installed version under the lease before creating the snapshot. */
-  validateSource?(from: VersionFacts): void;
+  validateSource?(from: VersionFacts, binary: string, rt: SnapshotRuntime): Promise<void>;
   mutate(ctx: SnapshotJobContext): Promise<RunResult>;
   judge(from: VersionFacts, to: VersionFacts | null, result: RunResult): SnapshotVerdict;
   onSucceeded?(ctx: SnapshotJobContext): void;
@@ -299,7 +299,7 @@ export async function startSnapshotJob(d: HarnessDescriptor, opts: SnapshotJobOp
     const from = await readLiveFacts(rt, d, pre.layout);
     const job = makeJob(jobId, d.id, opts.userId, opts.trigger, 'running', 'preflight', 5);
     if (!from) return refuseUnrecognized(rt, job, hold);
-    opts.mutation.validateSource?.(from);
+    await opts.mutation.validateSource?.(from, pre.layout.binaryPath, rt);
     job.fromVersion = from.version;
     const ctx = createContext(rt, d, job, pre, from, opts.mutation);
     storeJob(job, rt.now());

@@ -28,6 +28,9 @@ let started: Options[] = [];
 let script: Array<(sid: string) => Message> = [];
 let callsPromptHook = true;
 let rejectsHooks = false;
+const supported = { hook_on_failure_supported: true, hooks_applied: true };
+let handshake: () => Promise<Payload> = async () => supported;
+let consumed = 0;
 
 const reply = (sid: string): Message => ({ type: 'assistant', session_id: sid, parent_tool_use_id: null,
   message: { role: 'assistant', model: 'claude-x', content: [{ type: 'text', text: 'the answer' }] } });
@@ -67,13 +70,26 @@ async function* conversation(prompt: AsyncIterable<unknown> | string, options: O
 mock.module('@anthropic-ai/claude-agent-sdk', {
   namedExports: {
     query: ({ prompt, options }: { prompt: AsyncIterable<unknown> | string; options: Options }) => {
-      const messages = typeof options?.canUseTool === 'function' ? run(prompt, options) : null;
+      const messages = typeof options?.canUseTool === 'function';
       if (messages) {
         started.push({ ...options });
         if (rejectsHooks && options.hooks) throw new Error('unknown hook shape');
       }
+      // The SDK can read input eagerly, before initialize answers.
+      const input = messages && options.spawnClaudeCodeProcess && typeof prompt !== 'string' ? prompt[Symbol.asyncIterator]() : null;
+      const first = input?.next().then((item) => { if (!item.done) consumed++; return item; });
       return {
-        async *[Symbol.asyncIterator]() { if (messages) yield* messages; },
+        initializationResult: handshake,
+        async *[Symbol.asyncIterator]() {
+          if (!messages) return;
+          async function* replay() {
+            if (!input || !first) return;
+            const item = await first;
+            if (!item.done) yield item.value;
+            for (let next = await input.next(); !next.done; next = await input.next()) yield next.value;
+          }
+          yield* run(input ? replay() : prompt, options);
+        },
         interrupt: async () => {},
         close: () => { if (messages) events.push('closed'); },
         supportedCommands: async () => [],
@@ -92,7 +108,7 @@ mock.module('./services/isolation/resolve-claude-run-profile.js', {
   },
 });
 
-/** The installed Claude, as far as the version check sees it. */
+/** Synthetic local executable. Its printed version cannot establish hook support. */
 const claudeFile = path.join(SANDBOX_HOME, 'claude.exe');
 const installClaude = (version: string) => fs.writeFileSync(claudeFile, `#!/bin/sh\necho '${version} (Claude Code)'\n`, { mode: 0o755 });
 process.env.CLAUDE_CLI_PATH = claudeFile;
@@ -105,12 +121,14 @@ mock.method(childProcess, 'execFile', (file: string, args: string[], options: Pa
 });
 syncBuiltinESMExports();
 
-const { getConnection, initializeDatabase, userDb } = await import('@/modules/database/index.js');
+const { getConnection, initializeDatabase, modelRedactionDb, userDb } = await import('@/modules/database/index.js');
 await initializeDatabase();
 if (!userDb.getUserById(1)) userDb.createUser('member-1', 'hash', 'user');
 const { getKnownValueService, startModelRedactionBundle } = await import('./services/model-redaction/known-value-runtime.js');
 startModelRedactionBundle();
 getKnownValueService().refresh('test');
+const { buildSwitchRecord } = await import('./services/model-redaction/model-redaction-switch.js');
+const { defaultRedactionDir, ensureHostKey } = await import('./services/model-redaction/host-fingerprint-set.js');
 const { onSimulatedWindows } = await import('./platform/__tests__/simulated-windows.js');
 const { queryClaudeSDK, spawnClaudeSideQuery } = (await import('./claude-sdk.js')) as unknown as {
   queryClaudeSDK: (command: string, options: Payload, ws: unknown) => Promise<unknown>;
@@ -146,11 +164,14 @@ const checks = (options: Options) => Object.entries(options.hooks ?? {})
 beforeEach(() => {
   [events, started, script, callsPromptHook, rejectsHooks] = [[], [], [reply, result], true, false];
   getConnection().prepare("DELETE FROM app_config WHERE key LIKE 'model_redaction.%'").run();
+  handshake = async () => supported;
+  consumed = 0;
   installClaude('2.1.355');
 });
 
 describe('T-2255: Claude on Windows', () => {
   it('a chat and a /btw question run with the callbacks and are answered', async () => {
+    installClaude('1.0.0');
     const { error, answered } = await onSimulatedWindows(() => chat());
     assert.deepEqual([error, answered], [undefined, true]);
     assert.equal(await onSimulatedWindows(sideQuestion), 'the answer');
@@ -158,12 +179,35 @@ describe('T-2255: Claude on Windows', () => {
     assert.deepEqual(events, ['input ended', 'left by itself', 'killed'], 'an answered chat leaves by itself; a side question has no more to do');
   });
 
-  it('an old Claude is not started; the member reads why', async () => {
-    installClaude('2.1.294');
+  it('B-2273: chat and /btw withhold even eagerly requested input on missing, ignored or failed initialization', async () => {
+    installClaude('99.0.0');
+    for (const answer of [{ hook_on_failure_supported: true }, { hooks_applied: true },
+      { ...supported, hooks_applied: false }, { ...supported, hook_on_failure_supported: false }, null]) {
+      handshake = async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (!answer) throw new Error('synthetic failure');
+        return answer;
+      };
+      const { error, answered } = await onSimulatedWindows(() => chat());
+      assert.deepEqual([error?.code, error?.reason, answered], ['claude_redaction_unavailable', 'hooks_unconfirmed', false]);
+      assert.equal(await onSimulatedWindows(sideQuestion), 'claude_redaction_unavailable:hooks_unconfirmed');
+      assert.equal(consumed, 0);
+    }
+    assert.equal(started.length, 10, 'no retries');
+    assert.deepEqual(events, Array(10).fill('closed'));
+  });
+
+  it('B-2273: switching masking off keeps the handshake for chat and /btw', async () => {
+    modelRedactionDb.setSwitchRecord(buildSwitchRecord(ensureHostKey(defaultRedactionDir()), false, 1, Date.now()));
+    handshake = async () => ({ hook_on_failure_supported: true });
     const { error } = await onSimulatedWindows(() => chat());
-    assert.deepEqual([error?.code, error?.reason], ['claude_redaction_unavailable', 'claude_outdated']);
-    assert.equal(await onSimulatedWindows(sideQuestion), 'claude_redaction_unavailable:claude_outdated');
-    assert.equal(started.length, 0);
+    assert.equal(error?.reason, 'hooks_unconfirmed');
+    assert.equal(await onSimulatedWindows(sideQuestion), 'claude_redaction_unavailable:hooks_unconfirmed');
+    assert.equal(consumed, 0);
+    handshake = async () => supported;
+    assert.equal((await onSimulatedWindows(() => chat())).answered, true);
+    assert.equal(await onSimulatedWindows(sideQuestion), 'the answer');
+    assert.equal(consumed, 2);
   });
 
   it('a Claude that calls no callback is ended at its first reply, and the reply is not shown', async () => {

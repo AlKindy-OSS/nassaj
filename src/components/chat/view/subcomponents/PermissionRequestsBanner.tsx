@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Hourglass, ShieldAlertIcon } from 'lucide-react';
 
+import { declaredCapabilitiesOf, HARNESS_CAPABILITIES } from '../../../../../shared/harness-capabilities.contract';
 import type { PendingPermissionRequest, Question } from '../../types/types';
 import type { PendingQuestionState } from '../../utils/pendingQuestionState';
 import { buildClaudeToolPermissionEntry, formatToolInputForDisplay } from '../../utils/chatPermissions';
@@ -40,6 +41,41 @@ interface PermissionRequestsBannerProps {
 
 /** FSI/PDI isolation for a name inside a translated sentence. */
 const isolate = (text: string) => `\u2068${text}\u2069`;
+
+// Match codexRelayServerName and server/shared/session-id.ts exactly.
+const CLOSE_TOOL = /^mcp__nassaj_relay(?:_(?:[2-9]|[1-9]\d+))?__control_sessions$/u;
+const SESSION_ID = /^[A-Za-z0-9_-](?:[A-Za-z0-9_-]|\.(?!\.)){0,127}$/u;
+
+/** A member's own MCP server can occupy this name. Only the relay's strict
+ * Codex approval carries the interactive-owner marker from openPrompt. */
+function closeSessionTargets(request: PendingPermissionRequest, viewerUserId: number | null): string[] | null {
+  const { provider, toolName, input, externalIdentity, starterUserId } = request;
+  if (declaredCapabilitiesOf(provider) !== HARNESS_CAPABILITIES.codex) return null;
+  if (externalIdentity !== true || !CLOSE_TOOL.test(toolName)) return null;
+  if (!viewerUserId || viewerUserId <= 0 || !Number.isSafeInteger(viewerUserId) || starterUserId !== viewerUserId) return null;
+  if (!input || typeof input !== 'object' || !('action' in input) || input.action !== 'close') return null;
+  const ids = 'session_ids' in input ? input.session_ids : null;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 20) return null;
+  return ids.every((id) => typeof id === 'string' && SESSION_ID.test(id)) ? ids : null;
+}
+
+function CloseSessionSummary({ targets }: { targets: string[] }) {
+  const { t } = useTranslation('chat');
+  const labelId = React.useId();
+  return (
+    <div className="w-full space-y-1 text-foreground">
+      <p id={labelId} className="font-medium leading-relaxed">{t('permissions.closeSelectedSessions')}</p>
+      <ul
+        aria-labelledby={labelId}
+        dir="ltr"
+        tabIndex={0}
+        className="max-h-40 space-y-1 overflow-y-auto text-start font-mono text-sm [overflow-wrap:anywhere]"
+      >
+        {targets.map((id, index) => <li key={index}>{id}</li>)}
+      </ul>
+    </div>
+  );
+}
 
 export default function PermissionRequestsBanner({
   sessionProvider,
@@ -101,6 +137,7 @@ export default function PermissionRequestsBanner({
           );
         }
 
+        const closeTargets = closeSessionTargets(request, viewerUserId);
         const rawInput = formatToolInputForDisplay(request.input);
         const permissionEntry = canRemember(request) ? buildClaudeToolPermissionEntry(request.toolName, rawInput) : null;
         const alreadyAllowed = permissionEntry ? getClaudeSettings().allowedTools.includes(permissionEntry) : false;
@@ -118,14 +155,24 @@ export default function PermissionRequestsBanner({
           : [request.requestId];
 
         return (
-          <Confirmation key={request.requestId} approval="pending">
+          <Confirmation
+            key={request.requestId}
+            approval="pending"
+            className={closeTargets ? '[overflow-wrap:anywhere] [&>details]:w-full max-sm:[&_button]:min-h-11 [&_summary]:py-1 max-sm:[&_summary]:py-3.5' : undefined}
+          >
             <ConfirmationTitle className="flex items-start gap-3">
               <ShieldAlertIcon className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
               <ConfirmationRequest>
                 <div>
                   <span className="font-medium text-foreground">{t('permissions.required')}</span>
                   <span className="ms-2 text-muted-foreground">
-                    {t('permissions.tool')} <code className="rounded bg-muted px-1.5 py-0.5 text-xs">{request.toolName}</code>
+                    {t('permissions.tool')}{' '}
+                    <code
+                      dir={closeTargets ? 'ltr' : undefined}
+                      className={closeTargets
+                        ? 'inline-block max-w-full rounded bg-muted px-0.5 py-0.5 align-middle text-xs text-foreground sm:px-1.5'
+                        : 'rounded bg-muted px-1.5 py-0.5 text-xs'}
+                    >{request.toolName}</code>
                   </span>
                 </div>
                 {permissionEntry && (
@@ -136,12 +183,18 @@ export default function PermissionRequestsBanner({
               </ConfirmationRequest>
             </ConfirmationTitle>
 
+            {closeTargets && <CloseSessionSummary targets={closeTargets} />}
+
             {rawInput && (
               <details className="mt-2">
                 <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
                   {t('permissions.viewInput')}
                 </summary>
-                <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/50 p-2 text-xs text-muted-foreground">
+                <pre
+                  dir={closeTargets ? 'ltr' : undefined}
+                  tabIndex={closeTargets ? 0 : undefined}
+                  className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/50 p-2 text-xs text-muted-foreground"
+                >
                   {rawInput}
                 </pre>
               </details>

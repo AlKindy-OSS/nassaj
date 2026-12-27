@@ -609,7 +609,10 @@ async function waitForListing(key, listing, signal) {
  * @returns {Promise<Array<{key: string, hash: string, core: string|null, engine: string|null, tagged: boolean, trusted: boolean}>>}
  */
 async function listHomeHooksOnce({ codexBin, codexHome, cwd, spawnImpl = spawn }, limitMs, signal) {
-  const features = CODEX_LOCAL_DISABLED_FEATURES.flatMap((name) => ['-c', `features.${name}=false`]);
+  // Even with analytics off, a signed-in home can trigger experiment and model lookups.
+  // Only the short-lived hooks/list process needs these additional overrides.
+  const features = [...CODEX_LOCAL_DISABLED_FEATURES, 'statsig_gates', 'api_key_model_discovery']
+    .flatMap((name) => ['-c', `features.${name}=false`]);
   const child = spawnImpl(codexBin, [...features, '-c', 'analytics.enabled=false', 'app-server'], {
     env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '', CODEX_HOME: codexHome },
     stdio: ['pipe', 'pipe', 'ignore'],

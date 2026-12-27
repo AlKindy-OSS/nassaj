@@ -23,7 +23,7 @@ import type { ReleaseAssetSpec } from '../opencode-asset.js';
 import { hashFile } from '../snapshot/durable-fs.js';
 import { snapshotError } from '../snapshot/errors.js';
 import type { VersionFacts } from '../snapshot/manifest.js';
-import { readInstalledVersion, resolveSnapshotRuntime, type SnapshotRuntime } from '../snapshot-runtime.js';
+import { readInstalledVersion, resolveDescriptorBinary, resolveSnapshotRuntime, type SnapshotRuntime } from '../snapshot-runtime.js';
 import { startSnapshotJob, type SnapshotMutation, type SnapshotVerdict } from '../snapshot-update.js';
 import type { RunResult } from '../update-jobs.js';
 import type { HarnessUpdateJob } from '../../../../../shared/harness-update.contract.js';
@@ -31,6 +31,7 @@ import type { HarnessUpdateJob } from '../../../../../shared/harness-update.cont
 import { crossingRefusal, resolveCrossingDeps, type CrossingDeps } from './crossing-deps.js';
 import { mayHoldMigratedStore } from './crossing-rollback.js';
 import { crossingSnapshotView } from './install-root.js';
+import { installedReadsMigratedStores, storesReadyForOrdinaryUpdate } from './store-contract.js';
 
 export { _setCrossingDepsOverrides, type CrossingDeps } from './crossing-deps.js';
 
@@ -42,11 +43,18 @@ function result(code: number): RunResult {
 }
 
 /** Steps 4 and 5: the verified install, then the parity self-test on the installed binary. */
-function crossingMutation(rt: SnapshotRuntime, d: HarnessDescriptor, deps: CrossingDeps, asset: ReleaseAssetSpec): SnapshotMutation {
+function crossingMutation(rt: SnapshotRuntime, d: HarnessDescriptor, deps: CrossingDeps, asset: ReleaseAssetSpec, source: string): SnapshotMutation {
   let expectedDigest: string | undefined;
   return {
     kind: 'crossing',
     keepForMs: KEEP_UNTIL_GEN1_RETIRED_MS,
+    validateSource: async (from, binary) => {
+      if (from.version !== source) throw snapshotError('PREFLIGHT_CHANGED');
+      const compatible = await installedReadsMigratedStores(binary);
+      const reason = crossingRefusal(compatible && storesReadyForOrdinaryUpdate(rt), deps);
+      if (reason) throw snapshotError('CROSSING_UNAVAILABLE', { reason });
+      if (compatible) from.openCodeContract = 'session_v2';
+    },
     mutate: async (ctx) => {
       try {
         await deps.installAsset({
@@ -88,16 +96,17 @@ export async function startOpenCodeCrossing(
   const rt = resolveSnapshotRuntime(perCall);
   const deps = resolveCrossingDeps();
   const from = await readInstalledVersion(rt, base);
-  const reason = crossingRefusal(from, deps);
-  if (reason || from === null) throw snapshotError('CROSSING_UNAVAILABLE', { reason: reason ?? 'not_installed' });
+  if (from === null) throw snapshotError('CROSSING_UNAVAILABLE', { reason: 'not_installed' });
+  const compatible = await installedReadsMigratedStores(resolveDescriptorBinary(base));
+  const reason = crossingRefusal(compatible && storesReadyForOrdinaryUpdate(rt), deps);
+  if (reason) throw snapshotError('CROSSING_UNAVAILABLE', { reason });
   const asset = await deps.newestAsset().catch(() => { throw snapshotError('ASSET_HTTP_STATUS'); });
-  if (!asset) throw snapshotError('CROSSING_UNAVAILABLE', { reason: 'release_unsupported' });
   verifyActionAcks(rt, base, {
     action: 'cross', userId: opts.userId, acks: opts.acks, dataLoss: null,
     pinBreak: pinBreakFacts(rt, base, asset.version),
     crossing: { from, to: asset.version },
   });
   return startSnapshotJob(crossingSnapshotView(base), {
-    rt, userId: opts.userId, trigger: 'manual', mutation: crossingMutation(rt, base, deps, asset),
+    rt, userId: opts.userId, trigger: 'manual', mutation: crossingMutation(rt, base, deps, asset, from),
   });
 }

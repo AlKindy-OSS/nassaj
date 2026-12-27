@@ -1,8 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import spawn from 'cross-spawn';
-
 import { authorizedLocalModelServers, localModelsRunnable } from '@/services/isolation/local-model-config.js';
 import type { IProviderAuth } from '@/shared/interfaces.js';
 import type { ProviderAuthStatus } from '@/shared/types.js';
@@ -26,8 +24,7 @@ export class OpenCodeProviderAuth implements IProviderAuth {
       // OC-06: OPENCODE_PATH knob → ~/.opencode/bin/opencode → PATH fallback.
       // The PM2 process does not inherit ~/.opencode/bin from .bashrc, so a bare
       // 'opencode' lookup made auth-status report the CLI as not installed.
-      const result = spawn.sync(resolveOpenCodeBinaryPath(), ['--version'], { stdio: 'ignore', timeout: 5000 });
-      return !result.error && result.status === 0;
+      return Boolean(resolveOpenCodeBinaryPath());
     } catch {
       return false;
     }

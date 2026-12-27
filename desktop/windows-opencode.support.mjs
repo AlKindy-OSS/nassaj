@@ -103,7 +103,7 @@ function recordProcesses(root, processes, control) {
   const { spawn, execFile, execFileSync } = childProcess;
   mock.method(childProcess, 'spawn', (file, args, options) => {
     const child = file === standInProgram(root) ? startStandIn(spawn, args, options) : spawn(file, args, options);
-    processes.push({ file: String(file), args, env: options?.env, child });
+    processes.push({ file: String(file), args, cwd: options?.cwd, env: options?.env, child });
     return child;
   });
   mock.method(childProcess, 'execFile', (file, args, options, done) => {

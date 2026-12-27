@@ -15,7 +15,7 @@ const isText = (value) => typeof value === 'string';
 const oneOf = (...values) => (value) => values.includes(value);
 /** Every message of the window, with a check for each of its fields. */
 const FROM_WINDOW = {
-  hello: { protocol: oneOf(PROTOCOL), language: oneOf('ar', 'en') },
+  hello: { protocol: oneOf(PROTOCOL), language: oneOf('ar', 'en'), elevated: oneOf(true, false) },
   'install-component': {},
   'create-owner': { username: isText, password: isText },
   'restore-database': {},
@@ -150,7 +150,7 @@ class Channel {
 }
 
 /**
- * The conversation over `input` and `output`: `onHello({language})` once at the start, `onMessage` for
+ * The conversation over `input` and `output`: `onHello({language, elevated})` once at the start, `onMessage` for
  * every other message except answers, and `onLost()` once when the window is gone or broke the protocol.
  */
 const createChannel = (options) => new Channel(options);

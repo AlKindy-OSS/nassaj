@@ -14,7 +14,7 @@
 import { SESSION_CONTROL_TOOL } from '@/modules/session-control/index.js';
 import { PEER_DELIVERY_TURN } from '@/shared/peer-delivery-key.js';
 
-import { PEER_SCHEDULING_TOOLS, modeCategory, type PeerModeCategory } from './peer-policy.js';
+import { PEER_SCHEDULING_TOOLS, modeCategory, nextHop, type PeerModeCategory } from './peer-policy.js';
 import { getPeerTurnBudgetUsd } from './peer-turn-budget.js';
 import { relayModeNow, type RelayMode } from './peer-spawn-policy.js';
 
@@ -36,6 +36,8 @@ export type PeerRunState = {
   peerHop: number;
   /** The run was spawned for a peer delivery (a resume turn); false for a human-started run (qa H1). */
   readonly peerWoken: boolean;
+  /** B-2270: read on each ordinary send, including after a peer row raised this run's hop. */
+  readonly autoSteerBoundary: 'peer_woken' | 'hop_limit' | null;
   /**
    * Every member other than the starter whose steer this run accepted, the latest last
    * (qa H2/C1; claude-sdk.js wires it to the run's steer controller). Null when the run has no steer.
@@ -93,6 +95,10 @@ export function createPeerRunState(input: PeerRunInput): PeerRunState {
     permissionMode,
     peerHop: input.delivery ? Math.max(1, input.delivery.hop) : 0,
     peerWoken: Boolean(input.delivery),
+    get autoSteerBoundary() {
+      if (this.peerWoken) return 'peer_woken';
+      return nextHop(this.peerHop) === null ? 'hop_limit' : null;
+    },
     foreignSenders: null,
     chainId: input.delivery?.chainId ?? null,
     parentId: input.delivery?.peerMessageId ?? null,

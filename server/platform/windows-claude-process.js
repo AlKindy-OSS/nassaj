@@ -8,6 +8,7 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 
+import { holdClaudeHome } from '../services/isolation/claude-homes-in-use.js';
 import { redactForDisplay } from '../services/secret-patterns.js';
 
 import { killWindowsChild } from './kill-tree.js';
@@ -84,6 +85,10 @@ export function windowsClaudeRun() {
         const child = spawn(command, args, { cwd, env, signal, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
         child.once('exit', reportExit);
         child.once('error', reportExit);
+        // A stop reports an error, too, while Claude still runs; only a Claude that never started has no process.
+        const letGo = holdClaudeHome(env?.CLAUDE_CONFIG_DIR);
+        if (child.pid === undefined) letGo();
+        else child.once('exit', letGo);
         logFailure(child, env, () => ended);
         const closeInput = child.stdin.end.bind(child.stdin);
         child.stdin.end = () => {

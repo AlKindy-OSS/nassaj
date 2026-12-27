@@ -18,11 +18,23 @@ const LOCAL = path.join(process.env.LOCALAPPDATA ?? os.tmpdir(), 'Nassaj');
 export const LOG = path.join(LOCAL, 'window.log');
 export const PROFILE = path.join(LOCAL, 'webview');
 
+// The warning about raised rights would stand over every test that runs as administrator; the tests about it ask for the real rights with ''.
+process.env.NASSAJ_TEST_RAISED ??= '0';
+
 export const powershell = async (script, env = {}) => {
   const { stdout } = await run('powershell.exe', ['-NoProfile', '-Command', `[Console]::OutputEncoding = [Text.Encoding]::UTF8; ${script}`],
     { env: { ...process.env, ...env }, maxBuffer: 16 * 1024 * 1024 });
   return stdout.trim();
 };
+
+/**
+ * What Windows says of the rights of this process, which Nassaj started from here gets too: 1 ordinary or account control off,
+ * 2 raised, 3 ordinary rights of an administrator (TOKEN_ELEVATION_TYPE).
+ */
+export const elevationType = async () => Number(await powershell(`Add-Type -Namespace Test -Name Token -MemberDefinition '[DllImport("advapi32.dll")] public static extern bool GetTokenInformation(IntPtr token, int kind, out int value, int size, out int needed);'
+  $value = 0; $needed = 0
+  if (-not [Test.Token]::GetTokenInformation([Security.Principal.WindowsIdentity]::GetCurrent().Token, 18, [ref]$value, 4, [ref]$needed)) { throw 'the rights are unknown' }
+  $value`));
 
 /** Poll `look` until it returns something; `what` names it in the error. */
 export async function until(what, look, timeoutMs = 60_000) {

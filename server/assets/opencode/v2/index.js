@@ -11,6 +11,8 @@
  *    sent only after EVERY hook registration returned. The server accepts it only for the
  *    expected hook list and the turn's cwd; until then `run` does not exist, so a plugin that
  *    did not load (2.6.4 continues unguarded when `setup` throws) sends nothing to the model;
+ *  - when the hello reply includes a relay, the plugin must then report `attached: true|false`
+ *    over the same channel. The broker holds back the prompt until this arrives;
  *  - `tool.execute.before` → `pre` → `{ decision }`. Only a `throw` blocks a call on 2.6.4,
  *    so every deny, a lost channel and any internal error throw `nassaj:<code>: <reason>`.
  *    `execute` (Code Mode) is refused here whatever the config says (ADR-268 §4a);
@@ -164,6 +166,28 @@ const withTimeout = (promise, ms) => new Promise((resolve) => {
   promise.then((value) => { clearTimeout(timer); resolve(value); }, () => { clearTimeout(timer); resolve(null); });
 });
 
+/** Guard both the registration and its deferred callback. Neither may unload the hooks. */
+async function attachRelay(ctx, { server, url, token }) {
+  let settle;
+  const configured = new Promise((resolve) => { settle = resolve; });
+  try {
+    await ctx.mcp.transform((draft) => {
+      try {
+        for (const [name] of draft.list()) {
+          const other = name.replace(/[^A-Za-z0-9_-]/gu, '_');
+          if (other === server || other.startsWith(`${server}_`) || server.startsWith(`${other}_`)) {
+            settle(false);
+            return;
+          }
+        }
+        draft.set(server, { type: 'remote', url, headers: { Authorization: `Bearer ${token}` }, oauth: false, codemode: false });
+        settle(true);
+      } catch { settle(false); }
+    });
+    return configured;
+  } catch { return false; }
+}
+
 /** Sends the hello once every hook is registered; resolves true when the server accepted it. */
 async function sayHello(channel, ctx, hooks) {
   const nonce = await withTimeout(channel.challenge(), HELLO_WAIT_MS);
@@ -171,7 +195,12 @@ async function sayHello(channel, ctx, hooks) {
   const pluginDigest = sha256(readFileSync(fileURLToPath(import.meta.url)));
   const reply = await withTimeout(channel.request({ type: 'hello', nonce, pluginDigest, protocol: PROTOCOL, hooks: [...hooks].sort(),
     directory: ctx?.location?.directory ?? null, projectID: ctx?.location?.project?.id ?? null }), HELLO_WAIT_MS);
-  return reply?.ok === true;
+  if (!reply?.ok || !reply.relay) return reply?.ok === true;
+  // OpenCode 2.6.7 applies the transform AFTER setup returns. Waiting here deadlocks it.
+  // Until this message arrives the broker refuses all calls and never starts run.
+  void attachRelay(ctx, reply.relay).then((attached) => channel.request({ type: 'relay', attached }))
+    .catch(() => {}); // A lost channel fails the server's handshake.
+  return true;
 }
 
 /** The text items of a completed result the model reads (`text` items and `resource.text`). */

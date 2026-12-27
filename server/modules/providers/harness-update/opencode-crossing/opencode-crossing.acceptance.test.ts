@@ -19,6 +19,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import Database from 'better-sqlite3';
 
 import { initializeDatabase } from '@/modules/database/index.js';
+import { writeLegacyStore } from '@/modules/providers/list/opencode/adapter/gen2/__tests__/store-fixture.js';
 import { AppError } from '@/shared/utils.js';
 
 import { reconcileHarnessSnapshots } from '../boot-reconcile.js';
@@ -26,6 +27,7 @@ import { _resetHarnessLeases } from '../lease.js';
 import { listHarnessSnapshots, startManualRollback, startRecovery, startRestoreCompatible } from '../rollback.service.js';
 import { hashFile } from '../snapshot/durable-fs.js';
 import { snapshotError } from '../snapshot/errors.js';
+import { onWindowsComputer } from '../__tests__/windows-install-world.js';
 import { loadManifest, writeManifest } from '../snapshot/manifest.js';
 import { jobSnapshotDir } from '../snapshot/paths.js';
 import { assertSnapshotCountWithinCap } from '../snapshot/retention.js';
@@ -44,6 +46,7 @@ import {
 
 import { serverDataHomeOverridden } from './crossing-deps.js';
 import { _setCrossingDepsOverrides, startOpenCodeCrossing, type CrossingDeps } from './crossing.service.js';
+import { hasOpenCodeStoreBackup } from './store-contract.js';
 
 const GEN1 = 'opencode 1.19.6';
 const GEN2 = 'opencode v2.6.4';
@@ -107,6 +110,8 @@ function gen2AssetDeps(): Pick<CrossingDeps, 'newestAsset' | 'installAsset'> {
 
 function readyDeps(over: Partial<CrossingDeps> = {}): Partial<CrossingDeps> {
   return {
+    installedContract: async (bin) => fs.readFileSync(bin, 'utf8') === GEN1
+      ? { verdict: 'failed', check: 'hello' } : { verdict: 'passed', check: null },
     bridgeReady: () => true,
     platformRefusal: () => null,
     dataHomeOverridden: () => false,
@@ -123,7 +128,10 @@ function writeMemberStore(member: string | null, auth: string): string {
   const file = path.join(dir, 'opencode.db');
   const db = new Database(file);
   db.pragma('journal_mode = WAL');
-  db.exec("CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT); INSERT INTO session VALUES ('ses_1', 'before');");
+  db.exec(`CREATE TABLE session(id TEXT PRIMARY KEY, title TEXT, parent_id, directory, time_created, time_updated);
+    CREATE TABLE message(id, session_id, time_created, time_updated, data);
+    CREATE TABLE part(id, message_id, session_id, time_created, time_updated, data);
+    INSERT INTO session(id,title) VALUES ('ses_1', 'before');`);
   db.close();
   writeFixtureFile(path.join(dir, 'auth.json'), auth, 0o600);
   return file;
@@ -148,7 +156,7 @@ function migrateLikeGen2(file: string): void {
 function tables(file: string): string[] {
   const db = new Database(file, { readonly: true });
   try {
-    return (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[])
+    return (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('session','session_v2') ORDER BY name").all() as { name: string }[])
       .map((row) => row.name);
   } finally {
     db.close();
@@ -187,7 +195,7 @@ function gen1Status(version = '2.6.4') {
 
 test('the crossing offers and installs the latest release even without a fixed binary digest', async () => {
   installGen1();
-  const version = '2.99.7';
+  const version = '37.99.7';
   const asset = await gen2AssetDeps().newestAsset();
   assert.ok(asset);
   _setCrossingDepsOverrides(readyDeps({
@@ -229,13 +237,13 @@ test('the update button shows the OpenCode 2 crossing as its own offer', async (
   assert.equal(status?.restoreCompatible, undefined);
 });
 
-test('while this release does not run OpenCode 2 the offer is shown but refused', async () => {
+test('a failed probe of a familiar release still needs the individual migration', async () => {
   installGen1();
-  _setCrossingDepsOverrides(readyDeps({ releaseSupportsGen2: () => false }));
-  const status = await gen1Status();
-  assert.deepEqual(status?.crossing, { toVersion: '2.6.4', available: false, reason: 'release_unsupported' });
-  await assert.rejects(startOpenCodeCrossing({ userId: 1, acks: undefined }), codeOf('CROSSING_UNAVAILABLE'));
-  assert.equal(liveVersion(binary()), '1.19.6');
+  fs.writeFileSync(binary(), GEN2);
+  _setCrossingDepsOverrides(readyDeps({ installedContract: async () => ({ verdict: 'failed', check: 'store' }) }));
+  const status = await gen1Status('3.0.0');
+  assert.deepEqual(status?.crossing, { toVersion: '3.0.0', available: true, reason: null });
+  await assert.rejects(startHarnessUpdate('opencode', { userId: 1 }), codeOf('CROSSING_UNAVAILABLE'));
 });
 
 test('without the nassaj-core bridge marker the crossing is refused before any change', async () => {
@@ -347,7 +355,7 @@ test('a message written while the crossing prepares stays live and does not stop
   installGen1();
   const member = writeMemberStore('1', '{"k":1}');
   const writer = new Database(member);
-  const write = (id: string) => writer.prepare('INSERT INTO session VALUES (?, ?)').run(id, 'x');
+  const write = (id: string) => writer.prepare('INSERT INTO session(id,title) VALUES (?, ?)').run(id, 'x');
   write('ses_wal'); // only in the WAL when the copy starts
   let calls = 0;
   _setSnapshotRuntimeOverrides({ ...w.rt,
@@ -409,7 +417,7 @@ test('I2: a failed crossing never replaces a converted store; the owner is offer
 /** The member keeps chatting on OpenCode 1. */
 function chatOnGen1(file: string, id: string): void {
   const db = new Database(file);
-  db.prepare('INSERT INTO session VALUES (?, ?)').run(id, 'x');
+  db.prepare('INSERT INTO session(id,title) VALUES (?, ?)').run(id, 'x');
   db.close();
 }
 
@@ -478,7 +486,7 @@ test('L1: a locked store is refused, not counted as converted; the restore works
   const { jobId, member, second } = await failedMoveWithNewerChat();
   const lock = new Database(second);
   lock.pragma('locking_mode = EXCLUSIVE');
-  lock.exec("INSERT INTO session VALUES ('ses_locked', 'x')");
+  lock.exec("INSERT INTO session(id,title) VALUES ('ses_locked', 'x')");
   try {
     await assertRefusedUntouched(jobId, member, second);
   } finally {
@@ -496,7 +504,7 @@ test('L1: a store locked between the confirmation and the lease is refused under
   const lock = new Database(second);
   _setSnapshotRuntimeOverrides({ ...w.rt, hasLiveSession: () => {
     lock.pragma('locking_mode = EXCLUSIVE');
-    lock.exec("INSERT OR IGNORE INTO session VALUES ('ses_locked', 'x')");
+    lock.exec("INSERT OR IGNORE INTO session(id,title) VALUES ('ses_locked', 'x')");
     return false;
   } });
   try {
@@ -561,10 +569,10 @@ test('N2: after a second crossing the first copy is still offered; the second ne
   const db = new Database(member);
   db.exec("INSERT INTO session_v2 VALUES ('ses_later')");
   db.close();
-  assert.equal(await restoreOffered(second, ([data]) => {
-    const { storeCount, alreadyMigrated } = (data as unknown as { facts: { storeCount: number; alreadyMigrated: number } }).facts;
-    assert.deepEqual([storeCount, alreadyMigrated], [0, 1]);
-  }), 'rolled_back');
+  const request = { harness: 'opencode', jobId: second, scope: 'binary+data', userId: 1, acks: undefined };
+  await assert.rejects(startManualRollback(request), codeOf('ROLLBACK_GENERATION_CHANGED'));
+  assert.equal(liveVersion(binary()), '2.6.4');
+  assert.ok(fs.readFileSync(member).includes('ses_later'));
   assert.deepEqual(asidesOf(member), [], 'its copy was already converted: nothing to gain, so nothing is replaced');
   assert.equal(offerOf().at(-1), first, 'the oldest offer holds the copy from before OpenCode 2');
   assert.equal(await restoreOffered(first), 'rolled_back');
@@ -862,4 +870,159 @@ test('rollback refuses both scopes when the server data home moved after crossin
     if (previous === undefined) delete process.env.XDG_DATA_HOME;
     else process.env.XDG_DATA_HOME = previous;
   }
+});
+
+test('a successful crossing covers its own pending migrations, never a later legacy store', async () => {
+  installGen1();
+  writeMemberStore('1', '{}');
+  await cross();
+  const job = await startHarnessUpdate('opencode', { userId: 1 });
+  await _awaitHarnessJob(job.jobId);
+  assert.equal(getHarnessUpdateJob(job.jobId)?.status, 'noop');
+  writeMemberStore('2', '{}');
+  await assert.rejects(startHarnessUpdate('opencode', { userId: 1 }), codeOf('CROSSING_UNAVAILABLE'));
+});
+
+test('a replacement at the same member path has no permission for a lazy migration', async () => {
+  installGen1();
+  const member = writeMemberStore('1', '{}');
+  await cross();
+  fs.renameSync(member, member + '.old');
+  writeMemberStore('1', '{}');
+  await assert.rejects(startHarnessUpdate('opencode', { userId: 1 }), codeOf('CROSSING_UNAVAILABLE'));
+});
+
+test('a new legacy message in the WAL needs a new backup even before checkpointing', async () => {
+  installGen1();
+  const member = writeMemberStore('1', '{}');
+  await cross();
+  const writer = new Database(member);
+  try {
+    writer.exec("INSERT INTO session(id,title) VALUES ('pending','new')");
+    await assert.rejects(startHarnessUpdate('opencode', { userId: 1 }), codeOf('CROSSING_UNAVAILABLE'));
+  } finally {
+    writer.close();
+  }
+});
+
+test('an unexpected WAL beside the SQLite backup cannot authorize a lazy migration', async () => {
+  installGen1();
+  writeMemberStore('1', '{}');
+  const dir = jobSnapshotDir(w.snapshotRoot, 'opencode', await cross());
+  const set = loadManifest(dir).stores!.sets.find((s) => s.storeId === 'opencode')!;
+  writeFixtureFile(path.join(dir, set.members[0].backupRel!) + '-wal', 'unexpected');
+  await assert.rejects(startHarnessUpdate('opencode', { userId: 1 }), codeOf('CROSSING_UNAVAILABLE'));
+});
+
+test('a migrated store appearing under the lease stops a stale historical restore before installation', async () => {
+  installGen1();
+  let installed = false;
+  _setSnapshotRuntimeOverrides({
+    ...w.rt,
+    hasLiveSession: () => { writeGen2Store('1'); return false; },
+    installCompatAsset: async () => { installed = true; },
+  });
+  await assert.rejects(startRestoreCompatible('opencode', { userId: 1, acks: undefined }), codeOf('RESTORE_COMPATIBLE_CROSSED'));
+  assert.equal(installed, false);
+});
+
+
+/** A real legacy schema with a completed crossing predating sourceIdentity. */
+async function historicalCopy() {
+  installGen1();
+  const file = writeLegacyStore(path.join(dataDir('1'), 'opencode.db'));
+  const dir = jobSnapshotDir(w.snapshotRoot, 'opencode', await cross());
+  const manifest = loadManifest(dir);
+  const set = manifest.stores!.sets.find((s) => s.storeId === 'opencode')!;
+  delete set.sourceIdentity;
+  writeManifest(dir, manifest);
+  return { file, backup: path.join(dir, set.members[0].backupRel!) };
+}
+
+test('unchanged historical SQLite backup still covers pending migration without source identity', async () => {
+  await historicalCopy();
+  const job = await startHarnessUpdate('opencode', { userId: 1 });
+  await _awaitHarnessJob(job.jobId);
+  assert.equal(getHarnessUpdateJob(job.jobId)?.status, 'noop');
+});
+
+test('re-copying stale bytes cannot renew historical permission after a member writes', async () => {
+  const { file, backup } = await historicalCopy();
+  const db = new Database(file);
+  db.exec("UPDATE session SET title='changed since migration'");
+  db.close();
+  fs.copyFileSync(backup, backup + '.new');
+  fs.renameSync(backup + '.new', backup);
+  await assert.rejects(startHarnessUpdate('opencode', { userId: 1 }), codeOf('CROSSING_UNAVAILABLE'));
+});
+
+test('historical comparison can read an intact pair without Linux descriptors', async () => {
+  const { file } = await historicalCopy();
+  assert.equal(await onWindowsComputer(() => hasOpenCodeStoreBackup(file, w.snapshotRoot)), true);
+});
+
+test('a symlink replacing a historical backup cannot authorize migration', async () => {
+  const { file, backup } = await historicalCopy();
+  fs.renameSync(backup, backup + '.original');
+  fs.symlinkSync(backup + '.original', backup);
+  assert.equal(hasOpenCodeStoreBackup(file, w.snapshotRoot), false);
+});
+
+for (const side of ['file', 'backup'] as const) {
+  test(`a hard link to the historical ${side} prevents migration on either platform`, async () => {
+    const files = await historicalCopy();
+    fs.linkSync(files[side], files[side] + '.link');
+    const covered = () => hasOpenCodeStoreBackup(files.file, w.snapshotRoot);
+    assert.equal(covered(), false);
+    assert.equal(await onWindowsComputer(covered), false);
+  });
+
+  test(`a historical store with a WAL on ${side} needs another migration`, async () => {
+    const files = await historicalCopy();
+    const db = new Database(files[side]);
+    try {
+      db.pragma('journal_mode = WAL');
+      db.exec("UPDATE session SET title='pending write'");
+      await assert.rejects(startHarnessUpdate('opencode', { userId: 1 }), codeOf('CROSSING_UNAVAILABLE'));
+    } finally {
+      db.close();
+    }
+  });
+}
+
+test('a partial legacy schema permits neither a historical restore nor lazy migration', async () => {
+  installGen1();
+  const file = writeMemberStore('1', '{}');
+  const db = new Database(file);
+  db.exec('DROP TABLE part');
+  db.close();
+  await assert.rejects(startRestoreCompatible('opencode', { userId: 1, acks: undefined }), codeOf('RESTORE_COMPATIBLE_CROSSED'));
+  const id = await cross();
+  await assert.rejects(startHarnessUpdate('opencode', { userId: 1 }), codeOf('CROSSING_UNAVAILABLE'));
+  await assert.rejects(startManualRollback({ harness: 'opencode', jobId: id, scope: 'binary', userId: 1, acks: undefined }),
+    codeOf('ROLLBACK_GENERATION_CHANGED'));
+});
+
+for (const [name, installedContract] of Object.entries({
+  unavailable: async () => ({ verdict: 'not_run', check: 'scratch' } as const),
+  verifiedStore: async () => ({ verdict: 'not_run', check: 'scratch', storeVerified: true } as const),
+  identity: async () => ({ verdict: 'failed', check: 'identity' } as const),
+  exception: async () => { throw new Error('probe exception'); },
+})) {
+  test(`the historical binary cannot replace an installation on inconclusive evidence: ${name}`, async () => {
+    installGen1();
+    _setCrossingDepsOverrides(readyDeps({ installedContract }));
+    await assert.rejects(startRestoreCompatible('opencode', { userId: 1, acks: undefined }), codeOf('RESTORE_COMPATIBLE_CROSSED'));
+  });
+}
+
+test('the ordinary path recognizes a verified store even when the loopback model is unavailable', async () => {
+  installGen1();
+  _setCrossingDepsOverrides(readyDeps({
+    installedContract: async () => ({ verdict: 'not_run', check: 'scratch', storeVerified: true }),
+  }));
+  assert.equal((await gen1Status())?.updatable, true);
+  const job = await startHarnessUpdate('opencode', { userId: 1 });
+  await _awaitHarnessJob(job.jobId);
+  assert.equal(getHarnessUpdateJob(job.jobId)?.status, 'succeeded');
 });

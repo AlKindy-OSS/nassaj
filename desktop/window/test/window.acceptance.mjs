@@ -21,7 +21,7 @@ import {
   checkDownloads, checkFileDialogs, checkNavigation, checkNewWindows, checkKeyboard, checkNoBridge, checkPermissions, checkSchemes, startRulePage,
 } from './rules.mjs';
 import { checkServer } from './server.mjs';
-import { DEBUG_PORT, EXTRA_CERTIFICATES, FOREIGN_PORT, LOG, PROFILE, Program, createResults, cut, kill, kinds, ours, powershell, until } from './session.mjs';
+import { DEBUG_PORT, EXTRA_CERTIFICATES, FOREIGN_PORT, LOG, PROFILE, Program, createResults, cut, elevationType, kill, kinds, ours, powershell, until } from './session.mjs';
 
 if (process.env.NASSAJ_DISPOSABLE_PROFILE !== '1') throw new Error('Set NASSAJ_DISPOSABLE_PROFILE=1 on a disposable machine');
 const [folder, userFolder, pictures] = process.argv.slice(2, 5).map((place) => path.resolve(place));
@@ -81,7 +81,7 @@ async function startsWithNativeText() {
   await windowWith(program.pid, 'Starting Nassaj'); // The launcher page is there, but has nothing to show yet.
   await shot('starting-en');
   const { info, hello } = launcher;
-  assert.deepEqual(hello, { type: 'hello', protocol: 1, language: 'en' });
+  assert.deepEqual(hello, { type: 'hello', protocol: 1, language: 'en', elevated: false });
   assert.equal(info.standIn, 'start');
   assert.deepEqual(info.options, ['--use-system-ca', '--use-env-proxy']);
   assert.deepEqual(info.env, { NODE_EXTRA_CA_CERTS: EXTRA_CERTIFICATES }, 'settings of the computer reached the launcher');
@@ -364,6 +364,15 @@ async function arabic() {
   return 'own text, question and hello in Arabic, laid out from right to left';
 }
 
+async function rights() {
+  await restart({ NASSAJ_TEST_RAISED: '' });
+  const type = await elevationType();
+  assert.equal(launcher.hello.elevated, type === 2);
+  await restart({ NASSAJ_TEST_RAISED: '1' });
+  assert.equal(launcher.hello.elevated, true);
+  return `Windows says type ${type}, hello says elevated: ${type === 2}`;
+}
+
 async function runtimeMissing() {
   const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'nassaj-missing-')), 'missing');
   fs.writeFileSync(marker, '');
@@ -434,6 +443,7 @@ const groups = {
     await check('browser processes', browserProcesses);
     await check('proxy', proxies);
     await check('Arabic', arabic);
+    await check('rights', rights);
     await check('WebView2 missing', runtimeMissing);
     await check('user build', userBuild);
   },

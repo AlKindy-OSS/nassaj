@@ -19,15 +19,15 @@ import path from 'node:path';
 
 import Database from 'better-sqlite3';
 
-import { copyFileHashed, fsyncPath, hashFile } from './durable-fs.js';
+import { copyFileHashed, fsyncPath, hashFile, sha256Text } from './durable-fs.js';
 import { snapshotError } from './errors.js';
 import type { StoreBackupRecord, StoreSet, StoreSetMember } from './manifest.js';
 import { assertNoStoreHolders } from './open-handles.js';
 import { ensurePrivateDir, PRIVATE_FILE_MODE } from './paths.js';
-import { storeCheckPaths, type StoreCoverage } from './store-backup.js';
+import { CODEX_STORE, OPENCODE_STORE, storeCheckPaths, type StoreCoverage } from './store-backup.js';
 
 /** Store kinds whose sets are SQLite databases (the rest are copied). */
-const SQLITE_STORE_IDS: ReadonlySet<string> = new Set(['codex', 'opencode']);
+const SQLITE_STORE_IDS: ReadonlySet<string> = new Set([CODEX_STORE.id, OPENCODE_STORE.id]);
 /** better-sqlite3 copies 100 pages per turn by default; its page count is a signed 32-bit integer. */
 const ALL_PAGES = 0x7fffffff;
 /** A locked rollback-journal database makes no progress: give up instead of retrying for ever. */
@@ -52,6 +52,18 @@ async function sqliteBackup(file: string, dest: string): Promise<{ sha256: strin
   fs.chmodSync(dest, PRIVATE_FILE_MODE);
   fsyncPath(dest);
   return hashFile(dest);
+}
+
+/**
+ * SQLite's WAL carries uncheckpointed writes. Opening a reader can create an empty WAL
+ * and rebuild shared memory, neither of which changes the durable content.
+ */
+export function sqliteSourceIdentity(file: string): string {
+  const main = fs.lstatSync(file, { bigint: true });
+  const wal = fs.lstatSync(file + '-wal', { bigint: true, throwIfNoEntry: false });
+  if (!main.isFile() || (wal && !wal.isFile())) throw snapshotError('SNAPSHOT_UNSAFE_ENTRY');
+  const identity = (s: fs.BigIntStats) => [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
+  return sha256Text([identity(main), wal && wal.size > 0n ? identity(wal) : ''].join('|'));
 }
 
 /** One database set: the main file through the backup API, sidecars recorded absent. */
@@ -90,10 +102,11 @@ export async function backupStoresWithSqliteApi(
   let totalBytes = 0;
   for (const set of cov.sets) {
     ensurePrivateDir(path.join(dest, 'stores', set.id));
+    const sourceIdentity = set.storeId === OPENCODE_STORE.id ? sqliteSourceIdentity(path.join(set.dir, set.base)) : undefined;
     const members = SQLITE_STORE_IDS.has(set.storeId) ? await backupDatabaseSet(set, dest) : copySet(set, dest);
     fsyncPath(path.join(dest, 'stores', set.id));
     totalBytes += members.reduce((sum, m) => sum + (m.present ? m.size : 0), 0);
-    sets.push({ ...set, members });
+    sets.push({ ...set, members, ...(sourceIdentity ? { sourceIdentity } : {}) });
   }
   return { coverage: cov.coverage, sets, preFingerprint: '', postFingerprint: null, totalBytes };
 }

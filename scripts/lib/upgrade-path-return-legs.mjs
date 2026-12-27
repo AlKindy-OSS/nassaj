@@ -45,10 +45,11 @@ export const RETURN_LEGS = Object.freeze([
 /**
  * Bounds (ms). faultMs covers the builds, the idle wait and the restart; settleMs is
  * how long the node may take after the fault to serve the previous version (or MANUAL);
- * discoveryMs outlasts the server's 5 min release-discovery cache.
+ * discoveryMs how long until it offers the good release: the sandbox node looks every
+ * GATE_DISCOVERY_TTL_MS, so a longer wait means that setting no longer works (T-2286).
  */
 export const RETURN_LIMITS = Object.freeze({
-    faultMs: 20 * 60 * 1000, settleMs: 5 * 60 * 1000, jobMs: 30 * 1000, discoveryMs: 6 * 60 * 1000, pollMs: 100,
+    faultMs: 20 * 60 * 1000, settleMs: 5 * 60 * 1000, jobMs: 30 * 1000, discoveryMs: 30 * 1000, pollMs: 100,
 });
 /** Two installed trees, the update's staged generations and a second update. */
 const RETURN_MIN_FREE_BYTES = 8 * 1024 ** 3;
@@ -194,6 +195,24 @@ async function leftoverRestartProblems({ http }, session) {
     return problems;
 }
 
+/**
+ * Ask until the node offers the release that was just published; `limits.discoveryMs` is the most it may take.
+ * @returns {Promise<{waitedMs?: number, failure?: object}>}
+ */
+export async function waitForOffer(discover, limits = RETURN_LIMITS, { sleep = realSleep, now = Date.now } = {}) {
+    const started = now();
+    for (;;) {
+        let problem = null;
+        try { await discover(); } catch (error) { problem = error.message; }
+        const waitedMs = now() - started;
+        if (!problem && waitedMs <= limits.discoveryMs) return { waitedMs };
+        if (waitedMs > limits.discoveryMs) {
+            return { failure: fail('return_good_release_not_offered', `${Math.round(waitedMs / 1000)}s after it was published: ${problem ?? 'offered too late'}`) };
+        }
+        await sleep(2000);
+    }
+}
+
 /** Publish a good newer release, wait until the node discovers it, and update to it. */
 async function updateToRepaired(node, session, limits) {
     const { http, ctx, layout } = node;
@@ -201,13 +220,9 @@ async function updateToRepaired(node, session, limits) {
     const commit = commitSyntheticRelease({ bare: ctx.bare, candidateCommit: ctx.failedFrom, version, parent: ctx.broken.commit });
     publishRelease(ctx.bare, { commit, tag: `v${version}` });
     const next = { version, commit };
-    const deadline = Date.now() + limits.discoveryMs;
-    for (;;) {
-        try { await discoverTarget(http, session.token, next); break; } catch (error) {
-            if (Date.now() > deadline) return fail('return_good_release_not_offered', error.message);
-            await realSleep(5000);
-        }
-    }
+    const offered = await waitForOffer(() => discoverTarget(http, session.token, next), limits);
+    if (offered.failure) return offered.failure;
+    node.timings.offeredMs = offered.waitedMs;
     const { json: health } = await http.request('/health');
     const updated = await driveUpdate({ ...node, ctx: { ...ctx, next }, fromPid: health.pid, timings: {} });
     if (!updated.ok) return fail('return_good_update_failed', `${updated.code}: ${updated.detail}`, { timeline: updated.timeline });

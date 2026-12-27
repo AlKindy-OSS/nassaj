@@ -28,6 +28,7 @@ import { decidingHooksText, hooksNotRunText, memberHookEvents } from '@/services
 import { withRelayTools } from '@/services/permission-parity/relay-tool-allowance.js';
 
 import type { CodexHookTrustEntry } from './codex-app-server-launch.js';
+import { classifyPeerClose, type CodexMemberOrigin, type MemberHook } from './codex-member-tools.js';
 import { CODEX_WEB_TOOLS } from './codex-web-search.js';
 
 export const CODEX_POLICY_CODES = Object.freeze({
@@ -76,6 +77,8 @@ export type CodexRunPolicyInput = {
   request: Request;
   /** Where cards go; absent when nobody can be asked, so an ask is a denial. */
   writer?: unknown;
+  /** Only an interactive, server-marked App Server launch provides this live origin. */
+  memberOrigin?: CodexMemberOrigin;
   /** Tells the member something about a chat that starts all the same. */
   notice?: (text: string) => void;
   /** Runs nobody can answer (`/btw`, a supervised role) use Claude's own "deny what would ask". */
@@ -99,6 +102,7 @@ export type CodexRunPolicy = {
   allowRelay?(server: string, toolNames: readonly string[]): void;
   /** Whether the hook allowed exactly this call of a member tool; true once per allowed call (T-2281). */
   consumeMemberApproval?(tool: string, turnId: string, input: unknown): boolean;
+  consumePeerClose?(run: NonNullable<ReturnType<CodexMemberOrigin['peerRun']>>, turnId: string, input: unknown): boolean;
   bindMemberTools?(server: string, toolNames: readonly string[]): void;
   /** Claude would stop nothing in this run, so it may fall back to the SDK before the turn. */
   unrestricted: boolean;
@@ -276,6 +280,11 @@ async function openRun(input: CodexRunPolicyInput, deps: LaunchDeps): Promise<Co
   };
   const turn = createCodexTurnPolicy({
     engine, ownerUserId: input.userId, writer: input.unattended ? undefined : input.writer, cardMs: hook.times.cardMs,
+    classifyPeerClose: (payload: MemberHook, sessionId: string | null) => {
+      if (input.transport !== 'app-server' || input.unattended || !input.memberOrigin
+        || memberNames.get(payload.tool_name) !== 'mcp__nassaj-sessions__control_sessions') return undefined;
+      return classifyPeerClose(input.memberOrigin, payload, sessionId, input.userId);
+    },
     onTurnStop: input.unattended ? undefined : (reason: string) => { stopping = stopTurn(reason); },
   });
   // S13c: runs nobody can answer (`/btw`, a supervised role) are Nassaj's own, not a chat of the member's.
@@ -300,6 +309,8 @@ async function openRun(input: CodexRunPolicyInput, deps: LaunchDeps): Promise<Co
     mode: engine.mode,
     consumeMemberApproval: (tool, turnId, input) => [...memberNames.keys()]
       .some((name) => name.endsWith(`__${tool}`) && turn.consumeApproval(name, turnId, input)),
+    consumePeerClose: (run, turnId, input) => [...memberNames].some(([name, alias]) =>
+      alias === 'mcp__nassaj-sessions__control_sessions' && turn.consumePeerClose(name, run, turnId, input)),
     bindMemberTools: (server, tools) => {
       if (tools.includes('control_sessions')) memberNames.set(`mcp__${server}__control_sessions`, 'mcp__nassaj-sessions__control_sessions');
       if (tools.includes('delegate_to_vendor')) memberNames.set(`mcp__${server}__delegate_to_vendor`, 'mcp__vendor-delegate__delegate_to_vendor');

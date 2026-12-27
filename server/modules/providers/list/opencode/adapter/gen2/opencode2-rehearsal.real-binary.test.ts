@@ -28,7 +28,6 @@ const skip = !BINARY || !fs.existsSync(BINARY) || !/^opencode\/[\w.-]+$/u.test(M
   ? 'set NASSAJ_TEST_REAL_OPENCODE2_BINARY and NASSAJ_TEST_OC2_FREE_MODEL to run' : false;
 
 const { initializeDatabase, closeConnection, sessionsDb } = await import('@/modules/database/index.js');
-const { installedVersionCache } = await import('../installed-version.js');
 const { OPENCODE_GEN2_ADAPTER } = await import('./index.js');
 const { OpenCodeSessionSynchronizer } = await import('../../opencode-session-synchronizer.provider.js');
 const { OpenCodeSessionsProvider } = await import('../../opencode-sessions.provider.js');
@@ -147,8 +146,6 @@ describe('ADR-268 S8b: rehearsal with the real 2.6.4 binary and a real free mode
     assert.ok(tables.includes('session_v2'), 'session_v2 exists');
     const sessionId = turn.events.find((event) => typeof event.sessionID === 'string')?.sessionID;
     assert.ok(sessionId, 'the turn reported a session id');
-    installedVersionCache.clear();
-    installedVersionCache.set('/opt/opencode|test', '2.6.4');
     await new OpenCodeSessionSynchronizer().synchronize();
     assert.ok(sessionsDb.getSessionById(sessionId), `${sessionId} is listed`);
     const history = await new OpenCodeSessionsProvider().fetchHistory(sessionId);

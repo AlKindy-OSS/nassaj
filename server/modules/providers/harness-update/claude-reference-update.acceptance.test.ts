@@ -96,6 +96,7 @@ const TOOLS: Tool[] = [
       const asset = path.join(w.root, 'release');
       writeFixtureFile(asset, 'opencode v2.6.7', 0o755);
       _setCrossingDepsOverrides({
+        installedContract: async () => ({ verdict: 'passed', check: null }),
         newestAsset: async () => fakeAsset(asset, '2.6.7'),
         installAsset: async ({ destPath }) => {
           fs.copyFileSync(asset, destPath);
@@ -114,6 +115,11 @@ function openConversations(store: string): Database.Database {
   const db = new Database(store);
   db.pragma('journal_mode = WAL');
   db.exec("CREATE TABLE message (text TEXT); INSERT INTO message VALUES ('before the update');");
+  if (store.endsWith('opencode.db')) {
+    db.exec('CREATE TABLE session_v2(id,parent_id,directory,title,time_created,time_updated);'
+      + 'CREATE TABLE session_message(id,session_id,time_created,time_updated,type,data);'
+      + 'CREATE TABLE session_part(ordinal,message_id,session_id,time_created,time_updated,data);');
+  }
   return db;
 }
 
@@ -216,7 +222,10 @@ async function ordinaryOpenCodeRun(): Promise<string> {
   return job.jobId;
 }
 
-const crossed = () => fs.writeFileSync(openCodeBinary(), 'opencode v2.6.4');
+const crossed = () => {
+  _setCrossingDepsOverrides({ installedContract: async () => ({ verdict: 'passed', check: null }) });
+  fs.writeFileSync(openCodeBinary(), 'opencode v2.6.4');
+};
 
 test('I3: an ordinary snapshot from before the crossing cannot be rolled back on OpenCode 2', async () => {
   const jobId = await ordinaryOpenCodeRun();
@@ -242,7 +251,6 @@ test('F4: an install that answers no version, with nothing from OpenCode 2 aroun
 test('F4: an install that answers no version is not rolled back under data OpenCode 2 converted', async () => {
   const jobId = await ordinaryOpenCodeRun();
   const db = openConversations(path.join(w.home, '.local', 'share', 'opencode', 'opencode.db'));
-  db.exec('CREATE TABLE session_v2 (id TEXT)');
   db.close();
   unreadable();
   await assert.rejects(goBack(jobId), codeOf('ROLLBACK_GENERATION_CHANGED'));

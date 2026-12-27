@@ -8,6 +8,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { parseJsonc } from '../../opencode-jsonc.js';
+
 const asObject = (value: unknown): Record<string, unknown> | null =>
   (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null);
 
@@ -30,11 +32,11 @@ export function configuredOpenCode2McpServers(configHome: string, inlineConfig?:
   const names = new Set<string>();
   for (const file of ['opencode.json', 'opencode.jsonc']) {
     try {
-      for (const name of mcpNamesOf(JSON.parse(fs.readFileSync(path.join(configHome, file), 'utf8')))) names.add(name);
-    } catch { /* absent or not plain JSON: nothing from it */ }
+      for (const name of mcpNamesOf(parseJsonc(fs.readFileSync(path.join(configHome, file), 'utf8')))) names.add(name);
+    } catch { /* absent or not JSONC: nothing from it */ }
   }
   try {
-    for (const name of mcpNamesOf(JSON.parse(inlineConfig ?? 'null'))) names.add(name);
+    for (const name of mcpNamesOf(parseJsonc(inlineConfig ?? 'null'))) names.add(name);
   } catch { /* not JSON: nothing */ }
   return [...names].sort();
 }

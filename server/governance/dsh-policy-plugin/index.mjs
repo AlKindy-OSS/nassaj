@@ -2,9 +2,8 @@
  * dsh-policy-plugin — the Nassaj-owned policy plugin of the DeepSeek Harness, on dsh's PUBLIC
  * tools contract only (T-2091, ADR-225; measured: __tests__/fixtures/t2091-stage0). Loaded from
  * the Nassaj --patch layer by relative path; index.mjs and package.json are sha256-pinned in
- * server/modules/providers/list/dsh/dsh-launch.js. package.json engines.dsh is enforced by dsh:
- * on an incompatible dsh this row is disabled, the handshake never comes and Nassaj refuses
- * the launch (P4). Uses node: imports and ctx only.
+ * server/modules/providers/list/dsh/dsh-launch.js. Nassaj checks capabilities at boot and
+ * refuses the launch if the required probes or handshake fail. Uses node: imports and ctx only.
  *
  * Every decision is the Nassaj server's, over fd 3 or a pipe on Windows (newline-delimited JSON):
  *  - boot probes, then hello: P1 the public functions exist (dsh_cap_tools_api); P2 a probe

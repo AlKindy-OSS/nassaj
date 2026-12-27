@@ -457,7 +457,9 @@ export type ChatWebSocketDependencies = {
    * Owner-only, once-only answer to a parity-harness question (dsh, OpenCode — ADR-226); false when
    * not one. An answer carrying updatedInput is a reject for OpenCode (a rewritten call, M11).
    */
-  resolveParityPermission?: (requestId: string, decision: { allow: boolean; updatedInput?: unknown; requesterUserId: unknown }) => boolean;
+  resolveParityPermission?: (requestId: string, decision: {
+    allow: boolean; updatedInput?: unknown; requesterUserId: unknown; requesterAuthKind: string | null;
+  }) => boolean;
   /** ADR-275 S12: the open prompts of the harnesses that mirror Claude (one session's, or all). */
   pendingParityPermissions?: (sessionId?: string) => Array<{ requestId: string; sessionId: string | null }>;
   /**
@@ -4153,6 +4155,8 @@ export function handleChatConnection(
         const senderUserId = toNumericUserId(presenceUserId);
         sendRawToThisSocket(await handleSessionSteerWithImages(data, {
           senderUserId,
+          interactive: mentionOriginForPrincipal(request.user) !== null,
+          sessionOwner: (sessionId) => databaseModule.participantsDb.resolveStrictSpawnOwnerUserId(sessionId),
           isWritable: (sessionId, userId) => Boolean(sessionId) && isSessionWritableByUser(sessionId, userId),
           getSessionProvider: (sessionId) => {
             const provider = databaseModule.sessionsDb.getSessionById(sessionId)?.provider;
@@ -4832,6 +4836,7 @@ export function handleChatConnection(
             const card = dependencies.pendingParityPermissions?.().find((entry) => entry.requestId === requestId);
             const parity = dependencies.resolveParityPermission?.(requestId, {
               allow: data.allow === true, updatedInput: data.updatedInput, requesterUserId: presenceUserId,
+              requesterAuthKind: typeof request.user?.authenticationKind === 'string' ? request.user.authenticationKind : null,
             }) === true;
             return parity ? { resolved: true, sessionId: card?.sessionId ?? null } : claude;
           };

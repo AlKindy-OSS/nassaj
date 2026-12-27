@@ -89,7 +89,7 @@ namespace Nassaj
                 ShowLauncherStopped();
                 return;
             }
-            launcher.Send(new { type = "hello", protocol = 1, language = Words.Language });
+            launcher.Send(new { type = "hello", protocol = 1, language = Words.Language, elevated = Rights.AreRaised });
             Follow(launcher);
         }
 

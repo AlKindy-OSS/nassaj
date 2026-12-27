@@ -180,7 +180,7 @@ function dependencies(): Record<string, unknown> {
 }
 const approvals = new Set<string>();
 
-function connect(userId: number, overrides: Record<string, unknown> = {}) {
+function connect(userId: number, overrides: Record<string, unknown> = {}, authenticationKind = 'session') {
   const frames: Frame[] = [];
   let onMessage: (raw: unknown) => Promise<void> = async () => {};
   const socket = {
@@ -189,7 +189,7 @@ function connect(userId: number, overrides: Record<string, unknown> = {}) {
     on: (event: string, callback: typeof onMessage) => { if (event === 'message') onMessage = callback; },
     close: () => undefined,
   };
-  const principal = { id: userId, role: 'user', authenticationKind: 'session', authorizationGeneration: 1 };
+  const principal = { id: userId, role: 'user', authenticationKind, authorizationGeneration: 1 };
   handleChatConnection(socket as never, { user: principal } as never, { ...dependencies(), ...overrides } as never);
   return {
     frames,
@@ -536,6 +536,27 @@ function openParityQuestion(provider: 'dsh' | 'opencode', ownerUserId: number) {
     : requestParityPermission({ ...ask, provider: 'opencode' } as never);
   return { requestId: cards[0].requestId as string, settled };
 }
+
+test('B-2268: only a signed-in starter answers the close card, regardless of client-supplied identity', async () => {
+  reset();
+  const cards: Frame[] = [];
+  const settled = requestParityPermission({
+    provider: 'codex', runId: 'peer-close', sessionId: 'chat', toolName: 'mcp__nassaj_relay__control_sessions',
+    ownerUserId: MEMBER_A, input: { action: 'close', session_ids: ['one'] }, requireInteractiveOwner: true,
+    writer: { send: (frame: Frame) => cards.push(frame) }, timeoutMs: 4000,
+  });
+  const answer = { type: 'claude-permission-response', requestId: cards[0].requestId, allow: true,
+    requesterUserId: MEMBER_A, requesterAuthKind: 'session' };
+  await connect(MEMBER_B).send(answer);
+  await connect(MEMBER_A, {}, 'api_key').send(answer);
+  assert.equal(cards[0].externalIdentity, true);
+  assert.equal(cards[0].starterUserId, MEMBER_A);
+  assert.equal(resolveParityPermission(answer.requestId, { allow: true, requesterUserId: MEMBER_A }), false);
+  const owner = connect(MEMBER_A, {}, 'device_session');
+  await owner.send({ ...answer, commandId: 'human-close' });
+  assert.equal(await settled, 'allow');
+  assert.equal(owner.receipts()[0].status, 'applied');
+});
 
 for (const provider of ['dsh', 'opencode'] as const) {
   test(`ADR-226: a ${provider} approval with commandId resolves once; a resend is duplicate`,

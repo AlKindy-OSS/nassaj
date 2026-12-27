@@ -1,11 +1,4 @@
-/**
- * ADR-268 §2: the generation-aware OpenCode adapter seam. The generation is the parsed major
- * of the installed binary's own `--version` (read by the B-2078 version gate); this selector
- * is the only place that branches on it. Each concern is its own module per generation, and
- * every generation emits the same internal event and row shapes.
- *
- * Only a known generation can select a launch plan.
- */
+/** ADR-269: OpenCode uses the V2 protocol after a functional admission check. */
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import type { EventEmitter } from 'node:events';
 import type { Readable } from 'node:stream';
@@ -18,11 +11,6 @@ import type {
   OpenCodeParityPrepared, ParityTurnInput, prepareOpenCodeParityTurn, startParityTurnWith,
 } from '../opencode-parity-runtime.js';
 import type { createOpenCodeStderrReader, resolveOpenCodePermissionParity } from '../opencode-run-permissions.js';
-
-import { OPENCODE_GEN2_ADAPTER } from './gen2/index.js';
-
-/** The highest OpenCode major this release launches. */
-export const OPENCODE_SUPPORTED_MAJOR = 2;
 
 /** The `run` argv inputs a launch needs. */
 export type OpenCodeRunArgsInput = {
@@ -49,6 +37,7 @@ export interface OpenCodeTurnProcess extends EventEmitter {
 /** One turn's process start: the spawn, the binary, argv, env and the parity side. */
 export type OpenCodeSpawnTurnInput = {
   spawn: OpenCodeSpawn;
+  current?: () => boolean;
   binary: string;
   /** From `buildRunArgs`. */
   args: string[];
@@ -65,6 +54,8 @@ export type OpenCodeStartedTurn = { process: OpenCodeTurnProcess; parityTurn: Re
 export interface OpenCodeLaunch {
   /** ADR-280: this generation's plugin can add the session relay to OpenCode in memory. */
   readonly offersRelay: boolean;
+  /** The plugin acknowledges the relay separately from the initial hello. */
+  readonly requiresRelayAck?: boolean;
   buildRunArgs(input: OpenCodeRunArgsInput): string[];
   /** Throws when argv carries a flag that bypasses the parity plugin. */
   assertArgsAllowed(args: readonly string[]): void;
@@ -124,7 +115,7 @@ export interface OpenCodeStore {
    * ADR-268 §5: throws (code `opencode_store_ahead_of_binary`) when the turn's store was
    * migrated by a newer OpenCode than this generation; a missing store is fine.
    */
-  assertTurnStore(dbPath: string): void;
+  assertTurnStore(dbPath: string): Promise<void>;
 }
 
 /** Removing one conversation from the member's store with the CLI (ADR-241 D11). */
@@ -136,7 +127,7 @@ export interface OpenCodeSessionDelete {
 }
 
 /** One member's credential target: their OpenCode data dir, the binary, the provider id. */
-export type OpenCodeCredentialTarget = { dataHome: string; binary: string | null; target: string };
+export type OpenCodeCredentialTarget = { dataHome: string; binary: string | null; target: string; beforeCall?: (dir: string) => Promise<void> };
 
 /**
  * The member's provider keys (ADR-268 §4), per generation through `openCodeCredentialsFor`
@@ -159,10 +150,4 @@ export interface OpenCodeAdapter {
   readonly permissions: OpenCodePermissions;
   readonly store: OpenCodeStore;
   readonly sessionDelete: OpenCodeSessionDelete;
-}
-
-/** Select the installed generation, refusing unknown or unsupported versions. */
-export function openCodeAdapterFor(major: number | null): OpenCodeAdapter | null {
-  if (major === OPENCODE_SUPPORTED_MAJOR) return OPENCODE_GEN2_ADAPTER;
-  return null;
 }

@@ -89,17 +89,42 @@ PromptInputBody.displayName = 'PromptInputBody';
 export const PromptInputTextarea = React.forwardRef<
   HTMLTextAreaElement,
   React.TextareaHTMLAttributes<HTMLTextAreaElement>
->(({ className, ...props }, ref) => (
-  <textarea
-    ref={ref}
-    data-slot="prompt-input-textarea"
-    className={cn(
-      'chat-input-placeholder block max-h-[40vh] w-full resize-none overflow-y-auto bg-transparent px-4 py-2 text-sm leading-6 text-foreground placeholder-muted-foreground/50 focus:outline-none sm:max-h-[300px]',
-      className
-    )}
-    {...props}
-  />
-));
+>(({ className, ...props }, ref) => {
+  const textareaRef = React.useRef<HTMLTextAreaElement>(null);
+  React.useImperativeHandle(ref, () => textareaRef.current!, []);
+  // Shrinking the textarea can leave its last line below the fold
+  // until the next keystroke. Never jump to the end while editing earlier text.
+  React.useEffect(() => {
+    const field = textareaRef.current;
+    if (!field || typeof ResizeObserver === 'undefined') return;
+    let height = field.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const previous = height;
+      height = field.clientHeight;
+      if (height >= previous || document.activeElement !== field) return;
+      if (field.selectionStart === field.value.length) field.scrollTop = field.scrollHeight;
+    });
+    observer.observe(field);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <textarea
+      ref={textareaRef}
+      data-slot="prompt-input-textarea"
+      className={cn(
+        // 40vh alone can include the keyboard. In short landscape keep at
+        // least one line (leading-6 + py-2), reserving 11rem for header,
+        // toolbar, status and padding. Retain the desktop 300px ceiling.
+        '[--prompt-space:min(100vh,var(--vv-height,100vh))] sm:[--prompt-limit:300px]',
+        'max-h-[min(var(--prompt-limit,40vh),clamp(2.5rem,calc(var(--prompt-space)-11rem),calc(var(--prompt-space)*0.4)))]',
+        'chat-input-placeholder block w-full resize-none overflow-y-auto bg-transparent px-4 py-2 text-sm leading-6 text-foreground placeholder-muted-foreground/50 focus:outline-none',
+        className
+      )}
+      {...props}
+    />
+  );
+});
 PromptInputTextarea.displayName = 'PromptInputTextarea';
 
 /* ─── PromptInputFooter ──────────────────────────────────────────── */

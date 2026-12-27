@@ -1,5 +1,5 @@
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 import i18n from '../../i18n/config.js';
 import ar from '../../i18n/locales/ar/chat.json';
@@ -25,10 +25,33 @@ describe('SteerComposerNote', () => {
   it('the Arabic line is the owner-approved wording', () => {
     expect(ar.steer.composerNote).toBe('يُنفَّذ باسم {{starter}}');
   });
+
+  it.each(['en', 'ar'])('announces a cancellable send without stealing composer focus (%s)', async (lang) => {
+    await i18n.changeLanguage(lang);
+    const copy = lang === 'ar' ? ar.steer : en.steer;
+    const cancel = vi.fn();
+    const note = (status: null | 'waiting' | 'cancelled') => <>
+      <SteerComposerNote starterName={null} peerSendStatus={status} onCancel={cancel} />
+      <textarea defaultValue="راجع الرد" />
+    </>;
+    const view = render(note(null));
+    const input = screen.getByRole('textbox');
+    input.focus();
+    view.rerender(note('waiting'));
+    expect(document.activeElement).toBe(input);
+    expect(screen.getByRole('status').textContent).toBe(copy.peerWaiting);
+    fireEvent.click(screen.getByRole('button', { name: copy.cancelPeerSend }));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    view.rerender(note('cancelled'));
+    expect(screen.getByRole('status').textContent).toBe(copy.peerCancelled);
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(input.textContent).toBe('راجع الرد');
+  });
 });
 
 /** Every refusal the server can send has a plain message in both languages. */
 const REJECT_CODES: Record<SteerRejectCode, true> = {
+  peer_turn_active: true,
   invalid_request: true, not_writable: true, steer_unsupported: true, turn_not_active: true,
   starter_unknown: true, plan_mode: true, steer_unavailable: true,
   steer_not_consented: true, steer_rate_limited: true,

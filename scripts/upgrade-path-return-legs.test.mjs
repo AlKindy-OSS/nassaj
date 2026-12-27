@@ -16,8 +16,8 @@ import { git } from './lib/upgrade-path-gate-git.mjs';
 import {
     LEGS, RETURN_ONLY, RETURN_SELECTIONS, decideUpgradePath, formatUpgradePathReport, runReturnLegsOnly,
 } from './lib/upgrade-path-gate.mjs';
-import { npmShimScript } from './lib/upgrade-path-leaves-node.mjs';
-import { RETURN_LEGS, databaseDigest, manualPageProblems, waitForFault } from './lib/upgrade-path-return-legs.mjs';
+import { GATE_DISCOVERY_TTL_MS, npmShimScript } from './lib/upgrade-path-leaves-node.mjs';
+import { RETURN_LEGS, databaseDigest, manualPageProblems, waitForFault, waitForOffer } from './lib/upgrade-path-return-legs.mjs';
 import { FAULT_SOURCE_FILE, commitSyntheticRelease, injectFault, publishRelease } from './lib/upgrade-path-synthetic-release.mjs';
 import { parseArgs } from './release-upgrade-path-gate.mjs';
 
@@ -216,4 +216,20 @@ test('runReturnLegsOnly runs the selected legs from the previous release to cand
     assert.deepEqual(all.only, IDS);
     assert.equal(decideUpgradePath(all).verdict, 'pass');
     assert.deepEqual((await runReturnLegsOnly({ ...options, only: IDS[1] })).only, [IDS[1]]);
+});
+
+test('T-2286: the repaired release must be offered within 30 s of being published', async () => {
+    const clock = { at: 0 };
+    const options = { now: () => clock.at, sleep: async (ms) => { clock.at += ms; } };
+    const offeredAt = ms => async () => { if (clock.at < ms) throw new Error('still the old list'); };
+    assert.deepEqual(await waitForOffer(offeredAt(6000), undefined, options), { waitedMs: 6000 });
+    clock.at = 0;
+    const late = await waitForOffer(offeredAt(300_000), undefined, options);
+    assert.equal(late.failure.code, 'return_good_release_not_offered');
+    assert.match(late.failure.detail, /still the old list/);
+    assert.ok(clock.at < 40_000, 'it gives up shortly after the limit');
+    clock.at = 0;
+    const slowAnswer = async () => { clock.at += 45_000; };
+    assert.match((await waitForOffer(slowAnswer, undefined, options)).failure.detail, /offered too late/);
+    assert.ok(GATE_DISCOVERY_TTL_MS <= 5000);
 });

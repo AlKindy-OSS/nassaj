@@ -18,7 +18,7 @@
 import fs from 'node:fs';
 
 import { parseVersionOutput, type HarnessDescriptor } from './descriptors.js';
-import { crossingDataRestoreRecord } from './opencode-crossing/crossing-rollback.js';
+import { assertCrossingRollbackScope, crossingDataRestoreRecord } from './opencode-crossing/crossing-rollback.js';
 import { restoreBinary } from './snapshot/binary-snapshot.js';
 import { hashFile } from './snapshot/durable-fs.js';
 import {
@@ -125,6 +125,7 @@ export async function completeRestore(
   try {
     m = restoreData(rt, dir, m, kind);
     if (!m.binary) throw new Error('snapshot has no binary record');
+    if (kind === 'manual' && m.kind === 'crossing') assertCrossingRollbackScope(m, 'binary', rt.home);
     restoreBinary(m.binary, dir, m.jobId, rt.snapshotRoot);
     await assertRestoredIdentity(rt, d, m);
     m = transitionManifest(dir, settleRestoreRecord(dir, m), 'rolled_back', rt.now());

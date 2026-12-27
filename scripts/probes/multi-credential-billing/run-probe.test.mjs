@@ -75,7 +75,8 @@ function makeFakes({ wrongPayer = '', failLogout = false, hang = false } = {}) {
   };
   const has = (name) => fs.existsSync(path.join(fakes, name));
   const logouts = () => (has('logouts') ? fs.readFileSync(path.join(fakes, 'logouts'), 'utf8').length : 0);
-  return { env, has, logouts, remove: () => fs.rmSync(fakes, { recursive: true, force: true }) };
+  const paidWithKeys = () => has('paid-claude') ? fs.readFileSync(path.join(fakes, 'paid-claude'), 'utf8') : '';
+  return { env, has, logouts, paidWithKeys, remove: () => fs.rmSync(fakes, { recursive: true, force: true }) };
 }
 
 function rehearse({ args = [], input = '', ...options } = {}) {
@@ -85,6 +86,7 @@ function rehearse({ args = [], input = '', ...options } = {}) {
   const result = {
     status: run.status, text: run.stdout + run.stderr, last: run.stdout.trim().split('\n').slice(-2).join('\n'),
     logouts: fakes.logouts(), touchedReal: fakes.has('launcher-used') || fakes.has('real-config'),
+    paidWithKeys: fakes.paidWithKeys(),
   };
   fakes.remove();
   return result;
@@ -113,12 +115,17 @@ test('fails when the other account paid', () => {
   assert.match(last, /^النتيجة: لم ينجح الفحص\. راجع: codex: shared by B\./);
 });
 
-test('says which key a key harness was sent', () => {
-  const { status, text } = rehearse({ args: ['--harness', 'glm'], input: 'A-secret-token-glm\nB-secret-token-glm\nglm-model\n' });
-  assert.equal(status, 0, text);
-  assert.match(text, /PASS +glm \| second key \| should bill B \| key sent: B, accepted by the vendor/);
-  assert.doesNotMatch(text, /secret-token/);
-});
+for (const vendor of ['glm', 'kimi', 'deepseek']) {
+  test(`${vendor}: both selected keys reach the CLI in order, without exposing their values`, () => {
+    const input = `A-secret-token-${vendor}\nB-secret-token-${vendor}\n${vendor}-model\n`;
+    const { status, text, paidWithKeys } = rehearse({ args: ['--harness', vendor], input });
+    assert.equal(status, 0, text);
+    assert.equal(paidWithKeys, 'AB');
+    assert.ok(text.includes(`${vendor} | first key | should bill A | key sent: A, accepted by the vendor`));
+    assert.ok(text.includes(`${vendor} | second key | should bill B | key sent: B, accepted by the vendor`));
+    assert.doesNotMatch(text, /secret-token/);
+  });
+}
 
 test('says which logins it could not end', () => {
   const before = leftovers();

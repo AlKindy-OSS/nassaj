@@ -229,7 +229,7 @@ test('B-377: an entry with no `type` is treated as ours (legacy records)', async
 });
 
 test('unsupported installation refuses both writes without changing the rollback copy', async (t) => {
-  const refusal = Object.assign(new Error('upgrade required'), { code: 'opencode_major_unsupported' });
+  const refusal = Object.assign(new Error('incompatible runtime'), { code: 'opencode_runtime_incompatible' });
   t.mock.module(new URL('./opencode-version-gate.js', import.meta.url).href, {
     namedExports: { resolveOpenCodeAdapter: async () => ({ adapter: null, refusal }) },
   });
