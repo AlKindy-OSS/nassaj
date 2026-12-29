@@ -3,7 +3,7 @@
  *  - «جلستان بوضعين مختلفين تتراسلان مباشرة» (D1),
  *  - «أوقف جلسة كانت تنتظر رداً، فيصل الرد وتكمل» (D2),
  *  - «رسالة بطيئة لا تؤخر رسائل غيرها» (dispatcher slots).
- * The seven R1a tests of section 11, over the real repository, intake, park, delivery
+ * The R1a tests of section 11, over the real repository, intake, park, delivery
  * ledger and proof scan; only the CLI turn is simulated (the row shape CLI 2.1.306 wrote).
  */
 
@@ -60,26 +60,35 @@ function dispatcher() {
   }), now: () => now });
 }
 
-function send(from: string, to: string, mode = 'bypassPermissions', userId = world.alice) {
+function send(from: string, to: string, parent?: PeerMessageRow, mode = 'bypassPermissions', userId = world.alice) {
   now += 1;
   const run = createPeerRunState({ activeMemberCount: 2, userId, sessionId: from, permissionMode: mode });
+  if (parent?.from_session_id === to) {
+    run.replyParents.set(to, { parentId: parent.id, chainId: parent.chain_id });
+  } else if (parent) {
+    // A turn answering someone else still carries its original parent when contacting a third session.
+    run.parentId = parent.id;
+    run.chainId = parent.chain_id;
+  }
   return enqueuePeerMessage({ run, senderSessionId: from, senderAgentId: null, targetSessionId: to,
-    message: 'hello', summary: null, hop: 1, notifyWhenIdle: false });
+    message: 'hello', summary: null, hop: parent ? parent.hop + 1 : 1, notifyWhenIdle: false });
 }
 
-function queued(from: string, to: string): string {
-  const sent = send(from, to);
+function queued(from: string, to: string, parent?: PeerMessageRow): string {
+  const sent = send(from, to, parent);
   assert.equal(sent.status, 'queued', sent.text);
   return sent.id!;
 }
 
 const row = (id: string) => peerMessagesDb.get(id)!;
 
-/** b asks a something and it is delivered: from now on a message a → b is a reply. */
-async function bAsksA(): Promise<void> {
-  queued(world.b, world.a);
+/** Return the delivered question so a reply can reference it. */
+async function bAsksA(): Promise<PeerMessageRow> {
+  const id = queued(world.b, world.a);
   await dispatcher().tick();
   turns = [];
+  assert.equal(row(id).state, 'delivered');
+  return row(id);
 }
 
 async function waitFor(check: () => boolean, ms = 3000): Promise<void> {
@@ -111,7 +120,7 @@ test('1. owner: two sessions in different modes message directly; the turn runs 
       getConnection().prepare('DELETE FROM peer_messages').run();
       peerMessagesDb.setSessionMode(world.b, world.alice, targetMode, now);
       turns = [];
-      const sent = send(world.a, world.b, senderMode);
+      const sent = send(world.a, world.b, undefined, senderMode);
       assert.equal(sent.status, 'queued', `${senderMode} → ${targetMode}: ${sent.text}`);
       await dispatcher().tick();
       assert.equal(row(sent.id!).state, 'delivered', `${senderMode} → ${targetMode}`);
@@ -138,10 +147,10 @@ test('2. a target with no recorded mode runs in the asking mode, never bypass', 
 
 for (const restarted of [false, true]) {
   test(`3. owner: I stop a session that awaits a reply; the reply wakes it after ~60 s${restarted ? ', also after a restart' : ''}`, async () => {
-    await bAsksA();
+    const question = await bAsksA();
     parkPeerRowsAfterHumanStop(world.b);
     const stoppedAt = now;
-    const sent = send(world.a, world.b);
+    const sent = send(world.a, world.b, question);
     assert.match(sent.text, /^SUCCESS .*stopped.*reply.*about a minute/u);
     const d = restarted ? restart() : dispatcher();
     await d.tick();
@@ -163,19 +172,61 @@ for (const restarted of [false, true]) {
   });
 }
 
+for (const kind of ['independent messages', 'a message answering another session']) {
+  test(`ADR-280 D2: after earlier contact, ${kind} cannot wake a stopped session`, async () => {
+    const question = await bAsksA();
+    const other = queued(world.d, world.a);
+    await dispatcher().tick();
+    turns = [];
+    parkPeerRowsAfterHumanStop(world.b);
+    const stoppedAt = now;
+
+    const unrelated = kind === 'independent messages'
+      ? [send(world.a, world.b), send(world.a, world.b)]
+      : [send(world.a, world.b, row(other))];
+    const ids = unrelated.map((sent) => {
+      assert.equal(sent.status, 'queued', sent.text);
+      return sent.id!;
+    });
+    assert.deepEqual(ids.map((id) => row(id).parent_id), kind === 'independent messages' ? [null, null] : [other]);
+    assert.equal(new Set(ids.map((id) => row(id).chain_id)).size, ids.length);
+    const reply = queued(world.a, world.b, question);
+    assert.equal(row(reply).parent_id, question.id);
+
+    const d = restart();
+    now = stoppedAt + 59_999;
+    await d.tick();
+    assert.deepEqual(turns, []);
+    now = stoppedAt + 60_000;
+    await d.tick();
+    assert.deepEqual(turns.map((turn) => turn.id), [reply]);
+    assert.equal(row(reply).state, 'delivered');
+    for (const sent of unrelated) {
+      assert.match(sent.text, /not a reply.*held, not delivered/u);
+      assert.deepEqual([row(sent.id!).state, row(sent.id!).cause], ['queued', 'parked_after_stop']);
+    }
+  });
+}
+
 test('3b. a reply already waiting at the Stop, or queued behind a held message, still wakes the session', async () => {
-  await bAsksA();
+  const question = await bAsksA();
   const unasked = queued(world.d, world.b); // older than the reply: it must not block it
-  const reply = queued(world.a, world.b);
+  const independent = queued(world.a, world.b);
+  assert.equal(row(independent).parent_id, null);
+  assert.notEqual(row(independent).chain_id, question.chain_id);
+  const reply = queued(world.a, world.b, question);
   parkPeerRowsAfterHumanStop(world.b);
+  assert.deepEqual([row(independent).state, row(independent).cause], ['queued', 'parked_after_stop']);
   assert.equal(row(unasked).cause, 'parked_after_stop');
   now += 60_000;
   await dispatcher().tick();
   assert.deepEqual([row(unasked).state, row(reply).state], ['queued', 'delivered']);
+  assert.deepEqual([row(independent).state, row(independent).cause], ['queued', 'parked_after_stop']);
+  assert.deepEqual(turns.map((turn) => turn.id), [reply]);
 });
 
 test('qa: a row held by a Stop in front of a newer reply does not stop the reply waking the session', async () => {
-  await bAsksA();
+  const question = await bAsksA();
   const held = queued(world.d, world.b);
   onTurn = async (_row, turn) => {
     turn.consumed = true;
@@ -187,7 +238,7 @@ test('qa: a row held by a Stop in front of a newer reply does not stop the reply
   assert.equal(row(held).cause, 'parked_after_stop');
   onTurn = deliver;
   turns = [];
-  const replies = [queued(world.a, world.b), queued(world.a, world.b)];
+  const replies = [queued(world.a, world.b, question), queued(world.a, world.b, question)];
   now += 60_000;
   const d = restart();
   await d.tick();
@@ -211,18 +262,20 @@ test('qa: held rows still count toward the per-target queue cap and the loop gua
 });
 
 test('3c. only a recent, admitted message makes an answer a reply', async () => {
-  await bAsksA();
+  const question = await bAsksA();
   now += 73 * 60 * 60 * 1000;
   parkPeerRowsAfterHumanStop(world.b);
-  const late = queued(world.a, world.b);
+  const late = queued(world.a, world.b, question);
   now += 61_000;
   await dispatcher().tick();
   assert.equal(row(late).cause, 'parked_after_stop', 'asked more than 72 hours ago');
 
   resetPeerRelayForTests({ canReadSession: () => true, now: () => now, platformMode: () => true });
-  assert.equal(send(world.b, world.c).status, 'refused');
+  const refused = send(world.b, world.c);
+  assert.equal(refused.status, 'refused');
+  assert.ok(refused.id);
   resetPeerRelayForTests({ canReadSession: () => true, now: () => now });
-  const sent = send(world.c, world.b, 'bypassPermissions', world.bob);
+  const sent = send(world.c, world.b, row(refused.id), 'bypassPermissions', world.bob);
   now += 61_000;
   await dispatcher().tick();
   assert.equal(row(sent.id!).cause, 'parked_after_stop', 'a refused question asks nothing');
@@ -240,10 +293,10 @@ test('4. an unasked message to a stopped session, and any message to a closed on
   await dispatcher().tick();
   assert.equal(row(sent.id!).state, 'delivered', 'a member wrote there');
 
-  queued(world.d, world.a);
+  const question = queued(world.d, world.a);
   await dispatcher().tick(); // d asked a
   closedSessionsDb.closeSession(world.d, world.alice);
-  const toClosed = send(world.a, world.d); // even a reply
+  const toClosed = send(world.a, world.d, row(question)); // even a reply
   assert.match(toClosed.text, /closed.*held, not delivered/u);
   now += 10 * 60_000;
   await dispatcher().tick();
@@ -252,8 +305,8 @@ test('4. an unasked message to a stopped session, and any message to a closed on
 
 for (const isReply of [false, true]) {
   test(`5. a message being processed at the Stop never reruns by itself (${isReply ? 'a reply' : 'unasked'})`, async () => {
-    if (isReply) await bAsksA();
-    const id = queued(world.a, world.b);
+    const question = isReply ? await bAsksA() : undefined;
+    const id = queued(world.a, world.b, question);
     let stop: () => void = () => undefined;
     onTurn = (_row, turn) => new Promise((resolve) => {
       turn.consumed = true; // the turn started; the CLI is killed before it writes the proof
@@ -279,8 +332,8 @@ for (const isReply of [false, true]) {
 }
 
 test('5b. the server dies while the stopped message was in flight: the boot repair holds it', async () => {
-  await bAsksA();
-  const id = queued(world.a, world.b);
+  const question = await bAsksA();
+  const id = queued(world.a, world.b, question);
   assert.equal(peerMessagesDb.claim(id, now, 0), true);
   fs.writeFileSync(world.transcript(world.b), '{}\n');
   now += 1_000;
@@ -292,9 +345,9 @@ test('5b. the server dies while the stopped message was in flight: the boot repa
 });
 
 test('5c. a wake that failed on its own (no new Stop) is retried like any delivery, not held', async () => {
-  await bAsksA();
+  const question = await bAsksA();
   parkPeerRowsAfterHumanStop(world.b);
-  const id = queued(world.a, world.b);
+  const id = queued(world.a, world.b, question);
   now += 60_000;
   onTurn = () => ({ started: false, code: 'not_started', permanent: false });
   await dispatcher().tick();

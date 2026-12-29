@@ -87,14 +87,16 @@ function restart() {
   return next;
 }
 
-function send(from: string, to: string, message = 'hello', userId = world.alice) {
+function send(from: string, to: string, message = 'hello', userId = world.alice, parent?: PeerMessageRow) {
   now += 1;
   const run = createPeerRunState({ activeMemberCount: 2, userId, sessionId: from, permissionMode: 'bypassPermissions' });
   run.foreignSenders = () => [];
-  return enqueuePeerMessage({ run, senderSessionId: from, senderAgentId: null, targetSessionId: to, message, summary: null, hop: 1, notifyWhenIdle: false });
+  if (parent) run.replyParents.set(parent.from_session_id, { parentId: parent.id, chainId: parent.chain_id });
+  return enqueuePeerMessage({ run, senderSessionId: from, senderAgentId: null, targetSessionId: to,
+    message, summary: null, hop: parent ? parent.hop + 1 : 1, notifyWhenIdle: false });
 }
-function queued(from: string, to: string, message?: string): string {
-  const sent = send(from, to, message);
+function queued(from: string, to: string, message?: string, parent?: PeerMessageRow): string {
+  const sent = send(from, to, message, world.alice, parent);
   assert.equal(sent.status, 'queued', sent.text);
   return sent.id!;
 }
@@ -392,9 +394,11 @@ test('T-2289: an unlimited turn survives a restart and a shorter setting until i
 });
 
 test('owner: I stop a session that waits for an answer; the answer wakes it after a minute, not before, also after a restart', async () => {
-  queued(AGY, world.a, 'a question');
+  const question = queued(AGY, world.a, 'a question');
+  await drain();
+  assert.equal(row(question).state, 'delivered');
   parkPeerRowsAfterHumanStop(AGY);
-  const reply = queued(world.a, AGY, 'the reply');
+  const reply = queued(world.a, AGY, 'the reply', row(question));
   await drain(restart());
   now += 58_000;
   await drain(restart());

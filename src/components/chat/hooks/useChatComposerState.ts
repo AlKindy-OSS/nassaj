@@ -21,6 +21,8 @@ import { describeAttachmentUploadFailure } from '../../../utils/attachmentUpload
 import {
   describeChatUploadFailure,
   IMAGE_FRAME_CHECK_HEADERS,
+  postChatUpload,
+  uploadTimeLimitMs,
   uploadChatImages,
   type AttachmentSendStatus,
   type AttachmentSendStep,
@@ -44,7 +46,14 @@ import { useInternalSessionChatCapability } from '../../../stores/serverCapabili
 import { DEFAULT_EFFORT_MODE, effortModes } from '../constants/thinkingModes';
 import { grantClaudeToolPermission } from '../utils/chatPermissions';
 import { safeLocalStorage } from '../utils/chatStorage';
-import { draftKeyFor, readDraft } from '../drafts/draftStore';
+import {
+  draftAttachmentIds,
+  draftKeyFor,
+  readDraft,
+  setDraftSending,
+  withoutSentFiles,
+  type SentDraft,
+} from '../drafts/draftStore';
 import { useConversationDraft } from '../drafts/useConversationDraft';
 import { useDraftVolatile } from '../drafts/useHasDraft';
 import {
@@ -58,7 +67,6 @@ import {
   readOutboxRetryPayload,
   verifyOutboxImagePersistence,
   blockOutboxRetry,
-  recordOutboxEntryDurably,
   removeOutboxEntryExplicit,
   confirmOutboxEntry,
   reconcileOutboxDeliveryEvidence,
@@ -68,6 +76,9 @@ import {
   type OutboxIntent,
   type OutboxHistoryEligibility,
 } from '../utils/messageOutbox';
+import { rememberSent } from '../utils/refusedSends';
+import { recordOutboxEntryInTime } from '../utils/recordOutboxEntryInTime';
+import { stopUnansweredSends, watchUnansweredSend } from '../utils/unansweredSend';
 import {
   commandIdForIntent,
   rememberSentTurnKey,
@@ -115,6 +126,8 @@ import { applySessionNotes } from '../../chat-notes/sessionNoteStore';
 import { useNoteAddressees } from '../../chat-notes/useNoteAddressees';
 import { useFileMentions } from './useFileMentions';
 import { usePromptRecall } from './usePromptRecall';
+import { isSendInFlight, MAX_SEND_STEPS_MS, useSendDelivery, type SendStatus } from './useSendDelivery';
+import { bumpSessionActivityEpoch } from './sessionActivity';
 import { useSteerResend, type PeerSubmit, type RefusedSteer, type SteerContext } from './useSteerResend';
 import {
   isBtwSlashEntry,
@@ -168,14 +181,10 @@ async function uploadChatFiles(
   if (files.length === 0) return [];
   const formData = new FormData();
   files.forEach((file) => formData.append('files', file));
-  const response = await authenticatedFetch(`/api/projects/${projectId}/upload-attachments`, {
-    method: 'POST',
-    headers: {},
-    body: formData,
-  });
-  if (!response.ok) throw new Error(await describeAttachmentUploadFailure(response, t));
-  const result = await response.json();
-  return (result.files ?? []) as ChatFile[];
+  return postChatUpload(`/api/projects/${projectId}/upload-attachments`, { headers: {}, body: formData }, async (response) => {
+    if (!response.ok) throw new Error(await describeAttachmentUploadFailure(response, t));
+    return ((await response.json()).files ?? []) as ChatFile[];
+  }, uploadTimeLimitMs(files));
 }
 
 // Allowed non-image MIME types / extensions for the file attachment path.
@@ -218,6 +227,8 @@ type PendingViewSession = {
  * العادي يمرّر `clientMsgId` وحده.
  */
 type DispatchMeta = {
+  /** B-2278: the chat the send was pressed in; the screen may show another one by now. */
+  sentFrom?: string | null;
   clientMsgId?: string;
   intent?: OutboxIntent;
   /** ADR-249: pasted sessions to attach; a retry takes them from `intent`. */
@@ -270,6 +281,14 @@ interface UseChatComposerStateArgs {
   tokenBudget: Record<string, unknown> | null;
   onCodexCompacted?: (sessionId: string, usage: Record<string, unknown> | null, completedAt?: string) => void;
   sendMessage: (message: unknown) => { ok: boolean; reason?: string } | void;
+  /** Re-dials the socket (WebSocketContext); lets a message lost in a dead one be sent again (B-2278). */
+  reconnect?: () => Promise<boolean>;
+  /** B-2278: bytes the open socket still has to send. */
+  bufferedAmount?: () => number;
+  /** B-2278: changes with every connection attempt. */
+  connectionEpoch?: () => number;
+  /** Asks the server whether a reply runs in this conversation (`check-session-status`). */
+  requestSessionStatus?: (sessionId: string) => void;
   /**
    * T-849: مُطلِق استعلام «/btw» الجانبي. حين يبدأ الإدخال بـ«/btw » ومزوّد
    * الجلسة claude، يُعترَض في handleSubmit ويُمرَّر السؤال هنا بدل مسار الرسائل
@@ -283,10 +302,12 @@ interface UseChatComposerStateArgs {
    * كرسالة محادثة.
    */
   onSteerSend?: (text: string, images?: unknown[], files?: SteerFileUpload[], autoSteer?: true)
-    => Promise<boolean | 'turn_not_active' | PeerTurnRefusal> | void;
+    => Promise<boolean | 'turn_not_active' | 'unproven' | PeerTurnRefusal> | void;
   steerContext?: SteerContext;
   /** B-2239: a steer refused with `turn_not_active` could not go out as a normal message either. */
   onSteerTurnEnded?: (text: string) => void;
+  /** B-2278: a steer whose delivery stayed open is back to being a draft; `code` says why. */
+  onSteerUnproven?: (text: string, code: string) => void;
   /** T-1903: أهلية إظهار مدخلة «/steer» — من useSessionSteer.canSteer. */
   steerAvailable?: boolean;
   onSessionActive?: (sessionId?: string | null) => void;
@@ -536,10 +557,15 @@ export function useChatComposerState({
   tokenBudget,
   onCodexCompacted,
   sendMessage,
+  reconnect,
+  bufferedAmount,
+  connectionEpoch,
+  requestSessionStatus,
   onBtwQuery,
   onSteerSend,
   steerContext,
   onSteerTurnEnded,
+  onSteerUnproven,
   steerAvailable = false,
   onSessionActive,
   onSessionProcessing,
@@ -623,10 +649,6 @@ export function useChatComposerState({
   const executingCommand = executingCommands.get(activeCommandKey) ?? null;
   // Non-null while a send failed due to WS disconnect; cleared on next attempt or after timeout.
   const [sendError, setSendError] = useState<string | null>(null);
-  // Locks turn-scoped controls synchronously from accepted submit through the
-  // attachment-upload window, before the parent `isLoading` state can render.
-  const [isSubmitSealed, setIsSubmitSealed] = useState(false);
-  const submitSealRef = useRef(false);
   // Where a send with attachments stands (uploading / uploaded / failed at a
   // step). A failure stays until dismissed or the next attempt — never console-only.
   const [attachmentSendStatus, setAttachmentSendStatus] = useState<AttachmentSendStatus | null>(null);
@@ -649,7 +671,17 @@ export function useChatComposerState({
     setInput(text);
   }, []);
   const draftAttachmentsVolatile = useDraftVolatile(draftKey);
-  const { currentDraftKey, discardDraft } = useConversationDraft({
+  /** What was delivered leaves the composer; anything typed or attached since then stays (B-2278). */
+  const removeSent = useCallback((sent: SentDraft) => {
+    if (isSameSteerDraft(inputValueRef.current, sent.text)) {
+      setDraftInput('');
+      setIsTextareaExpanded(false);
+      if (textareaRef.current) textareaRef.current.style.height = 'auto';
+    }
+    setAttachedImages((current) => withoutSentFiles(current, sent));
+    setAttachedFiles((current) => withoutSentFiles(current, sent));
+  }, [setDraftInput]);
+  const { currentDraftKey, discardDraft, consumeSent } = useConversationDraft({
     draftKey,
     newSessionTrigger,
     input,
@@ -659,6 +691,8 @@ export function useChatComposerState({
     files: attachedFiles,
     setFiles: setAttachedFiles,
     isShellMode: isComposerShellModeActive,
+    onConsumed: removeSent,
+    isInFlight: isSendInFlight,
   });
 
   /**
@@ -1022,19 +1056,34 @@ export function useChatComposerState({
   const noteAddresseesRef = useRef(noteAddressees);
   noteAddresseesRef.current = noteAddressees;
   const noteSendingRef = useRef(false);
-  // F7: one steer in flight at a time; its composer state clears only on acceptance.
-  const steerSendingRef = useRef(false);
-  const releaseSteerLock = useCallback(() => { steerSendingRef.current = false; }, []);
   const [refusedSteer, setRefusedSteer] = useState<RefusedSteer | null>(null);
   const autoSteerRef = useRef(false);
   useLayoutEffect(() => { autoSteerRef.current = false; }, [draftKey, authUserId]);
   const submitComposer = useCallback((peer?: PeerSubmit) => handleSubmitRef.current?.(createFakeSubmitEvent(), peer), []);
-  const { track, settle, cancelPeerSend, peerSendStatus } = useSteerResend({
-    refused: refusedSteer, setRefused: setRefusedSteer, release: releaseSteerLock, currentDraftKey,
+  const {
+    steerLock, preparing, isSubmitSealed, steerOptOutRef, status: deliveryStatus,
+    waitForReply, cancelWaiting, restoreRejectedSend, isAlreadyLeaving,
+  } = useSendDelivery({
+    context: steerContext, draftKey, currentDraftKey, sessionId: activeCommandSessionId, userId: authUserId,
+    provider: selectedSession?.__provider ?? provider, input, inputRef: inputValueRef, setInput: setDraftInput,
+    images: attachedImages, setImages: setAttachedImages, files: attachedFiles, setFiles: setAttachedFiles,
+    isRunActive: isLoading || steerAvailable, steerAvailable, autoSteerRef, submit: submitComposer,
+    requestStatus: requestSessionStatus, verify: verifyMessageDelivered, onUnproven: onSteerUnproven,
+    mayWait: () => !noteAddresseesRef.current && !isComposerShellModeActive()
+      && selectedProject !== null && selectedProject.canWrite !== false,
+    firstSendId: () => pendingViewSessionRef.current?.clientMsgId ?? null,
+  });
+  const { track, settle, cancelPeerSend: cancelPeerWait, peerSendStatus: peerStatus } = useSteerResend({
+    refused: refusedSteer, setRefused: setRefusedSteer, release: steerLock.release, currentDraftKey,
     input, setInput: setDraftInput, images: attachedImages, files: attachedFiles,
     isRunActive: isLoading || steerAvailable, steerAvailable, submit: submitComposer, onGiveUp: onSteerTurnEnded,
     context: steerContext, sessionId: activeCommandSessionId, userId: authUserId,
   });
+
+  /** Ends any automatic send of the text on screen; the text stays. */
+  const cancelPeerSend = useCallback(() => { cancelPeerWait(); cancelWaiting(); }, [cancelPeerWait, cancelWaiting]);
+  const isCancelNote = peerStatus === 'cancelled' && deliveryStatus !== null;
+  const peerSendStatus: SendStatus | null = isCancelNote ? deliveryStatus : peerStatus ?? deliveryStatus;
 
   const syncInputOverlayScroll = useCallback((target: HTMLTextAreaElement) => {
     if (!inputHighlightRef.current || !target) {
@@ -1267,6 +1316,32 @@ export function useChatComposerState({
     glmModel, opencodeModel, dshModel, dshSession,
   ]);
 
+  /** B-2278: a frame written into a dead socket is found missing and sent again once, or becomes a card. */
+  const watchForSilence = useCallback((clientMsgId: string, sessionId: string | null, wire: unknown, sentFrom: string | null) => {
+    if (!reconnect) return;
+    const showRun = (running: boolean) => {
+      if (currentDraftKey() !== sentFrom) return;
+      setIsLoading(running);
+      setCanAbortSession(running);
+      if (!running) setClaudeStatus(null);
+    };
+    const leaveView = () => {
+      if (pendingViewSessionRef.current?.clientMsgId === clientMsgId) pendingViewSessionRef.current = null;
+      showRun(false);
+    };
+    watchUnansweredSend({
+      clientMsgId, sessionId, wire, send: sendMessage, reconnect,
+      bufferedAmount: () => bufferedAmount?.() ?? 0, connectionEpoch: () => connectionEpoch?.() ?? 0,
+      onResent: () => { bumpSessionActivityEpoch(sessionId); showRun(true); },
+      onLost: () => {
+        withdrawOptimisticUserMessage?.(sessionId, clientMsgId);
+        leaveView();
+      },
+      onUnconfirmed: leaveView,
+    });
+  }, [bufferedAmount, connectionEpoch, currentDraftKey, pendingViewSessionRef, reconnect, sendMessage, setCanAbortSession, setClaudeStatus, setIsLoading,
+    withdrawOptimisticUserMessage]);
+
   // Single source of truth for building and sending a provider chat command.
   // `targetSessionId` is null/undefined for a brand-new conversation. Shared by
   // the composer submit and the explicit "start new session" retry action so
@@ -1291,6 +1366,7 @@ export function useChatComposerState({
       // `skipPermissions: true` محفوظةً بعد أن أطفأه المستخدم انحدارُ صلاحيات.
       const intent = meta.intent;
       const clientMsgId = meta.clientMsgId;
+      const sentFrom = meta.sentFrom === undefined ? currentDraftKey() : meta.sentFrom;
       const resolvedProjectPath = selectedProject?.fullPath || selectedProject?.path || '';
       const sessionSummary = getNotificationSessionSummary(selectedSession, messageContent);
       const resume = Boolean(targetSessionId);
@@ -1412,7 +1488,12 @@ export function useChatComposerState({
         }
         // T-2093: until this turn's first run frame arrives, a STOP names it by this id.
         if (clientMsgId) rememberSentTurnKey(targetSessionId || null, clientMsgId);
-        return sendMessage({ ...payload, options });
+        const wire = { ...payload, options };
+        const written = sendMessage(wire);
+        if (clientMsgId && reconnect && written?.ok) {
+          watchForSilence(clientMsgId, targetSessionId || null, wire, sentFrom);
+        }
+        return written;
       };
 
       let result: { ok: boolean; reason?: string } | void;
@@ -1577,7 +1658,7 @@ export function useChatComposerState({
       antigravityModel, claudeModel, codexModel, opencodeModel,
       deepseekModel, glmModel, engineProvider, composerMode, coordinationLevel,
       getToolsSettings, permissionMode, provider, selectedProject, selectedSession, sendMessage,
-      composerModelFor,
+      composerModelFor, reconnect, watchForSilence,
     ],
   );
 
@@ -1811,9 +1892,9 @@ export function useChatComposerState({
     ) => {
       event.preventDefault();
       // A completion can strip the prefix before the steer result reaches the composer.
-      if ((steerSendingRef.current && !peer) || peer?.cancelled) return;
-      const hasAttachments = attachedImages.length > 0 || attachedFiles.length > 0;
       const submitDraftKey = currentDraftKey();
+      if (peer?.cancelled || (!peer && isAlreadyLeaving(submitDraftKey, inputValueRef.current))) return;
+      const hasAttachments = attachedImages.length > 0 || attachedFiles.length > 0;
       // Recheck restored drafts and attachments selected before a policy change.
       const { maxMb, maxCount, maxTotalBytes } = getImageLimits();
       const targetProvider = selectedSession?.__provider ?? provider;
@@ -1920,7 +2001,7 @@ export function useChatComposerState({
           clearComposerInput();
           return;
         }
-        if (!onSteerSend || steerSendingRef.current) return;
+        if (!onSteerSend) return;
         // Attachments ride the steer the same way they ride a normal prompt:
         // uploaded first, then sent with it; an attachment alone is a valid
         // steer. Files travel as their inbox names only; the server resolves
@@ -1932,10 +2013,13 @@ export function useChatComposerState({
         const sentFiles = attachedFiles;
         const snapshot = { draftKey: submitDraftKey, input: sentInput, text: steerText, images: sentImages, files: sentFiles };
         const autoSteer = autoSteerRef.current;
-        if (autoSteer) track(snapshot);
+        const tracked = autoSteer ? track(snapshot) : null;
+        const sentDraft = { text: sentInput, attachmentIds: draftAttachmentIds([...sentImages, ...sentFiles]) };
         let steerImages: unknown[] = [];
         let steerFiles: SteerFileUpload[] = [];
-        steerSendingRef.current = true;
+        steerLock.acquire(submitDraftKey);
+        // Kept with the draft: a page mounted after this one can still settle it (B-2278).
+        if (submitDraftKey) setDraftSending(submitDraftKey, sentDraft);
         try {
           if (hasAttachments) {
             if (!selectedProject) throw new Error('No project selected');
@@ -1947,32 +2031,35 @@ export function useChatComposerState({
             steerFiles = files.map((file) => ({ name: file.name }));
           }
         } catch (error) {
-          steerSendingRef.current = false;
-          settle();
+          steerLock.release(submitDraftKey);
+          if (submitDraftKey) setDraftSending(submitDraftKey, null);
+          settle(tracked);
           reportAttachmentFailure('upload', describeChatUploadFailure(error, t));
           setSendError(t(sentFiles.length > 0 ? 'steer.errors.file_rejected' : 'steer.errors.image_rejected'));
           if (sendErrorTimerRef.current) clearTimeout(sendErrorTimerRef.current);
           sendErrorTimerRef.current = setTimeout(() => setSendError(null), 6000);
           return;
         }
-        let outcome: boolean | 'turn_not_active' | PeerTurnRefusal | void = false;
+        let outcome: boolean | 'turn_not_active' | 'unproven' | PeerTurnRefusal | void = false;
         try {
           outcome = autoSteer ? await onSteerSend(steerText, steerImages, steerFiles, true)
             : await onSteerSend(steerText, steerImages, steerFiles);
         } finally {
-          if (outcome !== 'turn_not_active') settle(typeof outcome === 'object' ? outcome : undefined);
-          if (outcome !== 'turn_not_active' && typeof outcome !== 'object') steerSendingRef.current = false;
+          if (outcome !== 'turn_not_active') settle(tracked, typeof outcome === 'object' ? outcome : undefined);
+          if (outcome !== 'turn_not_active' && typeof outcome !== 'object') steerLock.release(submitDraftKey);
+          // Open delivery keeps the mark: useUnprovenSteer looks for the proof.
+          if (submitDraftKey && outcome !== 'unproven' && outcome !== true) setDraftSending(submitDraftKey, null);
         }
         if (typeof outcome === 'object') return;
+        const onScreen = currentDraftKey() === submitDraftKey;
         if (outcome === 'turn_not_active') {
-          setRefusedSteer(snapshot);
+          if (onScreen) setRefusedSteer(snapshot);
+          else { settle(tracked); steerLock.release(submitDraftKey); }
           return;
         }
-        if (outcome === false) return;
-        // Only what was sent leaves: attachments added or text typed meanwhile stay.
-        if (sentImages.length > 0) setAttachedImages((prev) => prev.filter((file) => !sentImages.includes(file)));
-        if (sentFiles.length > 0) setAttachedFiles((prev) => prev.filter((file) => !sentFiles.includes(file)));
-        if (isSameSteerDraft(inputValueRef.current, sentInput)) clearComposerInput();
+        if (outcome === false || outcome === 'unproven') return;
+        consumeSent(submitDraftKey, sentDraft);
+        if (onScreen) resetCommandMenuState();
         return;
       }
 
@@ -2016,10 +2103,11 @@ export function useChatComposerState({
       // user why instead of silently dropping the keystroke. `/steer` and
       // `/btw` are intercepted above and already reach the agent while
       // `isLoading`, unaffected by this guard. The user can only interrupt by
-      // stopping the run (owner decision: a hint, not a send queue), so this
-      // never auto-retries — it just keeps the text in the composer.
+      // stopping the run, or, in a harness that takes messages mid-reply, leave
+      // the text to go out by itself (B-2278, useWaitingSend).
       const hasSendableContent = Boolean(currentInput.trim()) || hasAttachments;
       if (isLoading && hasSendableContent) {
+        if (!peer && waitForReply()) return;
         if (hasAttachments) reportAttachmentFailure('blocked', t('composer.replyInProgress'));
         setSendError(t('composer.replyInProgress'));
         if (sendErrorTimerRef.current) clearTimeout(sendErrorTimerRef.current);
@@ -2031,8 +2119,9 @@ export function useChatComposerState({
         reportAttachmentFailure('blocked', t('composer.attachments.blockedNoProject'));
         return;
       }
-      // A second press while the first upload runs is visible as "uploading".
-      if (!hasSendableContent || isLoading || submitSealRef.current || !selectedProject) {
+      // A second press while the first send is prepared shows that it is on its way.
+      preparing.show(submitDraftKey);
+      if (!hasSendableContent || isLoading || preparing.isHeld(submitDraftKey) || !selectedProject) {
         return;
       }
 
@@ -2119,8 +2208,8 @@ export function useChatComposerState({
       let uploadedImages: unknown[] = [];
       let uploadedFiles: ChatFile[] = [];
 
-      submitSealRef.current = true;
-      setIsSubmitSealed(true);
+      const unseal = () => preparing.release(submitDraftKey);
+      preparing.acquire(submitDraftKey, uploadTimeLimitMs([...attachedImages, ...attachedFiles]) + MAX_SEND_STEPS_MS);
       if (hasAttachments) setAttachmentSendStatus({ phase: 'uploading' });
 
       // Upload images and non-image files in parallel.
@@ -2138,8 +2227,7 @@ export function useChatComposerState({
       try {
         await Promise.all([imageUploadPromise, fileUploadPromise]);
       } catch (error) {
-        submitSealRef.current = false;
-        setIsSubmitSealed(false);
+        unseal();
         const reason = describeChatUploadFailure(error, t);
         reportAttachmentFailure('upload', reason);
         addMessage({
@@ -2151,16 +2239,14 @@ export function useChatComposerState({
         return;
       }
       if (modelChangeSaved && !await modelChangeSaved) {
-        submitSealRef.current = false;
-        setIsSubmitSealed(false);
+        unseal();
         const reason = t('modelChange.notSent');
         setSendError(reason);
         if (hasAttachments) reportAttachmentFailure('send', reason);
         return;
       }
       if (peer?.cancelled) {
-        submitSealRef.current = false;
-        setIsSubmitSealed(false);
+        unseal();
         setAttachmentSendStatus(null);
         return;
       }
@@ -2182,8 +2268,7 @@ export function useChatComposerState({
         const validation = validateCodexImageInput(messageContent,
           completeUpload ? uploadedImages.map(image => (image as { data?: unknown } | null)?.data) : null);
         if (!validation.ok) {
-          submitSealRef.current = false;
-          setIsSubmitSealed(false);
+          unseal();
           if (sendErrorTimerRef.current) {
             clearTimeout(sendErrorTimerRef.current);
             sendErrorTimerRef.current = null;
@@ -2220,7 +2305,7 @@ export function useChatComposerState({
       setIsUserScrolledUp(false);
       setTimeout(() => scrollToBottom(), 100);
 
-      const savedOutbox = await recordOutboxEntryDurably({
+      const { entry: savedOutbox, failure: saveFailure } = await recordOutboxEntryInTime({
         id: clientMsgId,
         projectId: String(selectedProject.projectId),
         sessionId: effectiveSessionId ?? null,
@@ -2242,8 +2327,7 @@ export function useChatComposerState({
       });
 
       if (peer?.cancelled) {
-        submitSealRef.current = false;
-        setIsSubmitSealed(false);
+        unseal();
         setAttachmentSendStatus(null);
         withdrawOptimisticUserMessage?.(withdrawKey, clientMsgId);
         if (savedOutbox) await removeOutboxEntryExplicit(clientMsgId);
@@ -2253,13 +2337,15 @@ export function useChatComposerState({
         // الحفظ فشل: تُسحب الفقاعة من نفس المفتاح الذي أُضيفت تحته، ويبقى
         // الإدخال والمرفقات كما كانا (لم يُمسحا بعد) — المستخدم يستطيع إعادة
         // المحاولة من حيث توقّف.
-        submitSealRef.current = false;
-        setIsSubmitSealed(false);
+        unseal();
         withdrawOptimisticUserMessage?.(withdrawKey, clientMsgId);
-        setSendError(t('outbox.storageFull'));
-        if (hasAttachments) reportAttachmentFailure('send', t('outbox.storageFull'));
+        setSendError(t(saveFailure));
+        if (hasAttachments) reportAttachmentFailure('send', t(saveFailure));
         return;
       }
+
+      const sentDraft = { text: sentInput, attachmentIds: draftAttachmentIds([...attachedImages, ...attachedFiles]) };
+      rememberSent(clientMsgId, { draftKey: submitDraftKey, text: messageContent, images: attachedImages, files: attachedFiles });
 
       // T-1933 (B-1401): جولة جديدة تبدأ الآن محلياً — احذف فوراً أيّ ورشة
       // معلّقة موروثة من الجولة السابقة على هذه الجلسة قبل أن يُسوّيها
@@ -2296,12 +2382,11 @@ export function useChatComposerState({
         uploadedImages,
         effortValue,
         uploadedFiles,
-        { clientMsgId, historyEligibility: savedOutbox.historyEligibility, excerptInclude },
+        { clientMsgId, historyEligibility: savedOutbox.historyEligibility, excerptInclude, sentFrom: submitDraftKey },
       );
 
       // Hand the lock to the run's `isLoading` state in the same React batch.
-      submitSealRef.current = false;
-      setIsSubmitSealed(false);
+      unseal();
 
       const stillViewingSend = currentDraftKey() === submitDraftKey;
       if (stillViewingSend && (!sent || sent === 'oversized' || sent === 'unsupported')) {
@@ -2348,18 +2433,7 @@ export function useChatComposerState({
         // السحب يستهدف `withdrawKey` المضبوط وقت الإضافة (item 2) لا قراءةً
         // جديدة لـ`effectiveSessionId` قد تخصّ محادثةً بُدِّلت أثناء الإرسال.
         withdrawOptimisticUserMessage?.(withdrawKey, clientMsgId);
-        // T-2206: a conversation switched to during the upload keeps its own draft.
-        if (currentDraftKey() === submitDraftKey) {
-          setInput('');
-          inputValueRef.current = '';
-          setAttachedImages([]);
-          setAttachedFiles([]);
-          setIsTextareaExpanded(false);
-          if (textareaRef.current) {
-            textareaRef.current.style.height = 'auto';
-          }
-        }
-        discardDraft(submitDraftKey);
+        consumeSent(submitDraftKey, sentDraft);
         return;
       }
 
@@ -2376,29 +2450,24 @@ export function useChatComposerState({
       // المستخدم كلفة مستوى لم يخترْه. الثبات + الاستعادة في effort-sticky أدناه.
       // T-2206: a conversation switched to during the upload keeps its own draft.
       if (currentDraftKey() === submitDraftKey) {
-        // T-2274: text typed while the send waited is the next message, not this one.
-        if (inputValueRef.current === sentInput) {
-          setInput('');
-          inputValueRef.current = '';
-        }
         resetCommandMenuState();
-        setAttachedImages([]);
         setUploadingImages(new Map());
         setImageErrors(new Map());
-        setAttachedFiles([]);
         setUploadingFiles(new Map());
         setFileErrors(new Map());
-        setIsTextareaExpanded(false);
-        if (textareaRef.current) {
-          textareaRef.current.style.height = 'auto';
-        }
       }
-      discardDraft(submitDraftKey);
+      // T-2274: what was typed or attached while the send waited is the next message, not this one.
+      consumeSent(submitDraftKey, sentDraft);
     },
     [
       activeCommandKey,
       currentDraftKey,
       discardDraft,
+      consumeSent,
+      isAlreadyLeaving,
+      preparing,
+      steerLock,
+      waitForReply,
       selectedSession,
       sideSessionId,
       attachedImages,
@@ -2530,6 +2599,7 @@ export function useChatComposerState({
         return;
       }
 
+      const sentFrom = currentDraftKey();
       // B-969: reserve the original object before asynchronous payload reads.
       activeOutboxRetries.current.add(entry);
       try {
@@ -2600,7 +2670,7 @@ export function useChatComposerState({
             return;
           }
         } else {
-          prepared = await recordOutboxEntryDurably({
+          const saved = await recordOutboxEntryInTime({
             id: retryClientMsgId,
             projectId: entry.projectId,
             sessionId: targetSessionId,
@@ -2610,11 +2680,12 @@ export function useChatComposerState({
             historyEligibility: entry.historyEligibility,
             status: 'pending',
             intent: entry.intent,
-          }) ?? undefined;
-          if (!prepared) {
-            setSendError(t('outbox.storageFull'));
+          });
+          if (!saved.entry) {
+            setSendError(t(saved.failure));
             return;
           }
+          prepared = saved.entry;
         }
         if (!prepared || prepared.status !== 'pending') return;
         const currentAttempt = () => getOutboxSnapshot().find(candidate => candidate.id === retryClientMsgId) === prepared;
@@ -2695,7 +2766,7 @@ export function useChatComposerState({
           uploadedImages,
           entry.intent.effort,
           [],
-          { clientMsgId: retryClientMsgId, intent: entry.intent, historyEligibility: entry.historyEligibility },
+          { clientMsgId: retryClientMsgId, intent: entry.intent, historyEligibility: entry.historyEligibility, sentFrom },
         );
 
         if (sent === 'unsupported') {
@@ -3310,6 +3381,7 @@ export function useChatComposerState({
     cancelPeerSend();
 
     const targetSessionId = currentSessionId || selectedSession?.id || null;
+    stopUnansweredSends(targetSessionId);
 
     // Even with no concrete id (the brand-new-session race: the run started but
     // its real session_id has not arrived yet), still send the abort with an
@@ -3466,8 +3538,10 @@ export function useChatComposerState({
     openImagePicker: open,
     handleSubmit,
     autoSteerRef,
+    steerOptOutRef,
     cancelPeerSend,
     peerSendStatus,
+    restoreRejectedSend,
     handleInputChange,
     insertTextAtCursor,
     handleKeyDown,

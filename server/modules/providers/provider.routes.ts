@@ -51,6 +51,7 @@ import {
   assertSessionAccessible,
   assertSessionPermanentlyDeletable,
   readMessageDelivery,
+  readMessageLedger,
   sessionsService,
 } from '@/modules/providers/services/sessions.service.js';
 import { notifySessionMetadataChanged } from '@/modules/providers/services/sessions-watcher.service.js';
@@ -2810,6 +2811,22 @@ router.get(
   }),
 );
 
+const MESSAGE_ID = /^[a-zA-Z0-9._-]{1,128}$/;
+
+// B-2278: did this message reach the server at all? The session-scoped route below cannot tell
+// "never seen" from "not proven", and a new conversation has no session id to ask with.
+router.get(
+  '/message-delivery/:clientMsgId',
+  asyncHandler(async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const clientMsgId = readPathParam(req.params.clientMsgId, 'clientMsgId');
+    if (!MESSAGE_ID.test(clientMsgId)) {
+      throw new AppError('Invalid delivery identity.', { code: 'INVALID_DELIVERY_IDENTITY', statusCode: 400 });
+    }
+    res.json(readMessageLedger(readRequesterUserId(req), clientMsgId));
+  }),
+);
+
 router.get(
   '/sessions/:sessionId/message-delivery/:clientMsgId',
   asyncHandler(async (req: Request, res: Response) => {
@@ -2817,7 +2834,7 @@ router.get(
     const sessionId = parseSessionId(req.params.sessionId);
     const clientMsgId = readPathParam(req.params.clientMsgId, 'clientMsgId');
     const provider = readOptionalQueryString(req.query.provider);
-    if (!/^[a-zA-Z0-9._-]{1,128}$/.test(clientMsgId)
+    if (!MESSAGE_ID.test(clientMsgId)
       || !provider || !/^[a-z][a-z0-9_-]{0,31}$/.test(provider)) {
       throw new AppError('Invalid delivery identity.', { code: 'INVALID_DELIVERY_IDENTITY', statusCode: 400 });
     }

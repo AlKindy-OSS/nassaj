@@ -26,7 +26,8 @@ function Composer({ draftKey, trigger }: { draftKey: string | null; trigger: num
   const [input, setInput] = useState(() => (draftKey ? readDraft(draftKey).text : ''));
   const [images, setImages] = useState<File[]>([]);
   const [files, setFiles] = useState<File[]>([]);
-  useConversationDraft({ draftKey, newSessionTrigger: trigger, input, setInput, images, setImages, files, setFiles, isShellMode: () => false });
+  useConversationDraft({ draftKey, newSessionTrigger: trigger, input, setInput, images, setImages, files, setFiles, isShellMode: () => false,
+    onConsumed: () => {}, isInFlight: () => false });
   return <><textarea aria-label="composer" value={input} onChange={(e) => setInput(e.target.value)} /><span data-testid="images">{images.length}</span></>;
 }
 

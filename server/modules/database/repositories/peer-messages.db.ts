@@ -331,13 +331,22 @@ export const peerMessagesDb = {
   },
 
   /**
-   * The row is a reply (ADR-280 D2): its target sent its sender a message that was not
-   * refused, at most `windowMs` before this one.
+   * Queue capacity only: recent traffic in the opposite direction reserves room for a
+   * possible reply. Waking a stopped session requires a linked reply (isWakeReply).
    */
   isReply(row: Pick<PeerMessageRow, 'from_session_id' | 'to_session_id' | 'created_at'>, windowMs: number): boolean {
     return getConnection().prepare(`SELECT 1 FROM peer_messages WHERE from_session_id = ? AND to_session_id = ?
       AND created_at BETWEEN ? AND ? AND state <> 'refused' LIMIT 1`)
       .get(row.to_session_id, row.from_session_id, row.created_at - windowMs, row.created_at) !== undefined;
+  },
+
+  /** Only a direct answer to this target's recent, non-refused message can wake it after Stop. */
+  isWakeReply(row: Pick<PeerMessageRow, 'parent_id' | 'chain_id' | 'from_session_id' | 'to_session_id' | 'created_at'>,
+    windowMs: number): boolean {
+    if (!row.parent_id) return false;
+    return getConnection().prepare(`SELECT 1 FROM peer_messages WHERE id = ? AND chain_id = ?
+      AND from_session_id = ? AND to_session_id = ? AND created_at BETWEEN ? AND ? AND state <> 'refused'`)
+      .get(row.parent_id, row.chain_id, row.to_session_id, row.from_session_id, row.created_at - windowMs, row.created_at) !== undefined;
   },
 
   /** True while a target session has a parked row. */

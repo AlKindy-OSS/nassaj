@@ -314,7 +314,7 @@ type DeliveryState = NonNullable<PeerTargetHold> | 'idle' | 'stopped_reply';
 function deliveryOf(row: PeerMessageRow): DeliveryState {
   const hold = peerTargetHold(row.to_session_id, closedSessionsDb.isClosed(row.to_session_id));
   const wakes = hold === 'stopped' && peerMessagesDb.sessionParkedAt(row.to_session_id) !== null
-    && peerMessagesDb.isReply(row, PEER_REPLY_WINDOW_MS);
+    && peerMessagesDb.isWakeReply(row, PEER_REPLY_WINDOW_MS);
   return wakes ? 'stopped_reply' : hold ?? 'idle';
 }
 

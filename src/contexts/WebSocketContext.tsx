@@ -30,6 +30,7 @@ import {
   reconcileRevokedIdentity,
   subscribeIdentityBarrier,
 } from '../components/auth/accountIdentityBarrier';
+import { observeServerSign } from '../components/chat/utils/unansweredSend';
 import { rememberSessionWorkspaceGeneration } from '../utils/sessionWorkspaceBinding';
 
 import { applyStreamFrame, type StreamFrameMap } from './streamFrameLog';
@@ -75,6 +76,10 @@ type WebSocketContextType = {
    * phone) and dials a new one; resolves true once it opens, false otherwise.
    */
   reconnect: () => Promise<boolean>;
+  /** Bytes the open socket still has to hand over; more than 0 while a big frame leaves (B-2278). */
+  bufferedAmount: () => number;
+  /** Read now, unlike `reconnectEpoch`: changes with every connection attempt (B-2278). */
+  connectionEpoch: () => number;
   latestMessage: any | null;
   /**
    * شريحة **تراكمية** لإطارات التحكّم لمرّة-واحدة (اليوم: `session-status`).
@@ -539,6 +544,8 @@ const useWebSocketProviderState = (): WebSocketContextType => {
         try {
           const data = JSON.parse(event.data);
           if (observeExecutionFrame(data)) return;
+          // B-2278: the server has this message; "already started" for our own copy is not a failure.
+          if (observeServerSign(data)) return;
           // T-2093: the receipt of a turn-scoped stop/approval — its own slice
           // (never `latestMessage`), and it settles the control outbox now.
           if (data && data.type === CONTROL_COMMAND_RECEIPT_TYPE) {
@@ -802,6 +809,10 @@ const useWebSocketProviderState = (): WebSocketContextType => {
     return { ok: false, reason: 'disconnected' };
   }, []);
 
+  /** Bytes written but not yet handed to the network; 0 without an open socket (B-2278). */
+  const bufferedAmount = useCallback((): number => wsRef.current?.bufferedAmount ?? 0, []);
+  const connectionEpoch = useCallback((): number => connEpochRef.current, []);
+
   const reconnect = useCallback((): Promise<boolean> => new Promise<boolean>((resolve) => {
     if (unmountedRef.current) { resolve(false); return; }
     const waiters = openWaitersRef.current;
@@ -819,6 +830,8 @@ const useWebSocketProviderState = (): WebSocketContextType => {
     ws: wsRef.current,
     sendMessage,
     reconnect,
+    bufferedAmount,
+    connectionEpoch,
     latestMessage,
     controlFrames,
     controlEvents,
@@ -834,6 +847,8 @@ const useWebSocketProviderState = (): WebSocketContextType => {
   }), [
     sendMessage,
     reconnect,
+    bufferedAmount,
+    connectionEpoch,
     latestMessage,
     controlFrames,
     controlEvents,

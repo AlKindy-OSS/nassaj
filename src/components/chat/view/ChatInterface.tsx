@@ -161,7 +161,7 @@ function ChatInterface({
 }: ChatInterfaceProps) {
   const { t } = useTranslation('chat');
   const {
-    isConnected, wsStatus, controlFrames, controlEvents, controlReceipts, streamFrames, reconnectEpoch, reconnect,
+    isConnected, wsStatus, controlFrames, controlEvents, controlReceipts, streamFrames, reconnectEpoch, reconnect, bufferedAmount, connectionEpoch,
   } = useWebSocket();
   // ADR-249: the pasted sessions the composer preview kept; read by the send path.
   const excerptIncludeRef = useRef<readonly string[]>([]);
@@ -792,6 +792,7 @@ function ChatInterface({
     controlFrames,
     sendMessage,
     reconnect,
+    bufferedAmount,
   });
   // T-1904 e2e (BLOCKER) — لا نشترط `isLoading` هنا: وصول steer-turn-state
   // نفسه دليلٌ قاطع على أن دوراً جارٍ لهذه الجلسة، وقد يسبق (أو يتأخّر عن)
@@ -867,7 +868,7 @@ function ChatInterface({
   const [steerSendFeedback, setSteerSendFeedback] = useState<{ code: string; text: string } | null>(null);
   const handleSteerSend = useCallback(
     (text: string, images?: unknown[], files?: SteerFileUpload[], autoSteer?: true):
-      Promise<boolean | 'turn_not_active' | PeerTurnRefusal> => {
+      Promise<boolean | 'turn_not_active' | 'unproven' | PeerTurnRefusal> => {
       setSteerSendFeedback(null);
       // F7: the composer keeps its text and attachments unless this resolves true.
       return sendSteer(text, images, files, autoSteer).then((outcome) => {
@@ -875,12 +876,15 @@ function ChatInterface({
         if (outcome.peerTurn) return outcome.peerTurn;
         // B-2239: the composer sends it as a normal message, or asks for the notice below.
         if (outcome.code === 'turn_not_active') return outcome.code;
+        // B-2278: no answer is not a refusal. The composer looks for the proof before it says anything.
+        if (outcome.code === 'detached' || outcome.code === 'timeout') return 'unproven';
         setSteerSendFeedback({ code: outcome.code, text });
         return false;
       });
     },
     [sendSteer],
   );
+  const handleSteerUnproven = useCallback((text: string, code: string) => setSteerSendFeedback({ code, text }), []);
   const handleSteerTurnEnded = useCallback(
     (text: string) => setSteerSendFeedback({ code: 'turn_not_active', text }),
     [],
@@ -936,11 +940,21 @@ function ChatInterface({
     forgetPendingWorkflowsRef.current(sessionId);
   }, []);
 
+  // Also answers a waiting send (B-2278): the reply restores the running state this page may have missed.
+  const requestSessionStatus = useCallback((sessionId: string) => {
+    sendMessage({
+      type: 'check-session-status', sessionId, provider: resolveHarness(displayProvider) as LLMProvider,
+      lastSeq: sessionStore.getLastSeq?.(sessionId) ?? 0,
+    });
+  }, [displayProvider, sendMessage, sessionStore]);
+
   const {
     enterSends,
     input,
     setInput,
     autoSteerRef,
+    steerOptOutRef,
+    restoreRejectedSend,
     peerSendStatus,
     cancelPeerSend,
     textareaRef,
@@ -1041,8 +1055,13 @@ function ChatInterface({
     sendMessage,
     onBtwQuery: startBtwQuery,
     onSteerSend: handleSteerSend,
-    steerContext: { controlEvents, turnId: steerTurnState?.turnId, connected: isConnected, epoch: reconnectEpoch },
+    reconnect,
+    bufferedAmount,
+    connectionEpoch,
+    requestSessionStatus,
+    steerContext: { controlEvents, controlFrames, foreignRun: isKnownNonStarter && !ownsRelayedTurn, turnId: steerTurnState?.turnId, connected: isConnected, epoch: reconnectEpoch },
     onSteerTurnEnded: handleSteerTurnEnded,
+    onSteerUnproven: handleSteerUnproven,
     steerAvailable: canSteer,
     onSessionActive,
     onSessionProcessing,
@@ -1072,7 +1091,7 @@ function ChatInterface({
   // صندوق كتابة ذكي: أثناء دورٍ قابلٍ للتوجيه يُسبَق «/steer » لأوّل نصّ يُكتب،
   // ويُزال حين ينتهي الدور قبل الإرسال (تفاصيل القواعد في الخطّاف).
   useAutoSteerPrefix({
-    input, setInput, canSteer, autoSteerRef, hasAttachments: attachedImages.length + attachedFiles.length > 0, textareaRef,
+    input, setInput, canSteer, autoSteerRef, steerOptOutRef, hasAttachments: attachedImages.length + attachedFiles.length > 0, textareaRef,
   });
 
   const excerptPreview = useSessionExcerptPreview({
@@ -1307,12 +1326,6 @@ function ChatInterface({
     }
   }, [isRefreshing, selectedProject, selectedSession, handleWebSocketReconnect]);
 
-  // B-518: رسالة رفضها الخادم قبل التنفيذ تعود إلى المُؤلِّف بدل أن تبقى
-  // فقاعةً كاذبة. لا نكتب فوق ما بدأ المستخدم كتابته بعد الرفض.
-  const handleRejectedSendRestore = useCallback((text: string) => {
-    setInput((current) => (current.trim() ? current : text));
-  }, [setInput]);
-
   // T-2087 / ADR-223: the two ways out of a context guard refusal. The refused
   // message stays in its outbox card; neither action sends anything by itself.
   const handleContextGuardSwitchBack = useCallback((model: string) => {
@@ -1354,7 +1367,7 @@ function ChatInterface({
     onNavigateToSession,
     onWebSocketReconnect: handleWebSocketReconnect,
     onServerError: handleServerError,
-    onRejectedSendRestore: handleRejectedSendRestore,
+    onRejectedSendRestore: restoreRejectedSend,
     currentUserId: currentUserIdNum,
     onSharedWritingNotice: setSharedWritingNotice,
     onRequestExpandedHistory: requestStreamGapRecovery,
@@ -1799,7 +1812,7 @@ function ChatInterface({
             only the quota-attribution note for a non-starter. */}
         <SteerComposerNote
           starterName={canSteer && !isKnownStarter ? steerStarterName : null}
-          peerSendStatus={peerSendStatus}
+          peerSendStatus={peerSendStatus === 'sending' && attachmentSendStatus?.phase === 'uploading' ? null : peerSendStatus}
           onCancel={cancelPeerSend}
         />
 

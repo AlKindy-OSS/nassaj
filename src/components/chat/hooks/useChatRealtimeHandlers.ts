@@ -34,6 +34,7 @@ import type { ProjectSession, LLMProvider } from '../../../types/app';
 import type { SteerDeliveryStatus } from '../../../../shared/session-steer.contract';
 import { canAutomaticallyReadHistory, type SessionStore, type NormalizedMessage } from '../../../stores/useSessionStore';
 import { confirmOutboxEntry, getOutboxSnapshot, removeOutboxEntry } from '../utils/messageOutbox';
+import { keepRefusedAsCard } from '../utils/refusedSends';
 import { handlePersonNoteRefusal } from '../../chat-notes/noteRefusal';
 import {
   excerptRefusalMessage, handleExcerptRefusal, type ExcerptRefusalDeps,
@@ -269,8 +270,10 @@ interface UseChatRealtimeHandlersArgs {
   /**
    * B-518: نصّ رسالةٍ رفضها الخادم قبل التنفيذ، يُردّ إلى المُؤلِّف بعد سحب
    * فقاعتها المتفائلة — إعادةُ ملكية الكلام لصاحبه لا إعادةُ إرسال.
+   * B-2278: `false` = the composer could not take it back; its outbox card stays.
+   * `'waiting'` = it is back and goes out by itself, so no error is shown.
    */
-  onRejectedSendRestore?: (text: string) => void;
+  onRejectedSendRestore?: (text: string, clientMsgId: string, frame: unknown) => boolean | 'waiting' | void;
   /** ADR-173 P6: the signed-in user (users.id), to drop the echo of the viewer's own prompt. */
   currentUserId?: number | null;
   /**
@@ -537,18 +540,18 @@ export function useChatRealtimeHandlers({
   /**
    * B-518 / ADR-173 P6: a send the server refused before anything ran. Its
    * optimistic bubble is withdrawn by the frame's own id (B-1078) and the text
-   * returned to the composer; the outbox copy goes only once the text is back.
+   * returned to the composer; the outbox copy goes only once the text is back (B-2278).
    */
-  const restoreRejectedSend = useCallback((sid: string | null, msg: { clientMsgId?: unknown }) => {
-    if (!sid) return;
+  const restoreRejectedSend = useCallback((sid: string | null, msg: { clientMsgId?: unknown }): boolean | 'waiting' => {
+    if (!sid) return false;
     const rejectedClientMsgId = typeof msg.clientMsgId === 'string' && msg.clientMsgId
       ? msg.clientMsgId : null;
     const withdrawn = rejectedClientMsgId
       ? sessionStore.withdrawOptimisticUserRow(sid, rejectedClientMsgId) : null;
-    if (rejectedClientMsgId && withdrawn && onRejectedSendRestore) {
-      onRejectedSendRestore(withdrawn);
-      removeOutboxEntry(rejectedClientMsgId);
-    }
+    if (!rejectedClientMsgId || !withdrawn || !onRejectedSendRestore) return false;
+    const restored = onRejectedSendRestore(withdrawn, rejectedClientMsgId, msg) ?? true;
+    if (restored !== false) removeOutboxEntry(rejectedClientMsgId);
+    return restored;
   }, [onRejectedSendRestore, sessionStore]);
 
   /**
@@ -588,6 +591,7 @@ export function useChatRealtimeHandlers({
     // ADR-243 §3 (M3): the guard refused a send addressed to a person. The
     // bubble and outbox entry go, and the same text is posted as a note; a
     // hint refusal returns the text to the composer. Never resent as a prompt.
+    const refusedCopy = getOutboxSnapshot().find((entry) => entry.id === msg.clientMsgId);
     const refusedSendDeps: Omit<ExcerptRefusalDeps, 'showError'> = {
       isOwnSend: (sessionId, clientMsgId) => (sessionId
         ? isOwnSend(sessionId, clientMsgId)
@@ -597,7 +601,10 @@ export function useChatRealtimeHandlers({
       withdrawOptimistic: (sessionId, clientMsgId) => sessionStore.withdrawOptimisticUserRow(sessionId, clientMsgId),
       outboxText: (clientMsgId) => getOutboxSnapshot().find((entry) => entry.id === clientMsgId)?.text ?? null,
       removeOutbox: (clientMsgId) => { removeOutboxEntry(clientMsgId); },
-      restoreToComposer: (text) => onRejectedSendRestore?.(text),
+      restoreToComposer: (text) => {
+        const kept = onRejectedSendRestore?.(text, String(msg.clientMsgId ?? ''), msg);
+        if (kept === false && refusedCopy) keepRefusedAsCard(refusedCopy, readServerErrorCode(msg));
+      },
       clearRunState: (sessionId) => {
         bumpSessionActivityEpoch(sessionId);
         onSessionInactive?.(sessionId);
@@ -1125,12 +1132,6 @@ export function useChatRealtimeHandlers({
           // when a known top-level `code` was present, so structured new-session
           // failures and unknown errors failed silently (T-83).
           // ADR-173 P6: a busy refusal with occupancy gets its own notice instead.
-          if (busyInfo && sid) {
-            onSharedWritingNotice?.({ kind: 'busy', sessionId: sid, ...busyInfo });
-          } else if (!isAccountNamed) {
-            onServerError?.(resolveServerErrorMessage(msg, t));
-          }
-
           // B-518: رفضٌ قاطع قبل أي تنفيذ — الرسالة لم تصل المحرّك ولن تصل،
           // ولا نسخة لها في أي سجلّ. نسحب فقاعتها المتفائلة (وإلا بقيت كذبةً
           // على الشاشة يُبنى عليها انتظارٌ ثم إعادةُ إرسال) ونردّ نصّها إلى
@@ -1140,7 +1141,14 @@ export function useChatRealtimeHandlers({
           // mirror tabs, where "the last pending row" is another tab's live send.
           // An attachment-only bubble returns '' ⇒ no draft restore and no
           // outbox delete, so its card keeps the images for retry.
-          if (isSendRejection) restoreRejectedSend(sid, msg);
+          // B-2278: a refused message that now waits says so itself; "send again" would contradict it.
+          const isWaiting = isSendRejection && restoreRejectedSend(sid, msg) === 'waiting';
+          if (isWaiting) break;
+          if (busyInfo && sid) {
+            onSharedWritingNotice?.({ kind: 'busy', sessionId: sid, ...busyInfo });
+          } else if (!isAccountNamed) {
+            onServerError?.(resolveServerErrorMessage(msg, t));
+          }
         }
         break;
       }

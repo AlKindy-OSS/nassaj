@@ -194,17 +194,25 @@ const messageCoordinationDbUnguarded = {
       : db.prepare(sql).all(...params)) as Array<{ clientMsgId: string; verdictJson: string | null; displayJson?: string | null }>;
     return rows.length > 1000 ? [] : rows;
   },
+  /** Whether any row, of any owner or state, holds this message id (B-2278). */
+  isRecorded(clientMsgId: string): boolean {
+    return getConnection().prepare('SELECT 1 FROM message_coordination_ingress WHERE client_msg_id = ?')
+      .get(clientMsgId) !== undefined;
+  },
+
   /** Reads one durable receipt only within its authenticated ownership scope. */
   readDelivery(input: { clientMsgId: string; sessionId: string; userId: number; provider: string }) {
     return getConnection().prepare(
       `SELECT client_msg_id AS clientMsgId, session_id AS sessionId, provider,
               canonical_content AS content, created_at AS createdAt,
-              lifecycle_status AS lifecycleStatus, verdict_json AS verdictJson, accepted_at AS acceptedAt
+              lifecycle_status AS lifecycleStatus, verdict_json AS verdictJson, accepted_at AS acceptedAt,
+              CASE WHEN delivery_kind = 'steer' THEN delivery_status END AS steerStatus
        FROM message_coordination_ingress
        WHERE client_msg_id = ? AND session_id = ? AND user_id = ? AND provider = ?`,
     ).get(input.clientMsgId, input.sessionId, input.userId, input.provider) as {
       clientMsgId: string; sessionId: string; provider: string; content: string;
       createdAt: string; lifecycleStatus: string; verdictJson: string | null; acceptedAt: string | null;
+      steerStatus: SteerStatus | null;
     } | undefined;
   },
 

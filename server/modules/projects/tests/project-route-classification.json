@@ -311,6 +311,10 @@
   "class": "global",
   "reason": "global local-model settings"
  },
+ "GET /api/providers/message-delivery/:clientMsgId": {
+  "class": "global",
+  "reason": "answers only whether a message id was ever recorded; names no project, session or owner"
+ },
  "GET /api/providers/resources/session/:sessionId": {
   "class": "project",
   "creatorDenied": "resource lookup needs a running process for the probe session → 404 [inferred from handler code, not individually probed]"

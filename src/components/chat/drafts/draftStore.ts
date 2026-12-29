@@ -12,6 +12,7 @@
  * through this module.
  */
 import { safeLocalStorage } from '../utils/chatStorage';
+import { isSameSteerDraft } from '../utils/steerCommand';
 
 import { defaultDraftBlobStore, nullDraftBlobStore, type DraftBlobStore } from './draftBlobStore';
 
@@ -25,7 +26,15 @@ export const DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export type DraftContent = { text: string; images: File[]; files: File[] };
 type AttachmentKind = 'image' | 'file';
 type AttachmentMeta = { id: string; kind: AttachmentKind; size: number };
-type StoredDraft = { text: string; updatedAt: number; attachments: AttachmentMeta[] };
+/**
+ * B-2278: the part of a draft that left as a steer whose answer is still open. It lives in
+ * the record, so a remounted or reloaded page can still take that part out once delivery
+ * is proven. `clientMsgId` is absent until the steer is on the wire.
+ */
+export type SendingDraft = { text: string; attachmentIds: string[]; clientMsgId?: string };
+type StoredDraft = { text: string; updatedAt: number; attachments: AttachmentMeta[]; sending?: SendingDraft };
+/** What a delivered send carried; the only part of its draft that may go. */
+export type SentDraft = { text: string; attachmentIds: string[] };
 /**
  * `volatile`: attachments over the cap, kept in memory only (lost on reload).
  * `unsaved`: the browser refused the record, so `text` here is newer than the stored one.
@@ -38,6 +47,7 @@ const listeners = new Set<() => void>();
 /** New-conversation slots written by `placeDraft` and not shown in the composer since. */
 const placedKeys = new Set<string>();
 const placedListeners = new Set<(key: string) => void>();
+const consumedListeners = new Set<(key: string, sent: SentDraft) => void>();
 let blobStore: DraftBlobStore = defaultDraftBlobStore();
 let prepared = false;
 
@@ -95,6 +105,15 @@ function fileIdOf(file: File): string {
   return id;
 }
 
+/** The identity of an attachment across a chat switch and a reload. */
+export const draftAttachmentIds = (files: File[]): string[] => files.map(fileIdOf);
+
+/** `files` without the ones a delivered send carried. */
+export function withoutSentFiles(files: File[], sent: SentDraft): File[] {
+  const left = files.filter((file) => !sent.attachmentIds.includes(fileIdOf(file)));
+  return left.length === files.length ? files : left;
+}
+
 const blobKey = (key: string, id: string) => `${key}#${id}`;
 
 function notify(): void {
@@ -137,7 +156,9 @@ export async function loadDraftAttachments(key: string): Promise<{ images: File[
   const loaded = { images: [] as File[], files: [] as File[] };
   if (metas.length === 0) return loaded;
   const found = await blobStore.getMany(metas.map((meta) => blobKey(key, meta.id)));
-  metas.forEach((meta) => {
+  // A send proven meanwhile may have taken some of them out (B-2278).
+  const listed = new Set((readStored(key)?.attachments ?? []).map((meta) => meta.id));
+  metas.filter((meta) => listed.has(meta.id)).forEach((meta) => {
     const file = found.get(blobKey(key, meta.id));
     if (!file) return;
     fileIds.set(file, meta.id);
@@ -188,7 +209,8 @@ export function saveDraft(key: string, content: DraftContent): void {
     if (volatileChanged) notify();
     return;
   }
-  if (!writeStored(key, { text: content.text, updatedAt: Date.now(), attachments: persisted })) {
+  const record = { text: content.text, updatedAt: Date.now(), attachments: persisted };
+  if (!writeStored(key, previous?.sending ? { ...record, sending: previous.sending } : record)) {
     memory.set(key, { ...content, volatile, unsaved: true });
     notify();
     return;
@@ -205,6 +227,55 @@ export function deleteDraft(key: string): void {
   if (stored?.attachments.length) void blobStore.deleteMany(stored.attachments.map((meta) => blobKey(key, meta.id)));
   safeLocalStorage.removeItem(DRAFT_STORAGE_PREFIX + key);
   if (existed) notify();
+}
+
+/** Marks (or, with null, unmarks) the part of a stored draft whose steer is still unanswered. */
+export function setDraftSending(key: string, sending: SendingDraft | null): void {
+  const stored = readStored(key);
+  if (!stored) return;
+  const { sending: _previous, ...record } = stored;
+  writeStored(key, sending ? { ...record, sending } : record);
+}
+
+/** The unanswered steer of this draft, if any. */
+export function readDraftSending(key: string): SendingDraft | null {
+  const sending = readStored(key)?.sending;
+  return sending && typeof sending.text === 'string' && Array.isArray(sending.attachmentIds) ? sending : null;
+}
+
+/** The steer just written to the wire for this conversation: its answer names this id. */
+export function tagDraftSending(key: string, clientMsgId: string): void {
+  const sending = readDraftSending(key);
+  if (sending && !sending.clientMsgId) setDraftSending(key, { ...sending, clientMsgId });
+}
+
+/**
+ * Delivery is proven: what was sent leaves the draft, here and in any composer showing it.
+ * Text and attachments added since then stay (B-2278).
+ */
+export function consumeDraft(key: string, sent: SentDraft): void {
+  setDraftSending(key, null);
+  const inMemory = memory.get(key);
+  const stored = readStored(key);
+  const { text: current } = readDraft(key);
+  const text = isSameSteerDraft(current, sent.text) ? '' : current;
+  if (inMemory) {
+    saveDraft(key, { text, images: withoutSentFiles(inMemory.images, sent), files: withoutSentFiles(inMemory.files, sent) });
+  } else if (stored) {
+    const attachments = stored.attachments.filter((meta) => !sent.attachmentIds.includes(meta.id));
+    if (text === '' && attachments.length === 0) deleteDraft(key);
+    else {
+      writeStored(key, { text, updatedAt: Date.now(), attachments });
+      syncBlobs(key, stored.attachments, attachments, { text, images: [], files: [] });
+    }
+  }
+  consumedListeners.forEach((listener) => listener(key, sent));
+}
+
+/** Subscribe to what `consumeDraft` took out of a draft. */
+export function subscribeConsumedDrafts(listener: (key: string, sent: SentDraft) => void): () => void {
+  consumedListeners.add(listener);
+  return () => { consumedListeners.delete(listener); };
 }
 
 /** Moves a draft to another conversation, replacing what that one held. */

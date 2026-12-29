@@ -313,6 +313,21 @@ test('B3: a session a member stopped is listed as stopped, not idle', async () =
   }
 });
 
+test('ADR-280 D2: a session awake after Stop is running while non-replies remain held', async () => {
+  peerMessagesDb.setSessionParked('bob-live', Date.now() - 120_000);
+  try {
+    const { lines } = await wholeList();
+    const line = lines.find((entry) => idOf(entry) === 'bob-live')!;
+    assert.match(line, /\| claude \| open, running\b/u);
+    assert.doesNotMatch(line, /\bstopped\b/u);
+    assert.match(line, /non-replies.*held|holds non-replies/iu);
+    const receipt = await call('SendMessage', { to: 'nassaj:bob-live', message: 'new request' });
+    assert.match(receipt, /not a reply.*held.*not delivered/u);
+  } finally {
+    peerMessagesDb.setSessionParked('bob-live', null);
+  }
+});
+
 test('B4: an unwritable session and an unknown id are refused alike: same text, no row, nothing named', async () => {
   seed('bob-dsh-2', bobOnly, { provider: 'dsh', owner: world.bob });
   const unknown = await call('SendMessage', { to: 'nassaj:no-such-id', message: 'hi' });

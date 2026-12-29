@@ -40,6 +40,13 @@ export class ChatUploadError extends Error {
 /** A phone upload over a weak link may be slow, but never silent forever. */
 export const CHAT_IMAGE_UPLOAD_TIMEOUT_MS = 120_000;
 
+/** The slowest link worth waiting for; `fetch` reports no progress, so size sets the limit. */
+const SLOWEST_UPLOAD_BYTES_PER_MS = 32;
+
+/** How long one upload of these files may take (B-2278). */
+export const uploadTimeLimitMs = (files: readonly File[]): number => CHAT_IMAGE_UPLOAD_TIMEOUT_MS
+  + files.reduce((sum, file) => sum + file.size, 0) / SLOWEST_UPLOAD_BYTES_PER_MS;
+
 /** Only for sends where WebSocketContext checks the complete serialized image frame. */
 export const IMAGE_FRAME_CHECK_HEADERS = { 'X-Nassaj-Image-Frame-Check': '1' } as const;
 
@@ -62,33 +69,46 @@ async function readServerError(response: Response): Promise<string> {
 export async function uploadChatImages(
   projectId: string,
   files: File[],
-  timeoutMs = CHAT_IMAGE_UPLOAD_TIMEOUT_MS,
+  timeoutMs = uploadTimeLimitMs(files),
   { checksImageFrame = false } = {},
 ): Promise<unknown[]> {
   if (files.length === 0) return [];
   const formData = new FormData();
   files.forEach((file) => formData.append('images', file));
+  return postChatUpload(`/api/projects/${projectId}/upload-images`, {
+    headers: checksImageFrame ? IMAGE_FRAME_CHECK_HEADERS : {}, body: formData,
+  }, async (response) => {
+    if (!response.ok) {
+      throw new ChatUploadError({ kind: 'http', status: response.status, detail: await readServerError(response) });
+    }
+    return (await response.json()).images;
+  }, timeoutMs);
+}
+
+/**
+ * Posts composer attachments and reads the answer, all within one time limit: a body that
+ * never arrives must release the composer too (B-2278).
+ */
+export async function postChatUpload<T>(
+  url: string,
+  init: { headers: Record<string, string>; body: FormData },
+  read: (response: Response) => Promise<T>,
+  timeoutMs = CHAT_IMAGE_UPLOAD_TIMEOUT_MS,
+): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  let response: Response;
+  const failed = (error: unknown) => (controller.signal.aborted ? new ChatUploadError({ kind: 'timeout' }) : error);
   try {
-    response = await authenticatedFetch(`/api/projects/${projectId}/upload-images`, {
-      method: 'POST',
-      headers: checksImageFrame ? IMAGE_FRAME_CHECK_HEADERS : {},
-      body: formData,
-      signal: controller.signal,
-    });
+    const response = await authenticatedFetch(url, { method: 'POST', ...init, signal: controller.signal })
+      .catch((error: unknown) => {
+        throw new ChatUploadError({ kind: 'network', detail: error instanceof Error ? error.message : '' });
+      });
+    return await read(response);
   } catch (error) {
-    if (controller.signal.aborted) throw new ChatUploadError({ kind: 'timeout' });
-    throw new ChatUploadError({ kind: 'network', detail: error instanceof Error ? error.message : '' });
+    throw failed(error);
   } finally {
     clearTimeout(timer);
   }
-  if (!response.ok) {
-    throw new ChatUploadError({ kind: 'http', status: response.status, detail: await readServerError(response) });
-  }
-  const result = await response.json();
-  return result.images;
 }
 
 /**

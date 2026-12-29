@@ -9,8 +9,10 @@ import type {
   SteerRejectCode,
   SteerTurnState,
 } from '../../../shared/session-steer.contract';
+import { tagDraftSending } from '../chat/drafts/draftStore';
 import { createClientMsgId } from '../chat/utils/messageOutbox';
 import { readServerErrorCode } from '../chat/utils/serverErrorMessage';
+import { UPLINK_TICK_MS, UplinkStall } from '../chat/utils/uplinkStall';
 
 /**
  * T-1903/1904 (client) — «`steer-turn-state`/`steer-queued`/`steer-delivered`/
@@ -34,7 +36,8 @@ export type PeerTurnRefusal = Pick<SessionSteerRequest, 'sessionId' | 'turnId' |
 
 export type SteerSendOutcome =
   | { ok: true; deliveryStatus: SteerDeliveryStatus }
-  | { ok: false; code: SteerRejectCode | 'disconnected' | 'timeout'; status?: number; peerTurn?: PeerTurnRefusal };
+  /** `detached`: the page unmounted before an answer, so delivery is open (B-2278). */
+  | { ok: false; code: SteerRejectCode | 'disconnected' | 'timeout' | 'detached'; status?: number; peerTurn?: PeerTurnRefusal };
 
 export interface ControlEventLogLike {
   events: readonly { seq: number; frame: unknown }[];
@@ -77,6 +80,8 @@ export interface UseSessionSteerArgs {
    * over a fresh socket. Absent: an unanswered steer fails as before.
    */
   reconnect?: () => Promise<boolean>;
+  /** Bytes the shared socket still has to send; more than 0 is no silence yet (B-2278). */
+  bufferedAmount?: () => number;
 }
 
 const STEER_CONTROL_EVENT_TYPES = new Set([
@@ -180,17 +185,33 @@ function dispatchSteer(
   send: UseSessionSteerArgs['sendMessage'],
   reconnect: UseSessionSteerArgs['reconnect'],
   resolve: (outcome: SteerSendOutcome) => void,
+  bufferedAmount: () => number,
 ): void {
   const { clientMsgId } = request;
   const fail = (code: 'timeout' | 'disconnected' | 'attachments_too_long') => { pending.delete(clientMsgId); resolve({ ok: false, code }); };
   const attempt = (resent: boolean) => {
-    const timer = setTimeout(() => onSilence(resent), SEND_TIMEOUT_MS);
+    const timer = setTimeout(() => onTimeout(resent), SEND_TIMEOUT_MS);
     pending.set(clientMsgId, { resolve, timer, resent, request });
     const result = send(request);
     if (result && result.ok === false) {
       clearTimeout(timer);
       fail(result.reason === 'message_too_large' ? 'attachments_too_long' : 'disconnected');
     }
+  };
+  const wait = (next: () => void, ms: number) => {
+    const waiting = pending.get(clientMsgId);
+    if (waiting) waiting.timer = setTimeout(next, ms);
+  };
+  const onTimeout = (resent: boolean) => {
+    if (bufferedAmount() > 0) whileLeaving(resent, new UplinkStall());
+    else onSilence(resent);
+  };
+  /** An image is still leaving, this steer's or another message's: the silence starts at its last byte. */
+  const whileLeaving = (resent: boolean, stall: UplinkStall) => {
+    const left = bufferedAmount();
+    if (left === 0) wait(() => onTimeout(resent), SEND_TIMEOUT_MS);
+    else if (stall.isDead(left)) onSilence(resent);
+    else wait(() => whileLeaving(resent, stall), UPLINK_TICK_MS);
   };
   const onSilence = (resent: boolean) => {
     if (resent || !reconnect) { fail('timeout'); return; }
@@ -262,6 +283,7 @@ export function useSessionSteer({
   controlFrames,
   sendMessage,
   reconnect,
+  bufferedAmount,
 }: UseSessionSteerArgs) {
   const [turnState, setTurnState] = useState<SteerTurnState | null>(null);
   // T-1904 e2e (bug 3): turnId الذي أُطفئ التوجيه له محلياً بعد رفضٍ يدلّ على
@@ -275,6 +297,7 @@ export function useSessionSteer({
   // above this one was stored before the current turn started.
   const turnStateSeqRef = useRef<number | null>(null);
   const pendingRef = useRef<Map<string, PendingSteer>>(new Map());
+  const detachedRef = useRef(false);
 
   // جلسة جديدة/مغادَرة تصفّر حالة الدور — لا معنى لحمل turnId جلسة سابقة، ولا
   // ينبغي إعادة تشغيل أحداث جلسةٍ أخرى من السجلّ المُلحَق (المشترك بين كل
@@ -290,7 +313,6 @@ export function useSessionSteer({
   // الدور، B-1470) من `controlEvents` — سجلّ مُلحَق لا يبتلع شيئاً (انظر
   // التعليق أعلى الملف). القرار لكل إدخال في `classifySteerLogEntry` أدناه.
   useEffect(() => {
-    if (!sessionId) return;
     const allEvents = controlEvents.events;
     if (allEvents.length === 0) return;
 
@@ -315,6 +337,8 @@ export function useSessionSteer({
         }
         continue;
       }
+      // A new-conversation view has no turn of its own, yet an earlier chat's answer still counts (B-2278).
+      if (!sessionId) continue;
       const action = classifySteerLogEntry(entry.frame, sessionId, currentUserId);
       if (action?.kind === 'turn-ended') {
         turnStateSeqRef.current = null;
@@ -357,9 +381,14 @@ export function useSessionSteer({
     }
   }, [controlFrames, sessionId, turnState]);
 
-  useEffect(() => () => {
-    pendingRef.current.forEach(({ timer }) => clearTimeout(timer));
-    pendingRef.current.clear();
+  useEffect(() => {
+    detachedRef.current = false;
+    const pending = pendingRef.current;
+    return () => {
+      detachedRef.current = true;
+      pending.forEach(({ timer, resolve }) => { clearTimeout(timer); resolve({ ok: false, code: 'detached' }); });
+      pending.clear();
+    };
   }, []);
 
   const isStarter = turnState != null && currentUserId != null && turnState.starterUserId === currentUserId;
@@ -390,6 +419,8 @@ export function useSessionSteer({
       if (!sessionId || !turnState || !turnState.turnId) {
         return Promise.resolve({ ok: false, code: 'turn_not_active' });
       }
+      // The page is gone (its upload just finished): nothing leaves, the text stays in its draft.
+      if (detachedRef.current) return Promise.resolve({ ok: false, code: 'detached' });
       const hasImages = Boolean(images && images.length > 0);
       const hasFiles = Boolean(files && files.length > 0);
       if (!trimmed && !hasImages && !hasFiles) {
@@ -408,11 +439,12 @@ export function useSessionSteer({
         ...(hasFiles ? { files: files!.map(({ name }) => ({ name })) } : {}),
       };
 
+      tagDraftSending(sessionId, clientMsgId);
       return new Promise<SteerSendOutcome>((resolve) => {
-        dispatchSteer(request, pendingRef.current, sendMessage, reconnect, resolve);
+        dispatchSteer(request, pendingRef.current, sendMessage, reconnect, resolve, () => bufferedAmount?.() ?? 0);
       });
     },
-    [sessionId, turnState, sendMessage, reconnect],
+    [sessionId, turnState, sendMessage, reconnect, bufferedAmount],
   );
 
   return { turnState, events, canSteer, isStarter, sendSteer };

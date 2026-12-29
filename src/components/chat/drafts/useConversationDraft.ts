@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 
 import {
+  consumeDraft,
   consumePlacedDraft,
   deleteDraft,
   isDraftEmpty,
@@ -20,8 +21,10 @@ import {
   moveDraft,
   readDraft,
   saveDraft,
+  subscribeConsumedDrafts,
   subscribePlacedDrafts,
   type DraftContent,
+  type SentDraft,
 } from './draftStore';
 
 type UseConversationDraftArgs = {
@@ -35,6 +38,10 @@ type UseConversationDraftArgs = {
   setFiles: Dispatch<SetStateAction<File[]>>;
   /** Shell-mode text is never saved: it would come back as chat text (T-2037). */
   isShellMode: () => boolean;
+  /** A send of the conversation on screen was delivered: take what it carried out of the composer. */
+  onConsumed: (sent: SentDraft) => void;
+  /** A send of this draft is on its way, so the new-session button must not carry it along. */
+  isInFlight: (key: string) => boolean;
 };
 
 const mergeLoaded = (loaded: File[]) => (current: File[]) =>
@@ -100,9 +107,35 @@ function carriesDraft(previous: string | null, next: string | null, carryPending
   return carry || adopt;
 }
 
+/** What a send takes out of the drafts once it is delivered. */
+function useSentDrafts(
+  activeKeyRef: DraftRefs['activeKeyRef'], sentFromNewRef: DraftRefs['activeKeyRef'],
+  onConsumed: UseConversationDraftArgs['onConsumed'],
+) {
+  /** A confirmed send consumed the draft of `key`. */
+  const discardDraft = useCallback((key: string | null) => {
+    if (!key) return;
+    deleteDraft(key);
+    if (isNewDraftKey(key) && activeKeyRef.current === key) sentFromNewRef.current = key;
+  }, [activeKeyRef, sentFromNewRef]);
+
+  useEffect(() => subscribeConsumedDrafts((key, sent) => {
+    if (activeKeyRef.current !== key) return;
+    if (isNewDraftKey(key)) sentFromNewRef.current = key;
+    onConsumed(sent);
+  }), [activeKeyRef, onConsumed, sentFromNewRef]);
+
+  /** A delivered send of `key` takes only its own content out of that draft (B-2278). */
+  const consumeSent = useCallback((key: string | null, sent: SentDraft) => {
+    if (key) consumeDraft(key, sent);
+  }, []);
+
+  return { discardDraft, consumeSent };
+}
+
 /** Keeps the composer and the conversation's stored draft in step. */
 export function useConversationDraft(args: UseConversationDraftArgs) {
-  const { draftKey, newSessionTrigger, input, images, files, isShellMode } = args;
+  const { draftKey, newSessionTrigger, input, images, files, isShellMode, onConsumed, isInFlight } = args;
   const activeKeyRef = useRef<string | null>(draftKey);
   const triggerRef = useRef(newSessionTrigger);
   const carryPendingRef = useRef(false);
@@ -122,14 +155,15 @@ export function useConversationDraft(args: UseConversationDraftArgs) {
     const previous = activeKeyRef.current;
     if (previous === draftKey) return;
     const placed = draftKey !== null && consumePlacedDraft(draftKey);
-    const carries = !placed && carriesDraft(previous, draftKey, carryPendingRef.current, sentFromNewRef.current);
+    const leaves = previous !== null && sentFromNewRef.current !== previous && isInFlight(previous);
+    const carries = !placed && !leaves && carriesDraft(previous, draftKey, carryPendingRef.current, sentFromNewRef.current);
     carryPendingRef.current = false;
     sentFromNewRef.current = null;
     activeKeyRef.current = draftKey;
     skipSaveRef.current = true;
     if (carries && previous && draftKey && !isDraftEmpty(contentRef.current)) moveDraft(previous, draftKey, contentRef.current);
     else applyDraft(draftKey);
-  }, [applyDraft, draftKey, newSessionTrigger]);
+  }, [applyDraft, draftKey, isInFlight, newSessionTrigger]);
 
   useEffect(() => {
     if (skipSaveRef.current) { skipSaveRef.current = false; return; }
@@ -141,12 +175,6 @@ export function useConversationDraft(args: UseConversationDraftArgs) {
   /** The conversation the composer is bound to now (capture it when a send starts). */
   const currentDraftKey = useCallback(() => activeKeyRef.current, []);
 
-  /** A confirmed send consumed the draft of `key`. */
-  const discardDraft = useCallback((key: string | null) => {
-    if (!key) return;
-    deleteDraft(key);
-    if (isNewDraftKey(key) && activeKeyRef.current === key) sentFromNewRef.current = key;
-  }, []);
-
-  return { currentDraftKey, discardDraft };
+  const { discardDraft, consumeSent } = useSentDrafts(activeKeyRef, sentFromNewRef, onConsumed);
+  return { currentDraftKey, discardDraft, consumeSent };
 }

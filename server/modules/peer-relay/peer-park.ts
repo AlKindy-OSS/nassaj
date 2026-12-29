@@ -89,7 +89,7 @@ export function parkPeerRowsAfterHumanStop(sessionId: string): () => void {
     previous = stoppedAtOf(sessionId);
     stoppedSessions.set(sessionId, now);
     peerMessagesDb.setSessionParked(sessionId, now);
-    parkedIds = peerMessagesDb.parkForSession(sessionId, now, (row) => !peerMessagesDb.isReply(row, PEER_REPLY_WINDOW_MS));
+    parkedIds = peerMessagesDb.parkForSession(sessionId, now, (row) => !peerMessagesDb.isWakeReply(row, PEER_REPLY_WINDOW_MS));
     if (parkedIds.length > 0) publishWaiting(sessionId);
   } catch (error) {
     stoppedSessions.set(sessionId, now);
@@ -163,7 +163,7 @@ export function peerStopHold(row: PeerMessageRow): PeerStopHold | null {
   try {
     const stoppedAt = stoppedAtOf(sessionId);
     if (stoppedAt === null) return peerMessagesDb.hasParked(sessionId) ? { stoppedAt: null, wakeAt: null } : null;
-    return { stoppedAt, wakeAt: peerMessagesDb.isReply(row, PEER_REPLY_WINDOW_MS) ? stoppedAt + PEER_REPLY_WAKE_DELAY_MS : null };
+    return { stoppedAt, wakeAt: peerMessagesDb.isWakeReply(row, PEER_REPLY_WINDOW_MS) ? stoppedAt + PEER_REPLY_WAKE_DELAY_MS : null };
   } catch (error) {
     logFailure('peer stop check failed', sessionId, error);
     return { stoppedAt: null, wakeAt: null };

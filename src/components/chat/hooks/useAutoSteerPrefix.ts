@@ -56,6 +56,8 @@ interface UseAutoSteerPrefixArgs {
   setInput: Dispatch<SetStateAction<string>>;
   /** Only the prefix inserted here may mark an ordinary message as automatic. */
   autoSteerRef?: { current: boolean };
+  /** Mirrors the opt-out: the user removed the prefix from this draft by hand (B-2278). */
+  steerOptOutRef?: { current: boolean };
   canSteer: boolean;
   /** True while an image or file is attached; attaching to an empty composer counts as its first content. */
   hasAttachments?: boolean;
@@ -68,7 +70,7 @@ interface UseAutoSteerPrefixArgs {
  * shifts the caret by the inserted or removed length.
  */
 export function useAutoSteerPrefix({
-  input, setInput, canSteer, hasAttachments = false, textareaRef, autoSteerRef,
+  input, setInput, canSteer, hasAttachments = false, textareaRef, autoSteerRef, steerOptOutRef,
 }: UseAutoSteerPrefixArgs): void {
   const stateRef = useRef<AutoSteerState>({
     prevInput: input, prevCanSteer: canSteer, prevHasAttachments: hasAttachments, optedOut: false,
@@ -85,6 +87,7 @@ export function useAutoSteerPrefix({
 
     const { state, nextInput } = decideAutoSteer(stateRef.current, input, canSteer, hasAttachments);
     stateRef.current = state;
+    if (steerOptOutRef) steerOptOutRef.current = state.optedOut;
     if (autoSteerRef && (!isReservedSteerCommand(input) || !canSteer)) {
       autoSteerRef.current = canSteer && nextInput !== null;
     }
@@ -94,5 +97,5 @@ export function useAutoSteerPrefix({
       pendingCaretRef.current = Math.max(0, (el.selectionStart ?? input.length) + shift);
     }
     setInput(nextInput);
-  }, [input, canSteer, hasAttachments, setInput, textareaRef, autoSteerRef]);
+  }, [input, canSteer, hasAttachments, setInput, textareaRef, autoSteerRef, steerOptOutRef]);
 }

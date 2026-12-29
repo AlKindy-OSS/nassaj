@@ -1105,6 +1105,7 @@
     "dismissAllDelivered": "Remove received copies from this browser",
     "dismissAllDeliveredDescription": "For your account across all conversations. Remove after checking they are in history; history and unconfirmed messages are kept.",
     "storageFull": "Your message could not be saved safely. Remove an unneeded local copy and try again. Nothing was sent.",
+    "saveTimedOut": "Saving a copy of the message on this device took too long, so it was not sent. Your text is still here; try again.",
     "titleUnconfirmed": "Delivery of this message was never confirmed",
     "retry": "Resend",
     "tryAgain": "Try again",
@@ -1579,6 +1580,8 @@
     "composerNoteSelf": "Type /steer followed by your message to deliver it into your running turn.",
     "hintLabel": "Steering hint",
     "peerWaiting": "Your message will be sent when this reply ends.",
+    "sendQueued": "Your message will go out by itself as soon as this reply can take it, or when it ends.",
+    "sending": "Sending your message…",
     "cancelPeerSend": "Cancel send",
     "peerCancelled": "Automatic send cancelled. Your message is still in drafts.",
     "errors": {

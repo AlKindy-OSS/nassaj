@@ -148,6 +148,18 @@ export function assertHistorySourceAccessible(sessionId: string, requesterUserId
   return session;
 }
 
+/**
+ * Whether the server ever recorded this message id (B-2278). `absent` is definite: every turn
+ * claims its id in this ledger before it starts, so the same frame may be sent again; if both
+ * copies arrive, the second claim is refused while the first one runs or has ended (only a
+ * `not_started` row can be claimed again). Any existing row, whoever owns it, answers
+ * `recorded`, which never permits a resend.
+ */
+export function readMessageLedger(userId: number | null, clientMsgId: string) {
+  if (userId === null) throw new AppError('Authentication required.', { code: 'UNAUTHORIZED', statusCode: 401 });
+  return { clientMsgId, status: messageCoordinationDb.isRecorded(clientMsgId) ? 'recorded' as const : 'absent' as const };
+}
+
 /** Resolves delivery evidence without inferring completion or matching prompt text. */
 export function readMessageDelivery(
   sessionId: string, userId: number | null, clientMsgId: string, provider: string,
@@ -156,7 +168,10 @@ export function readMessageDelivery(
   assertSessionAccessible(sessionId, userId, 'read');
   const identity = { clientMsgId, sessionId, provider };
   const row = messageCoordinationDb.readDelivery({ ...identity, userId });
-  let accepted = Boolean(row?.acceptedAt) || row?.lifecycleStatus === 'started';
+  // A steer never gets a verdict: its delivery status decides, whatever its lifecycle says (B-2278).
+  let accepted = row?.steerStatus
+    ? row.steerStatus === 'queued' || row.steerStatus === 'delivered'
+    : Boolean(row?.acceptedAt) || row?.lifecycleStatus === 'started';
   if (!accepted && row?.lifecycleStatus === 'terminal' && row.verdictJson) {
     try {
       const verdict = JSON.parse(row.verdictJson) as Record<string, unknown> | null;

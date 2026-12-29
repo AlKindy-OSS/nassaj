@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test, { before, after } from 'node:test';
 import type { AddressInfo } from 'node:net';
 
@@ -103,5 +104,50 @@ test('durable activity remains accepted after failure, abort and corrupt termina
     assert.equal((await (await read()).json()).status, 'accepted');
     assert.equal((await (await read(other)).json()).status, 'unknown');
     assert.equal((await (await read(owner, 'delivery-session', 'cmid_exact', 'claude')).json()).status, 'unknown');
+  }
+});
+
+test('B-2278: only an id no turn ever claimed is absent; any row, state or owner is recorded', async () => {
+  const ledger = async (id: string, user = owner) => {
+    const response = await fetch(`${url.replace(/\/sessions$/, '')}/message-delivery/${id}`, { headers: { 'x-test-user': String(user) } });
+    return { status: response.status, body: await response.json() as { status?: string }, cache: response.headers.get('cache-control') };
+  };
+  const beforeRows = getConnection().prepare('SELECT * FROM message_coordination_ingress').all();
+  assert.deepEqual(await ledger('cmid_never_seen'), { status: 200, cache: 'no-store',
+    body: { clientMsgId: 'cmid_never_seen', status: 'absent' } });
+  for (const [status, verdict] of [['claimed', null], ['started', null], ['not_started', { kind: 'error' }], ['terminal', '{']] as const) {
+    setEvidence(status, verdict);
+    assert.equal((await ledger('cmid_exact')).body.status, 'recorded');
+    // Another account learns nothing it could act on: "recorded" never permits a resend.
+    assert.equal((await ledger('cmid_exact', other)).body.status, 'recorded');
+  }
+  // A first message of a new conversation has no session id yet.
+  messageCoordinationDb.claim({ sessionId: null, clientMsgId: 'cmid_new_chat', userId: owner, provider: 'claude',
+    canonicalContent: 'hello', coordinationLevel: 'delegate' });
+  assert.equal((await ledger('cmid_new_chat')).body.status, 'recorded');
+  assert.equal((await ledger('cmid_never_seen', 0)).status, 401);
+  assert.equal((await ledger('x'.repeat(129))).status, 400);
+  assert.equal(getConnection().prepare('SELECT * FROM message_coordination_ingress').all().length, beforeRows.length + 1);
+});
+
+test('B-2278: a steer is proven once queued and stays proven after delivery; a rejected one never is', async () => {
+  const steer = (clientMsgId: string) => messageCoordinationDb.insertSteer({
+    clientMsgId, userId: owner, provider: 'claude', sessionId: 'delivery-session', turnId: 'turn-1', text: 'and the tests',
+    uuid: randomUUID(), payloadSha256: 'a'.repeat(64), files: [{ name: 'plan.pdf', path: '/delivery-private/plan.pdf' }],
+  });
+  const status = async (id: string) => (await (await read(owner, 'delivery-session', id, 'claude')).json()).status;
+  assert.equal(steer('steer-kept'), 'inserted');
+  assert.equal(await status('steer-kept'), 'accepted');
+  messageCoordinationDb.updateSteerStatus('steer-kept', owner, 'delivered');
+  assert.equal(await status('steer-kept'), 'accepted');
+  assert.equal(steer('steer-refused'), 'inserted');
+  messageCoordinationDb.updateSteerStatus('steer-refused', owner, 'rejected');
+  assert.equal(await status('steer-refused'), 'unknown');
+  // Still `started`, but this server never delivered it (a restart), or refused it.
+  for (const deliveryStatus of ['unconfirmed', 'rejected']) {
+    assert.equal(steer(`steer-${deliveryStatus}`), 'inserted');
+    getConnection().prepare("UPDATE message_coordination_ingress SET delivery_status = ?, lifecycle_status = 'started' WHERE client_msg_id = ?")
+      .run(deliveryStatus, `steer-${deliveryStatus}`);
+    assert.equal(await status(`steer-${deliveryStatus}`), 'unknown');
   }
 });

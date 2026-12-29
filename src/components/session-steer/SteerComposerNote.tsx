@@ -1,10 +1,11 @@
 import { useTranslation } from 'react-i18next';
 
+import type { SendStatus } from '../chat/hooks/useSendDelivery';
 import { Button } from '../../shared/view/ui/Button';
 
 export interface SteerComposerNoteProps {
   starterName: string | null;
-  peerSendStatus?: 'waiting' | 'cancelled' | null;
+  peerSendStatus?: SendStatus | null;
   onCancel?: () => void;
 }
 
@@ -17,6 +18,7 @@ export interface SteerComposerNoteProps {
  */
 export default function SteerComposerNote({ starterName, peerSendStatus, onCancel }: SteerComposerNoteProps) {
   const { t } = useTranslation('chat');
+  const isWaiting = peerSendStatus === 'waiting' || peerSendStatus === 'queued';
   return (
     <>
       {starterName && (
@@ -27,9 +29,11 @@ export default function SteerComposerNote({ starterName, peerSendStatus, onCance
       <div className={peerSendStatus ? 'mx-3 flex flex-wrap items-center justify-between gap-x-2 py-1 text-sm leading-relaxed text-foreground sm:mx-0' : undefined}>
         <span role="status" className="min-w-0 grow basis-48">
           {peerSendStatus === 'waiting' && t('steer.peerWaiting')}
+          {peerSendStatus === 'queued' && t('steer.sendQueued')}
+          {peerSendStatus === 'sending' && t('steer.sending')}
           {peerSendStatus === 'cancelled' && t('steer.peerCancelled')}
         </span>
-        {peerSendStatus === 'waiting' && (
+        {isWaiting && (
           <Button type="button" variant="ghost" size="smWrap" className="min-h-11 underline underline-offset-4 sm:min-h-9"
             onMouseDown={event => event.preventDefault()} onClick={onCancel}>
             {t('steer.cancelPeerSend')}

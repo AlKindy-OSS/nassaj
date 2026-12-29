@@ -99,12 +99,13 @@ function restart() {
   return next;
 }
 
-type SendOptions = { userId?: number; hop?: number; delivery?: PeerDeliveryTurn; agentId?: string };
-function send(from: string, to: string, message = 'hello', { userId = world.alice, hop = 1, delivery, agentId }: SendOptions = {}) {
+type SendOptions = { parent?: PeerMessageRow; userId?: number; hop?: number; delivery?: PeerDeliveryTurn; agentId?: string };
+function send(from: string, to: string, message = 'hello', { userId = world.alice, hop = 1, delivery, agentId, parent }: SendOptions = {}) {
   now += 1;
   const run = createPeerRunState({ activeMemberCount: 2, userId, sessionId: from, permissionMode: 'bypassPermissions', delivery });
+  if (parent) run.replyParents.set(parent.from_session_id, { parentId: parent.id, chainId: parent.chain_id });
   return enqueuePeerMessage({ run, senderSessionId: from, senderAgentId: agentId ?? null, targetSessionId: to,
-    message, summary: null, hop, notifyWhenIdle: false });
+    message, summary: null, hop: parent ? parent.hop + 1 : hop, notifyWhenIdle: false });
 }
 
 function queued(from: string, to: string, message?: string, options?: SendOptions): string {
@@ -600,12 +601,12 @@ test('restart matrix, after the turn ended but before settling: one delivery, on
 });
 
 test('a member writes within the minute after a Stop: the wait ends at once and the waiting replies follow in order', async () => {
-  queued(CODEX, world.a, 'question one');
+  const parent = row(queued(CODEX, world.a, 'question one'));
   await dispatcher().tick();
   turns = [];
   parkPeerRowsAfterHumanStop(CODEX);
-  const first = queued(world.a, CODEX, 'answer one');
-  const second = queued(world.a, CODEX, 'answer two');
+  const first = queued(world.a, CODEX, 'answer one', { parent });
+  const second = queued(world.a, CODEX, 'answer two', { parent });
   await drain();
   assert.equal(turns.length, 0, 'both wait for the minute');
   codexLive.add(CODEX);
@@ -630,7 +631,7 @@ test('a Stop pressed after the member\'s message is not undone by that message',
 });
 
 test('held messages do not take the place a reply needs, and the total stays bounded', async () => {
-  queued(CODEX, world.a, 'question');
+  const parent = row(queued(CODEX, world.a, 'question'));
   await dispatcher().tick();
   parkPeerRowsAfterHumanStop(CODEX);
   const template = row(queued(world.b, CODEX, 'unasked'));
@@ -643,13 +644,13 @@ test('held messages do not take the place a reply needs, and the total stays bou
   getConnection().prepare('DELETE FROM peer_messages WHERE id = ?').run(template.id);
   fill(50, 'parked_after_stop');
   assert.match(send(world.b, CODEX, 'unasked too').text, /already waiting/u);
-  const reply = queued(world.a, CODEX, 'the answer');
+  const reply = queued(world.a, CODEX, 'the answer', { parent });
   now += 61_000;
   await dispatcher().tick();
   assert.equal(row(reply).state, 'delivered', 'the reply woke the session');
   fill(49, 'session_busy');
-  queued(world.a, CODEX, 'one more');
-  assert.match(send(world.a, CODEX, 'over the hard total').text, /already waiting/u);
+  queued(world.a, CODEX, 'one more', { parent });
+  assert.match(send(world.a, CODEX, 'over the hard total', { parent }).text, /already waiting/u);
 });
 
 test('the capability contract and the adapter table name the same receiving harnesses', async () => {

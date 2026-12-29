@@ -36,7 +36,8 @@ function Composer({ draftKey }: { draftKey: string }) {
   const [input, setInput] = useState(() => readDraft(draftKey).text);
   const [images, setImages] = useState<File[]>([]);
   const [files, setFiles] = useState<File[]>([]);
-  useConversationDraft({ draftKey, newSessionTrigger: 0, input, setInput, images, setImages, files, setFiles, isShellMode: isComposerShellModeActive });
+  useConversationDraft({ draftKey, newSessionTrigger: 0, input, setInput, images, setImages, files, setFiles, isShellMode: isComposerShellModeActive,
+    onConsumed: () => {}, isInFlight: () => false });
   return <Box input={input} setInput={setInput} />;
 }
 
