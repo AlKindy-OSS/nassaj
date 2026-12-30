@@ -119,7 +119,8 @@ test('the vendored tree has SKILL.md, LICENSE and NOTICE.md and no download path
   assert.match(fs.readFileSync(path.join(vendored, 'LICENSE'), 'utf8'), /Apache License\s+Version 2\.0/);
   const notice = fs.readFileSync(path.join(vendored, 'NOTICE.md'), 'utf8');
   assert.match(notice, /https:\/\/github\.com\/pbakaus\/impeccable/);
-  assert.match(notice, /skill-v4\.13\.7/);
+  const pin = JSON.parse(read('server/assets/design-tools/pin.json'));
+  assert.ok(notice.includes(`Tag: \`${pin.skillTag}\``), 'NOTICE.md names the pinned tag');
   assert.match(notice, /Modified by Nassaj/);
   assert.deepEqual(scanDesignSkillTree(vendored), []);
 });
@@ -192,7 +193,8 @@ test('the launcher refuses verbs that would install, update or rewrite harness c
     ['--json', 'install'], ['-q', 'skills', '--force', 'update'], ['doctor', '--fix'], ['doctor', 'x', '--fix=all'],
     ['hooks', 'ignore-file', 'x'], ['hooks', 'ignore-rule', 'x'], ['hooks', 'off'], ['hooks'],
     ['--target', 'x', 'install'], ['--target', 'install'], ['context', '--target', 'update'],
-    ['--json', 'hooks', 'on'], ['--target', 'x', 'doctor', '--fix']]) {
+    ['--json', 'hooks', 'on'], ['--target', 'x', 'doctor', '--fix'],
+    ['login'], ['--json', 'login'], ['loop', 'install'], ['loop', 'connect', '--mcp-only']]) {
     const result = launch(file, args);
     assert.notEqual(result.status, 0, args.join(' '));
     assert.equal(result.stdout, '', args.join(' '));
@@ -202,7 +204,7 @@ test('the launcher refuses verbs that would install, update or rewrite harness c
 test('M2: the verb is the first non-flag argument; project-only verbs still run', () => {
   const file = fakeInstall('verbs-ok', ['x64']);
   for (const args of [['--json', 'detect', 'install.html'], ['doctor'], ['hooks', 'ignore-value', 'overused-font', 'Inter'],
-    ['context', '--target', 'src/app.html'], ['--target', 'x', 'detect']]) {
+    ['context', '--target', 'src/app.html'], ['--target', 'x', 'detect'], ['detect', './login']]) {
     const result = launch(file, args);
     assert.equal(result.status, 0, `${args.join(' ')}: ${result.stderr}`);
     assert.match(result.stdout, /^engine=x64 /m, args.join(' '));

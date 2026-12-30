@@ -146,15 +146,20 @@ const credentialExtrasDbUnguarded = {
   },
 
   /**
-   * Creates an extra key: unshared and unlinked. Its number is never reused, and starts at 2
+   * Creates an extra credential: unshared and unlinked. Its number is never reused, and starts at 2
    * because number 1 is the member's primary.
    */
-  createExtraKey(ownerUserId: number, unit: string, displayName: string | null): NamedCredentialRow {
+  createExtra(ownerUserId: number, unit: string, displayName: string | null, kind: 'api_key' | 'subscription'): NamedCredentialRow {
     const id = newCredentialId();
     getConnection().prepare(`INSERT INTO credentials (id, owner_user_id, unit, kind, seq, is_primary, display_name)
-      SELECT ?, ?, ?, 'api_key', COALESCE(MAX(seq), 1) + 1, 0, ? FROM credentials WHERE owner_user_id = ? AND unit = ?`)
-      .run(id, ownerUserId, unit, displayName, ownerUserId, unit);
+      SELECT ?, ?, ?, ?, COALESCE(MAX(seq), 1) + 1, 0, ? FROM credentials WHERE owner_user_id = ? AND unit = ?`)
+      .run(id, ownerUserId, unit, kind, displayName, ownerUserId, unit);
     return this.find(id) as NamedCredentialRow;
+  },
+
+  /** Key-only entry point for existing integrations. */
+  createExtraKey(ownerUserId: number, unit: string, displayName: string | null): NamedCredentialRow {
+    return this.createExtra(ownerUserId, unit, displayName, 'api_key');
   },
 
   /** Renames a stored credential (null = back to the automatic label). */

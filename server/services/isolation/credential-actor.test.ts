@@ -98,11 +98,15 @@ describe('resolveProviderEnv — the actor contract', () => {
       CODEX_HOME: path.join(operatorHome, '.codex'), XDG_DATA_HOME: path.join(operatorHome, '.local', 'share'),
     };
     const knobs: Record<string, string[]> = {
-      claude: ['CLAUDE_CONFIG_DIR'], codex: ['CODEX_HOME'], agy: ['HOME'], cursor: ['HOME'], qwen: ['HOME'],
+      claude: ['CLAUDE_CONFIG_DIR'], codex: ['CODEX_HOME'], agy: ['HOME'],
       opencode: ['XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME'], kimi: [],
       deepseek: [], glm: [], dsh: ['HOME'],
     };
     for (const provider of KNOWN_PROVIDERS as string[]) {
+      if (provider === 'qwen') {
+        assert.throws(() => resolveProviderEnv(SYSTEM_ACTOR, provider, base, 'agent'), { code: 'provider_removed' });
+        continue;
+      }
       const env = resolveProviderEnv(SYSTEM_ACTOR as never, provider, { ...base }, 'agent');
       for (const knob of knobs[provider]) {
         assert.ok(String(env[knob]).startsWith(root), `${provider}: ${knob}=${env[knob]} must be the system tree`);

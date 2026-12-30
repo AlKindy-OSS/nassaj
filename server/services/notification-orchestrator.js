@@ -147,6 +147,8 @@ function buildPushBody(event) {
     'run.stopped': event.meta?.stopReason || 'Run Stopped: The run has stopped',
     'run.failed': event.meta?.error ? `Run Failed: ${event.meta.error}` : 'Run Failed: The run encountered an error',
     'agent.notification': event.meta?.message ? String(event.meta.message) : 'You have a new notification',
+    update_awaiting_confirmation: 'A deferred update is staged and awaiting your confirmation.',
+    update_awaiting_idle: 'An update is ready. It activates by itself when the server is idle; nothing to confirm.',
     'push.enabled': 'Push notifications are now enabled!',
     'retention.review': `${Number(event.meta?.count) || 0} conversations are past the retention period; `
       + 'review and confirm in Storage settings'
@@ -235,6 +237,19 @@ function reminderDueEvent({ reminderId, text }) {
   });
 }
 
+/** A prepared update waits at restart_queued: for the node to go idle, or for its owner to confirm (B-2284). */
+function updateQueuedEvent({ jobId, activatesByItself }) {
+  const code = activatesByItself ? 'update_awaiting_idle' : 'update_awaiting_confirmation';
+  return createNotificationEvent({
+    provider: 'system',
+    kind: 'update',
+    code,
+    // Unchanged for both: it also decides whether an "important only" device gets the push.
+    requiresUserAction: true,
+    dedupeKey: `system:${code}:${jobId}`
+  });
+}
+
 const defaultSendNotification = (subscription, payload) => webPush.sendNotification(subscription, payload);
 
 /**
@@ -315,5 +330,6 @@ export {
   notifyPermissionRequired,
   notifyReminderDue,
   notifyRetentionReview,
-  startPushOutbox
+  startPushOutbox,
+  updateQueuedEvent
 };

@@ -201,6 +201,8 @@
     "escape": "Escape（退出）",
     "tab": "Tab（制表符）",
     "shiftTab": "Shift+Tab（反向制表符）",
+    "arrowLeft": "左箭头",
+    "arrowRight": "右箭头",
     "arrowUp": "上箭头",
     "arrowDown": "下箭头",
     "scrollDown": "滚动到底部",
@@ -1222,6 +1224,20 @@
     "pendingLink": "尚未完成连接",
     "added": "已添加的平台"
   },
+  "providerLogin": {
+    "action": {
+      "copyCode": "复制代码",
+      "copied": "已复制",
+      "codeCopyFailed": "无法复制。请选择代码并手动复制。",
+      "openLink": "打开链接"
+    },
+    "status": {
+      "replaced": "已发起新的登录请求。请在新窗口中继续。"
+    },
+    "deviceAuth": {
+      "title": "设备授权"
+    }
+  },
   "credentialGrants": {
     "heading": "账号共享",
     "given": {
@@ -1368,11 +1384,25 @@
       "vendorHeading": "按供应商管理的额外密钥",
       "vendorIntro": "所选密钥用于你在该供应商的工作。与你共享的密钥仅用于委派给该供应商的任务；你在其模型上的对话使用你自己的密钥。",
       "vendorInUse": "委派给此供应商的任务使用 {{owner}} 的密钥运行：用量和限额归其所有。",
-      "extraInUse": "新对话使用 {{name}} 运行。此处不显示该密钥的用量。",
+      "addSubscription": "添加订阅",
+      "signIn": "登录",
+      "deviceInstructions": "在浏览器中打开链接并输入下方显示的设备代码。如有需要，请在 ChatGPT 安全设置中为 Codex 启用设备代码授权。",
+      "waitForSignIn": "正在等待你在浏览器中登录…",
+      "enableKeyboard": "启用键盘",
+      "loginSaveFailed": "无法保存本次登录。请重试。",
+      "signInAgain": "重新登录",
+      "accountLimit": "已达到账号数量上限。请先删除一个额外账号，再添加新账号。",
+      "deleteSubscriptionBody": "此订阅将与 Nassaj 解除关联。所有共享用户都将立即失去访问权限。此操作无法撤销。",
+      "extraInUse": "新对话使用 {{name}} 运行。此处不显示该账号的用量。",
       "deleteAnywayTitle": "仍要删除 {{name}}？",
       "deleteAnywayBody": "Nassaj 无法确认此账号中的密钥就是它保存的那个，可能已在 Nassaj 之外被更改。如果继续，该密钥也会被删除，且无法撤销。",
       "deleteAnyway": "仍然删除",
       "deleteNamed": "删除 {{name}}",
+      "leftoverAccounts": {
+        "title": "之前保存的额外账号",
+        "intro": "此服务器已停用额外账号。你仍可将其删除。",
+        "none": "这里没有剩余的已保存账号。"
+      },
       "leftover": {
         "title": "之前保存的额外密钥",
         "intro": "此服务器已关闭额外密钥，因此这些密钥不会被使用。你可以删除它们。",

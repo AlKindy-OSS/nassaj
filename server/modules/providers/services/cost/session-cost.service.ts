@@ -1401,7 +1401,7 @@ const HARNESS_LABELS: Readonly<Record<string, string>> = Object.freeze({
   codex: 'Codex',
   opencode: 'OpenCode',
   glm: 'GLM CLI',
-  kimi: 'Kimi CLI',
+  kimi: 'Kimi',
   hermes: 'Hermes',
   antigravity: 'Antigravity',
 });

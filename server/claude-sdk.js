@@ -136,7 +136,7 @@ import { findDirectChildByProcessTag, permissionProcessTag } from './modules/exe
 import { buildVendorDelegateMcp } from './modules/providers/shared/vendor/vendor-delegate-mcp.js';
 // ADR-254 (T-2209): the per-spawn `nassaj-sessions` tool (stop/close/reopen other sessions).
 import {
-  buildSessionControlMcp, createSessionControlOriginGuard, SESSION_CONTROL_SERVER_NAME, SESSION_CONTROL_TOOL,
+  buildSessionControlMcp, claudeCreationGate, CREATION_GUARD, createSessionControlOriginGuard, SESSION_CONTROL_SERVER_NAME, SESSION_CONTROL_TOOL,
   SESSION_CONTROL_TURN,
 } from './modules/session-control/index.js';
 // T-822 (§ج-4): the per-conversation chat-turn lock. BOTH imports are
@@ -3813,6 +3813,11 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
   const responseTurnId = crypto.randomUUID();
   let durableFinalAssistantMessageId = null;
   let capturedSessionId = sessionId;
+  // A created session has no human socket to supply the usual abort verdict.
+  const failCreation = () => bufferThenSend(ws, capturedSessionId || null, createNormalizedMessage({
+    kind: 'complete', provider: 'claude', success: false, exitCode: 1,
+    sessionId: capturedSessionId, ...clientMsgIdField,
+  }));
   const agentSidecars = createClaudeAgentSidecarPoller();
   let sessionCreatedSent = false;
   let tempImagePaths = [];
@@ -4015,6 +4020,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
   let steerInjectionArmed = false;
   // ADR-254: whether this run's turns came from the user (set once the peer state exists).
   let sessionControlOrigin = null;
+  let creationGate = null;
   // B-1694: set once the steerable turn was announced; re-announces it as no
   // longer steerable when input closes while the run is still working.
   let announceSteerClosed = null;
@@ -4491,15 +4497,20 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     // above). Spread last, so a user MCP config cannot shadow the name. qa I1: only a
     // member's chat turn carries it (the server-only SESSION_CONTROL_TURN mark set by the
     // chat dispatch); git commit messages, /api/agent and other runners never do.
+    const sessionRun = {
+      userId: Number.isSafeInteger(ws?.userId) && ws.userId > 0 ? ws.userId : null,
+      principal: options.authenticatedPrincipal ?? null,
+      liveSessionId: () => capturedSessionId || sessionId || null,
+      originDenial: () => (sessionControlOrigin ? sessionControlOrigin.denial() : 'origin_denied'),
+      get permissionMode() { return peerRun.permissionMode; },
+    };
     if (options[SESSION_CONTROL_TURN] === true && permissionExecution?.mode !== 'enforce') {
+      if (!peerDelivery && !options[GRANT_RELAUNCH_OPTION] && !options[CREATION_GUARD]) {
+        creationGate = claudeCreationGate(sessionRun);
+      }
       sdkOptions.mcpServers = {
         ...(sdkOptions.mcpServers || {}),
-        [SESSION_CONTROL_SERVER_NAME]: buildSessionControlMcp({
-          userId: Number.isSafeInteger(ws?.userId) && ws.userId > 0 ? ws.userId : null,
-          principal: options.authenticatedPrincipal ?? null,
-          liveSessionId: () => capturedSessionId || sessionId || null,
-          originDenial: () => (sessionControlOrigin ? sessionControlOrigin.denial() : 'origin_denied'),
-        }),
+        [SESSION_CONTROL_SERVER_NAME]: buildSessionControlMcp(sessionRun, creationGate),
       };
     }
 
@@ -4583,7 +4594,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     applySettingsPermissionMode(sdkOptions);
     // ADR-280 D1: a delivery runs in the target's own recorded mode; neither the settings
     // nor the parity path replaces it, and nothing lifts it to bypass.
-    if (peerDelivery && options.permissionMode !== 'bypassPermissions') {
+    if ((peerDelivery || options[CREATION_GUARD]) && options.permissionMode !== 'bypassPermissions') {
       sdkOptions.permissionMode = options.permissionMode || 'default';
       delete sdkOptions.allowDangerouslySkipPermissions;
     }
@@ -4903,6 +4914,11 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
         buildPeerRelayHookMatcher(peerRun, createPeerHookDependencies(hasSessionAgent)),
       ];
       peerRun.hookArmed = true;
+    }
+
+    // T-2294: the native (single-member) mode needs the same root-agent check as relay mode.
+    if (creationGate) {
+      sdkOptions.hooks.PreToolUse = [...(sdkOptions.hooks.PreToolUse || []), creationGate.matcher];
     }
 
     steerRun = armSteerRun({
@@ -5261,7 +5277,12 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     }
     // B-1132: hook and permission callbacks the CLI waits on (reinitialize() would cancel one).
     const controlCallbacks = trackControlCallbacks(sdkOptions);
+    // Check the final SDK selection, including catalog fallback and engine overrides.
+    const verifyCreation = () => options[CREATION_GUARD]?.(
+      localEngine || effectiveEngineProvider || injectedHosts ? null : sdkOptions.model, sdkOptions.permissionMode,
+    );
     try {
+      verifyCreation();
       try {
         queryInstance = query({
           prompt: makePromptStream(),
@@ -5275,12 +5296,17 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
         // Keep notification behavior operational via runtime events even if hook registration fails.
         console.warn('Failed to initialize Claude query with hooks, retrying without hooks:', hookError?.message || hookError);
         delete sdkOptions.hooks;
+        if (creationGate) {
+          creationGate.disable();
+          sdkOptions.mcpServers[SESSION_CONTROL_SERVER_NAME] = buildSessionControlMcp(sessionRun);
+        }
         // ADR-219: no relay hook → the relay tools are removed rather than left unrouted,
         // and no peer row may be steered into this run (P2: the hook is its only taint).
         peerRun.hookArmed = false;
         if (peerRun.relayMode === 'relay') denyPeerToolsWithoutHook(sdkOptions);
         // The logical execution permit covers this broker-managed retry. It is
         // intentionally not consumed a second time.
+        verifyCreation();
         queryInstance = query({
           prompt: makePromptStream(),
           options: sdkOptions
@@ -5362,6 +5388,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     let continuationPossible = false;
     // B-1694: a top-level result answering this turn's own message was seen.
     let turnAnswered = false;
+    let creationResultSucceeded = false;
     // B-1694: count of top-level results seen in this run (for the diagnostic line).
     let topLevelResultCount = 0;
     // B-1120: this run's pending CLI tasks and whether the main loop is quiet.
@@ -5607,6 +5634,9 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
         || Boolean(steerRun?.ownsUuid(uuid)));
       wakeHold.observe(wakeState);
       if (wakeState.scheduled) continuationPossible = true;
+      if (message.type === 'user' && !message.parent_tool_use_id && message.origin && message.origin.kind !== 'human') {
+        creationGate?.disable();
+      }
       if (wakeState.firedCommandUuid) {
         sessionControlOrigin?.noteScheduledTurn();
         // B-1699: the wake-up turn has no `user` message; one neutral line marks it,
@@ -5621,9 +5651,9 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       // A continuation needs its own success. A truncated invocation cannot reuse an earlier result.
       if (!message.parent_tool_use_id && (wakeState.firedCommandUuid || message.type === 'assistant'
         || message.type === 'user' || message.type === 'stream_event')) lastTopLevelResultSucceeded = false;
-      if (steerRun && message.type === 'result' && !message.parent_tool_use_id) {
+      if (message.type === 'result' && !message.parent_tool_use_id) {
         lastTopLevelResultSucceeded = message.subtype === 'success' && message.is_error === false;
-        steerRun.onResult(message);
+        steerRun?.onResult(message);
       }
       const steerEcho = message.type === 'user' ? steerRun?.findByUuid(message.uuid) ?? null : null;
 
@@ -5797,6 +5827,8 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       if (message.type === 'result' && !message.parent_tool_use_id && !turnAnswered) {
         const promptUuid = receiptPrompt.promptUuid();
         turnAnswered = resultAnswersTurn(message, promptUuid);
+        creationResultSucceeded = turnAnswered && lastTopLevelResultSucceeded
+          && Boolean(capturedSessionId) && message.session_id === capturedSessionId;
         if (turnAnswered) turnResultWaitAnchorAt = null;
         else turnResultWaitAnchorAt ??= Date.now();
         // Logged for the run's first top-level result whatever the verdict, and for
@@ -5916,6 +5948,18 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     // critical path). The active flag is flipped to inactive immediately AFTER,
     // so the buffer survives for the retention window but the session is no
     // longer reported processing.
+    // A partial answer, a subagent result or a clean EOF cannot complete the
+    // requested task. Preserve an explicit verdict for live and durable replay.
+    if (options[CREATION_GUARD] && (turnAborted || !creationResultSucceeded
+      || !lastTopLevelResultSucceeded || accountRefused || grantAuthRejected)) {
+      failCreation();
+      if (capturedSessionId) {
+        claudeSessionRegistry.setActive(capturedSessionId, false);
+        scheduleClaudeBufferDrop(capturedSessionId);
+      }
+      permissionOutcome = turnAborted ? 'cancelled' : 'failed';
+      return { ok: false };
+    }
     if (turnAborted) {
       permissionOutcome = 'cancelled';
       return { ok: true, aborted: true };
@@ -5940,6 +5984,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     const complete = (released) => {
       const completedSteer = released ? { steerTurnId: steerRun.turnId } : {};
       sendAndBuffer(createNormalizedMessage({ kind: 'complete', exitCode: 0, isNewSession: !sessionId && !!command,
+        ...(options[CREATION_GUARD] ? { success: true } : {}),
         sessionId: capturedSessionId, provider: 'claude', pendingWorkflows: pendingWorkflowIds.length, pendingWorkflowIds,
         ...clientMsgIdField, ...durableTiming, ...steerUsage, ...completedSteer }));
       announceUnresolvedWorkflows(capturedSessionId || sessionId, pendingWorkflowIds, sendAndBuffer);
@@ -6031,6 +6076,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     // non-zero CLI exit. The abort handler already sent the aborted frame, so no
     // error frame or failure notification follows it.
     if (userAborted) {
+      if (options[CREATION_GUARD]) failCreation();
       return { ok: false };
     }
 
@@ -6043,7 +6089,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
 
     // ADR-248 Decision 7: a grant run refused for its credential is relaunched once by
     // the wrapper, which shows the notice; no failure frame here.
-    if (grantAuthRejected) {
+    if (grantAuthRejected && !options[CREATION_GUARD]) {
       return { ok: false, grantAuthExpired: true, sessionId: capturedSessionId || sessionId || null };
     }
 
@@ -6150,6 +6196,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     });
     return { ok: false };
   } finally {
+    creationGate?.disable();
     let clean = true;
     let released = false;
     try {

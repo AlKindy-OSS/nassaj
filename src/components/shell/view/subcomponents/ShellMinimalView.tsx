@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { RefObject } from 'react';
+
 import type { AuthCopyStatus } from '../../types/types';
 import { resolveAuthUrlForDisplay } from '../../utils/auth';
 
@@ -11,6 +12,7 @@ type ShellMinimalViewProps = {
   authUrlVersion: number;
   initialCommand: string | null | undefined;
   isConnected: boolean;
+  hasDeviceControls?: boolean;
   openAuthUrlInBrowser: (url: string) => boolean;
   copyAuthUrlToClipboard: (url: string) => Promise<boolean>;
 };
@@ -21,6 +23,7 @@ export default function ShellMinimalView({
   authUrlVersion,
   initialCommand,
   isConnected,
+  hasDeviceControls,
   openAuthUrlInBrowser,
   copyAuthUrlToClipboard,
 }: ShellMinimalViewProps) {
@@ -39,12 +42,12 @@ export default function ShellMinimalView({
     setIsAuthPanelHidden(false);
   }, [authUrlVersion, displayAuthUrl, isConnected]);
 
-  const hasAuthUrl = Boolean(displayAuthUrl);
+  const hasAuthUrl = !hasDeviceControls && Boolean(displayAuthUrl);
   const showMobileAuthPanel = hasAuthUrl && !isAuthPanelHidden;
   const showMobileAuthPanelToggle = hasAuthUrl && isAuthPanelHidden;
 
   return (
-    <div className="relative h-full w-full bg-gray-900">
+    <div className="relative h-full min-h-0 w-full bg-gray-900">
       <div
         ref={terminalContainerRef}
         dir="ltr"

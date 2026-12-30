@@ -318,7 +318,8 @@ router.post('/update/jobs/:jobId/confirm', requireRole('owner'), localUpdateLimi
  * the prestager read one cache (T-2025); `noteReleaseDiscovered` hands each
  * discovered release to the prestager, which wakes once per new release.
  * `sourceAttach` is the ADR-216 re-attach service (null on a node that is not a git checkout).
- * @type {{ prestageStatus?: (() => Record<string, unknown> | null) | null, wakeAutoActivator?: (() => unknown) | null,
+ * `yieldPrestage` (B-2283) kills a background build and frees its lock before an activation needs it.
+ * @type {{ prestageStatus?: (() => Record<string, unknown> | null) | null, yieldPrestage?: (() => Promise<unknown>) | null, wakeAutoActivator?: (() => unknown) | null,
  *   sourceAttach?: object | null,
  *   noteReleaseDiscovered?: ((release: object) => unknown) | null,
  *   releaseDiscovery?: (() => Promise<{release: Record<string, unknown>}>) | null }}
@@ -338,6 +339,11 @@ export function setUpdateRouteHooks(hooks) {
 function ownerPrestageStatus() {
     if (typeof updateRouteHooks.prestageStatus !== 'function') return null;
     try { return toOwnerPrestageStatus(updateRouteHooks.prestageStatus()); } catch { return null; }
+}
+
+/** B-2283: an activation goes before a background build. Never rejects. */
+async function yieldPrestageToActivation() {
+    try { await updateRouteHooks.yieldPrestage?.(); } catch { /* the gate's own lock check still decides */ }
 }
 
 /** T-2025: tell the prestager about a discovered release; never fails or delays the response. */
@@ -890,12 +896,15 @@ export async function executeSourceUpdateActivation(row, resolved, {
             if (hashed.hashFallback) stageClock.flag('hashFallback');
             return hashed;
         };
+        // B-2283: stop a background build while the candidate is validated, so the lock is free below.
+        const prestageYielded = yieldPrestageToActivation();
         // ADR-252 S3: candidate validation and the early-refusal plan before the
         // gate closes; inside it only the cheap identity re-check runs.
         const prepared = await timer.step('prepare_source_activation', () => prepareSourceActivation({
             action, projectRoot, hashTrees: (sides, names) => timer.step('hash_candidate_trees', () => hashTrees(sides, names)),
         }));
         validation = prepared.validation;
+        await prestageYielded;
         update = await timer.step('begin_update', () => maintenance.beginUpdate(identity));
         stageClock.mark('gateClosedAtMs');
         timer.step('recheck_activation_identity', () => prepared.recheck());

@@ -12,7 +12,7 @@
  * through this module.
  */
 import { safeLocalStorage } from '../utils/chatStorage';
-import { isSameSteerDraft } from '../utils/steerCommand';
+import { withoutSentText, withSentText } from '../utils/steerCommand';
 
 import { defaultDraftBlobStore, nullDraftBlobStore, type DraftBlobStore } from './draftBlobStore';
 
@@ -47,7 +47,19 @@ const listeners = new Set<() => void>();
 /** New-conversation slots written by `placeDraft` and not shown in the composer since. */
 const placedKeys = new Set<string>();
 const placedListeners = new Set<(key: string) => void>();
-const consumedListeners = new Set<(key: string, sent: SentDraft) => void>();
+/**
+ * B-2290: a send on screen as a bubble whose local save is still open. The composer shows the
+ * draft without it; the stored draft keeps both, so a reload or a failure loses nothing.
+ */
+export type HeldSend = {
+  sent: SentDraft; images: File[]; files: File[];
+  /** The chat text of the draft now, without the send. */
+  typed: string;
+};
+const heldSends = new Map<string, HeldSend>();
+/** `settled`: a held send was delivered; the composer gave it up when it was held. */
+type SentStep = 'held' | 'restored' | 'settled' | 'consumed';
+const sentListeners = new Set<(key: string, step: SentStep, send: HeldSend) => void>();
 let blobStore: DraftBlobStore = defaultDraftBlobStore();
 let prepared = false;
 
@@ -145,8 +157,13 @@ export function readDraft(key: string): DraftContent & { complete: boolean } {
   ensurePrepared();
   const stored = readStored(key);
   const inMemory = memory.get(key);
-  const text = inMemory?.unsaved ? inMemory.text : stored?.text ?? '';
-  if (inMemory) return { text, images: inMemory.images, files: inMemory.files, complete: true };
+  const held = heldSends.get(key);
+  const text = held ? held.typed : inMemory?.unsaved ? inMemory.text : stored?.text ?? '';
+  if (inMemory) {
+    const { images, files } = inMemory;
+    if (held) return { text, images: withoutSentFiles(images, held.sent), files: withoutSentFiles(files, held.sent), complete: true };
+    return { text, images, files, complete: true };
+  }
   return { text, images: [], files: [], complete: !stored?.attachments.length };
 }
 
@@ -198,9 +215,19 @@ function syncBlobs(key: string, before: AttachmentMeta[], after: AttachmentMeta[
   });
 }
 
-/** Stores the conversation's draft; an empty draft is deleted. */
+/** Stores the conversation's draft, with the send it still holds; an empty draft is deleted. */
 export function saveDraft(key: string, content: DraftContent): void {
-  if (isDraftEmpty(content)) { deleteDraft(key); return; }
+  const held = heldSends.get(key);
+  if (!held) { writeDraft(key, content); return; }
+  held.typed = content.text;
+  writeDraft(key, {
+    text: withSentText(content.text, held.sent.text),
+    images: appendFiles(held.images, content.images), files: appendFiles(held.files, content.files),
+  });
+}
+
+function writeDraft(key: string, content: DraftContent): void {
+  if (isDraftEmpty(content)) { dropDraft(key); return; }
   const previous = readStored(key);
   const { persisted, volatile } = planAttachments(content);
   const volatileChanged = (memory.get(key)?.volatile ?? 0) !== volatile;
@@ -220,8 +247,13 @@ export function saveDraft(key: string, content: DraftContent): void {
   if (!previous || volatileChanged) notify();
 }
 
-/** Removes the conversation's draft: record, attachment bytes and in-memory files. */
+/** Removes the conversation's draft, except a send it still holds. */
 export function deleteDraft(key: string): void {
+  saveDraft(key, { text: '', images: [], files: [] });
+}
+
+/** Removes the record, attachment bytes and in-memory files. */
+function dropDraft(key: string): void {
   const stored = readStored(key);
   const existed = memory.delete(key) || stored !== null;
   if (stored?.attachments.length) void blobStore.deleteMany(stored.attachments.map((meta) => blobKey(key, meta.id)));
@@ -249,6 +281,24 @@ export function tagDraftSending(key: string, clientMsgId: string): void {
   if (sending && !sending.clientMsgId) setDraftSending(key, { ...sending, clientMsgId });
 }
 
+/** Takes a send out of the composer while its local save is open; `restoreSend` or `consumeDraft` ends it. */
+export function holdSend(key: string, sent: SentDraft, images: File[], files: File[]): void {
+  const draft = readDraft(key);
+  const typed = withoutSentText(draft.text, sent.text);
+  const held: HeldSend = { sent, images, files, typed };
+  heldSends.set(key, held);
+  if (draft.complete) saveDraft(key, { text: typed, images: withoutSentFiles(draft.images, sent), files: withoutSentFiles(draft.files, sent) });
+  sentListeners.forEach((listener) => listener(key, 'held', held));
+}
+
+/** The send did not leave: it is an ordinary draft again, above what was typed since. */
+export function restoreSend(key: string): void {
+  const held = heldSends.get(key);
+  if (!held) return;
+  heldSends.delete(key);
+  sentListeners.forEach((listener) => listener(key, 'restored', held));
+}
+
 /**
  * Delivery is proven: what was sent leaves the draft, here and in any composer showing it.
  * Text and attachments added since then stay (B-2278).
@@ -257,25 +307,28 @@ export function consumeDraft(key: string, sent: SentDraft): void {
   setDraftSending(key, null);
   const inMemory = memory.get(key);
   const stored = readStored(key);
-  const { text: current } = readDraft(key);
-  const text = isSameSteerDraft(current, sent.text) ? '' : current;
+  const held = heldSends.get(key);
+  // What was typed since a held send is a text of its own, even if it begins with the same words.
+  const text = held ? held.typed : withoutSentText(readDraft(key).text, sent.text);
+  heldSends.delete(key);
   if (inMemory) {
-    saveDraft(key, { text, images: withoutSentFiles(inMemory.images, sent), files: withoutSentFiles(inMemory.files, sent) });
+    writeDraft(key, { text, images: withoutSentFiles(inMemory.images, sent), files: withoutSentFiles(inMemory.files, sent) });
   } else if (stored) {
     const attachments = stored.attachments.filter((meta) => !sent.attachmentIds.includes(meta.id));
-    if (text === '' && attachments.length === 0) deleteDraft(key);
+    if (text === '' && attachments.length === 0) dropDraft(key);
     else {
       writeStored(key, { text, updatedAt: Date.now(), attachments });
       syncBlobs(key, stored.attachments, attachments, { text, images: [], files: [] });
     }
   }
-  consumedListeners.forEach((listener) => listener(key, sent));
+  const send = held ?? { sent, images: [], files: [], typed: text };
+  sentListeners.forEach((listener) => listener(key, held ? 'settled' : 'consumed', send));
 }
 
-/** Subscribe to what `consumeDraft` took out of a draft. */
-export function subscribeConsumedDrafts(listener: (key: string, sent: SentDraft) => void): () => void {
-  consumedListeners.add(listener);
-  return () => { consumedListeners.delete(listener); };
+/** Subscribe to a send leaving a draft or coming back to it. */
+export function subscribeSentDrafts(listener: Parameters<typeof sentListeners.add>[0]): () => void {
+  sentListeners.add(listener);
+  return () => { sentListeners.delete(listener); };
 }
 
 /** Moves a draft to another conversation, replacing what that one held. */
@@ -403,8 +456,15 @@ function ensurePrepared(): void {
 }
 
 if (typeof window !== 'undefined') {
-  // The account purge removes the stored records; the files of this page go with them.
-  window.addEventListener('auth:identity-changing', () => { memory.clear(); placedKeys.clear(); notify(); });
+  // The account purge removes the stored records; the files of this page go with them. The switch
+  // may still be cancelled with the chat on screen, so a held send goes back to its composer first
+  // (B-2290). In a completed switch the chat leaves the page before the purge.
+  window.addEventListener('auth:identity-changing', () => {
+    [...heldSends.keys()].forEach(restoreSend);
+    memory.clear();
+    placedKeys.clear();
+    notify();
+  });
 }
 
 /** Replaces the attachment store (tests, or an environment without IndexedDB). */
@@ -415,6 +475,7 @@ export function setDraftBlobStore(store: DraftBlobStore | null): void {
 /** Forgets this page's in-memory files and the prune flag, as a reload would. */
 export function resetDraftMemoryForTests(): void {
   memory.clear();
+  heldSends.clear();
   placedKeys.clear();
   prepared = false;
 }

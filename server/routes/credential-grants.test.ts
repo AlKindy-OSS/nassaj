@@ -265,9 +265,9 @@ describe('resolveCredentialPrincipal + resolveProviderEnv', () => {
       assert.deepEqual(resolveCredentialPrincipal(grantee.id, 'qwen'), { principalId: grantee.id, grantedBy: null });
       assert.equal(providerSecretsService.getQwenProfile(grantee.id), null, 'grantee reads their own (empty) slot');
       assert.equal(providerSecretsService.getQwenProfile(owner.id)?.key, ['sk', 'sp-owner-secret-0123456789'].join('-'));
-      const env = spawnEnv(grantee.id, 'qwen', {});
-      assert.equal(env.HOME, userConfigDir(grantee.id), 'no grant home for qwen');
-      assert.ok(!JSON.stringify(env).includes(['sk', 'sp-owner-secret'].join('-')), 'owner key never reaches the env');
+      assert.throws(() => spawnEnv(grantee.id, 'qwen', {}), { code: 'provider_removed' });
+      const env = spawnEnv(grantee.id, 'opencode', {});
+      assert.ok(!JSON.stringify(env).includes(['sk', 'sp-owner-secret'].join('-')), 'owner key never reaches OpenCode');
       assert.ok(!listDelegatedOwners(grantee.id).includes(String(owner.id)));
     } finally {
       credentialGrantsDb.revoke(owner.id, grantee.id, 'qwen');

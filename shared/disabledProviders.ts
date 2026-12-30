@@ -28,11 +28,6 @@
  * two — it needs the id removed from `RETIRED_PROVIDER_IDS` first and the
  * deleted body code rebuilt.
  *
- * Rationale per id: `deepseek` stays disabled — still a plain API vendor, not
- * an agent environment. `kimi` was RE-ENABLED per ADR-062: it is a governed
- * agent environment with its own native `kimi-agent-cli` launcher, so it is
- * selectable and accepts an API key.
- *
  * `glm` is disabled AS A STANDALONE AGENT SYSTEM (owner decision 2026-07-26).
  * The settings screen lists agent SYSTEMS — bodies with a CLI, tools and
  * sessions — and models live INSIDE them. GLM has no body of its own: its
@@ -45,33 +40,9 @@
  * under provider `opencode`), and the ADR-062 agent-mode bypass in
  * chat-websocket.service keeps historical GLM agent sessions runnable.
  *
- * `hermes` is disabled (owner decision 2026-09-28): Hermes is hidden from every
- * surface — no settings card, no chat-picker group, no model fetch, no login
- * CTA — and new runs are refused at the dispatch seam. Its server body was then
- * deleted (T-1953, ADR-192): there is no launcher, provider module, login or
- * updater left, so removing the id from this list does NOT re-enable it.
- * Historical Hermes sessions stay listable and readable through the
- * history-only reader in `provider.registry.ts`.
- *
- * `qwen` is disabled (owner decision 2026-09-28): the Qwen body is hidden from
- * every surface — no settings card, no chat-picker group, no model fetch, no
- * login CTA — and new runs are refused at the dispatch seam. Its Coding Plan
- * key is now a plain key field used through the OpenCode carrier, like GLM
- * (implemented: `qwen-plan/*` models dispatched under provider `opencode`).
- * The Qwen launcher, provider module and auth/login wiring stay in place as
- * dormant code, and historical Qwen sessions stay listable and readable.
- *
- * `cursor` and `kimi` are disabled, and `deepseek` loses its "coming soon"
- * settings tile (owner decision 2026-09-29): all three are hidden from every
- * surface and new runs are refused at the dispatch seam. `deepseek` keeps its
- * provider module (its launcher is gone, see above) and its historical sessions
- * stay readable. `cursor` and `kimi` are removed bodies (see above): no code is
- * left to re-enable, and their old conversations are hidden, not deleted.
- *
- * NOTE: the provider registry itself is NOT filtered — `resolveProvider` must
- * keep returning disabled providers so historical sessions stay listable and
- * readable (sessions.service fetchHistory/normalizeMessage, synchronizers).
- * Enforcement happens at the spawn/dispatch seam only.
+ * The retired ids have no body registry entry. Key slots and engine
+ * catalogs remain available independently, including the Qwen plan in
+ * OpenCode and the Kimi engine in Claude. Old chats stay hidden (ADR-229).
  */
 export const DISABLED_PROVIDERS = [
   'cursor',

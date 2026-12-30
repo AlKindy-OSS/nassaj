@@ -249,7 +249,7 @@ describe('SL-5 — mode parameter is backward-compatible across ALL providers', 
   // These providers are totally mode-agnostic: the env produced by the legacy
   // 3-arg call, by mode='chat', and by mode='agent' are identical.
   const MODE_AGNOSTIC = [
-    'claude', 'codex', 'agy', 'opencode', 'kimi', 'deepseek', 'glm', 'qwen',
+    'claude', 'codex', 'agy', 'opencode', 'kimi', 'deepseek', 'glm',
   ] as const;
   for (const provider of MODE_AGNOSTIC) {
     it(`${provider}: legacy 3-arg === mode 'chat' === mode 'agent' (mode is a no-op)`, () => {
@@ -279,7 +279,12 @@ describe('SL-5 — mode parameter is backward-compatible across ALL providers', 
       userDir(uid, '.codex'),
     );
     assert.equal(resolveProviderEnv(uid, 'agy', { ...BASE }).HOME, userDir(uid));
-    assert.equal(resolveProviderEnv(uid, 'qwen', { ...BASE }).HOME, userDir(uid));
+  });
+
+  it('ADR-229: Qwen never receives a standalone home in any mode', () => {
+    for (const mode of ['chat', 'agent'] as const) {
+      assert.throws(() => resolveProviderEnv(501, 'qwen', { ...BASE }, mode), { code: 'provider_removed' });
+    }
   });
 
   it('deepseek/glm never get a KIMI_CODE_HOME even in agent mode', () => {

@@ -29,8 +29,8 @@ export type SharedCredential = CredentialItem & {
   declined: boolean;
 };
 
-/** An extra key stored before the feature was turned off. */
-export type LeftoverKey = { id: string; requirementUnit: string; label: string };
+/** An extra credential stored before the feature was turned off. */
+export type LeftoverKey = { id: string; kind?: CredentialKind; requirementUnit: string; label: string };
 
 export type NamedCredentialsOverview = {
   enabled: boolean;
@@ -38,8 +38,8 @@ export type NamedCredentialsOverview = {
   shared: SharedCredential[];
   members: GrantMember[];
   defaults: Record<string, { lost: boolean; reason: string | null }>;
-  /** `remaining`: how many more extra keys this unit takes; absent from an older server. */
-  creatable: Array<{ unit: string; requirementUnit: string; available: boolean; remaining?: number }>;
+  /** `remaining`: how many more credentials this unit takes; absent from an older server. */
+  creatable: Array<{ unit: string; requirementUnit: string; kinds?: Array<'api_key' | 'subscription'>; available: boolean; remaining?: number }>;
   /** Only while the feature is off: what the member can still delete. */
   removable: LeftoverKey[];
 };
@@ -51,8 +51,8 @@ const withoutOwnerEmail = (item: SharedCredential): SharedCredential =>
   (item.labelSource === 'email' ? { ...item, label: '' } : item);
 
 /** The leftovers name their storage unit alone; Anthropic keys serve the Claude agent. */
-const toLeftover = ({ id, unit, label }: { id: string; unit: string; label: string }): LeftoverKey =>
-  ({ id, label, requirementUnit: unit === 'vendor:anthropic' ? 'claude' : unit });
+const toLeftover = ({ id, unit, label, kind }: { id: string; unit: string; label: string; kind?: CredentialKind }): LeftoverKey =>
+  ({ id, label, kind, requirementUnit: unit === 'vendor:anthropic' ? 'claude' : unit });
 
 export function parseNamedCredentials(value: unknown): NamedCredentialsOverview {
   const data = (value ?? {}) as Partial<NamedCredentialsOverview>;

@@ -1360,3 +1360,38 @@ describe('ADR-273 P3: a Codex chat keeps the credential it started on', () => {
     });
   });
 });
+
+describe('T-2294: only an attested Codex completion finishes a created session', () => {
+  for (const scenario of ['EOF', 'hookStopped', 'abort', 'success']) {
+    it('Codex creation terminal evidence on live and replay — ' + scenario, async () => {
+      const { CREATION_GUARD } = await import('@/modules/session-control/index.js');
+      const { messageCoordinationDb } = await import('@/modules/database/index.js');
+      const sessionId = 'creation-' + scenario;
+      const scope = { clientMsgId: 'client-' + scenario, userId: permissionTestUser.id, provider: 'codex', sessionId };
+      const claim = { ...scope, canonicalContent: 'task', coordinationLevel: 'direct' as const };
+      assert.equal(messageCoordinationDb.claim(claim).action, 'dispatch');
+      const ws = makeWs(permissionTestUser.id);
+      runStreamedEvents = async function* events() {
+        yield { type: 'thread.started', thread_id: sessionId };
+        yield { type: 'turn.started' };
+        yield { type: 'item.completed', item: { type: 'agent_message', id: 'item_1', text: 'working' } };
+        if (scenario !== 'EOF') yield { type: 'turn.completed', hookStopped: scenario === 'hookStopped', usage: null };
+        if (scenario === 'abort') abortCodexSession(sessionId);
+      };
+      try {
+        await queryCodex('task', { cwd: sandboxCwd, model: 'gpt-5-codex', clientMsgId: scope.clientMsgId, [CREATION_GUARD]: () => {} }, ws);
+      } finally { runStreamedEvents = null; }
+      const frames = ws.sent.map(m => typeof m === 'string' ? JSON.parse(m) : m);
+      const terminals = frames.filter(m => m.kind === 'complete');
+      assert.equal(terminals.length, 1, JSON.stringify(frames.map(m => [m.kind, m.code])));
+      const success = scenario === 'success';
+      const expected = [sessionId, scope.clientMsgId, success, success ? 0 : 1];
+      const fields = (m: Record<string, unknown>) => [m.sessionId, m.clientMsgId, m.success, m.exitCode];
+      assert.deepEqual(fields(terminals[0]), expected);
+      messageCoordinationDb.recordVerdict(scope, 'terminal', terminals[0]);
+      const replay = messageCoordinationDb.claim(claim);
+      assert.equal(replay.action, 'replay_verdict');
+      assert.deepEqual(fields(replay.verdict), expected);
+    });
+  }
+});

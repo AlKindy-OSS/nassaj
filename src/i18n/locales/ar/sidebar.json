@@ -344,7 +344,24 @@
     "updatePreparedTitle": "إصدار مُحضَّر",
     "currentVersionLabel": "نسّاج v{{version}}",
     "updateToLabel": "تحديث إلى",
-    "prestageReady": "محضَّر مسبقاً"
+    "prestageReady": "محضَّر مسبقاً",
+    "waiting": {
+      "terminals_one": "جاهز، ينتظر إغلاق طرفية واحدة",
+      "terminals_two": "جاهز، ينتظر إغلاق طرفيتين",
+      "terminals_few": "جاهز، ينتظر إغلاق {{count}} طرفيات",
+      "terminals_many": "جاهز، ينتظر إغلاق {{count}} طرفية",
+      "terminals_other": "جاهز، ينتظر إغلاق {{count}} طرفية",
+      "sessions_one": "جاهز، ينتظر انتهاء محادثة واحدة",
+      "sessions_two": "جاهز، ينتظر انتهاء محادثتين",
+      "sessions_few": "جاهز، ينتظر انتهاء {{count}} محادثات",
+      "sessions_many": "جاهز، ينتظر انتهاء {{count}} محادثة",
+      "sessions_other": "جاهز، ينتظر انتهاء {{count}} محادثة",
+      "scheduled_one": "جاهز، ينتظر إرسال رسالة مجدولة واحدة",
+      "scheduled_two": "جاهز، ينتظر إرسال رسالتين مجدولتين",
+      "scheduled_few": "جاهز، ينتظر إرسال {{count}} رسائل مجدولة",
+      "scheduled_many": "جاهز، ينتظر إرسال {{count}} رسالة مجدولة",
+      "scheduled_other": "جاهز، ينتظر إرسال {{count}} رسالة مجدولة"
+    }
   },
   "restart": {
     "modalTitle": "إعادة تشغيل الخادم",

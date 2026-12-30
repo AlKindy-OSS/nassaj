@@ -4,7 +4,7 @@
  *
  * agy finds its credential relative to $HOME, and opencode relative to $XDG_DATA_HOME. Handing such a spawn the OWNER's root
  * would expose every credential the owner holds — `.claude/`, `.codex/`,
- * `.qwen/`, the lot — through a grant for one provider. So a grantee never
+ * and more — through a grant for one provider. So a grantee never
  * runs on the owner's root. They run here:
  *
  *   ~/.nassaj-users/<grantee>/.grants/<owner>/
@@ -22,8 +22,8 @@
  * Only symlinks are ever created or removed here; a real file or directory
  * found in the way is left alone and logged. On Windows the links are junctions
  * (ADR-276 D3), which exist for directories only: a file is left out, never
- * copied (it may hold a login), and OpenCode, the only one of the three that
- * runs there, looks for nothing but directories in a grant home.
+ * copied (it may hold a login), and OpenCode looks for directories only in a
+ * grant home.
  *
  * agy's grant is stored under the credential unit named after its `~/.gemini`
  * home (see credential-principal.js); listDelegatedProvidersFromOwner hands the
@@ -44,7 +44,6 @@ const DIR_MODE = 0o700;
 const OWNER_LINKED_PATHS = Object.freeze({
   agy: ['.gemini'],
   opencode: [path.join('.local', 'share', 'opencode')],
-  qwen: ['.qwen'],
 });
 
 /** Providers whose grant is realised through a grant home (the keys above). */

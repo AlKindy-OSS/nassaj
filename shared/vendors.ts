@@ -1,20 +1,9 @@
 /**
  * vendors.ts — the VENDOR axis (ADR-085), the entity nassaj was missing.
  *
- * ADR-073 split one flat provider list into two orthogonal axes, body and
- * engine. That was right and still incomplete: one word, `kimi`, names THREE
- * different things in this codebase —
- *
- *   • the **vendor**  — Moonshot, the company that issues the credential,
- *                       revokes it, and sends the bill;
- *   • the **body**    — the Kimi CLI, a harness that runs tools;
- *   • the **engine**  — `api.moonshot.ai`, an endpoint that emits tokens.
- *
- * A credential belongs to the FIRST of those and to neither of the others. That
- * single missing row is what made "why does my key show up in two places?" look
- * like a bug: the Moonshot key is one record, read by the Kimi body AND by the
- * Kimi engine under the Claude body. Nothing was duplicated — the model simply
- * had no name for the thing they share.
+ * A credential belongs to a vendor. The same key may be consumed by several
+ * tools or engines. The Moonshot key, for example, powers the Kimi engine
+ * under Claude and can be used by OpenCode for Moonshot models.
  *
  * WHAT THIS FILE IS AND IS NOT. It is a DESCRIPTION of who reads which secret,
  * used to render one honest "used by" line and to decide where the single write
@@ -184,16 +173,7 @@ export const VENDORS: readonly Vendor[] = Object.freeze([
     ],
   },
   {
-    /**
-     * T-1906 (owner decision 2026-09-28): the standalone Qwen body's own login
-     * window is gone. This is now a plain personal key — the Alibaba Coding
-     * Plan subscription — consumed through the OpenCode carrier as
-     * `qwen-plan/*` models, the same shape as `zai`/`zai-opencode` above. The
-     * slot stays `{provider:'qwen'}` and the store stays `aes`: the write
-     * surface and the encrypted record it fills did not move, only the reader
-     * (OpenCode's model routing instead of the retired standalone Qwen Code
-     * CLI login) and the label describing it did.
-     */
+    // T-1906: OpenCode injects the member's personal key only for qwen-plan/*.
     id: 'alibaba-qwen-coding-plan',
     companyId: 'alibaba-cloud',
     name: 'Alibaba ModelStudio',
@@ -203,9 +183,10 @@ export const VENDORS: readonly Vendor[] = Object.freeze([
     keyUrl: 'https://www.alibabacloud.com/help/en/model-studio/coding-plan',
     consumers: [
       {
-        axis: 'body',
-        body: 'qwen',
-        labelKey: 'vendors.consumer.qwenBody',
+        axis: 'engine',
+        body: 'opencode',
+        engine: 'qwen-plan',
+        labelKey: 'vendors.consumer.qwenPlanOnOpenCode',
         labelDefault: 'OpenCode · qwen-plan',
       },
     ],
@@ -437,18 +418,9 @@ export type VendorCompany = { id: string; name: string; vendors: Vendor[] };
  * slot's own provider is the second way a credential is native to an agent: the
  * record physically lives in that agent's own credential surface.
  *
- *   `body` clause  → anthropic→claude, openai→codex, moonshot→kimi,
- *                    deepseek→deepseek, {anthropic,openai,openrouter}-opencode.
- *   `slot` clause  → zai-opencode→opencode (its target lives in opencode's
- *                    auth.json), zai→glm (dormant: the tile is disabled).
- *
- * Between them, Claude keeps exactly one card and OpenCode keeps four — which is
- * what the four-slot carrier honestly is.
- *
- * What NEITHER clause admits is `engine` or `tool` reaching across to a body it
- * merely spends a key on: `moonshot`'s engine and tool consumers both name
- * `claude`, and its slot is `kimi`, so Moonshot is native to Kimi and to nothing
- * else. That is the whole correction.
+ * An OpenCode model route (qwen-plan) uses a separate personal key. That
+ * consumer does not turn the Alibaba slot into an OpenCode account, just
+ * as using the Kimi engine does not turn Moonshot into a Claude account.
  */
 export function vendorIsNativeToAgent(vendor: Vendor, agent: string): boolean {
   if (vendor.slot?.provider === agent) return true;

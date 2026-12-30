@@ -209,40 +209,63 @@ function releaseOnVersionChange(db: IDBDatabase): IDBDatabase {
   db.onversionchange = () => db.close();
   return db;
 }
-function openV2Database(): Promise<IDBDatabase | null> {
+function openV2Database(signal?: AbortSignal): Promise<IDBDatabase | null> {
   return new Promise((resolve) => {
+    const cancel = () => resolve(null);
+    if (signal?.aborted) return cancel();
+    signal?.addEventListener('abort', cancel, { once: true });
+    const finish = (db: IDBDatabase | null) => {
+      signal?.removeEventListener('abort', cancel);
+      resolve(db);
+    };
     try {
       const request = indexedDB.open(V2_DB_NAME, 1);
       request.onupgradeneeded = () => {
+        if (signal?.aborted) { request.transaction?.abort(); return; }
         const db = request.result;
         if (!db.objectStoreNames.contains(V2_ENTRIES)) db.createObjectStore(V2_ENTRIES, { keyPath: 'key' });
         if (!db.objectStoreNames.contains(V2_IMAGES)) db.createObjectStore(V2_IMAGES);
         if (!db.objectStoreNames.contains(V2_META)) db.createObjectStore(V2_META);
       };
-      request.onsuccess = () => resolve(releaseOnVersionChange(request.result));
-      request.onerror = () => resolve(null);
-    } catch { resolve(null); }
+      // An open request cannot be cancelled. Release the lock now and yield any late connection.
+      request.onsuccess = () => {
+        if (signal?.aborted) request.result.close();
+        else finish(releaseOnVersionChange(request.result));
+      };
+      request.onerror = () => finish(null);
+    } catch { finish(null); }
   });
 }
-async function withV2Transaction<T>(mode: IDBTransactionMode, run: (stores: Record<string, IDBObjectStore>, tx: IDBTransaction) => Promise<T> | T): Promise<T | null> {
-  const db = await openV2Database();
+async function withV2Transaction<T>(
+  mode: IDBTransactionMode,
+  run: (stores: Record<string, IDBObjectStore>, tx: IDBTransaction) => Promise<T> | T,
+  signal?: AbortSignal,
+): Promise<T | null> {
+  const db = await openV2Database(signal);
   if (!db) return null;
+  if (signal?.aborted) { db.close(); return null; }
   try {
     return await new Promise<T | null>((resolve) => {
       let result: T | null = null;
-      let failed = false;
       const tx = db.transaction([V2_ENTRIES, V2_IMAGES, V2_META], mode);
       const stores = {
         [V2_ENTRIES]: tx.objectStore(V2_ENTRIES), [V2_IMAGES]: tx.objectStore(V2_IMAGES), [V2_META]: tx.objectStore(V2_META),
       };
-      tx.oncomplete = () => { db.close(); resolve(failed ? null : result); };
-      tx.onerror = tx.onabort = () => { db.close(); resolve(null); };
-      Promise.resolve(run(stores, tx)).then((value) => { result = value; }).catch(() => {
-        failed = true;
-        try { tx.abort(); } catch { /* transaction was already closed */ }
-      });
+      const cancel = () => {
+        try { tx.abort(); } catch { /* Already committing. Cleanup uses only this attempt's generation. */ }
+        resolve(null);
+      };
+      signal?.addEventListener('abort', cancel, { once: true });
+      const finish = (value: T | null) => {
+        signal?.removeEventListener('abort', cancel);
+        resolve(value);
+      };
+      tx.oncomplete = () => finish(result);
+      tx.onerror = tx.onabort = () => finish(null);
+      Promise.resolve(run(stores, tx)).then((value) => { result = value; }).catch(cancel);
     });
-  } catch { db.close(); return null; }
+  } catch { return null; }
+  finally { db.close(); }
 }
 function requestValue<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
@@ -273,7 +296,27 @@ function makeOutboxEntry(input: RecordOutboxInput): OutboxEntry {
  * without a second, separate transaction). */
 const V2_NOT_ACTIVE = Symbol('v2_not_active');
 
-async function recordV2OutboxEntry(input: RecordOutboxInput, mayActivate: boolean): Promise<OutboxEntry | null | typeof V2_NOT_ACTIVE> {
+type SaveAttempt = { signal: AbortSignal; onTransientFailure: () => void };
+
+/** Abort may lose the race with commit. Delete only this immutable generation,
+ * including its images, never a subsequent retry with the same client message ID. */
+async function discardCancelledSave(candidate: V2Entry): Promise<void> {
+  const removed = await withV2Transaction('readwrite', (stores) => {
+    stores[V2_ENTRIES].delete(candidate.key);
+    candidate.imageNames.forEach((_name, index) => stores[V2_IMAGES].delete(v2ImageKey(candidate, index)));
+    return true;
+  });
+  if (!removed) return;
+  if (activeUserKey === candidate.account && v2Generations.get(candidate.id) === candidate.generation) {
+    v2Generations.delete(candidate.id);
+    v2ManagedIds.delete(candidate.id);
+    entries = entries.filter(entry => entry.id !== candidate.id);
+    notify();
+  }
+  notifyV2Change();
+}
+
+async function recordV2OutboxEntry(input: RecordOutboxInput, mayActivate: boolean, attempt?: SaveAttempt): Promise<OutboxEntry | null | typeof V2_NOT_ACTIVE> {
   const account = activeUserKey;
   const epoch = activeUserEpoch;
   if (!account || !supportsSafeV2Storage()) return null;
@@ -294,7 +337,7 @@ async function recordV2OutboxEntry(input: RecordOutboxInput, mayActivate: boolea
     wasActive = Boolean(activationMarker);
     if (!wasActive && !mayActivate) { notActive = true; throw new Error('not_active'); }
     const all = await requestValue(stores[V2_ENTRIES].getAll()) as V2Entry[];
-    if (activeUserKey !== account || activeUserEpoch !== epoch) throw new Error('stale_account');
+    if (attempt?.signal.aborted || activeUserKey !== account || activeUserEpoch !== epoch) throw new Error('stale_account');
     const owned = all.filter(item => item.account === account);
     // B-1034: أخلِ قبل فحص السعة حتى لا تُقفَل الرسائل الجديدة.
     evictedInTx = evictV2ForAdmission(owned, candidate, stores, Date.now());
@@ -312,13 +355,16 @@ async function recordV2OutboxEntry(input: RecordOutboxInput, mayActivate: boolea
       stores[V2_ENTRIES].delete(old.key);
       old.imageNames.forEach((_name, index) => stores[V2_IMAGES].delete(v2ImageKey(old, index)));
     });
+    attempt?.signal.addEventListener('abort', () => { void discardCancelledSave(candidate); }, { once: true });
     stores[V2_ENTRIES].put(candidate);
     images.forEach((image, index) => stores[V2_IMAGES].put(image, v2ImageKey(candidate, index)));
     if (!wasActive) stores[V2_META].put({ activatedAt: Date.now() }, activationKey(account));
     return true;
-  });
+  }, attempt?.signal);
+  if (attempt?.signal.aborted || activeUserKey !== account || activeUserEpoch !== epoch) return null;
   if (notActive) return V2_NOT_ACTIVE;
-  if (!saved || activeUserKey !== account || activeUserEpoch !== epoch) {
+  if (!saved) {
+    if (!v2CapacityExceeded) attempt?.onTransientFailure();
     // B-1042: رفع الراية فقط إن كانت السعة هي السبب وما زلنا على نفس الحساب.
     if (v2CapacityExceeded && activeUserKey === account && activeUserEpoch === epoch) {
       admissionRefused = true;
@@ -434,17 +480,22 @@ async function recordLegacyOutboxEntryDurably(input: RecordOutboxInput): Promise
  * readonly transaction precedes it. B writes legacy only while no marker
  * exists; after A commits activation it transparently adopts v2.
  */
-export async function recordOutboxEntryDurably(input: RecordOutboxInput): Promise<OutboxEntry | null> {
+export async function recordOutboxEntryDurably(input: RecordOutboxInput, attempt?: SaveAttempt): Promise<OutboxEntry | null> {
   const account = activeUserKey;
   const epoch = activeUserEpoch;
   if (!account || !supportsSafeV2Storage()) return null;
   const locks = (navigator as Navigator & { locks: LockManager }).locks;
-  return locks.request('nassaj-outbox-v2', { mode: 'exclusive' }, async () => {
-    if (activeUserKey !== account || activeUserEpoch !== epoch) return null;
-    const v2Result = await recordV2OutboxEntry(input, MAY_ACTIVATE_OUTBOX_V2);
+  const current = () => !attempt?.signal.aborted && activeUserKey === account && activeUserEpoch === epoch;
+  return locks.request('nassaj-outbox-v2', { mode: 'exclusive', signal: attempt?.signal }, async () => {
+    if (!current()) return null;
+    const v2Result = await recordV2OutboxEntry(input, MAY_ACTIVATE_OUTBOX_V2, attempt);
+    if (!current()) return null;
     const saved = v2Result === V2_NOT_ACTIVE ? await recordLegacyOutboxEntryDurably(input) : v2Result;
-    return activeUserKey === account && activeUserEpoch === epoch ? saved : null;
-  }).catch(() => null);
+    return current() ? saved : null;
+  }).catch(() => {
+    if (current()) attempt?.onTransientFailure();
+    return null;
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1758,6 +1809,7 @@ export function hasCanonicalOutboxProof(entry: OutboxEntry, serverRows: readonly
     projectId: entry.projectId, provider: entry.intent.provider!, coverage: entry.imageNames.length > 0 ? 'text_images' : 'text' } : null;
 }
 
+/** Changes on logout or any account switch, including a return to the same account. */
 export function getOutboxAccountEpoch(): number { return activeUserEpoch; }
 
 /** Reserve one of the persisted five rolling history reads for an account/session.

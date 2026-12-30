@@ -169,6 +169,26 @@ export function createUpdateJobReplacer({
 }
 
 /**
+ * B-2283: how the prestager reads the active jobs. `replaceable` is the
+ * replacer's own fail-closed verdict for `newerVersion`, so a release is
+ * prepared beside a job exactly when the owner could replace that job with it.
+ *
+ * @param {object} deps
+ * @param {{ listRuntimeReferences(): Array<{ jobId: string }>, getById(id: string): any }} deps.jobs
+ * @param {(job: object | null, newerVersion: string) => { ok: boolean }} deps.evaluate
+ * @returns {(newerVersion: string) => { versions: string[], replaceable: boolean }}
+ */
+export function createActiveJobInspector({ jobs, evaluate }) {
+    return (newerVersion) => {
+        const active = jobs.listRuntimeReferences().map(({ jobId }) => jobs.getById(jobId));
+        return {
+            versions: active.map((job) => job?.expected_version).filter((version) => typeof version === 'string'),
+            replaceable: active.every((job) => evaluate(job, newerVersion).ok === true),
+        };
+    };
+}
+
+/**
  * Remember the latest version the node's release discovery returned, so the
  * synchronous job snapshots can say whether a replacement is offered without
  * awaiting the network. `discover` keeps the wrapped function's contract.

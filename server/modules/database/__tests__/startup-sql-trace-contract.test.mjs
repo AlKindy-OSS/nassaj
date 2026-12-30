@@ -539,6 +539,18 @@ const baseline = [
   {
     "phase": "security_startup_authorized",
     "method": "exec",
+    "sql": "CREATE TABLE IF NOT EXISTS session_creation_ledger (\n  user_id INTEGER NOT NULL,\n  source_session_id TEXT NOT NULL,\n  request_hash TEXT NOT NULL CHECK (length(request_hash) = 64),\n  item_index INTEGER NOT NULL CHECK (item_index BETWEEN 0 AND 5),\n  batch_hash TEXT NOT NULL CHECK (length(batch_hash) = 64),\n  client_msg_id TEXT NOT NULL UNIQUE,\n  session_id TEXT UNIQUE,\n  accepted INTEGER NOT NULL DEFAULT 0 CHECK (accepted IN (0,1)),\n  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','created','accepted','completed','failed')),\n  code TEXT,\n  created_at INTEGER NOT NULL,\n  PRIMARY KEY (user_id, source_session_id, request_hash, item_index)\n)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
+    "sql": "CREATE INDEX IF NOT EXISTS idx_session_creation_rate ON session_creation_ledger(user_id, created_at)",
+    "shadow": null
+  },
+  {
+    "phase": "security_startup_authorized",
+    "method": "exec",
     "sql": "CREATE TABLE IF NOT EXISTS session_purge_queue (\n  queued_session_ref TEXT PRIMARY KEY NOT NULL,\n  reason TEXT NOT NULL CHECK (reason IN ('transcript_absent_prune', 'transcript_unlinked')),\n  queued_at_ms INTEGER NOT NULL CHECK (queued_at_ms >= 0)\n)",
     "shadow": null
   },

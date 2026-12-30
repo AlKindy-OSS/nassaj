@@ -1,5 +1,5 @@
 /**
- * ADR-265 D1/A1.1: the verified release Node for release tooling (release.mjs, release-preflight, the
+ * ADR-265 D1/A1.1: the verified release Node for release tooling (release.mjs, the
  * green worker, release-remote and green auto-start). Each orchestrating process resolves it once from
  * the host profile, in the initial user namespace, and passes it explicitly: phases run it by absolute
  * path, never `node` from PATH. Release tooling only; dual-use modules never import this file.

@@ -16,6 +16,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { usesCodexDeviceAuth } from '../../../shared/harness-capabilities.contract.js';
+
 // Namespace import on purpose: many spawn-path tests mock this module with a partial
 // export set; a named import would break them at link time.
 import { EXTRA_CREDENTIAL_ID } from './credential-handle-key.js';
@@ -56,9 +58,10 @@ export function requirementUnitOf(unit) {
   return SERVES[unit] ?? unit;
 }
 
-/** True when a registry row is an extra key that may serve `requirementUnit`. */
+/** True when a registry row is an extra credential that may serve `requirementUnit`. */
 export function extraServes(row, requirementUnit) {
-  return !row.isPrimary && !row.removed && row.kind === 'api_key' && isExtraCredentialId(row.id)
+  return !row.isPrimary && !row.removed && isExtraCredentialId(row.id)
+    && (row.kind === 'api_key' || (usesCodexDeviceAuth(row.unit) && row.kind === 'subscription'))
     && SERVES[row.unit] === requirementUnit;
 }
 
@@ -122,6 +125,56 @@ export function extraCredentialOfCodexHome(home) {
   return codexCredentialHome(ownerId, credentialId) === home ? { ownerId, credentialId } : null;
 }
 
+/**
+ * S4: keep login writes, reads and removals inside the intended home. A lexical
+ * check alone cannot distinguish a real directory from a link to another login.
+ */
+export function checkedCodexLoginHome(ownerId, credentialId) {
+  const home = codexCredentialHome(ownerId, credentialId);
+  let part = home;
+  while (part !== os.homedir() && part !== path.dirname(part)) {
+    const info = fs.lstatSync(part, { throwIfNoEntry: false });
+    if (info && !info.isDirectory()) throw new TypeError('invalid credential directory');
+    part = path.dirname(part);
+  }
+  const auth = fs.lstatSync(path.join(home, 'auth.json'), { throwIfNoEntry: false });
+  if (auth && (!auth.isFile() || auth.nlink !== 1)) throw new TypeError('invalid credential file');
+  return home;
+}
+
+/** A native ChatGPT login only. Never interpret a key, mixed file or unknown mode as a subscription. */
+export function codexSubscriptionTokens(home) {
+  try {
+    const file = path.join(home, 'auth.json');
+    const info = fs.lstatSync(file);
+    if (!info.isFile() || info.nlink !== 1) return null;
+    const auth = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (auth?.OPENAI_API_KEY != null || (auth?.auth_mode ?? 'chatgpt') !== 'chatgpt') return null;
+    const tokens = auth?.tokens;
+    return typeof tokens?.access_token === 'string' && tokens.access_token.trim() !== '' ? tokens : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Presence only: access and refresh tokens stay out of all key-delivery paths. */
+export function extraCredentialLinked(ref) {
+  if (ref.kind !== 'subscription') return extraCredentialKey(ref) !== null;
+  if (!usesCodexDeviceAuth(ref.unit)) return false;
+  try {
+    return codexSubscriptionTokens(checkedCodexLoginHome(ref.ownerUserId, ref.id)) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** Repeat the presence check for an admitted extra, including on a warm run. */
+export function extraHandleLinked(handle) {
+  return isExtraHandle(handle) && extraCredentialLinked({
+    id: handle.credentialId, ownerUserId: handle.ownerId, unit: handle.credentialUnit, kind: handle.kind,
+  });
+}
+
 /** The API key in a Codex home's auth.json, or null. */
 function codexHomeKey(home) {
   try {
@@ -156,7 +209,7 @@ export function isExtraHandle(handle) {
 
 /** The key of the extra credential a handle names, or null. */
 export function extraHandleKey(handle) {
-  return isExtraHandle(handle)
+  return isExtraHandle(handle) && handle.kind !== 'subscription'
     ? extraCredentialKey({ id: handle.credentialId, ownerUserId: handle.ownerId, unit: handle.credentialUnit })
     : null;
 }

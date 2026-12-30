@@ -201,6 +201,8 @@
     "escape": "Escape",
     "tab": "Tab",
     "shiftTab": "Shift+Tab",
+    "arrowLeft": "左矢印",
+    "arrowRight": "右矢印",
     "arrowUp": "上矢印",
     "arrowDown": "下矢印",
     "scrollDown": "下にスクロール",
@@ -1222,6 +1224,20 @@
     "pendingLink": "リンク未完了",
     "added": "追加済みプラットフォーム"
   },
+  "providerLogin": {
+    "action": {
+      "copyCode": "コードをコピー",
+      "copied": "コピーしました",
+      "codeCopyFailed": "コピーできませんでした。コードを選択して手動でコピーしてください。",
+      "openLink": "リンクを開く"
+    },
+    "status": {
+      "replaced": "新しいログインが開始されました。新しいウィンドウで続行してください。"
+    },
+    "deviceAuth": {
+      "title": "デバイス認証"
+    }
+  },
   "credentialGrants": {
     "heading": "アカウントの共有",
     "given": {
@@ -1368,11 +1384,25 @@
       "vendorHeading": "ベンダー別の追加キー",
       "vendorIntro": "選択したキーが、そのベンダーでの作業に使われます。共有されたキーは、ベンダーに委任したタスクにのみ使われ、そのモデルでの会話にはあなた自身のキーが使われます。",
       "vendorInUse": "このベンダーに委任したタスクは {{owner}} のキーで実行されます。使用量と上限は共有者のものになります。",
-      "extraInUse": "新しい会話は {{name}} で実行されます。このキーの使用量はここには表示されません。",
+      "addSubscription": "サブスクリプションを追加",
+      "signIn": "ログイン",
+      "deviceInstructions": "ブラウザーでリンクを開き、下に表示されるデバイスコードを入力してください。必要に応じて、ChatGPT のセキュリティ設定で Codex のデバイスコード認証を有効にしてください。",
+      "waitForSignIn": "ブラウザーでのログインを待っています…",
+      "enableKeyboard": "キーボードを有効にする",
+      "loginSaveFailed": "ログイン情報を保存できませんでした。もう一度お試しください。",
+      "signInAgain": "再ログイン",
+      "accountLimit": "アカウント数の上限に達しました。新しく追加するには、追加済みのアカウントを削除してください。",
+      "deleteSubscriptionBody": "Nassaj からサブスクリプションの連携を解除します。共有相手はすぐに利用できなくなります。この操作は取り消せません。",
+      "extraInUse": "新しい会話は {{name}} で実行されます。このアカウントの使用量はここには表示されません。",
       "deleteAnywayTitle": "それでも {{name}} を削除しますか？",
       "deleteAnywayBody": "このアカウントのキーが、保存したものと同じか Nassaj では確認できません。Nassaj の外部で変更された可能性があります。続行するとそのキーも削除され、取り消せません。",
       "deleteAnyway": "それでも削除",
       "deleteNamed": "{{name}} を削除",
+      "leftoverAccounts": {
+        "title": "以前保存した追加アカウント",
+        "intro": "このサーバーでは追加アカウントが無効になっていますが、削除は可能です。",
+        "none": "保存済みのアカウントはありません。"
+      },
       "leftover": {
         "title": "以前に保存した追加キー",
         "intro": "このサーバーでは追加キーが無効なため、これらのキーは使われていません。削除できます。",

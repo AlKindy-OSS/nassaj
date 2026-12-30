@@ -17,16 +17,19 @@ import {
   type NamedCredentialRow,
 } from '@/modules/database/index.js';
 import { parsePrimaryCredentialId } from '@/services/isolation/credential-choice.js';
-import { EXTRA_KEY_UNITS, extraCredentialKey, isExtraCredentialId, requirementUnitOf } from '@/services/isolation/credential-extras.js';
+import { EXTRA_KEY_UNITS, extraCredentialLinked, isExtraCredentialId, requirementUnitOf } from '@/services/isolation/credential-extras.js';
 import { neverHadCredential } from '@/services/isolation/credential-first-choice.js';
 import { GRANTABLE_UNITS, credentialUnit } from '@/services/isolation/credential-principal.js';
 import { multiCredentialsEnabled } from '@/services/isolation/multi-credentials-flag.js';
 import { expireWarmProcessesOfCredential, terminateStaleWarmProcesses } from '@/services/isolation/warm-credential-processes.js';
 import { AppError } from '@/shared/utils.js';
 
-import { extraKeyDeliverable, removeExtraCredentialKey, setExtraCredentialKey } from './credential-secret.writer.js';
+import { usesCodexDeviceAuth } from '../../../../shared/harness-capabilities.contract.js';
+
+import { extraKeyDeliverable, removeCodexSubscription, removeExtraCredentialKey, setExtraCredentialKey, stageCodexSubscription } from './credential-secret.writer.js';
 import { MAX_EXTRAS_PER_UNIT, buildCredentialsOverview, implicitPrimary, type CredentialsOverview, type OwnCredentialItem } from './named-credentials.view.js';
 import { memberAccountChanged } from './provider-account-switch.service.js';
+import { providerQuotaService } from './usage/provider-quota.service.js';
 
 /** Who asks, and from where (for the audit row). */
 export type CredentialCaller = { userId: number; ipAddress: string | null };
@@ -172,29 +175,58 @@ function ownItem(userId: number, id: string): OwnCredentialItem {
 export const namedCredentialsService = {
   overview: (caller: CredentialCaller): CredentialsOverview => buildCredentialsOverview(caller.userId),
 
-  /** Adds an extra API key slot: unshared, and unlinked until its key is set. */
+  /** Only the owner may open a Codex device login. Check again after the PTY writer lease and at publication. */
+  codexLogin(caller: CredentialCaller, id: unknown) {
+    const row = ownExtra(caller, id);
+    if (!usesCodexDeviceAuth(row.unit) || row.kind !== 'subscription') throw notFound();
+    const current = () => {
+      const live = credentialExtrasDb.find(row.id);
+      return multiCredentialsEnabled() && !!userDb.getUserById(caller.userId) && live?.ownerUserId === caller.userId && !live.isPrimary
+        && usesCodexDeviceAuth(live.unit) && live.kind === 'subscription';
+    };
+    return {
+      id: row.id,
+      begin() {
+        if (!current()) throw notFound();
+        const staged = stageCodexSubscription(row, current);
+        return {
+          home: staged.home,
+          finish(success: boolean): boolean {
+            if (!staged.finish(success)) return false;
+            providerQuotaService.invalidateCredential(row.id);
+            expireWarmProcessesOfCredential(row.id);
+            audit(caller, 'credential_linked', facts(row));
+            return true;
+          },
+        };
+      },
+    };
+  },
+
+  /** Adds an unshared, unlinked credential without changing any selection. */
   create(caller: CredentialCaller, input: { unit?: unknown; kind?: unknown; displayName?: unknown }): OwnCredentialItem {
     assertEnabled();
     if (input.kind !== 'api_key' && input.kind !== 'subscription') {
       throw refuse(400, 'CREDENTIAL_KIND_INVALID', 'kind must be "api_key" or "subscription".');
     }
-    if (input.kind === 'subscription') {
+    const kind = input.kind;
+    if (kind === 'subscription' && !usesCodexDeviceAuth(input.unit)) {
       throw refuse(409, 'CREDENTIAL_DELIVERY_OFF', 'Extra subscriptions are not available yet.');
     }
     const unit = typeof input.unit === 'string' ? input.unit : '';
     if (!EXTRA_KEY_UNITS.includes(unit)) {
       throw refuse(400, 'CREDENTIAL_UNIT_UNSUPPORTED', 'This provider does not take an extra API key.');
     }
-    if (!extraKeyDeliverable(unit)) {
+    if (kind === 'api_key' && !extraKeyDeliverable(unit)) {
       throw refuse(409, 'CREDENTIAL_DELIVERY_OFF', 'Extra keys for this provider need unified vendor keys to be on.');
     }
     const name = readDisplayName(input.displayName);
     const row = getConnection().transaction(() => {
       assertNameFree(caller.userId, unit, name, null);
       if (credentialExtrasDb.countExtras(caller.userId, unit) >= MAX_EXTRAS_PER_UNIT) {
-        throw refuse(409, 'CREDENTIAL_LIMIT_REACHED', `You can keep ${MAX_EXTRAS_PER_UNIT} extra keys per provider. Delete one first.`);
+        throw refuse(409, 'CREDENTIAL_LIMIT_REACHED', `You can keep ${MAX_EXTRAS_PER_UNIT} extra credentials per provider. Delete one first.`);
       }
-      return credentialExtrasDb.createExtraKey(caller.userId, unit, name);
+      return credentialExtrasDb.createExtra(caller.userId, unit, name, kind);
     })();
     audit(caller, 'credential_created', facts(row));
     return ownItem(caller.userId, row.id);
@@ -217,6 +249,9 @@ export const namedCredentialsService = {
   /** Sets (or replaces) the key of one of the caller's extra credentials; idle processes let the old one go. */
   async setSecret(caller: CredentialCaller, id: unknown, apiKey: unknown): Promise<OwnCredentialItem> {
     const row = ownExtra(caller, id);
+    if (row.kind !== 'api_key') {
+      throw refuse(409, 'CREDENTIAL_KIND_INVALID', 'Use device login for a subscription.');
+    }
     if (!extraKeyDeliverable(row.unit)) {
       throw refuse(409, 'CREDENTIAL_DELIVERY_OFF', 'Extra keys for this provider need unified vendor keys to be on.');
     }
@@ -234,7 +269,10 @@ export const namedCredentialsService = {
    */
   async remove(caller: CredentialCaller, id: unknown, confirmed: boolean): Promise<CredentialsOverview> {
     const row = ownExtraToRemove(caller, id);
-    if (await removeExtraCredentialKey(row, confirmed)) audit(caller, 'credential_unlinked', facts(row));
+    const unlinked = usesCodexDeviceAuth(row.unit) && row.kind === 'subscription'
+      ? removeCodexSubscription(row) : await removeExtraCredentialKey(row, confirmed);
+    if (row.kind === 'subscription') providerQuotaService.invalidateCredential(row.id);
+    if (unlinked) audit(caller, 'credential_unlinked', facts(row));
     const grantees = credentialExtrasDb.removeExtra(row.id);
     audit(caller, 'credential_removed', facts(row));
     for (const granteeId of grantees) afterRevoke(caller, row, granteeId);
@@ -290,7 +328,8 @@ export const namedCredentialsService = {
     if (requirementUnitOf(row.unit) !== unit) {
       throw refuse(400, 'CREDENTIAL_UNIT_MISMATCH', 'This credential belongs to another provider.');
     }
-    if (!row.isPrimary && extraCredentialKey(row) === null) {
+    if (!row.isPrimary && !extraCredentialLinked(row)) {
+      if (row.kind === 'subscription') throw refuse(409, 'CREDENTIAL_NOT_LINKED', 'Link this subscription first.');
       throw refuse(409, 'CREDENTIAL_HAS_NO_KEY', 'This credential has no key yet.');
     }
     const accepted = getConnection().transaction(() => {

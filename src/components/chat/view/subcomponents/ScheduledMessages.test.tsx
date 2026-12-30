@@ -1,9 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { __resetHarnessAvailabilityStore, applyHarnessAvailabilityResponse } from '../../../../stores/harnessAvailabilityStore';
 import type { ScheduledMessage } from '../../hooks/useScheduledMessages';
 import { useUiPreferences } from '../../../../hooks/useUiPreferences';
 import QuickSettingsContent from '../../../quick-settings-panel/view/QuickSettingsContent';
+
 import { ScheduleMessageButton, ScheduleMessageDialog, ScheduledMessagesPanel } from './ScheduledMessages';
 
 vi.mock('../../../quick-settings-panel/view/ClaudeUsageSection', () => ({ default: () => null }));
@@ -319,5 +321,34 @@ describe('scheduled messages UI', () => {
     render(<ScheduledMessagesPanel messages={[]} loading={false} busyId={null} error="request_failed" errorKind="action" onEdit={() => undefined} onRetry={() => undefined} onCancel={() => undefined} onRefresh={() => undefined} />);
 
     expect(screen.getByRole('alert').textContent).toContain('scheduled.errors.save');
+  });
+});
+
+describe('T-1006 — schedules track the same Antigravity permission choices as chat', () => {
+  afterEach(() => { cleanup(); __resetHarnessAvailabilityStore(); });
+  it('requires an explicit replacement, and withdraws stale choices when the transport changes', () => {
+    const announce = (antigravityPermissionModes?: unknown) => act(() => {
+      applyHarnessAvailabilityResponse({ enabled: ['antigravity'], default: 'antigravity', revision: 1, antigravityPermissionModes });
+    });
+    const message: ScheduledMessage = {
+      id: 'a', sessionId: 's1', content: 'تابع المهمة', status: 'failed',
+      scheduledFor: new Date(Date.now() - 1000).toISOString(), attempts: 1, maxAttempts: 3,
+      lastErrorCode: 'unsupported_permission_mode', sentAt: null, createdAt: '', updatedAt: '',
+      provider: 'antigravity', options: { permissionMode: 'plan' },
+    };
+    const onSave = vi.fn();
+    announce(['bypassPermissions']);
+    render(<ScheduleMessageDialog open message={message} initialContent="" busy={false} onOpenChange={vi.fn()} onSave={onSave} />);
+    const select = screen.getByRole<HTMLSelectElement>('combobox', { name: 'codex.permissionMode' });
+    expect([...select.options].map(o => o.value)).toEqual(['', 'bypassPermissions']);
+    expect(select.value).toBe('');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'scheduled.retryNow' }).disabled).toBe(true);
+    fireEvent.change(select, { target: { value: 'bypassPermissions' } });
+    announce();
+    expect(screen.queryByRole('combobox')).toBeNull();
+    announce(['bypassPermissions']);
+    expect(screen.getByRole<HTMLSelectElement>('combobox').value).toBe('');
+    expect(message.options.permissionMode).toBe('plan');
+    expect(onSave).not.toHaveBeenCalled();
   });
 });

@@ -106,7 +106,7 @@ export function withCoordinationDirective(command: string | null | undefined, va
  *   ومفتاح `agents.max_depth` يُرسل بقيمة 10 (‏T-1601) ويحكم محرّك v1 وحده، ومحرّك v2
  *   يتجاهله (‏ADR-206 F5)؛ ولا يتحرّك مع المستوى ⇒ لا يُعدّ إنفاذاً للمستوى. الضابط
  *   الميكانيكي الوحيد هو مفتاح الخانات لكل جولة (‏ADR-206 §2.2: خانة واحدة حين B = 0).
- * • antigravity/opencode/qwen/kimi — `textual`: لكلٍّ منها
+ * • antigravity/opencode — `textual`: لكلٍّ منها
  *   مُدخَل مطالبة واحد (‏`-p`/`--prompt`/وسيط موضعي) يُحقن فيه التوجيه؛ ولا
  *   مفتاحَ عمقٍ موثَّقاً لأيٍّ منها.
  * • deepseek/glm — `textual`: مسار HTTP، والتوجيه يُرسل في حقل `system` من صيغة
@@ -118,9 +118,7 @@ export const COORDINATION_ENFORCEMENT: Readonly<Record<string, CoordinationEnfor
     claude: 'mechanical',
     codex: 'textual',
     opencode: 'textual',
-    qwen: 'textual',
     antigravity: 'textual',
-    kimi: 'textual',
     deepseek: 'textual',
     glm: 'textual',
     sakana: 'none',

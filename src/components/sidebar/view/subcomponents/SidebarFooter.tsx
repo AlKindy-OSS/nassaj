@@ -13,6 +13,7 @@ import { useRawExecQueue } from '../../../../hooks/useRawExecConfig';
 import { SOURCE_REPO_URL } from '../../../../constants/sourceRepo';
 import { ActionMenu, Button, Dialog, DialogContent, DialogTitle } from '../../../../shared/view/ui';
 import type { SettingsDeepLink } from '../../../settings/types/types';
+import { updateWaitLabel, type UpdateWait } from '../../../version-upgrade/updateWait';
 
 import { SystemStatsFooter } from './SystemStats';
 import UpstreamReleaseNotice from './UpstreamReleaseNotice';
@@ -30,6 +31,8 @@ type SidebarFooterProps = {
    * newer release, which the owner has not acted on yet.
    */
   updatePrepared?: boolean;
+  /** B-2284: what the prepared update waits for (owner only); null when unknown. */
+  updateWait?: UpdateWait | null;
   /** ADR-207: the offered release is already prepared in the background. */
   prestageReady?: boolean;
   /** T-928: true when build:client ran after the server process started. */
@@ -53,6 +56,7 @@ type SidebarFooterProps = {
 export default function SidebarFooter({
   updateAvailable,
   updatePrepared = false,
+  updateWait = null,
   prestageReady = false,
   restartRequired,
   actions,
@@ -83,6 +87,9 @@ export default function SidebarFooter({
 
   const pendingCount = (restartRequired ? 1 : 0) + countPendingServerActions(actions) + rawCount;
   const showBanner = pendingCount > 0;
+  // B-2284: beside the reason, the version named is the one that waits, not a newer one on offer.
+  const waitLabel = updateWait ? updateWaitLabel(updateWait, t) : null;
+  const offeredVersion = updateWait?.targetVersion ?? latestVersion;
   const badgeClass = rawCount > 0 ? 'bg-red-600' : 'bg-amber-500';
 
   return (
@@ -208,9 +215,9 @@ export default function SidebarFooter({
             <button
               type="button"
               onClick={onShowVersionModal}
-              className="flex min-h-9 items-center gap-1.5 rounded-md px-2 text-xs leading-none text-muted-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:min-h-6 sm:px-1.5"
+              className="flex min-h-9 flex-wrap items-center justify-center gap-1.5 rounded-md px-2 py-1 text-xs leading-none text-muted-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:min-h-6 sm:px-1.5"
               aria-label={updateAvailable
-                ? `${updatePrepared ? t('version.updatePrepared') : t('version.updateAvailable')}${latestVersion ? ` — v${latestVersion}` : ''}${prestageReady ? ` — ${t('version.prestageReady')}` : ''}`
+                ? `${waitLabel ?? t(updatePrepared ? 'version.updatePrepared' : 'version.updateAvailable')}${offeredVersion ? ` — v${offeredVersion}` : ''}${prestageReady ? ` — ${t('version.prestageReady')}` : ''}`
                 : t('version.currentVersionLabel', { version: currentVersion, defaultValue: 'Nassaj v{{version}}' }) as string}
             >
               {/* round 3 (qa): dir="ltr" على الغلاف كان يفرض ترتيب قراءة
@@ -221,12 +228,12 @@ export default function SidebarFooter({
                   الحالي يبقى محايداً (text-muted-foreground الموروثة من
                   الزرّ) لأنه ليس هو ما يستدعي الانتباه. */}
               <bdi dir="ltr" className="tabular-nums">v{currentVersion}</bdi>
-              {updateAvailable && latestVersion && (
+              {updateAvailable && offeredVersion && (
                 <>
                   <span aria-hidden="true" className="text-muted-foreground/70">·</span>
                   <ArrowUpCircle className="h-3 w-3 shrink-0 text-primary" aria-hidden="true" />
                   <span className="font-medium text-primary">{t('version.updateToLabel', { defaultValue: 'Update to' })}</span>
-                  <bdi dir="ltr" className="font-medium tabular-nums text-primary">v{latestVersion}</bdi>
+                  <bdi dir="ltr" className="font-medium tabular-nums text-primary">v{offeredVersion}</bdi>
                   {prestageReady && (
                     <CheckCircle2
                       className="h-3 w-3 shrink-0 text-green-600 dark:text-green-400"
@@ -236,6 +243,7 @@ export default function SidebarFooter({
                   )}
                 </>
               )}
+              {waitLabel && <span className="basis-full text-center leading-4">{waitLabel}</span>}
             </button>
           )}
           {!IS_PLATFORM && (

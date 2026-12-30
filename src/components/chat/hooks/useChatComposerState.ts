@@ -40,6 +40,7 @@ import { useAuth } from '../../auth/context/AuthContext';
 import { confirmDialog } from '../../../shared/dialogs';
 import {
   isComposerShellModeActive,
+  leaveComposerShellMode,
   registerComposerInsertConsumer,
 } from '../../../stores/composerInsertStore';
 import { useInternalSessionChatCapability } from '../../../stores/serverCapabilitiesStore';
@@ -49,9 +50,13 @@ import { safeLocalStorage } from '../utils/chatStorage';
 import {
   draftAttachmentIds,
   draftKeyFor,
+  holdSend,
+  isDraftEmpty,
   readDraft,
+  restoreSend,
   setDraftSending,
   withoutSentFiles,
+  type HeldSend,
   type SentDraft,
 } from '../drafts/draftStore';
 import { useConversationDraft } from '../drafts/useConversationDraft';
@@ -78,7 +83,9 @@ import {
 } from '../utils/messageOutbox';
 import { rememberSent } from '../utils/refusedSends';
 import { recordOutboxEntryInTime } from '../utils/recordOutboxEntryInTime';
-import { stopUnansweredSends, watchUnansweredSend } from '../utils/unansweredSend';
+import {
+  directSendStatus, reconcileDirectDraft, stopUnansweredSends, subscribeDirectSends, watchDirectSend, watchUnansweredSend,
+} from '../utils/unansweredSend';
 import {
   commandIdForIntent,
   rememberSentTurnKey,
@@ -108,7 +115,7 @@ import {
 } from '../utils/btwCommand';
 import { isArabicCodexSideAlias, normalizeArabicSlashCommand } from '../utils/commandLocalization';
 import { clearPendingCodexPermissionStamp, writePendingCodexPermissionStamp } from '../utils/codexPermissionMode';
-import { isReservedSteerCommand, isSameSteerDraft, parseSteerText } from '../utils/steerCommand';
+import { isReservedSteerCommand, parseSteerText, withoutSentText, withSentText } from '../utils/steerCommand';
 import { getImageLimits, subscribeStoragePolicy } from '../../../utils/storagePolicy';
 import type { PeerTurnRefusal } from '../../session-steer/useSessionSteer';
 
@@ -126,7 +133,7 @@ import { applySessionNotes } from '../../chat-notes/sessionNoteStore';
 import { useNoteAddressees } from '../../chat-notes/useNoteAddressees';
 import { useFileMentions } from './useFileMentions';
 import { usePromptRecall } from './usePromptRecall';
-import { isSendInFlight, MAX_SEND_STEPS_MS, useSendDelivery, type SendStatus } from './useSendDelivery';
+import { isSendInFlight, MAX_SEND_STEPS_MS, useSaveRecovery, useSendDelivery, type SaveAttempt, type SendStatus } from './useSendDelivery';
 import { bumpSessionActivityEpoch } from './sessionActivity';
 import { useSteerResend, type PeerSubmit, type RefusedSteer, type SteerContext } from './useSteerResend';
 import {
@@ -227,6 +234,7 @@ type PendingViewSession = {
  * العادي يمرّر `clientMsgId` وحده.
  */
 type DispatchMeta = {
+  direct?: boolean;
   /** B-2278: the chat the send was pressed in; the screen may show another one by now. */
   sentFrom?: string | null;
   clientMsgId?: string;
@@ -266,7 +274,7 @@ interface UseChatComposerStateArgs {
    */
   engineProvider: EngineProvider;
   permissionMode: PermissionMode | string;
-  cyclePermissionMode: () => void;
+  cyclePermissionMode: () => boolean | void;
   claudeModel: string;
   codexModel: string;
   antigravityModel: string;
@@ -663,7 +671,7 @@ export function useChatComposerState({
   const inputHighlightRef = useRef<HTMLDivElement>(null);
   const handleSubmitRef = useRef<
     ((event: FormEvent<HTMLFormElement> | MouseEvent | TouchEvent | KeyboardEvent<HTMLTextAreaElement>,
-      peer?: PeerSubmit) => Promise<void>) | null
+      peer?: PeerSubmit, resume?: SaveAttempt) => Promise<void>) | null
   >(null);
   const inputValueRef = useRef(input);
   const setDraftInput = useCallback((text: string) => {
@@ -671,15 +679,22 @@ export function useChatComposerState({
     setInput(text);
   }, []);
   const draftAttachmentsVolatile = useDraftVolatile(draftKey);
-  /** What was delivered leaves the composer; anything typed or attached since then stays (B-2278). */
+  /** What was sent leaves the composer; anything typed or attached since then stays (B-2278, B-2290). */
   const removeSent = useCallback((sent: SentDraft) => {
-    if (isSameSteerDraft(inputValueRef.current, sent.text)) {
-      setDraftInput('');
+    const left = withoutSentText(inputValueRef.current, sent.text);
+    if (left !== inputValueRef.current) setDraftInput(left);
+    if (!left) {
       setIsTextareaExpanded(false);
       if (textareaRef.current) textareaRef.current.style.height = 'auto';
     }
     setAttachedImages((current) => withoutSentFiles(current, sent));
     setAttachedFiles((current) => withoutSentFiles(current, sent));
+  }, [setDraftInput]);
+  /** A command typed in shell mode meanwhile is dropped, as when a reminder's draft lands: it is never chat text. */
+  const restoreSentText = useCallback(({ sent, typed }: HeldSend) => {
+    const chatText = isComposerShellModeActive() ? typed : inputValueRef.current;
+    leaveComposerShellMode();
+    setDraftInput(withSentText(chatText, sent.text));
   }, [setDraftInput]);
   const { currentDraftKey, discardDraft, consumeSent } = useConversationDraft({
     draftKey,
@@ -692,6 +707,7 @@ export function useChatComposerState({
     setFiles: setAttachedFiles,
     isShellMode: isComposerShellModeActive,
     onConsumed: removeSent,
+    onRestored: restoreSentText,
     isInFlight: isSendInFlight,
   });
 
@@ -1277,16 +1293,11 @@ export function useChatComposerState({
 
   // Reads the per-provider tool settings persisted in localStorage, falling back
   // to permissive defaults when none are stored or parsing fails.
-  // Reads per-provider tool settings for `targetProvider` — the provider the turn
-  // is actually dispatched to (the SESSION's provider when resuming), not
-  // necessarily the composer's global selection (B-167).
-  const getToolsSettings = useCallback((targetProvider: LLMProvider) => {
+  // ADR-275 S6: all chat turns carrying tool permissions use Claude's rules,
+  // including Codex. The recovery guard and the wire must read the same source.
+  const getToolsSettings = useCallback(() => {
     try {
-      const settingsKey =
-        targetProvider === 'codex'
-          ? 'codex-settings'
-          : 'claude-settings';
-      const savedSettings = safeLocalStorage.getItem(settingsKey);
+      const savedSettings = safeLocalStorage.getItem('claude-settings');
       if (savedSettings) {
         return JSON.parse(savedSettings);
       }
@@ -1332,7 +1343,7 @@ export function useChatComposerState({
     watchUnansweredSend({
       clientMsgId, sessionId, wire, send: sendMessage, reconnect,
       bufferedAmount: () => bufferedAmount?.() ?? 0, connectionEpoch: () => connectionEpoch?.() ?? 0,
-      onResent: () => { bumpSessionActivityEpoch(sessionId); showRun(true); },
+      onResent: () => { bumpSessionActivityEpoch(sessionId, 'live-turn'); showRun(true); },
       onLost: () => {
         withdrawOptimisticUserMessage?.(sessionId, clientMsgId);
         leaveView();
@@ -1408,7 +1419,7 @@ export function useChatComposerState({
         : (intent?.engineProvider !== undefined
           ? narrowEngineProvider(intent.engineProvider)
           : engineProvider);
-      const toolsSettings = getToolsSettings(effectiveProvider);
+      const toolsSettings = getToolsSettings();
 
       // KM-3/GL-8 (ADR-062): send the governed agent-mode flag ONLY when the
       // composer toggle is 'agent' AND the resolved (sealed-on-resume) provider
@@ -1490,7 +1501,7 @@ export function useChatComposerState({
         if (clientMsgId) rememberSentTurnKey(targetSessionId || null, clientMsgId);
         const wire = { ...payload, options };
         const written = sendMessage(wire);
-        if (clientMsgId && reconnect && written?.ok) {
+        if (clientMsgId && !meta.direct && reconnect && written?.ok) {
           watchForSilence(clientMsgId, targetSessionId || null, wire, sentFrom);
         }
         return written;
@@ -1507,7 +1518,7 @@ export function useChatComposerState({
           permissionMode: permissionMode === 'plan' ? 'default' : permissionMode,
           images: uploadedImages,
           // ADR-275 S6: Codex follows the member's Claude tool settings (blocked tools, skip prompts).
-          toolsSettings: getToolsSettings('claude'),
+          toolsSettings,
         };
         // B-472: bind the sent mode to THIS send so session_created (matched by
         // clientMsgId) seeds the minted session with it instead of Settings.
@@ -1537,7 +1548,7 @@ export function useChatComposerState({
             cwd: resolvedProjectPath, projectPath: resolvedProjectPath, sessionId: targetSessionId,
             resume, model: antigravityModel, sessionSummary, permissionMode,
             // T-2261: agy follows Claude's rules, so it carries Claude's own tool settings, as Codex does.
-            toolsSettings: getToolsSettings('claude'),
+            toolsSettings,
           },
         });
         // Nothing left, so no chat is born: the stamp must not reach the next one opened.
@@ -1885,12 +1896,54 @@ export function useChatComposerState({
     setFileErrors(new Map());
   }, []);
 
+  const recoveryProvider = resolveSendProvider(Boolean(activeCommandSessionId), selectedSession?.__provider, provider);
+  const recoveryScope = JSON.stringify([
+    draftKey, activeCommandSessionId, newSessionTrigger, authUserId, selectedProject?.projectId, displayProvider, i18n?.language,
+    selectedProject?.fullPath, selectedProject?.path, selectedProject?.canWrite, credentialGate?.mustChoose,
+    recoveryProvider, composerModelFor(recoveryProvider, activeCommandSessionId), engineProvider, permissionMode,
+    composerMode, coordinationLevel, thinkingMode, getExcerptInclude?.(), Boolean(noteAddressees),
+    isLoading, steerAvailable, steerContext?.epoch, steerContext?.connected,
+  ]);
+  const recovery = useSaveRecovery({
+    scope: recoveryScope, input, images: attachedImages, files: attachedFiles,
+    allowed: () => !isComposerShellModeActive() && !noteAddresseesRef.current && !credentialGate?.mustChoose
+      && selectedProject?.canWrite !== false && currentDraftKey() === draftKey,
+    isUnedited: () => inputValueRef.current === input,
+    // The selected credential and permission settings can change without a composer render.
+    readIntent: () => {
+      const engine = activeCommandSessionId ? readSessionEngineProvider(activeCommandSessionId) : engineProvider;
+      const credential = turnCredentialId({ sessionId: activeCommandSessionId, provider: recoveryProvider,
+        engine: accountTraitsOf(recoveryProvider)?.followsEngine ? engine : null });
+      return JSON.stringify([engine, credential, getToolsSettings(), getExcerptInclude?.(), connectionEpoch?.()]);
+    },
+    submit: (attempt) => { void handleSubmitRef.current?.(createFakeSubmitEvent(), undefined, attempt); },
+  });
+  useEffect(() => {
+    reconcileDirectDraft(draftKey);
+  }, [draftKey, input, attachedImages, attachedFiles]);
+  const directStatus = useSyncExternalStore(subscribeDirectSends,
+    () => directSendStatus(draftKey, input, attachedImages, attachedFiles));
+  const directError = directStatus === 'unconfirmed' ? t('outbox.directUnconfirmed')
+    : directStatus === 'rejected' ? t('outbox.directRejected') : null;
+  const latestUser = useRef(authUserId);
+  latestUser.current = authUserId;
+
   const handleSubmit = useCallback(
     async (
       event: FormEvent<HTMLFormElement> | MouseEvent | TouchEvent | KeyboardEvent<HTMLTextAreaElement>,
       peer?: PeerSubmit,
+      resume?: SaveAttempt,
     ) => {
       event.preventDefault();
+      const sameAccount = () => latestUser.current === authUserId && recovery.sameAccount();
+      if (!sameAccount()) return;
+      const awaiting = directSendStatus(draftKey, inputValueRef.current, attachedImages, attachedFiles);
+      if (awaiting === 'sending' || awaiting === 'unconfirmed') return;
+      if (resume && (!recovery.isCurrent(resume) || isLoading || steerAvailable)) return;
+      if (resume?.direct && !steerContext?.connected) {
+        setSendError(t('ws.sendFailed'));
+        return;
+      }
       // A completion can strip the prefix before the steer result reaches the composer.
       const submitDraftKey = currentDraftKey();
       if (peer?.cancelled || (!peer && isAlreadyLeaving(submitDraftKey, inputValueRef.current))) return;
@@ -2106,8 +2159,10 @@ export function useChatComposerState({
       // stopping the run, or, in a harness that takes messages mid-reply, leave
       // the text to go out by itself (B-2278, useWaitingSend).
       const hasSendableContent = Boolean(currentInput.trim()) || hasAttachments;
+      // B-2292: another member's steerable reply can be known here before the running state is.
+      const isReplyRunning = isLoading || steerContext?.memberSteer === 'open';
+      if (!peer && isReplyRunning && hasSendableContent && waitForReply()) return;
       if (isLoading && hasSendableContent) {
-        if (!peer && waitForReply()) return;
         if (hasAttachments) reportAttachmentFailure('blocked', t('composer.replyInProgress'));
         setSendError(t('composer.replyInProgress'));
         if (sendErrorTimerRef.current) clearTimeout(sendErrorTimerRef.current);
@@ -2205,21 +2260,26 @@ export function useChatComposerState({
       const selectedEffortMode = effortModes.find(m => m.id === thinkingMode);
       const effortValue = selectedEffortMode?.effortValue ?? '';
 
-      let uploadedImages: unknown[] = [];
-      let uploadedFiles: ChatFile[] = [];
+      // Enter still takes the durable path. Only a fresh explicit action can bypass the save.
+      const retry = resume ?? (!peer ? recovery.take() : null);
+      const direct = retry?.direct === true;
+      const intent = retry?.intent ?? recovery.readIntent();
+      if (awaiting === 'rejected') reconcileDirectDraft(draftKey, true);
+      let uploadedImages: unknown[] = retry?.uploadedImages ?? [];
+      let uploadedFiles: ChatFile[] = retry?.uploadedFiles ?? [];
 
       const unseal = () => preparing.release(submitDraftKey);
       preparing.acquire(submitDraftKey, uploadTimeLimitMs([...attachedImages, ...attachedFiles]) + MAX_SEND_STEPS_MS);
-      if (hasAttachments) setAttachmentSendStatus({ phase: 'uploading' });
+      if (hasAttachments && !retry) setAttachmentSendStatus({ phase: 'uploading' });
 
       // Upload images and non-image files in parallel.
-      const imageUploadPromise = (async () => {
+      const imageUploadPromise = retry ? undefined : (async () => {
         uploadedImages = await uploadChatImages(selectedProject.projectId, attachedImages, undefined, {
           checksImageFrame: IMAGE_FRAME_PROVIDERS.has(targetProvider),
         });
       })();
 
-      const fileUploadPromise = (async () => {
+      const fileUploadPromise = retry ? undefined : (async () => {
         uploadedFiles = await uploadChatFiles(selectedProject.projectId, attachedFiles, t);
       })();
       const modelChangeSaved = waitForModelChange?.();
@@ -2238,7 +2298,13 @@ export function useChatComposerState({
         });
         return;
       }
-      if (modelChangeSaved && !await modelChangeSaved) {
+      const modelReady = !modelChangeSaved || await modelChangeSaved;
+      if (!sameAccount() || (retry && !recovery.isCurrent(retry))) {
+        unseal();
+        setAttachmentSendStatus(null);
+        return;
+      }
+      if (!modelReady) {
         unseal();
         const reason = t('modelChange.notSent');
         setSendError(reason);
@@ -2257,7 +2323,7 @@ export function useChatComposerState({
       // This id is the immutable identity of both the optimistic bubble and
       // the wire-level run. Stream events echo it, so latency never relies on
       // “the most recent user message” (which fails for history and branches).
-      const clientMsgId = peer?.clientMsgId ?? createClientMsgId();
+      const clientMsgId = retry?.clientMsgId ?? peer?.clientMsgId ?? createClientMsgId();
       const sendIntentProvider = resolveSendProvider(
         Boolean(effectiveSessionId),
         selectedSession?.__provider,
@@ -2293,8 +2359,8 @@ export function useChatComposerState({
       // T-1936: الفقاعة تظهر قبل الحفظ الدائم لا بعده — كلفةُ الانتظار كانت
       // قفلاً وقراءتين إضافيتين في IndexedDB يراهما المستخدم كتأخّرٍ في
       // ظهور رسالته. القيد نفسه (item 1): لا شيء غيرها يُبثّ أو يُرسَل قبل
-      // نجاح الحفظ — `dispatchProviderCommand` وكل حالة «قيد المعالجة» تبقى
-      // بعد `savedOutbox` كما كانت.
+      // نجاح الحفظ. الاستثناء الوحيد اختيار الإرسال المباشر صراحةً بعد فشل
+      // حفظ هذه الرسالة نفسها. تبقى المسودة حينها حتى إثبات القبول من الخادم.
       //
       // المفتاح الذي أُضيفت الفقاعة تحته يُثبَّت هنا (item 2): `addMessage`
       // يقرأ الجلسة النشطة **وقت الاستدعاء**، وقد تتبدّل أثناء `await`
@@ -2302,10 +2368,17 @@ export function useChatComposerState({
       // قراءةً جديدة لـ`effectiveSessionId` قد تخصّ محادثةً أخرى.
       const bubbleKey = addMessage(userMessage);
       const withdrawKey = typeof bubbleKey === 'string' ? bubbleKey : null;
+      const sentDraft = { text: sentInput, attachmentIds: draftAttachmentIds([...attachedImages, ...attachedFiles]) };
+      // B-2290: with the bubble on screen the box is for the next message. The stored draft
+      // keeps this one until it is saved. A direct send has no saved copy, so it stays in the
+      // box until the server accepts it (T-2293).
+      const giveBack = () => { if (!direct && submitDraftKey) restoreSend(submitDraftKey); };
+      if (peer) peer.onScreen = true;
+      if (!direct && submitDraftKey) holdSend(submitDraftKey, sentDraft, attachedImages, attachedFiles);
       setIsUserScrolledUp(false);
       setTimeout(() => scrollToBottom(), 100);
 
-      const { entry: savedOutbox, failure: saveFailure } = await recordOutboxEntryInTime({
+      const saved = direct ? null : await recordOutboxEntryInTime({
         id: clientMsgId,
         projectId: String(selectedProject.projectId),
         sessionId: effectiveSessionId ?? null,
@@ -2326,26 +2399,32 @@ export function useChatComposerState({
         },
       });
 
-      if (peer?.cancelled) {
+      if (peer?.cancelled || !sameAccount() || (retry && !recovery.isInPlace(retry))) {
         unseal();
+        giveBack();
         setAttachmentSendStatus(null);
         withdrawOptimisticUserMessage?.(withdrawKey, clientMsgId);
-        if (savedOutbox) await removeOutboxEntryExplicit(clientMsgId);
+        if (saved?.entry && sameAccount()) await removeOutboxEntryExplicit(clientMsgId);
         return;
       }
-      if (!savedOutbox) {
-        // الحفظ فشل: تُسحب الفقاعة من نفس المفتاح الذي أُضيفت تحته، ويبقى
-        // الإدخال والمرفقات كما كانا (لم يُمسحا بعد) — المستخدم يستطيع إعادة
-        // المحاولة من حيث توقّف.
+      if (saved && !saved.entry) {
+        // الحفظ فشل: تُسحب الفقاعة من نفس المفتاح الذي أُضيفت تحته، ويعود
+        // الإدخال والمرفقات إلى المُؤلِّف فوق ما كُتب بعدها — المستخدم يستطيع
+        // إعادة المحاولة من حيث توقّف.
         unseal();
+        const typedSince = submitDraftKey !== null && !isDraftEmpty(readDraft(submitDraftKey));
+        giveBack();
         withdrawOptimisticUserMessage?.(withdrawKey, clientMsgId);
-        setSendError(t(saveFailure));
-        if (hasAttachments) reportAttachmentFailure('send', t(saveFailure));
+        setAttachmentSendStatus(null);
+        setSendError(null);
+        const attempt = { clientMsgId, uploadedImages, uploadedFiles, intent, direct: false };
+        // The recovery buttons resend exactly what failed; with more in the box only the reason is shown.
+        if (!peer && !typedSince && recovery.isInPlace(attempt)) recovery.offer(t(saved.failure, { context: 'recovery' }), attempt);
+        else if (peer || currentDraftKey() === submitDraftKey) setSendError(t(saved.failure));
         return;
       }
 
-      const sentDraft = { text: sentInput, attachmentIds: draftAttachmentIds([...attachedImages, ...attachedFiles]) };
-      rememberSent(clientMsgId, { draftKey: submitDraftKey, text: messageContent, images: attachedImages, files: attachedFiles });
+      if (!direct) rememberSent(clientMsgId, { draftKey: submitDraftKey, text: messageContent, images: attachedImages, files: attachedFiles });
 
       // T-1933 (B-1401): جولة جديدة تبدأ الآن محلياً — احذف فوراً أيّ ورشة
       // معلّقة موروثة من الجولة السابقة على هذه الجلسة قبل أن يُسوّيها
@@ -2376,14 +2455,20 @@ export function useChatComposerState({
       }
 
 
-      const sent = dispatchProviderCommand(
-        messageContent,
-        effectiveSessionId,
-        uploadedImages,
-        effortValue,
-        uploadedFiles,
-        { clientMsgId, historyEligibility: savedOutbox.historyEligibility, excerptInclude, sentFrom: submitDraftKey },
-      );
+      let sent: ReturnType<typeof dispatchProviderCommand> = false;
+      try {
+        sent = dispatchProviderCommand(
+          messageContent,
+          effectiveSessionId,
+          uploadedImages,
+          effortValue,
+          uploadedFiles,
+          { clientMsgId, historyEligibility, excerptInclude, sentFrom: submitDraftKey, direct },
+        );
+      } catch (error) {
+        // Ends as a send that did not leave: the text is on its card or back in the box, never held (B-2290).
+        console.error('Sending the message failed:', error);
+      }
 
       // Hand the lock to the run's `isLoading` state in the same React batch.
       unseal();
@@ -2397,8 +2482,9 @@ export function useChatComposerState({
       if (sent === 'oversized') {
         if (pendingViewSessionRef.current?.clientMsgId === clientMsgId) pendingViewSessionRef.current = null;
         withdrawOptimisticUserMessage?.(withdrawKey, clientMsgId);
+        giveBack();
         if (stillViewingSend) reportAttachmentFailure('send', t('composer.attachments.messageTooLarge'));
-        await removeOutboxEntryExplicit(clientMsgId);
+        if (!direct) await removeOutboxEntryExplicit(clientMsgId);
         return;
       }
       if (sent === 'unsupported') {
@@ -2406,8 +2492,9 @@ export function useChatComposerState({
         // draft stays in the composer and no retry card is offered.
         if (pendingViewSessionRef.current?.clientMsgId === clientMsgId) pendingViewSessionRef.current = null;
         withdrawOptimisticUserMessage?.(withdrawKey, clientMsgId);
+        giveBack();
         if (stillViewingSend) setSendError(t('coordinationLevel.retryUnsupported'));
-        await removeOutboxEntryExplicit(clientMsgId);
+        if (!direct) await removeOutboxEntryExplicit(clientMsgId);
         return;
       }
       if (!sent) {
@@ -2415,15 +2502,18 @@ export function useChatComposerState({
         if (stillViewingSend) {
           const errMsg = t('ws.sendFailed', { defaultValue: 'Message not sent — connection lost' });
           setSendError(errMsg);
-          if (hasAttachments) reportAttachmentFailure('send', errMsg);
+          if (direct) setAttachmentSendStatus(null);
+          else if (hasAttachments) reportAttachmentFailure('send', errMsg);
           if (sendErrorTimerRef.current) clearTimeout(sendErrorTimerRef.current);
           sendErrorTimerRef.current = setTimeout(() => setSendError(null), 6000);
         }
         // فشلُ نقلٍ صريح: الإدخال يُرفع إلى بطاقةٍ فوراً — لا انتظار لحكمٍ من
         // خادمٍ لم تصله الرسالة أصلاً.
-        if (peer) {
+        if (peer || direct) {
+          if (pendingViewSessionRef.current?.clientMsgId === clientMsgId) pendingViewSessionRef.current = null;
           withdrawOptimisticUserMessage?.(withdrawKey, clientMsgId);
-          await removeOutboxEntryExplicit(clientMsgId);
+          giveBack();
+          if (!direct) await removeOutboxEntryExplicit(clientMsgId);
           return;
         }
         markOutboxFailed(clientMsgId, { code: 'transport' });
@@ -2456,11 +2546,26 @@ export function useChatComposerState({
         setUploadingFiles(new Map());
         setFileErrors(new Map());
       }
+      if (direct) {
+        watchDirectSend({
+          clientMsgId, sessionId: effectiveSessionId ?? null, draftKey: submitDraftKey, sent: sentDraft,
+          epoch: recovery.epoch, provider: sendIntentProvider, verify: verifyMessageDelivered,
+          onFailure: () => {
+            withdrawOptimisticUserMessage?.(withdrawKey, clientMsgId);
+            if (currentDraftKey() !== submitDraftKey) return;
+            setIsLoading(false);
+            setCanAbortSession(false);
+            setClaudeStatus(null);
+          },
+        });
+        return;
+      }
       // T-2274: what was typed or attached while the send waited is the next message, not this one.
       consumeSent(submitDraftKey, sentDraft);
     },
     [
       activeCommandKey,
+      draftKey, recovery, steerAvailable, steerContext?.connected, steerContext?.memberSteer, verifyMessageDelivered,
       currentDraftKey,
       discardDraft,
       consumeSent,
@@ -3202,8 +3307,8 @@ export function useChatComposerState({
       }
 
       if (event.key === 'Tab' && !showFileDropdown && !showCommandMenu) {
-        event.preventDefault();
-        cyclePermissionMode();
+        // No safe next choice: let Tab move focus to the explicit controls.
+        if (cyclePermissionMode() !== false) event.preventDefault();
         return;
       }
 
@@ -3540,7 +3645,7 @@ export function useChatComposerState({
     autoSteerRef,
     steerOptOutRef,
     cancelPeerSend,
-    peerSendStatus,
+    peerSendStatus: directStatus === 'sending' ? 'sending' : peerSendStatus,
     restoreRejectedSend,
     handleInputChange,
     insertTextAtCursor,
@@ -3559,7 +3664,8 @@ export function useChatComposerState({
     commandModalPayload,
     closeCommandModal,
     executingCommand,
-    sendError,
+    sendError: recovery.error ?? directError ?? sendError,
+    saveRecovery: recovery.actions,
     isAborting,
     // T-1295 — صندوق الصادر: ما يُعرض للجلسة المفتوحة، وأفعاله.
     outboxEntries,

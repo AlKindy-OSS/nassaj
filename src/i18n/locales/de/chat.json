@@ -283,6 +283,9 @@
       "ctrlEnter": "Strg+Enter zum Senden • Shift+Enter für neue Zeile",
       "enter": "Enter zum Senden • Shift+Enter für neue Zeile"
     },
+    "modeUnavailable": "nicht verfügbar",
+    "modeUnconfirmed": "Unterstützung unbestätigt",
+    "chooseBypass": "„Berechtigungen umgehen“ wählen",
     "clickToChangeMode": "Klicken, um den Berechtigungsmodus zu ändern (oder Tab in der Eingabe drücken)",
     "showAllCommands": "Alle Befehle anzeigen",
     "clearInput": "Eingabe leeren",

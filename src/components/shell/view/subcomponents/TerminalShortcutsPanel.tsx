@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { Terminal } from '@xterm/xterm';
+
 import { sendSocketMessage } from '../../utils/socket';
 
 type Shortcut =
@@ -38,6 +39,13 @@ const MOBILE_KEYS: Shortcut[] = [
   { type: 'arrow', id: 'arrow-right', sequence: '\x1b[C', icon: 'right' },
 ];
 
+const ARROW_LABELS = {
+  up: 'terminalShortcuts.arrowUp',
+  down: 'terminalShortcuts.arrowDown',
+  left: 'terminalShortcuts.arrowLeft',
+  right: 'terminalShortcuts.arrowRight',
+} as const;
+
 const ARROW_ICONS = {
   up: ArrowUp,
   down: ArrowDown,
@@ -50,6 +58,7 @@ type TerminalShortcutsPanelProps = {
   terminalRef: MutableRefObject<Terminal | null>;
   isConnected: boolean;
   bottomOffset?: string;
+  inline?: boolean;
 };
 
 const preventFocusSteal = (e: React.PointerEvent) => e.preventDefault();
@@ -66,6 +75,7 @@ export default function TerminalShortcutsPanel({
   terminalRef,
   isConnected,
   bottomOffset = 'bottom-0',
+  inline = false,
 }: TerminalShortcutsPanelProps) {
   const { t } = useTranslation('settings');
   const [ctrlActive, setCtrlActive] = useState(false);
@@ -117,7 +127,7 @@ export default function TerminalShortcutsPanel({
   );
 
   return (
-    <div className={`pointer-events-none fixed inset-x-0 ${bottomOffset} z-20 px-2 md:hidden`}>
+    <div className={inline ? 'shrink-0 md:hidden [&_button]:min-h-11 [&_button]:min-w-11' : `pointer-events-none fixed inset-x-0 ${bottomOffset} z-20 px-2 md:hidden`}>
       <div className="pointer-events-auto flex items-center gap-1 overflow-x-auto rounded-lg border border-gray-700/80 bg-gray-900/95 px-1.5 py-1.5 shadow-lg backdrop-blur-sm [-webkit-overflow-scrolling:touch] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <button
           type="button"
@@ -164,6 +174,7 @@ export default function TerminalShortcutsPanel({
                 onClick={() => sendInput(key.sequence)}
                 disabled={!isConnected}
                 className={ICON_BTN}
+                aria-label={t(ARROW_LABELS[key.icon])}
               >
                 <Icon className="h-4 w-4" />
               </button>

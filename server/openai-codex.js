@@ -82,7 +82,7 @@ import { CODEX_APP_SERVER_SHUTDOWN, createCodexAppServerThread } from './modules
 import { recordCodexRedaction } from './services/model-redaction/codex-redaction-status.js';
 import { prepareCodexRedaction } from './services/model-redaction/codex-redaction-probe.js';
 import { modelRedactionSwitchOn, REDACTION_HOOK_DRIFT_NOTICE_CODE } from './services/model-redaction/claude-hook-drift.js';
-import { SESSION_CONTROL_TURN } from './modules/session-control/index.js';
+import { CREATION_GUARD, SESSION_CONTROL_TURN } from './modules/session-control/index.js';
 import { codexMemberTools } from './modules/providers/list/codex/codex-member-tools.js';
 import { codexSdkRelayThread } from './modules/providers/list/codex/codex-sdk-relay.js';
 import { selectCodexTurnTransport } from './modules/providers/list/codex/codex-turn-transport.js';
@@ -625,6 +625,7 @@ export function queryCodex(command, options = {}, ws) {
       if (!run.deferredCompletion) return;
       const { frame, steerTurnId } = run.deferredCompletion;
       if (!failed && !run.abortController.signal.aborted && !ws?.runFenceRevoked) frame.steerTurnId = steerTurnId;
+      else if (options[CREATION_GUARD]) Object.assign(frame, { success: false, exitCode: 1 });
       sendMessage(ws, frame);
     });
     if (lock) lock.done = turn.then(() => {}, () => {});
@@ -1233,6 +1234,9 @@ async function queryCodexOwned(invocation) {
       ...(modelReasoningEffort ? { modelReasoningEffort } : {}),
     };
 
+    const verifyCreation = options[CREATION_GUARD] ? (model) => {
+      options[CREATION_GUARD](localRun ? null : model, relayMode().permissionMode);
+    } : undefined;
     const createSdkThread = (extra) => {
       codex = new Codex({
         ...codexLaunchOptions(extra ? { ...codexRunEnv, ...extra.env } : codexRunEnv, launchIdentity),
@@ -1273,7 +1277,10 @@ async function queryCodexOwned(invocation) {
     // enforces the same condition before handing off. Neither path passes member tools.
     thread = offered ? codexSdkRelayThread({
       run: relayInput, create: createSdkThread, unavailable,
-      verify: () => assertCodexIdentityUnchanged(launchIdentity),
+      verify: () => {
+        assertCodexIdentityUnchanged(launchIdentity);
+        verifyCreation?.(threadOptions.model);
+      },
       active: (retry) => !ws?.runFenceRevoked && (retry
         ? ws?.isRunOutputRevoked?.(capturedSessionId) === false
         : !ws?.isRunOutputRevoked?.(capturedSessionId)),
@@ -1283,6 +1290,7 @@ async function queryCodexOwned(invocation) {
         ...relayInput,
         memberTools: memberTurn
           ? codexMemberTools({ principal: options.authenticatedPrincipal, signal: abortController.signal,
+            currentTurnId: (id) => thread?.peerTurnId?.(id) ?? null,
             consumeApproval: runPolicy?.consumeMemberApproval, consumePeerClose: runPolicy?.consumePeerClose },
           options.toolsSettings?.allowVendorDelegation === true)
           : undefined,
@@ -1291,7 +1299,7 @@ async function queryCodexOwned(invocation) {
         identity: launchIdentity,
         env: codexRunEnv,
         config: codexRunConfig,
-        threadOptions,
+        threadOptions, verifyCreation,
         resumeThreadId: sessionId && !isCrossHomeBranch ? sessionId : null,
         codexHome: codexRunEnv.CODEX_HOME || path.join(codexRunEnv.HOME || os.homedir(), '.codex'),
         expectedHookTrust: trustedHooks.map(({ key, hash }) => ({ key, hash })),
@@ -1380,6 +1388,9 @@ async function queryCodexOwned(invocation) {
     abortController.signal.throwIfAborted();
     // A release swapped or edited since admission refuses before the start fence.
     assertCodexIdentityUnchanged(launchIdentity);
+    // A new session must never fall back to the account default, a different
+    // engine or a wider permission profile after preflight.
+    verifyCreation?.(threadOptions.model);
     run.entered = true;
     turnUsageBoundaryAt = new Date().toISOString();
     if (permissionExecution) {
@@ -1674,6 +1685,14 @@ async function queryCodexOwned(invocation) {
     // Read the rollout's last appended spawns/settlements, then release the fd.
     await subagentTail.stop({ drain: !turnAborted && !terminalFailure });
 
+    // A created session needs an explicit natural end. A stopped hook, an
+    // exhausted iterator or an abort after the last item is not that proof.
+    if (options[CREATION_GUARD] && !terminalFailure && (!naturalCompletion || turnAborted || abortController.signal.aborted)) {
+      turnAborted ||= abortController.signal.aborted;
+      if (!turnAborted) terminalFailure = new Error('Codex did not confirm completion');
+      sendRefusedEnd();
+      return;
+    }
     // Send completion event
     if (!terminalFailure && !turnAborted) {
       const completedAt = new Date().toISOString();
@@ -1751,8 +1770,15 @@ async function queryCodexOwned(invocation) {
           });
         }
       }
+      // The turn could have been stopped during the asynchronous receipt reads.
+      if (options[CREATION_GUARD] && abortController.signal.aborted) {
+        turnAborted = true;
+        sendRefusedEnd();
+        return;
+      }
       const completion = attachCodexCompletionProof(createNormalizedMessage({
         kind: 'complete',
+        ...(options[CREATION_GUARD] ? { success: true, exitCode: 0 } : {}),
         actualSessionId: capturedSessionId || thread.id || sessionId || null,
         sessionId: capturedSessionId || sessionId || null,
         provider: 'codex',
@@ -1785,6 +1811,7 @@ async function queryCodexOwned(invocation) {
     // says "aborted", or an AbortError we did not cause, must not run cleanup after a completed
     // reply and kill a server the user asked for (C1).
     if (abortController.signal.aborted) turnAborted = true;
+    if (options[CREATION_GUARD] && wasAborted && !terminalFailure) sendRefusedEnd();
 
     const creatorOnly = sharing && (error?.message === 'CODEX_SHARED_TRANSPORT_UNAVAILABLE'
       || error?.message === 'CODEX_SHARED_LOCAL_UNAVAILABLE');

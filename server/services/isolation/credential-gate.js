@@ -42,7 +42,7 @@ import { granteeOwnSettingsCredential, grantorBearerObtainable } from './claude-
 import { claudeGrantOwnDirEnabled } from './claude-grant-own-dir.js';
 import { assertModelRunActor } from './credential-actor.js';
 import { linkedCredentialIds } from './credential-alternatives.js';
-import { extraHandleKey, isExtraHandle } from './credential-extras.js';
+import { extraHandleLinked, isExtraHandle } from './credential-extras.js';
 import { recordCredentialGrantUse } from './credential-grant-use.js';
 import { CREDENTIAL_HANDLE, ownCredentialHandle, resolveCredentialChoice } from './credential-choice.js';
 import { credentialRefField } from './credential-ref.js';
@@ -388,7 +388,7 @@ function decideCredential(memberId, requirement, ownOnly, { sessionId, requested
 
 /** Presence of the decided credential itself: an extra's own key, else the owner's tree or slot. */
 function handleLinked(requirement, handle) {
-  if (isExtraHandle(handle)) return extraHandleKey(handle) !== null;
+  if (isExtraHandle(handle)) return extraHandleLinked(handle);
   return requirement.linked(handle.ownerId, handle.grantedBy !== null);
 }
 

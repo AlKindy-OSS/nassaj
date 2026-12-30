@@ -17,9 +17,11 @@ import cors from 'cors';
 import mime from 'mime-types';
 
 import { assertRealtimePrincipalCurrent } from '@/modules/account-wallet/index.js';
+import { isSsoSessionIdleExpired, isTokenSidRevoked, tokenSidOf } from '@/modules/account-wallet/token-session.js';
 import {
-    configureSessionControl, createRunPrincipalCheck, createSessionWriteGate,
+    configureCreation, configureSessionControl, createRunPrincipalCheck, createSessionWriteGate, getSessionControlDependencies,
 } from '@/modules/session-control/index.js';
+import { createCreationPrincipalCheck, createSessionDispatcher, validateCreationModel } from '@/modules/session-control/session-creation-dispatch.js';
 import { AppError, WORKSPACES_ROOT, resolveOpenCodeBinaryPath, validateWorkspacePath } from '@/shared/utils.js';
 import { buildProjectFileTreeResponse, getFileTree } from './utils/file-tree.js';
 import { buildPartialProjectFileTreeResponse } from './utils/file-tree-partial.js';
@@ -255,11 +257,12 @@ import systemRoutes, {
     isServerActionRestartInFlight, readSourceHead, setUpdateRouteHooks,
 } from './routes/system.js';
 import { createUpdateJobAbandoner, isSafeRestartProcessRunning, settleSourceUpdateJobRows } from './services/update-job-abandon.js';
-import { createLatestReleaseMemo, createUpdateJobReplacer } from './services/update-job-replace.js';
+import { createActiveJobInspector, createLatestReleaseMemo, createUpdateJobReplacer } from './services/update-job-replace.js';
 import { replaceFields, replaceUpdateJob } from './routes/update-job-replace.js';
 import { abandonFields, createAbandonUpdateJobHandler, toActiveUpdateJobPayload } from './routes/update-job-abandon.js';
 import {
     createUpdateAutoActivator, resolveAutoActivateIdleDebounceMs, resolveScheduledUpdateWindowMs,
+    hasCurrentUpdateConsent,
 } from './services/update-auto-activator.js';
 import { createUpdateJobLog } from './services/update-job-log.js';
 import terminalsRoutes from './routes/terminals.js';
@@ -316,7 +319,7 @@ import {
 import { createTurnSupervisorLifecycle } from './modules/turn-supervisor/lifecycle.js';
 import { createTurnCheckpointMaintenance } from './modules/turn-checkpoints/index.js';
 import { scheduleCodexLeaseBootReclaim } from './modules/providers/list/codex/codex-helpers-lease.js';
-import { initializeDatabase, closeConnection, getConnection, messageCoordinationDb, projectsDb, sessionsDb, participantsDb, appConfigDb, pendingServerActionsDb, sessionOutcomesDb, sourceUpdateJobsDb, hashSourceUpdateIdempotencyKey, sourceUpdateRequestFingerprint, isSourceUpdateLeaseOwnerAlive, scheduledMessagesDb, credentialRegistryDb, userDb, auditLogDb, closedSessionsDb, canAccessProject, canAccessRegisteredProjectPath, captureWorkspaceTopologyFence, isWorkspaceTopologyFenceCurrent, describePlatformModeVisibilityRisk, isProjectMembershipEnforced, DEVICE_COOKIE, getHardDeleteReadiness, isSecureDeleteActive, isSchemaGroupUnavailableError, schemaCatchupStatus } from './modules/database/index.js';
+import { initializeDatabase, closeConnection, getConnection, messageCoordinationDb, sessionCreationDb, projectsDb, sessionsDb, participantsDb, appConfigDb, pendingServerActionsDb, sessionOutcomesDb, sourceUpdateJobsDb, hashSourceUpdateIdempotencyKey, sourceUpdateRequestFingerprint, isSourceUpdateLeaseOwnerAlive, scheduledMessagesDb, credentialRegistryDb, userDb, auditLogDb, closedSessionsDb, canAccessProject, canAccessRegisteredProjectPath, captureWorkspaceTopologyFence, isWorkspaceTopologyFenceCurrent, describePlatformModeVisibilityRisk, isProjectMembershipEnforced, DEVICE_COOKIE, getHardDeleteReadiness, isSecureDeleteActive, isSchemaGroupUnavailableError, schemaCatchupStatus } from './modules/database/index.js';
 import { installProcessFatalHandlers } from './services/process-fatal-handlers.js';
 import { onSessionOutcomeChange } from './modules/websocket/services/session-outcome.service.js';
 import { broadcastSessionOutcome } from './modules/websocket/services/presence.service.js';
@@ -356,7 +359,7 @@ import { mountNodeOverlay } from './services/node-overlay-static.js';
 import { mountPublicContent } from './services/public-content-static.js';
 import { resolvePublicPageContentRoot } from './services/public-page-agent-guidance.js';
 import { loadNodeEnvAllowlist } from './lib/node-env-allowlist.js';
-import { notifyReminderDue, notifyUserIfEnabled, createNotificationEvent } from './services/notification-orchestrator.js';
+import { notifyReminderDue, notifyUserIfEnabled, createNotificationEvent, updateQueuedEvent } from './services/notification-orchestrator.js';
 import { createReleaseDiscovery } from './services/release-discovery.js';
 import { createGitTagReleaseDiscovery } from './services/git-tag-release-discovery.js';
 import { createUpdatePreflight, preflightResponse } from './services/update-preflight.js';
@@ -877,15 +880,10 @@ const updateDeferralScheduler = releaseSourceInvalid || process.env.NASSAJ_UPDAT
     // The single owner push when a deferred job reaches restart_queued (M3): the
     // command-board confirmation stays human; this only tells the owner it is
     // ready, over the existing web-push channel.
-    notifyOwner: ({ userId, jobId }) => notifyUserIfEnabled({
-        userId,
-        event: createNotificationEvent({
-            provider: 'system', kind: 'update', code: 'update_awaiting_confirmation',
-            severity: 'info', requiresUserAction: true,
-            meta: { message: 'A deferred update is staged and awaiting your confirmation.' },
-            dedupeKey: `update:awaiting_confirmation:${jobId}`,
-        }),
-    }),
+    notifyOwner: ({ userId, ...alert }) => notifyUserIfEnabled({ userId, event: updateQueuedEvent(alert) }),
+    // B-2284: consent still valid and no refusal that needs the owner again.
+    activatesByItself: (job) => updateAutoActivator !== null && hasCurrentUpdateConsent(sourceUpdateJobsDb, job)
+        && updateAutoActivator.statusFor(job.id)?.terminal !== true,
     auditLog: deferralAudit,
     // ADR-252 §E: auto-activate jobs use the short configurable debounce; manual jobs keep 30 s.
     autoActivateIdleDebounceMs: resolveAutoActivateIdleDebounceMs(),
@@ -1971,6 +1969,40 @@ configureSessionControl({
     notifyChanged: (sessionId, provider) => notifySessionMetadataChanged(sessionProviderOrLegacy(provider), sessionId),
     audit: (userId, metadata) => auditLogDb.record('agent_session_control', { userId, metadata }),
 });
+// T-2294: the current member creates an independent conversation on the
+// source's registered project. Derive the path afresh at every admission.
+const creationProject = (id) => sessionsDb.getSessionById(id)?.project_path;
+const creationReceipt = (scope) => messageCoordinationDb.readDelivery(scope);
+configureCreation({
+    ledger: sessionCreationDb,
+    isPrincipalCurrent: createCreationPrincipalCheck({
+        isPrincipalCurrent: (principal, userId) => getSessionControlDependencies().isPrincipalCurrent(principal, userId),
+        getTokenEpoch: (userId) => userDb.getTokenEpoch(userId),
+        tokenSidOf, isTokenSidRevoked, isSsoSessionIdleExpired,
+    }),
+    authorize: (run, sourceId) => {
+        const cwd = creationProject(sourceId);
+        return Boolean(cwd && run.userId && !closedSessionsDb.isClosed(sourceId)
+            && getSessionControlDependencies().canWrite(sourceId, run.userId)
+            && isSharedSessionWriter(sourceId, run.userId) && isProjectPathWritableByUser(cwd, run.userId));
+    },
+    validateModel: validateCreationModel,
+    readDelivery: creationReceipt,
+    audit: (userId, metadata) => auditLogDb.record('agent_session_creation', { userId, metadata }),
+    dispatch: createSessionDispatcher({
+        getProjectPath: creationProject,
+        getUser: (userId) => userDb.getUserById(userId),
+        getModels: (provider, userId, principal) => providerModelsService.getProviderModels(
+            provider, { bypassCache: true }, userId, principal,
+        ),
+        accepted: (scope) => Boolean(creationReceipt(scope)?.acceptedAt),
+        createWriter: (userId) => new WebSocketWriter({ readyState: 1, send() {} }, userId),
+        acquireWriterLease: (kind) => acquireApplicationWriterLease(kind, { waitMs: 100 }),
+        dispatchProviderCommand: (type, data, writer, userId, principal) => dispatchProviderCommand(
+            type, data, writer, chatDependencies, userId, principal,
+        ),
+    }),
+});
 app.use('/api/git', authenticateToken, (req, res, next) => {
     if (req.method === 'GET') return next();
     return applicationWriterLeaseMiddleware('git-write')(req, res, next);
@@ -2601,6 +2633,10 @@ function createNodeUpdatePrestager() {
             builderBuildId: SERVER_BUILD_ID_LOADED_AT_STARTUP,
         }),
         hasActiveJob: () => sourceUpdateJobsDb.listRuntimeReferences().length > 0,
+        // B-2283: a job that only waits for the node lets a newer release be prepared; read at call time.
+        inspectActiveJobs: createActiveJobInspector({
+            jobs: sourceUpdateJobsDb, evaluate: (job, version) => updateJobReplacer.evaluate(job, version),
+        }),
         listJobReferences: () => sourceUpdateJobsDb.listCandidateRetentionReferences(),
         lookupJob: (jobId) => {
             const job = sourceUpdateJobsDb.getById(jobId);
@@ -2663,6 +2699,7 @@ try {
 // re-confirm route wakes the auto-activator (T-2024 S0 follow-up).
 setUpdateRouteHooks({
     prestageStatus: updatePrestager ? () => updatePrestager.status() : null,
+    yieldPrestage: updatePrestager ? () => updatePrestager.yieldToActivation() : null,
     // T-2025: the banner shares this node's discovery cache, and a release it
     // discovers wakes the prestager once instead of at the next 30 min poll.
     releaseDiscovery: updateReleaseDiscovery,

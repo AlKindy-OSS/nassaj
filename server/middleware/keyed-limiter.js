@@ -58,3 +58,6 @@ function pruneIfLarge(buckets, now) {
     }
   }
 }
+
+/** ADR-273 S10: credential HTTP writes and device login attempts share each member's window. */
+export const credentialWriteBudget = createKeyedLimiter({ windowMs: 60_000, max: 30 });

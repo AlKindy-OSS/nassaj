@@ -59,9 +59,15 @@ import {
   writeVendorTranscriptMeta,
 } from '@/modules/providers/shared/vendor/vendor-transcript.js';
 import { revokeProjectLiveAccess } from '@/modules/websocket/services/project-membership-revocation.service.js';
+import { SYSTEM_ACTOR } from '@/services/isolation/credential-actor.js';
+import { GRANT_HOME_PROVIDERS } from '@/services/isolation/grant-home.js';
+import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
 import { KNOWN_PROVIDERS } from '@/services/isolation/known-providers.js';
 import { AppError } from '@/shared/utils.js';
 
+import { COORDINATION_ENFORCEMENT } from '../shared/coordinationDirectives.js';
+import { REDACTION_COVERAGE } from '../shared/model-redaction-coverage.js';
+import { vendorForSlot, vendorIsNativeToAgent } from '../shared/vendors.js';
 import { PROVIDER_REMOVED_CODE } from '../shared/retiredProviders.js';
 import { sessionBucketKey } from '../shared/sessionBuckets.js';
 
@@ -193,6 +199,41 @@ after(async () => {
   for (const project of [active, archivedProject]) {
     if (project) await fs.rm(project.projectPath, { recursive: true, force: true });
   }
+});
+
+describe('ADR-229 — key slots have no standalone harness', () => {
+  for (const id of ['kimi', 'qwen']) {
+    it(`${id} has no grant home, coordination mode or tool coverage of its own`, () => {
+      assert.equal(GRANT_HOME_PROVIDERS.includes(id), false);
+      assert.equal(Object.hasOwn(COORDINATION_ENFORCEMENT, id), false);
+      assert.equal(Object.hasOwn(REDACTION_COVERAGE, id), false);
+    });
+  }
+
+  it('the personal Qwen plan runs inside OpenCode and never creates a standalone spawn environment', () => {
+    const vendor = vendorForSlot('qwen');
+    assert.ok(vendor);
+    assert.equal(vendor.store, 'aes');
+    assert.equal(vendorIsNativeToAgent(vendor, 'opencode'), false);
+    assert.deepEqual(vendor.consumers.map(({ body, engine }) => [body, engine]), [['opencode', 'qwen-plan']]);
+    for (const actor of [requesterId, SYSTEM_ACTOR]) {
+      assert.throws(() => resolveProviderEnv(actor, 'qwen', {}), { code: PROVIDER_REMOVED_CODE });
+    }
+  });
+
+  it('legacy provider spelling cannot expose hidden chats in lists or change the saved row', async (t) => {
+    const projectPath = await fs.mkdtemp(path.join(os.homedir(), 'adr229-legacy-spelling-'));
+    t.after(() => fs.rm(projectPath, { recursive: true, force: true }));
+    projectsDb.createProjectPath(projectPath, null, requesterId);
+    for (const provider of [' KIMI ', '\tQwen\n', '\u00a0\u212aIMI\ufeff']) {
+      const id = nextId();
+      sessionsDb.createSession(id, provider, projectPath, 'legacy', HIDDEN_CREATED, HIDDEN_CREATED);
+      participantsDb.recordSpawn(id, requesterId);
+      assert.equal(sessionsDb.getSessionById(id)?.provider, provider);
+    }
+    assert.equal(sessionsDb.countSessionsByProjectPath(projectPath), 0);
+    assert.deepEqual(sessionsDb.getSessionsByProjectPathPage(projectPath, 100, 0), []);
+  });
 });
 
 describe('(a) [guard] kimi stays a live engine of the Claude body', () => {

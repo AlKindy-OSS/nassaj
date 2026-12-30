@@ -13,8 +13,10 @@
  * again from here. Any doubt means no resend; the message is then shown as unconfirmed.
  */
 import { authenticatedFetch } from '../../../utils/api';
+import { consumeDraft, draftAttachmentIds, readDraft, type SentDraft } from '../drafts/draftStore';
 
-import { getOutboxSnapshot, markOutboxDispatchUnconfirmed, markOutboxFailed } from './messageOutbox';
+import { getOutboxAccountEpoch, getOutboxSnapshot, markOutboxDispatchUnconfirmed, markOutboxFailed, resolveOutboxVerdict } from './messageOutbox';
+import { withoutSentText } from './steerCommand';
 import { SLOW_BYTES_PER_TICK, UPLINK_TICK_MS, UplinkStall } from './uplinkStall';
 
 /** The clock counts its own ticks: a phone that slept has not waited. */
@@ -90,6 +92,7 @@ export function watchUnansweredSend(watch: SendWatch): void {
 export function observeServerSign(frame: unknown): boolean {
   const { clientMsgId, code } = (frame ?? {}) as { clientMsgId?: unknown; code?: unknown };
   if (typeof clientMsgId !== 'string' || !clientMsgId) return false;
+  observeDirectSign(clientMsgId, frame as Record<string, unknown>);
   const watch = watches.get(clientMsgId);
   forget(clientMsgId);
   if (!resentIds.has(clientMsgId)) return false;
@@ -222,5 +225,136 @@ if (typeof window !== 'undefined') {
     watches.forEach((watch) => clearTimeout(watch.timer));
     watches.clear();
     resentIds.clear();
+    directSends.forEach(clearDirect);
+    directSends.clear();
+    notifyDirect();
   });
+}
+
+
+/** A one-off send without an outbox copy has no replay path, even on reconnect. */
+type DirectSend = {
+  clientMsgId: string;
+  sessionId: string | null;
+  draftKey: string | null;
+  sent: SentDraft;
+  epoch: number;
+  provider: string;
+  verify?: (sessionId: string, id: string, provider: string, signal: AbortSignal) => Promise<boolean | 'accepted' | 'unknown'>;
+  onFailure: () => void;
+};
+type DirectWatch = DirectSend & {
+  timer?: ReturnType<typeof setTimeout>;
+  checking?: AbortController;
+  detached?: boolean;
+  status: 'sending' | 'unconfirmed' | 'rejected';
+};
+const directSends = new Map<string, DirectWatch>();
+const directListeners = new Set<() => void>();
+const notifyDirect = () => directListeners.forEach(listener => listener());
+
+/** Direct sends live across chat remounts, not across accounts. */
+export function subscribeDirectSends(listener: () => void) {
+  directListeners.add(listener);
+  return () => { directListeners.delete(listener); };
+}
+
+/** Keep a new-session button from carrying the unanswered message to another chat. */
+export function hasDirectSend(key: string) {
+  return [...directSends.values()].some(watch => watch.draftKey === key && watch.epoch === getOutboxAccountEpoch()
+    && watch.status === 'sending');
+}
+
+function matchesDraft(watch: DirectWatch, text: string, images: File[], files: File[]) {
+  if (watch.detached || watch.sent.text !== text) return false;
+  const ids = draftAttachmentIds([...images, ...files]);
+  return ids.length === watch.sent.attachmentIds.length && ids.every((id, i) => id === watch.sent.attachmentIds[i]);
+}
+
+/** The message still awaits its answer and something was only added after it: it is not a draft again (B-2290). */
+function isAddedTo(watch: DirectWatch, text: string, images: File[], files: File[]) {
+  if (watch.detached || watch.status !== 'sending') return false;
+  if (watch.sent.text.trim()) return withoutSentText(text, watch.sent.text) !== text;
+  const ids = draftAttachmentIds([...images, ...files]);
+  return watch.sent.attachmentIds.every((id) => ids.includes(id));
+}
+
+/** Only an unchanged message, or one with an addition, may still be awaiting its own acknowledgement. */
+export function directSendStatus(key: string | null, text: string, images: File[], files: File[]) {
+  for (const watch of directSends.values()) {
+    if (watch.draftKey === key && watch.epoch === getOutboxAccountEpoch()
+      && (matchesDraft(watch, text, images, files) || isAddedTo(watch, text, images, files))) {
+      return watch.status;
+    }
+  }
+  return null;
+}
+
+/** An edited draft belongs to its author, even if they later retype the same words. */
+export function reconcileDirectDraft(key: string | null, retryRejected = false) {
+  if (!key || !directSends.size) return;
+  const draft = readDraft(key);
+  for (const watch of directSends.values()) {
+    if (watch.draftKey !== key || watch.detached) continue;
+    if (!(retryRejected && watch.status === 'rejected') && matchesDraft(watch, draft.text, draft.images, draft.files)) continue;
+    if (isAddedTo(watch, draft.text, draft.images, draft.files)) continue;
+    watch.detached = true;
+    if (watch.status !== 'sending') directSends.delete(watch.clientMsgId);
+    notifyDirect();
+  }
+}
+
+function clearDirect(watch: DirectWatch) {
+  clearTimeout(watch.timer);
+  watch.checking?.abort();
+}
+
+function settleDirect(watch: DirectWatch, status: 'accepted' | 'rejected' | 'unconfirmed') {
+  if (directSends.get(watch.clientMsgId) !== watch) return;
+  clearDirect(watch);
+  directSends.delete(watch.clientMsgId);
+  if (watch.epoch !== getOutboxAccountEpoch()) return;
+  if (status === 'accepted') {
+    if (!watch.detached && watch.draftKey) consumeDraft(watch.draftKey, watch.sent);
+  } else {
+    // Keep an unconfirmed id for a late verdict, without retaining uploaded payloads.
+    if (!watch.detached) directSends.set(watch.clientMsgId, { ...watch, status, onFailure: () => {}, verify: undefined });
+    watch.onFailure();
+  }
+  notifyDirect();
+}
+
+function observeDirectSign(id: string, frame: Record<string, unknown>) {
+  const watch = directSends.get(id);
+  if (!watch || watch.status === 'rejected' || (watch.sessionId && frame.sessionId && frame.sessionId !== watch.sessionId)
+    || (frame.provider && frame.provider !== watch.provider)) return;
+  const verdict = resolveOutboxVerdict(frame, {
+    isActiveViewSession: false, readErrorCode: () => null, readErrorDetail: () => null,
+  });
+  if (verdict?.action === 'confirm') settleDirect(watch, 'accepted');
+  if (verdict?.action === 'unconfirmed') settleDirect(watch, 'unconfirmed');
+  if (verdict?.action === 'fail') settleDirect(watch, 'rejected');
+}
+
+async function verifyDirect(watch: DirectWatch) {
+  if (!watch.verify || !watch.sessionId || watch.epoch !== getOutboxAccountEpoch()) {
+    settleDirect(watch, 'unconfirmed');
+    return;
+  }
+  watch.checking = new AbortController();
+  watch.timer = setTimeout(() => settleDirect(watch, 'unconfirmed'), LOOKUP_TIMEOUT_MS);
+  try {
+    const proof = await watch.verify(watch.sessionId, watch.clientMsgId, watch.provider, watch.checking.signal);
+    settleDirect(watch, proof === true || proof === 'accepted' ? 'accepted' : 'unconfirmed');
+  } catch {
+    settleDirect(watch, 'unconfirmed');
+  }
+}
+
+/** Wait for canonical acceptance. A socket write or a claimed id alone proves nothing. */
+export function watchDirectSend(send: DirectSend): void {
+  const watch: DirectWatch = { ...send, status: 'sending' };
+  directSends.set(send.clientMsgId, watch);
+  watch.timer = setTimeout(() => void verifyDirect(watch), SILENCE_TICKS * UPLINK_TICK_MS);
+  notifyDirect();
 }

@@ -26,7 +26,7 @@
  * --------------------------------------------------------------------------
  * The shared primitive materializeGovernanceCopy writes in place: rm, then write.
  * That is right for the spawn guard (it is the repair, and it re-checks), but on
- * THIS path a concurrent launch could observe the gap — and for codex/opencode/kimi
+ * THIS path a concurrent launch could observe the gap — and for codex/opencode
  * an unattested read is fail-closed. So the copy is staged in the SAME directory
  * and moved with rename(2), which is atomic on one filesystem: a reader sees the
  * old file or the new one, never neither. The ARTIFACT is byte-identical to the

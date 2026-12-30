@@ -2,8 +2,7 @@
  * vendor-cli-governance-material — the vendor-NEUTRAL governance materialization
  * primitive (SL-1, ADR-062). Generalizes the Codex-specific primitives of
  * codex-governance-material.js into filename/source-parametrized functions so a
- * single mechanism serves EVERY governed CLI provider (codex today; kimi and the
- * opencode carrier next) and any future one.
+ * single mechanism serves Codex and OpenCode.
  *
  * SECURITY INVARIANT (inherited verbatim from the 2026-07-12 Codex remediation,
  * ADR-057 for the governance FILE specifically):

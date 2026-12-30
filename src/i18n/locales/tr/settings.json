@@ -201,6 +201,8 @@
     "escape": "Escape",
     "tab": "Tab",
     "shiftTab": "Shift+Tab",
+    "arrowLeft": "Sol Ok",
+    "arrowRight": "Sağ Ok",
     "arrowUp": "Yukarı Ok",
     "arrowDown": "Aşağı Ok",
     "scrollDown": "Aşağı Kaydır",
@@ -1223,6 +1225,20 @@
     "pendingLink": "Bağlantı tamamlanmadı",
     "added": "Eklenen platformlar"
   },
+  "providerLogin": {
+    "action": {
+      "copyCode": "Kodu kopyala",
+      "copied": "Kopyalandı",
+      "codeCopyFailed": "Kopyalanamadı. Kodu seçip elle kopyalayın.",
+      "openLink": "Bağlantıyı aç"
+    },
+    "status": {
+      "replaced": "Yeni bir oturum açma işlemi başlatıldı. Yeni pencerede devam edin."
+    },
+    "deviceAuth": {
+      "title": "Cihaz yetkilendirmesi"
+    }
+  },
   "credentialGrants": {
     "heading": "Hesap paylaşımı",
     "given": {
@@ -1369,11 +1385,25 @@
       "vendorHeading": "Sağlayıcıya göre ek anahtarlar",
       "vendorIntro": "Seçilen anahtar, o sağlayıcıyla yaptığınız işlerde kullanılır. Sizinle paylaşılan bir anahtar yalnızca sağlayıcıya devredilen görevlerde kullanılır; modelleriyle konuşmalarınız kendi anahtarlarınızı kullanır.",
       "vendorInUse": "Bu sağlayıcıya devredilen görevler {{owner}} adlı üyenin anahtarıyla çalışır: kullanım ve limitler ona aittir.",
-      "extraInUse": "Yeni konuşmalar {{name}} ile çalışır. Bu anahtarın kullanımı burada gösterilmez.",
+      "addSubscription": "Abonelik ekle",
+      "signIn": "Oturum aç",
+      "deviceInstructions": "Bağlantıyı tarayıcınızda açın ve aşağıda gösterilen cihaz kodunu girin. Gerekirse ChatGPT güvenlik ayarlarından Codex için cihaz kodu yetkilendirmesini etkinleştirin.",
+      "waitForSignIn": "Tarayıcıda oturum açmanız bekleniyor…",
+      "enableKeyboard": "Klavyeyi etkinleştir",
+      "loginSaveFailed": "Oturum açma bilgileri kaydedilemedi. Tekrar deneyin.",
+      "signInAgain": "Yeniden oturum aç",
+      "accountLimit": "Hesap sınırına ulaştınız. Yeni bir hesap eklemek için bir ek hesabı silin.",
+      "deleteSubscriptionBody": "Aboneliğin Nassaj bağlantısı kaldırılır. Paylaştığınız herkes erişimini hemen kaybeder. Bu işlem geri alınamaz.",
+      "extraInUse": "Yeni konuşmalar {{name}} ile çalışır. Bu hesabın kullanımı burada gösterilmez.",
       "deleteAnywayTitle": "{{name}} yine de silinsin mi?",
       "deleteAnywayBody": "Nassaj, bu hesaptaki anahtarın kaydettiği anahtar olduğunu doğrulayamıyor. Nassaj dışında değiştirilmiş olabilir. Devam ederseniz o anahtar da silinir ve bu işlem geri alınamaz.",
       "deleteAnyway": "Yine de sil",
       "deleteNamed": "{{name}} öğesini sil",
+      "leftoverAccounts": {
+        "title": "Önceden kaydedilen ek hesaplar",
+        "intro": "Bu sunucuda ek hesaplar devre dışı. Bunları hâlâ silebilirsiniz.",
+        "none": "Burada kayıtlı hesap kalmadı."
+      },
       "leftover": {
         "title": "Daha önce kaydedilen ek anahtarlar",
         "intro": "Ek anahtarlar bu sunucuda kapalı, bu yüzden bunlar kullanılmıyor. Onları silebilirsiniz.",

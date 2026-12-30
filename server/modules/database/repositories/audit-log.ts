@@ -146,6 +146,7 @@ export type AuditAction =
   // ADR-254 (T-2209): an agent's control_sessions call, one row per target session.
   // Metadata: action, session_id, via_session_id, reason (the agent's short text), result code.
   | 'agent_session_control'
+  | 'agent_session_creation'
   // ADR-187: internal team-chat room grants. Who can read a team room is the
   // question asked later; metadata carries ids and roles only, never text.
   | 'internal_chat_room_created'

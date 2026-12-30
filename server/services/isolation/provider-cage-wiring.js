@@ -438,7 +438,7 @@ export function cageMountPlan({ provider, userId }, deps = {}) {
  *           mode?: string, cmd: string,
  *           args?: string[], cwd?: string|null }} spec
  *           mode: launch mode (SL-6) — 'agent' cages a CAGEABLE_AGENT_PROVIDERS
- *           vendor (kimi/glm) while its chat run stays exempt; omitted/'chat' is
+ *           vendor (glm) while its chat run stays exempt; omitted/'chat' is
  *           byte-identical to the pre-SL-6 behaviour for every existing caller.
  * @param {{ homedir?: () => string, existsSync?: (p: string) => boolean,
  *           lstatSync?: typeof fs.lstatSync, realpathSync?: (p: string) => string,

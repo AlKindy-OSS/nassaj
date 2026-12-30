@@ -54,7 +54,11 @@ import { cn } from '../../../../lib/utils';
 import { isSideChannelCommandForProvider } from '../../utils/btwCommand';
 import { isReservedSteerCommand } from '../../utils/steerCommand';
 import { normalizeArabicSlashCommand } from '../../utils/commandLocalization';
-import { autoAsksLikeDefault, permissionModeDotClass, permissionModeLabelKey } from '../../utils/permissionModeDisplay';
+import { useHarnessAvailabilitySnapshot } from '../../../../stores/harnessAvailabilityStore';
+import {
+  autoAsksLikeDefault, hasTransportModes, nextPermissionMode,
+  permissionModeDotClass, permissionModeLabelKey, permissionModeStatusKey,
+} from '../../utils/permissionModeDisplay';
 import { effortModes } from '../../constants/thinkingModes';
 import { useComposerShellMode } from '../../hooks/useComposerShellMode';
 import FileAttachment from './FileAttachment';
@@ -66,6 +70,7 @@ import type { RunAgent, RunProgress } from '../../hooks/useRunProgress';
 import type { SessionAgentRow } from '../../hooks/useSessionAgents';
 import type { WorkflowUiDescriptor } from '../../../../stores/workflowStatus';
 import {
+  Button,
   PromptInput,
   PromptInputHeader,
   PromptInputBody,
@@ -183,6 +188,8 @@ interface ChatComposerProps {
   sessionAgents?: SessionAgentRow[];
   /** Honest verdict for those rows; drives the card's headline (see AgentStatusCard). */
   workflowStatus?: WorkflowUiDescriptor | null;
+  /** Another member's reply is running; known before the starter's name has loaded (B-2292). */
+  isViewerOfOthersRun?: boolean;
   /**
    * T-1904 — the CURRENT viewer is NOT this run's starter and the starter's
    * display name is known (from steer-turn-state, or a best-effort fallback
@@ -212,7 +219,7 @@ interface ChatComposerProps {
   provider: Provider | string;
   displayProvider: Provider | string;
   permissionMode: PermissionMode | string;
-  onModeSwitch: () => void;
+  onModeSwitch: (explicitBypass?: 'bypassPermissions') => void;
   thinkingMode: string;
   setThinkingMode: Dispatch<SetStateAction<string>>;
   /** KM-3/GL-8 (ADR-062): وضع المُؤلِّف الحالي (chat افتراضياً، agent متاح لـ kimi/glm فقط). */
@@ -300,6 +307,8 @@ interface ChatComposerProps {
   executingCommand?: { name: string; sessionId: string | null } | null;
   /** Non-null error message to display when the last send failed (e.g. WS disconnected). */
   sendError?: string | null;
+  /** Offered only for the exact draft whose pre-send save failed. */
+  saveRecovery?: { retry: () => void; sendDirect: () => void } | null;
   /** Where a send with attachments stands: uploading, uploaded, or failed at a step. */
   attachmentSendStatus?: AttachmentSendStatusValue | null;
   /** Clears the attachment failure line and the rejected-file errors. */
@@ -1138,6 +1147,7 @@ export default function ChatComposer({
   workflowAgents = [],
   sessionAgents,
   workflowStatus = null,
+  isViewerOfOthersRun = false,
   viewerStarterName = null,
   readOnlyProject = false,
   steerable = false,
@@ -1215,6 +1225,7 @@ export default function ChatComposer({
   isWsConnected = true,
   executingCommand = null,
   sendError = null,
+  saveRecovery = null,
   attachmentSendStatus = null,
   onDismissAttachmentAlerts,
   credentialNotice = null,
@@ -1244,6 +1255,7 @@ export default function ChatComposer({
   sessionEngineProvider = null,
 }: ChatComposerProps) {
   const { t, i18n } = useTranslation('chat');
+  const saveRiskId = useId();
   // B-1042: الراية تُرفع فقط عند رفض القبول بسبب امتلاء الصندوق، وتنخفض عند
   // نجاح قبول لاحق أو عند تنفيذ الإقالة. كلا الاشتراكين يستخدمان نفس القناة.
   const admissionRefused = useSyncExternalStore(subscribeOutbox, getAdmissionRefusedSnapshot, getAdmissionRefusedSnapshot);
@@ -1366,11 +1378,10 @@ export default function ChatComposer({
   // the real send-arrow (still correctly disabled while empty/offline/etc —
   // just never disabled purely by `isLoading`, which mirrors someone ELSE's
   // turn for a viewer, not their own in-flight send).
-  const isViewerComposer = Boolean(viewerStarterName);
   // ADR-243: a person note never reaches the model, so a running reply does not
   // block it; its submit path already runs before the B-1469 busy guard.
   const isNoteReady = Boolean(noteAddressees?.length);
-  const sendsBesideReply = isBtwReady || isSteerReady || isViewerComposer || isNoteReady;
+  const sendsBesideReply = isBtwReady || isSteerReady || isViewerOfOthersRun || isNoteReady;
   const promptSubmitStatus = sendsBesideReply ? 'ready' : undefined;
   const promptSubmitActive = isLoading && !sendsBesideReply;
   const hasAttachments = attachedImages.length > 0 || attachedFiles.length > 0;
@@ -1842,10 +1853,20 @@ export default function ChatComposer({
       && (pendingQuestionStates?.get(r.requestId) ?? 'active') === 'active'
   );
 
-  const permissionModeLabel = t(permissionModeLabelKey(permissionMode));
+  const availability = useHarnessAvailabilitySnapshot();
+  const modeStatus = permissionModeStatusKey(displayProvider, permissionMode, availability);
+  const nextMode = hasTransportModes(displayProvider)
+    ? nextPermissionMode(displayProvider, permissionMode, 'bypassPermissions', availability) : undefined;
+  const switchDisabled = nextMode === null;
+  const bypassAction = nextMode === 'bypassPermissions' ? t('input.chooseBypass') : null;
+  const switchMode = () => nextMode === 'bypassPermissions' ? onModeSwitch('bypassPermissions') : onModeSwitch();
+  const permissionModeLabel = [
+    t(permissionModeLabelKey(permissionMode)), modeStatus && t(modeStatus), bypassAction,
+  ].filter(Boolean).join(' · ');
   // ADR-275 S12: a harness without a classifier says that its auto mode asks like the default one.
   const modeNote = autoAsksLikeDefault(permissionMode, displayProvider) ? t('codex.autoAsksLikeDefault') : null;
-  const modeAriaLabel = [`${t('input.clickToChangeMode')}: ${permissionModeLabel}`, modeNote].filter(Boolean).join('. ');
+  const modeAction = switchDisabled || bypassAction ? t('codex.permissionMode') : t('input.clickToChangeMode');
+  const modeAriaLabel = [`${modeAction}: ${permissionModeLabel}`, modeNote].filter(Boolean).join('. ');
   const permissionDotClass = permissionModeDotClass(permissionMode);
   const scheduleDisabled = shellMode.active || !sessionId || !input.trim() || attachedImages.length > 0
     || attachedFiles.length > 0 || isSubmitSealed || Boolean(executingCommand);
@@ -1854,9 +1875,10 @@ export default function ChatComposer({
     {
       key: 'permission-mode',
       label: permissionModeLabel,
-      description: modeNote ?? t('input.sendOptions.permissionMode'),
+      description: modeNote ?? (switchDisabled || bypassAction ? undefined : t('input.sendOptions.permissionMode')),
+      disabled: switchDisabled,
       leading: <span className={`h-2 w-2 rounded-full ${permissionDotClass}`} />,
-      onSelect: onModeSwitch,
+      onSelect: switchMode,
       keepOpen: true,
     },
     ...(agentModeAvailable ? [{
@@ -1947,6 +1969,22 @@ export default function ChatComposer({
           className="mx-auto mb-2 max-w-4xl [overflow-wrap:anywhere] rounded-lg border border-red-300/60 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-600/40 dark:bg-red-900/15 dark:text-red-300"
         >
           {sendError}
+          {saveRecovery && (
+            <>
+              <p id={saveRiskId} className="leading-relaxed text-foreground">{t('outbox.unsavedRisk')}</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button type="button" size="smWrap" onClick={saveRecovery.retry}
+                  className="min-h-[var(--control-height-touch)] focus-visible:ring-2">
+                  {t('outbox.retrySave')}
+                </Button>
+                <Button type="button" size="smWrap" variant="outline" onClick={saveRecovery.sendDirect}
+                  aria-describedby={saveRiskId}
+                  className="min-h-[var(--control-height-touch)] text-foreground focus-visible:ring-2">
+                  {t('outbox.sendWithoutSaving')}
+                </Button>
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -2492,10 +2530,11 @@ export default function ChatComposer({
 
             <button
               type="button"
-              onClick={onModeSwitch}
+              onClick={switchMode}
+              disabled={switchDisabled}
               // T-2203: below sm the mode lives in the send-options menu.
               className="hidden h-8 shrink-0 items-center rounded-lg px-2 text-xs font-medium text-muted-foreground transition-all duration-200 hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:flex sm:px-2.5"
-              title={[modeNote, t('input.clickToChangeMode')].filter(Boolean).join('\n')}
+              title={[modeNote, switchDisabled || bypassAction ? permissionModeLabel : modeAction].filter(Boolean).join('\n')}
               aria-label={modeAriaLabel}
             >
               <div className="flex items-center gap-1.5">

@@ -5,15 +5,16 @@
  * press wait for the running reply, did the server refuse the message, and which line to
  * show. The rules live in keyedLock, useWaitingSend and useUnprovenSteer.
  */
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 
 import { harnessCapabilitiesOf } from '../../../../shared/harness-capabilities.contract';
 import { isNewDraftKey, readDraftSending } from '../drafts/draftStore';
-import { getOutboxSnapshot } from '../utils/messageOutbox';
+import type { ChatFile } from '../types/types';
+import { getOutboxAccountEpoch, getOutboxSnapshot, subscribeOutbox } from '../utils/messageOutbox';
 import { readSent } from '../utils/refusedSends';
 import { readServerErrorCode } from '../utils/serverErrorMessage';
-import { wasResent } from '../utils/unansweredSend';
+import { hasDirectSend, wasResent } from '../utils/unansweredSend';
 
 import { KeyedLock, useKeyedLock } from './keyedLock';
 import type { PeerSubmit, SteerContext } from './useSteerResend';
@@ -30,7 +31,7 @@ export const MAX_SEND_STEPS_MS = 30_000;
 const preparing = new KeyedLock();
 
 /** A send of this draft is on its way: the draft stays with its conversation. */
-export const isSendInFlight = (key: string): boolean => preparing.isHeld(key) || readDraftSending(key) !== null;
+export const isSendInFlight = (key: string): boolean => preparing.isHeld(key) || hasDirectSend(key) || readDraftSending(key) !== null;
 
 type Args = {
   context?: SteerContext;
@@ -59,18 +60,18 @@ type Args = {
   firstSendId: () => string | null;
 };
 
-type BusyFrame = { busyBy?: unknown; peerRelayTurn?: unknown };
+type BusyFrame = { busyBy?: unknown; peerRelayTurn?: unknown; stuck?: unknown };
 
-/** A reply that refused this message, when waiting for it is this user's to decide. */
-function isOwnBusy(frame: BusyFrame, userId: number | undefined): boolean {
+/** A reply refused this message and will end by itself; another member's stuck one keeps its notice, with Stop. */
+function isWorthWaiting(frame: BusyFrame, userId: number | undefined): boolean {
   if (readServerErrorCode(frame as Record<string, unknown>) !== 'session_busy') return false;
-  return frame.peerRelayTurn === true || typeof frame.busyBy !== 'number' || frame.busyBy === userId;
+  return frame.stuck !== true || frame.peerRelayTurn === true || typeof frame.busyBy !== 'number' || frame.busyBy === userId;
 }
 
 /** Whether this text may go out by itself once the running reply allows it. */
 function mayLeaveAlone(text: string, { context, provider, steerAvailable, mayWait }: Args, isOptedOut: boolean): boolean {
   const plain = text.trim().toLowerCase();
-  return Boolean(context && !context.foreignRun)
+  return Boolean(context && context.memberSteer !== 'refused')
     && harnessCapabilitiesOf(provider)?.steer.midTurn === 'native'
     && !plain.startsWith('/') && plain !== 'help' && !(steerAvailable && isOptedOut) && mayWait();
 }
@@ -108,7 +109,7 @@ function useReplyWait(latest: MutableRefObject<Args>, start: WaitStart, optOut: 
     now.setImages(content.images);
     now.setFiles(content.files);
     // Its first copy may still arrive and run; a wait would send the same words under a new id.
-    const mayWait = clientMsgId && !wasResent(clientMsgId) && frame && isOwnBusy(frame, now.userId) && mayLeaveAlone(text, now, optOut.current);
+    const mayWait = clientMsgId && !wasResent(clientMsgId) && frame && isWorthWaiting(frame, now.userId) && mayLeaveAlone(text, now, optOut.current);
     const isWaiting = mayWait && start({ input: text, images: content.images, files: content.files,
       refusedId: clientMsgId, after: frame, provenOnly: (frame as BusyFrame).peerRelayTurn === true });
     return isWaiting ? 'waiting' : true;
@@ -149,5 +150,92 @@ export function useSendDelivery(args: Args) {
   return {
     steerLock, preparing, isSubmitSealed: preparingHere.held, steerOptOutRef, status,
     waitForReply, cancelWaiting, restoreRejectedSend, isAlreadyLeaving,
+  };
+}
+
+
+/** An upload may be reused only for this exact failed local save. */
+export type SaveAttempt = {
+  clientMsgId: string;
+  uploadedImages: unknown[];
+  uploadedFiles: ChatFile[];
+  direct: boolean;
+  intent: string;
+};
+
+type RecoveryContext = {
+  scope: string;
+  input: string;
+  images: File[];
+  files: File[];
+  submit: (attempt: SaveAttempt) => void;
+  allowed: () => boolean;
+  /** The text as last set is still the rendered `input`. */
+  isUnedited: () => boolean;
+  readIntent: () => string;
+};
+
+/** Buttons are single-use, and stale closures cannot recover a different draft or account. */
+export function useSaveRecovery({ scope, input, images, files, submit, allowed, isUnedited, readIntent }: RecoveryContext) {
+  const epoch = getOutboxAccountEpoch();
+  const identity = useMemo(() => ({ scope, input, images, files, epoch }), [scope, input, images, files, epoch]);
+  const current = useRef<typeof identity | null>(null);
+  const [failed, setFailed] = useState<{ identity: typeof identity | null; error: string; attempt: SaveAttempt } | null>(null);
+  const pending = useRef<SaveAttempt | null>(null);
+
+  useLayoutEffect(() => {
+    current.current = identity;
+    return () => { current.current = null; pending.current = null; };
+  }, [identity]);
+  useLayoutEffect(() => {
+    if (!failed) return;
+    // The draft came back to the composer in the same update; the buttons belong to it as it is now.
+    if (!failed.identity) {
+      pending.current = failed.attempt;
+      setFailed({ ...failed, identity });
+      return;
+    }
+    const invalidate = () => {
+      if (failed.identity !== identity || epoch !== getOutboxAccountEpoch()) {
+        pending.current = null;
+        setFailed(null);
+      }
+    };
+    invalidate();
+    return subscribeOutbox(invalidate);
+  }, [failed, identity, epoch]);
+
+  const identityChange = useRef(0);
+  useLayoutEffect(() => {
+    const invalidate = () => { identityChange.current += 1; pending.current = null; setFailed(null); };
+    window.addEventListener('auth:identity-changing', invalidate);
+    return () => window.removeEventListener('auth:identity-changing', invalidate);
+  }, []);
+  const generation = identityChange.current;
+  const sameAccount = () => epoch === getOutboxAccountEpoch() && generation === identityChange.current;
+  /** The conversation, account and settings of this send are unchanged, whatever was typed since (B-2290). */
+  const isInPlace = (attempt: SaveAttempt) => current.current?.scope === scope && sameAccount()
+    && allowed() && attempt.intent === readIntent();
+  const isCurrent = (attempt: SaveAttempt) => current.current === identity && isUnedited() && isInPlace(attempt);
+  /** Call it once the draft is back in the composer, unchanged. */
+  const offer = (error: string, attempt: SaveAttempt) => {
+    if (isInPlace(attempt)) setFailed({ identity: null, error, attempt });
+  };
+  const take = () => {
+    if (!pending.current) return null;
+    const attempt = pending.current;
+    pending.current = null;
+    setFailed(null);
+    return isCurrent(attempt) ? attempt : null;
+  };
+  const resume = (direct: boolean) => {
+    if (!failed || failed.attempt !== pending.current) return;
+    const attempt = take();
+    if (attempt) submit({ ...attempt, direct });
+  };
+  const visible = failed?.identity === identity;
+  return {
+    epoch, sameAccount, isCurrent, isInPlace, readIntent, offer, take, error: visible ? failed.error : null,
+    actions: visible ? { retry: () => resume(false), sendDirect: () => resume(true) } : null,
   };
 }

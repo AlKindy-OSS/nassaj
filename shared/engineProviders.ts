@@ -5,7 +5,7 @@
  * محورا المزوّد متعامدان:
  *
  *   • **الجسد (body)** — هارنس يملك الأدوات والأذونات وMCP والجلسات: claude،
- *     opencode، codex، kimi، antigravity… تعطيله (`DISABLED_PROVIDERS`) يعني
+ *     opencode، codex، antigravity… تعطيله (`DISABLED_PROVIDERS`) يعني
  *     «ليس نظام وكلاء تختاره من الإعدادات».
  *   • **المحرّك (engine)** — نقطة نهاية HTTP تولّد التوكنز فحسب. تشغيل جسد
  *     Claude Code على محرّك آخر يتمّ بحقن `ANTHROPIC_BASE_URL` +

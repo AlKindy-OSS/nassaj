@@ -21,7 +21,7 @@ import assert from 'node:assert/strict';
 import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, it } from 'vitest';
 
-import { resetSessionActivityEpochs } from './sessionActivity';
+import { resetSessionActivityEpochs, runSessionActivityProbe } from './sessionActivity';
 import { useChatRealtimeHandlers } from './useChatRealtimeHandlers';
 
 const SESSION = 'sess-wf';
@@ -104,6 +104,19 @@ function setup() {
 describe('T-1933: انتظار ورشة الخلفية بعد complete ينزل بـworkflow_settled', () => {
   beforeEach(() => {
     resetSessionActivityEpochs();
+  });
+
+  it('ignores an in-flight idle response when a local turn starts before any server event', async () => {
+    const h = setup();
+    const pending = runSessionActivityProbe({
+      sessionId: SESSION,
+      onActive: () => assert.fail('unexpected active response'),
+      fetchActivity: async () => ({ isProcessing: false }),
+    });
+
+    h.startNewLocalTurn(SESSION);
+
+    assert.equal(await pending, 'stale');
   });
 
   it('complete بورشتين معلّقتين: workflow_settled الأولى لا تُنزل، الثانية تُنزل', () => {

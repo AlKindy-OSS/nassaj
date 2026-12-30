@@ -276,6 +276,13 @@ function generateClientMsgId(): string {
   return `steer-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/**
+ * B-2292: another member's running reply, as far as this user is concerned. `open`: he may
+ * steer it. `refused`: its starter does not let him, until that reply ends. Null: it is his
+ * own, or nobody can steer it now and it is not known whether its starter lets him.
+ */
+export type MemberSteer = 'open' | 'refused' | null;
+
 export function useSessionSteer({
   sessionId,
   currentUserId,
@@ -289,6 +296,8 @@ export function useSessionSteer({
   // T-1904 e2e (bug 3): turnId الذي أُطفئ التوجيه له محلياً بعد رفضٍ يدلّ على
   // تعطيل الميزة — تلقائياً بلا أثر لأي دورٍ لاحق (turnId مختلف).
   const [locallyDisabledForTurnId, setLocallyDisabledForTurnId] = useState<string | null>(null);
+  /** B-2292: the turn whose starter was seen not to allow others; its closing frame no longer says so. */
+  const [notAllowedTurnId, setNotAllowedTurnId] = useState<string | null>(null);
   const [events, setEvents] = useState<SteerEvent[]>([]);
   const lastEventSeqRef = useRef<number | null>(null);
   // B-1470 — `seq` of the steer-turn-state entry that set `turnState`. The
@@ -347,6 +356,10 @@ export function useSessionSteer({
       } else if (action?.kind === 'turn-state') {
         turnStateSeqRef.current = entry.seq;
         setTurnState(action.state);
+        // Read here, not at render: this frame and the closing one can land in one batch.
+        const { turnId, steerable, starterSteerable } = action.state;
+        if (steerable) setNotAllowedTurnId(null);
+        else if (starterSteerable) setNotAllowedTurnId(turnId);
       } else if (action?.kind === 'steer-event') {
         const { event } = action;
         setEvents((previous) => [...previous.slice(-63), event]);
@@ -401,14 +414,20 @@ export function useSessionSteer({
    * شيئاً مختلفاً كلياً (أهلية غيره لا أهليته هو).
    */
   const starterEligible = turnState?.starterSteerable ?? false;
+  // T-1904 e2e (bug 3): رفضٌ سابق بسبب تعطيل الميزة يُخفي الزرّ فوراً لبقية
+  // هذا الدور بعينه — turnId مختلف (دورٌ جديد) يُعيد الأهلية تلقائياً.
+  const isDisabledHere = Boolean(turnState?.turnId) && turnState?.turnId === locallyDisabledForTurnId;
   const canSteer = Boolean(
     (isStarter ? starterEligible : turnState?.steerable) &&
     turnState?.capability?.midTurnInjection &&
     currentUserId != null &&
-    // T-1904 e2e (bug 3): رفضٌ سابق بسبب تعطيل الميزة يُخفي الزرّ فوراً لبقية
-    // هذا الدور بعينه — turnId مختلف (دورٌ جديد) يُعيد الأهلية تلقائياً.
-    !(turnState.turnId && turnState.turnId === locallyDisabledForTurnId),
+    !isDisabledHere,
   );
+  let memberSteer: MemberSteer = null;
+  if (turnState?.starterUserId != null && currentUserId != null && !isStarter) {
+    if (canSteer) memberSteer = 'open';
+    else if (isDisabledHere || (turnState.turnId && turnState.turnId === notAllowedTurnId)) memberSteer = 'refused';
+  }
 
   const sendSteer = useCallback(
     (text: string, images?: unknown[], files?: SteerFileUpload[], autoSteer?: true): Promise<SteerSendOutcome> => {
@@ -447,5 +466,5 @@ export function useSessionSteer({
     [sessionId, turnState, sendMessage, reconnect, bufferedAmount],
   );
 
-  return { turnState, events, canSteer, isStarter, sendSteer };
+  return { turnState, events, canSteer, isStarter, memberSteer, sendSteer };
 }

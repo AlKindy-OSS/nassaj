@@ -9,7 +9,7 @@ const WINDOWS_UNSUPPORTED = Object.freeze({
         + 'conversation deletion and the workflow handoff are off',
     'advisory-file-lock': 'no flock; the workflow supervisor, public pages and engine restamp are off',
     'process-identity': 'no /proc; a process started earlier cannot be identified, resource panels are off',
-    'harness-home-isolation': 'agy, qwen and dsh isolate a member through HOME, which Windows tools ignore',
+    'harness-home-isolation': 'agy and dsh isolate a member through HOME, which Windows tools ignore',
     'harness-unverified': 'this harness has not passed its Windows secret-hiding test',
     'harness-update': 'replacing an installed harness needs links, process groups and /proc; run its own update command '
         + 'in the terminal',

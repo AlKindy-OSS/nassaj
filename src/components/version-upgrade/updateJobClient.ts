@@ -171,6 +171,8 @@ export interface AutoActivationStatus {
   liveSessions: number | null;
   code: string | null;
   deadlineAt: number | null;
+  /** When the server last checked (its clock, epoch ms); null when it sent none. */
+  checkedAt?: number | null;
   /** Present only while `state` is `waiting_scheduled` (T-1912). */
   scheduledDueSoon: ScheduledDueSoon | null;
   /** True once the owner skipped this job's scheduled-message hold (T-1912). */
@@ -418,6 +420,7 @@ function normalizeAutoActivation(value: unknown): AutoActivationStatus | null {
     liveSessions: typeof raw.liveSessions === 'number' ? raw.liveSessions : null,
     code: typeof raw.code === 'string' ? raw.code : null,
     deadlineAt: typeof raw.deadlineAt === 'number' ? raw.deadlineAt : null,
+    checkedAt: normalizeTimestamp(raw.checkedAt),
     scheduledDueSoon: normalizeScheduledDueSoon(raw.scheduledDueSoon),
     scheduledOverride: raw.scheduledOverride === true,
     terminal: raw.terminal === true,

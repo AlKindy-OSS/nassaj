@@ -10,15 +10,19 @@ import type { DraftBlobStore } from './draftBlobStore';
 import {
   DRAFT_STORAGE_PREFIX,
   DRAFT_TTL_MS,
+  consumeDraft,
   deleteDraft,
+  draftAttachmentIds,
   draftKeyFor,
   hasDraft,
+  holdSend,
   isDraftVolatile,
   loadDraftAttachments,
   moveDraft,
   pruneDrafts,
   readDraft,
   resetDraftMemoryForTests,
+  restoreSend,
   saveDraft,
   setDraftBlobStore,
   subscribeDrafts,
@@ -213,4 +217,62 @@ describe('full browser storage (B-2179)', () => {
     await pruneDrafts();
     expect(localStorage.getItem('draft_input_p1')).toBe('legacy');
   });
+});
+
+describe('a send whose local save is still open (B-2290)', () => {
+  const shot = file('shot.png', 5);
+  const sent = { text: 'sent', attachmentIds: draftAttachmentIds([shot]) };
+  const next = file('next.png', 5);
+
+  beforeEach(() => {
+    saveDraft('s', { text: 'sent', images: [shot], files: [] });
+    holdSend('s', sent, [shot], []);
+  });
+
+  it('is not shown, but survives a reload with what was typed since', async () => {
+    expect(readDraft('s')).toEqual({ text: '', images: [], files: [], complete: true });
+    saveDraft('s', { text: 'next', images: [next], files: [] });
+    expect(readDraft('s')).toMatchObject({ text: 'next', images: [next] });
+    resetDraftMemoryForTests();
+    expect(readDraft('s').text).toBe('sent\n\nnext');
+    expect((await loadDraftAttachments('s')).images.map(({ name }) => name)).toEqual(['shot.png', 'next.png']);
+  });
+
+  it('leaves only the next message once saved, even one that begins with the same words', () => {
+    saveDraft('s', { text: 'sent again', images: [next], files: [] });
+    consumeDraft('s', sent);
+    expect(readDraft('s')).toMatchObject({ text: 'sent again', images: [next] });
+    expect(stored('s')).toMatchObject({ text: 'sent again', attachments: [{ size: 5 }] });
+    expect(blobs.size).toBe(1);
+  });
+
+  it('comes back when it did not leave', () => {
+    saveDraft('s', { text: 'next', images: [], files: [] });
+    restoreSend('s');
+    expect(readDraft('s')).toMatchObject({ text: 'sent\n\nnext', images: [shot] });
+  });
+
+  it('is kept when the text typed since is discarded', () => {
+    saveDraft('s', { text: 'a note', images: [], files: [] });
+    deleteDraft('s');
+    expect(stored('s')).toMatchObject({ text: 'sent' });
+  });
+
+  it('is an ordinary stored draft again when an account switch begins', async () => {
+    saveDraft('s', { text: 'next', images: [], files: [] });
+    window.dispatchEvent(new Event('auth:identity-changing'));
+    expect(readDraft('s').text).toBe('sent\n\nnext');
+    expect((await loadDraftAttachments('s')).images).toHaveLength(1);
+  });
+
+  it('leaves no record when nothing was typed', () => {
+    consumeDraft('s', sent);
+    expect([hasDraft('s'), blobs.size]).toEqual([false, 0]);
+  });
+});
+
+it('a delivered draft leaves only the text added after it, in the stored draft too', () => {
+  saveDraft('s', { text: 'sent and more', images: [], files: [] });
+  consumeDraft('s', { text: 'sent', attachmentIds: [] });
+  expect(stored('s').text).toBe('and more');
 });

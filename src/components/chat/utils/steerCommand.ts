@@ -54,6 +54,30 @@ export function isSameSteerDraft(current: string, sent: string): boolean {
   return stripSteerPrefix(current).trim() === stripSteerPrefix(sent).trim();
 }
 
+const ADDITION_START = /^(?:\s|[،؛؟](?!\p{Nd})|[.,;:!?…]+(?=\s|$))/u;
+
+/**
+ * What is left of `current` once `sent` has left it (B-2290): nothing when they are the same
+ * draft, the addition when text was typed after it, else `current` as it is. An addition begins
+ * with a space, a new line, or punctuation that ends a phrase, which it keeps: «A، more» leaves
+ * «، more». «okay» after «ok», «ok.pdf», «10:30» and «1،5» are other texts, not additions.
+ */
+export function withoutSentText(current: string, sent: string): string {
+  if (isSameSteerDraft(current, sent)) return '';
+  const [text, gone] = [stripSteerPrefix(current).trimStart(), stripSteerPrefix(sent).trim()];
+  if (!gone || !text.startsWith(gone) || !ADDITION_START.test(text.slice(gone.length))) return current;
+  const added = text.slice(gone.length).trimStart();
+  return isReservedSteerCommand(current) ? STEER_PREFIX + added : added;
+}
+
+/** The opposite: a text that could not be sent comes back above what was typed since. */
+export function withSentText(current: string, sent: string): string {
+  const typed = stripSteerPrefix(current);
+  if (!sent.trim() || !typed.trim()) return sent.trim() ? sent : current;
+  const whole = `${sent}\n\n${typed}`;
+  return isReservedSteerCommand(current) ? withSteerPrefix(whole) : whole;
+}
+
 /**
  * عكس `withSteerPrefix`: يُزيل رمز «/steer» (والفراغ الواحد الذي يليه) من
  * بداية الإدخال ويُبقي بقية النصّ كما هي؛ إدخال لا يبدأ بالرمز يُعاد كما هو.

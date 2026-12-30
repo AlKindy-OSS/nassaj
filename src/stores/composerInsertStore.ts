@@ -59,6 +59,25 @@ export function setComposerShellModeActive(active: boolean): void {
   shellModeActive = active;
 }
 
+const shellExitListeners = new Set<() => void>();
+
+/** Subscribe to `leaveComposerShellMode`. */
+export function subscribeComposerShellExit(listener: () => void): () => void {
+  shellExitListeners.add(listener);
+  return () => {
+    shellExitListeners.delete(listener);
+  };
+}
+
+/**
+ * Chat text is about to enter the composer: it must be neither one Enter away from running nor
+ * taken for a command by the draft autosave, so the flag drops at once (B-2290).
+ */
+export function leaveComposerShellMode(): void {
+  shellModeActive = false;
+  shellExitListeners.forEach((listener) => listener());
+}
+
 export function isComposerShellModeActive(): boolean {
   return shellModeActive;
 }
@@ -68,5 +87,6 @@ export function resetComposerInsertForTests(): void {
   consumer = null;
   pending.length = 0;
   insertListeners.clear();
+  shellExitListeners.clear();
   shellModeActive = false;
 }

@@ -8,7 +8,7 @@ import { resolvedKnob } from '@/services/isolation/resolved-knob.js';
 import { resolveCodexMachineRuntime } from '@/shared/codex-executable.js';
 import type { IProviderAuth } from '@/shared/interfaces.js';
 import type { ProviderAuthStatus } from '@/shared/types.js';
-import { readObjectRecord, readOptionalString } from '@/shared/utils.js';
+import { AppError, readObjectRecord, readOptionalString } from '@/shared/utils.js';
 
 
 type CodexCredentialsStatus = {
@@ -104,26 +104,23 @@ export class CodexProviderAuth implements IProviderAuth {
     if (!isMemberActor(userId)) {
       return { installed, provider: 'codex', authenticated: false, email: null, method: null, error: 'Not linked' };
     }
-    const credentials = await this.checkCredentials(this.resolveCodexHome(userId));
+    const credential = resolveCredentialChoice({ user: userId, unit: 'codex' });
+    const env = resolveProviderEnv(userId, 'codex', process.env, 'chat', { credential });
+    const credentials = await this.checkCredentials(resolvedKnob(env, 'CODEX_HOME'));
+    const current = resolveCredentialChoice({ user: userId, unit: 'codex' });
+    if (current?.credentialId !== credential?.credentialId || current?.grantedBy !== credential?.grantedBy) {
+      throw new AppError('Account selection changed. Retry.', { code: 'CREDENTIAL_SELECTION_CHANGED', statusCode: 409 });
+    }
 
     return {
       installed,
       provider: 'codex',
       authenticated: credentials.authenticated,
-      email: credentials.email,
+      email: credential?.grantedBy === null ? credentials.email : null,
       method: credentials.method,
       authMode: credentials.authMode,
       error: credentials.authenticated ? undefined : credentials.error || 'Not authenticated',
     };
-  }
-
-  /**
-   * Resolves the Codex home for the given user via the central B-136 resolver.
-   * A member's own ~/.nassaj-users/<userId>/.codex (or a grantor's).
-   */
-  private resolveCodexHome(userId?: string | number | null): string {
-    const env = resolveProviderEnv(userId, 'codex', process.env, 'chat', { credential: resolveCredentialChoice({ user: userId, unit: 'codex' }) });
-    return resolvedKnob(env, 'CODEX_HOME');
   }
 
   /**
@@ -156,7 +153,7 @@ export class CodexProviderAuth implements IProviderAuth {
         email: null,
         method: null,
         authMode: null,
-        error: code === 'ENOENT' ? 'Codex not configured' : error instanceof Error ? error.message : 'Failed to read Codex auth',
+        error: code === 'ENOENT' ? 'Codex not configured' : 'Failed to read Codex auth',
       };
     }
   }

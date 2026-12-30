@@ -96,7 +96,6 @@ const CREDENTIAL_KNOBS: Record<string, { chat: string[]; agent: string[] }> = {
   claude: { chat: ['CLAUDE_CONFIG_DIR'], agent: ['CLAUDE_CONFIG_DIR'] },
   codex: { chat: ['CODEX_HOME'], agent: ['CODEX_HOME'] },
   agy: { chat: ['HOME'], agent: ['HOME'] },
-  qwen: { chat: ['HOME'], agent: ['HOME'] },
   opencode: { chat: ['XDG_DATA_HOME', 'XDG_CONFIG_HOME'], agent: ['XDG_DATA_HOME', 'XDG_CONFIG_HOME'] },
   kimi: { chat: [], agent: [] },
   deepseek: { chat: [], agent: [] },
@@ -142,8 +141,8 @@ function assertMemberOwnTree(env: NodeJS.ProcessEnv, id: number, provider: strin
 describe('§3.1 resolver sweep over KNOWN_PROVIDERS', () => {
   before(() => appConfigDb.set('provider_sharing', STALE_SHARED_POLICY));
 
-  it('every known provider declares its credential knob in this sweep', () => {
-    assert.deepEqual([...KNOWN_PROVIDERS].sort(), Object.keys(CREDENTIAL_KNOBS).sort());
+  it('every known provider except the personal Qwen slot declares its credential knob', () => {
+    assert.deepEqual([...KNOWN_PROVIDERS].sort(), [...Object.keys(CREDENTIAL_KNOBS), 'qwen'].sort());
   });
 
   it('a member with no credential and no grant never gets the operator tree, stored `shared` or not', () => {
@@ -151,6 +150,10 @@ describe('§3.1 resolver sweep over KNOWN_PROVIDERS', () => {
     for (const provider of KNOWN_PROVIDERS as string[]) {
       for (const mode of ['chat', 'agent'] as const) {
         for (const honorGrants of [true, false]) {
+          if (provider === 'qwen') {
+            assert.throws(() => resolveProviderEnv(member.id, provider, OPERATOR_ENV, mode, { honorGrants }), { code: 'provider_removed' });
+            continue;
+          }
           const env = resolveProviderEnv(member.id, provider, { ...OPERATOR_ENV }, mode, { honorGrants });
           assertMemberOwnTree(env, member.id, provider, mode);
         }
@@ -162,6 +165,10 @@ describe('§3.1 resolver sweep over KNOWN_PROVIDERS', () => {
     for (const role of ['admin', 'owner']) {
       const user = userDb.createUser(`sweep-${role}`, 'hash', role);
       for (const provider of KNOWN_PROVIDERS as string[]) {
+        if (provider === 'qwen') {
+          assert.throws(() => resolveProviderEnv(user.id, provider, OPERATOR_ENV), { code: 'provider_removed' });
+          continue;
+        }
         assertMemberOwnTree(resolveProviderEnv(user.id, provider, { ...OPERATOR_ENV }), user.id, provider, 'chat');
       }
     }
@@ -334,6 +341,10 @@ describe('AT4 — no admin can make another person\'s credential usable', () => 
     const ebtehal = userDb.createUser('ebtehal-at4-strip', 'hash', 'user');
     const inheritedEnv = { ...OPERATOR_ENV, CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-operator', OPENAI_API_KEY: 'sk-operator' };
     for (const provider of KNOWN_PROVIDERS as string[]) {
+      if (provider === 'qwen') {
+        assert.throws(() => resolveProviderEnv(ebtehal.id, provider, inheritedEnv), { code: 'provider_removed' });
+        continue;
+      }
       const env = resolveProviderEnv(ebtehal.id, provider, { ...inheritedEnv });
       assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, undefined, provider);
       assert.equal(env.OPENAI_API_KEY, undefined, provider);

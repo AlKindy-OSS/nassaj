@@ -13,6 +13,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { prepareClientPublicationAssets } from '../client-publication-archive.mjs';
 import { verifyAssetClosure } from '../client-publication-artifacts.mjs';
+import { glibcExceeds } from './generation-files.mjs';
 import { hashFile } from './release-digests.mjs';
 import { listInstalledPackagePaths, packageNameFromPath } from './production-closure.mjs';
 
@@ -109,6 +110,27 @@ export function npmCi(root, { node, env, omitDev }) {
     run(node.node, args, { cwd: root, env }, 'npm_ci_failed');
 }
 
+/** Debian 13: what it compiles stays within MAX_GLIBC_FLOOR, which the build still checks. */
+const NATIVE_BUILD_GLIBC = '2.41';
+/** Debian 12 with a compiler: what is built in it runs on every supported system. */
+const OLD_SYSTEM_IMAGE = 'docker.io/library/buildpack-deps@sha256:7b33840603e93b1a5ce7bcca1ea536e8bfcc2c2916f176a361641678fb125e4a';
+
+/**
+ * The command itself, or on a host with a newer glibc than Debian 13 (fedora),
+ * the same command in a container without network that sees only the package and the Node build (T-2295).
+ * @param {string[]} command
+ * @param {{packageDir: string, nodeDir: string, hostGlibc?: string}} input
+ * @returns {string[]}
+ */
+export function onSupportedGlibc(command, { packageDir, nodeDir,
+    hostGlibc = process.report.getReport().header.glibcVersionRuntime }) {
+    if (!glibcExceeds(hostGlibc, NATIVE_BUILD_GLIBC)) return command;
+    return ['podman', 'run', '--rm', '--network=none', '--cgroups=disabled', '--cap-drop=all',
+        '--security-opt=label=disable', '--security-opt=no-new-privileges',
+        '-v', `${nodeDir}:${nodeDir}:ro`, '-v', `${packageDir}:${packageDir}`, '-w', packageDir,
+        '-e', 'HOME=/tmp', '-e', `PATH=${path.join(nodeDir, 'bin')}:/usr/bin:/bin`, OLD_SYSTEM_IMAGE, ...command];
+}
+
 /**
  * Compile better-sqlite3 from source against the bundled Node headers.
  * @param {string} root
@@ -118,8 +140,9 @@ export function buildSqliteFromSource(root, { node, env }) {
     const packageDir = path.join(root, 'node_modules', 'better-sqlite3');
     fs.rmSync(path.join(packageDir, 'build'), { recursive: true, force: true });
     const gyp = path.join(node.dir, 'lib', 'node_modules', 'npm', 'node_modules', 'node-gyp', 'bin', 'node-gyp.js');
-    run(node.node, [gyp, 'rebuild', '--release', `--nodedir=${node.dir}`, '-j', '4'],
-        { cwd: packageDir, env }, 'better_sqlite3_source_build_failed');
+    const [command, ...args] = onSupportedGlibc([node.node, gyp, 'rebuild', '--release', `--nodedir=${node.dir}`, '-j', '4'],
+        { packageDir, nodeDir: node.dir });
+    run(command, args, { cwd: packageDir, env }, 'better_sqlite3_source_build_failed');
 }
 
 /**

@@ -24,7 +24,7 @@
 import * as database from '../../modules/database/index.js';
 
 import { isMemberActor } from './credential-actor.js';
-import { extraCredentialKey, extraServes, isExtraHandle } from './credential-extras.js';
+import { extraCredentialLinked, extraServes, isExtraHandle } from './credential-extras.js';
 import { CREDENTIAL_HANDLE } from './credential-handle-key.js';
 import {
   GRANTABLE_PROVIDERS,
@@ -117,7 +117,7 @@ function decideExtra(actorId, unit, named) {
   const mine = row?.ownerUserId === actorId;
   const lost = (reason) => lostDecision(actorId, row?.ownerUserId ?? null, mine ? 'selected_credential_unavailable' : reason);
   if (!row || !extraServes(row, unit) || !(mine || registry.isGrantUsable(named, actorId))) return lost('grant_unavailable');
-  if (extraCredentialKey(row) === null) return lost('grantor_not_linked');
+  if (!extraCredentialLinked(row)) return lost('grantor_not_linked');
   return { principalId: row.ownerUserId, grantedBy: mine ? null : row.ownerUserId, extra: row };
 }
 

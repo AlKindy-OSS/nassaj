@@ -11,13 +11,15 @@ import path from 'node:path';
 import { credentialExtrasDb, credentialRegistryDb, userDb } from '@/modules/database/index.js';
 import type { NamedCredentialRow, SharedCredentialRow } from '@/modules/database/index.js';
 import { parsePrimaryCredentialId, primaryCredentialId, resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
-import { EXTRA_KEY_UNITS, extraCredentialKey, requirementUnitOf } from '@/services/isolation/credential-extras.js';
+import { EXTRA_KEY_UNITS, checkedCodexLoginHome, codexSubscriptionTokens, extraCredentialLinked, requirementUnitOf } from '@/services/isolation/credential-extras.js';
 import { primaryCredentialLinked } from '@/services/isolation/credential-gate.js';
 import { registerCredentialDescriber, type CredentialRef } from '@/services/isolation/credential-ref.js';
 import { GRANTABLE_UNITS } from '@/services/isolation/credential-principal.js';
 import { multiCredentialsEnabled } from '@/services/isolation/multi-credentials-flag.js';
 import { userConfigDir } from '@/services/isolation/provision-user-dirs.js';
 import { readObjectRecord, readOptionalString } from '@/shared/utils.js';
+
+import { usesCodexDeviceAuth } from '../../../../shared/harness-capabilities.contract.js';
 
 import { extraKeyDeliverable } from './credential-secret.writer.js';
 import { harnessLinkModeService } from './harness-link-mode.runtime.js';
@@ -67,10 +69,10 @@ export type CredentialsOverview = {
   shared: SharedCredentialItem[];
   members: Array<{ id: number; username: string }>;
   defaults: Record<string, CredentialDefaultItem>;
-  /** The units a member can add an extra key to, and whether it can be delivered now. */
-  creatable: Array<{ unit: string; requirementUnit: string; kinds: Array<'api_key'>; available: boolean; remaining: number }>;
+  /** Supported kinds. available is the API key ledger gate only; subscriptions require no ledger. */
+  creatable: Array<{ unit: string; requirementUnit: string; kinds: Array<'api_key' | 'subscription'>; available: boolean; remaining: number }>;
   /** Only while the feature is off and the caller still stores extra keys: what they can delete. */
-  removable?: Array<{ id: string; unit: string; label: string }>;
+  removable?: Array<{ id: string; unit: string; label: string; kind?: 'subscription' }>;
 };
 
 /** Extra keys one member can hold per unit. */
@@ -127,8 +129,17 @@ const ACCOUNT_EMAILS: Record<string, (ownerUserId: number) => string | null> = {
 };
 
 /** The account email of a member's own Claude or Codex subscription. */
-const ownAccountEmail = (row: NamedCredentialRow, kind: Kind): string | null =>
-  (!row.isPrimary || kind === 'api_key' ? null : ACCOUNT_EMAILS[row.unit]?.(row.ownerUserId) ?? null);
+function ownAccountEmail(row: NamedCredentialRow, kind: Kind): string | null {
+  if (kind === 'api_key') return null;
+  if (row.isPrimary) return ACCOUNT_EMAILS[row.unit]?.(row.ownerUserId) ?? null;
+  if (!usesCodexDeviceAuth(row.unit) || kind !== 'subscription') return null;
+  try {
+    const tokens = codexSubscriptionTokens(checkedCodexLoginHome(row.ownerUserId, row.id));
+    return idTokenEmail(readOptionalString(tokens?.id_token));
+  } catch {
+    return null;
+  }
+}
 
 /** Name → account email (owner only, Q2) → `<vendor> N`. */
 export function labelOf(row: NamedCredentialRow, kind: Kind, forOwner: boolean): Pick<CredentialItem, 'label' | 'labelSource'> {
@@ -163,7 +174,7 @@ export function describeCredential(id: string, viewerId: number): CredentialRef 
 registerCredentialDescriber(describeCredential);
 
 export const isLinked = (row: NamedCredentialRow): boolean =>
-  (row.isPrimary ? primaryCredentialLinked(row.unit, row.ownerUserId) : extraCredentialKey(row) !== null);
+  (row.isPrimary ? primaryCredentialLinked(row.unit, row.ownerUserId) : extraCredentialLinked(row));
 
 function toItem(row: NamedCredentialRow, defaults: CredentialsOverview['defaults'], forOwner: boolean): CredentialItem {
   const requirementUnit = requirementUnitOf(row.unit);
@@ -207,7 +218,10 @@ function readDefaults(userId: number): CredentialsOverview['defaults'] {
 /** The feature is off: nothing to use, but extra keys stored earlier can still be deleted. */
 function overviewWhileOff(userId: number): CredentialsOverview {
   const removable = credentialExtrasDb.listOwned(userId).filter((row) => !row.isPrimary)
-    .map((row) => ({ id: row.id, unit: row.unit, label: labelOf(row, row.kind, true).label }));
+    .map((row) => ({
+      id: row.id, unit: row.unit, label: labelOf(row, row.kind, true).label,
+      ...(row.kind === 'subscription' ? { kind: row.kind } : {}),
+    }));
   return {
     enabled: false, own: [], shared: [], members: [], defaults: {}, creatable: [], ...(removable.length > 0 ? { removable } : {}),
   };
@@ -236,7 +250,8 @@ export function buildCredentialsOverview(userId: number): CredentialsOverview {
       .map((user) => ({ id: Number(user.id), username: user.username })),
     defaults,
     creatable: EXTRA_KEY_UNITS.map((unit) => ({
-      unit, requirementUnit: requirementUnitOf(unit), kinds: ['api_key' as const], available: extraKeyDeliverable(unit),
+      unit, requirementUnit: requirementUnitOf(unit), kinds: usesCodexDeviceAuth(unit) ? ['api_key', 'subscription'] : ['api_key'],
+      available: extraKeyDeliverable(unit),
       remaining: Math.max(0, MAX_EXTRAS_PER_UNIT - credentialExtrasDb.countExtras(userId, unit)),
     })),
   };

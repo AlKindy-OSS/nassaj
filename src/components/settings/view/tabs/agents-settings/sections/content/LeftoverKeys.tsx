@@ -44,7 +44,7 @@ function LeftoverRow({ item, vendor, named, onRemoved }: LeftoverRowProps) {
 }
 
 /**
- * Extra keys stored before named credentials were turned off on this server: they run
+ * Extra credentials stored before named credentials were turned off on this server: they run
  * nothing now, and their owner can still delete them (ADR-273 §5, `removable`).
  */
 export default function LeftoverKeys({ named, vendors }: {
@@ -56,14 +56,16 @@ export default function LeftoverKeys({ named, vendors }: {
   const listRef = useRef<HTMLDivElement>(null);
   const items = named.overview.removable.filter((item) => vendors.some((vendor) => vendor.unit === item.requirementUnit));
   // Deleting the last one must leave a place that says so, and that can hold focus.
-  const [hadKeys, setHadKeys] = useState(items.length > 0);
-  if (items.length > 0 && !hadKeys) setHadKeys(true);
-  if (!hadKeys) return null;
+  const [previousCopy, setPreviousCopy] = useState<string | null>(null);
+  const copy = items.length === 0 ? previousCopy
+    : items.some((item) => item.kind === 'subscription') ? 'leftoverAccounts' : 'leftover';
+  if (copy !== previousCopy) setPreviousCopy(copy);
+  if (!copy) return null;
 
   return (
     <SettingsSection
-      title={t('credentialGrants.named.leftover.title')} icon={KeyRound}
-      description={items.length > 0 ? t('credentialGrants.named.leftover.intro') : undefined}
+      title={t(`credentialGrants.named.${copy}.title`)} icon={KeyRound}
+      description={items.length > 0 ? t(`credentialGrants.named.${copy}.intro`) : undefined}
     >
       <div ref={listRef} tabIndex={-1} className="space-y-2 focus:outline-none">
         {named.failure?.scope === SECTION_SCOPE && <RefusalText>{t(credentialErrorKey(named.failure.code))}</RefusalText>}
@@ -75,7 +77,7 @@ export default function LeftoverKeys({ named, vendors }: {
           ))}
         </SettingsGroup>
         {items.length === 0 && (
-          <p role="status" className="text-[13px] leading-relaxed text-muted-foreground">{t('credentialGrants.named.leftover.none')}</p>
+          <p role="status" className="text-[13px] leading-relaxed text-muted-foreground">{t(`credentialGrants.named.${copy}.none`)}</p>
         )}
       </div>
     </SettingsSection>

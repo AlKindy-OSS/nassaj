@@ -15,6 +15,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 
+import { __resetHarnessAvailabilityStore, applyHarnessAvailabilityResponse } from '../../../../stores/harnessAvailabilityStore';
+
 import ChatComposer from './ChatComposer';
 
 const access = vi.hoisted(() => ({
@@ -110,6 +112,7 @@ const props = (overrides: Partial<ComponentProps<typeof ChatComposer>> = {}) =>
 
 afterEach(() => {
   cleanup();
+  __resetHarnessAvailabilityStore();
 });
 
 describe('DSH toolbar model selection', () => {
@@ -139,6 +142,10 @@ it('hands the model switcher the read it makes when opened (B-2133)', () => {
 
 describe('execution limits in the composer', () => {
   it.each(['codex', 'claude', 'antigravity', 'dsh', 'opencode'])('opens separately from %s permissions', (displayProvider) => {
+    applyHarnessAvailabilityResponse({
+      enabled: ['antigravity'], default: 'antigravity', revision: 1,
+      antigravityPermissionModes: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
+    });
     const onModeSwitch = vi.fn();
     render(<ChatComposer {...props({ displayProvider, onModeSwitch })} />);
     const info = screen.getByRole('button', { name: 'executionLimits.title' });

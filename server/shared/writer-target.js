@@ -26,3 +26,28 @@ export function unwrapWriter(writer) {
   }
   return current;
 }
+
+/**
+ * Only a provider's verified workspace creation frame may bind a fresh writer.
+ * @param {{setSessionId?(id: string): void}} writer
+ * @param {string} source
+ * @param {string} provider
+ * @param {(id: string) => void} [onCreated]
+ */
+export function freshFrameGuard(writer, source, provider, onCreated) {
+  let bound = null;
+  return (frame) => {
+    if (!frame || typeof frame !== 'object') return true;
+    // WebSocketWriter routes explicit ids before consulting its own binding.
+    if (frame.sessionId === source || frame.newSessionId === source) return false;
+    if (frame.kind !== 'session_created') return true;
+    const id = frame.sessionId ?? frame.newSessionId;
+    if (frame.provider !== provider || typeof id !== 'string' || !id.trim()) return false;
+    if (frame.newSessionId && frame.newSessionId !== id) return false;
+    if (bound) return bound === id;
+    bound = id;
+    writer.setSessionId?.(id);
+    onCreated?.(id);
+    return true;
+  };
+}

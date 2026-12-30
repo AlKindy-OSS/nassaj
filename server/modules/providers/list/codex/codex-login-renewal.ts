@@ -1,5 +1,7 @@
 // eslint-disable-next-line boundaries/dependencies -- the catalog permit is not in the barrel
 import { runAuthorizedProviderCatalog } from '@/modules/execution-permissions/runtime-catalog.js';
+import { resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
+import { checkedCodexLoginHome } from '@/services/isolation/credential-extras.js';
 import { resolveProviderEnv } from '@/services/isolation/resolve-provider-env.js';
 
 import { ownCodexRefreshTarget, runCodexModelsRefreshProcess, type CodexRefreshTarget } from './codex-models-refresh.js';
@@ -8,6 +10,8 @@ import { ownCodexRefreshTarget, runCodexModelsRefreshProcess, type CodexRefreshT
 export const CODEX_LOGIN_RENEWAL_BACKOFF_MS = 10 * 60 * 1000;
 
 export type CodexLoginRenewalDeps = {
+  /** A named subscription already admitted by the quota reader. */
+  credentialId?: string;
   run?: (target: CodexRefreshTarget) => Promise<void>;
   /** Runs the renewal under the requester's permit; throws without calling it when refused. */
   admit?: (renewal: () => Promise<void>) => Promise<void>;
@@ -38,8 +42,19 @@ export function createCodexLoginRenewer() {
   const retryAt = new Map<string, number>();
 
   return async (loginOwnerId: string | number, requesterId: number | null, principal: unknown, deps: CodexLoginRenewalDeps = {}): Promise<void> => {
-    const target = ownCodexRefreshTarget(loginOwnerId, resolveProviderEnv(loginOwnerId, 'codex', process.env));
+    const env = resolveProviderEnv(loginOwnerId, 'codex', process.env);
+    const { credentialId } = deps;
+    const stillAuthorized = () => {
+      const choice = resolveCredentialChoice({ user: requesterId, unit: 'codex', requestedCredentialId: credentialId });
+      return choice?.credentialId === credentialId && choice?.kind === 'subscription' && choice.ownerId === Number(loginOwnerId);
+    };
+    if (credentialId) {
+      if (!stillAuthorized()) return;
+      env.CODEX_HOME = checkedCodexLoginHome(loginOwnerId, credentialId);
+    }
+    const target = ownCodexRefreshTarget(loginOwnerId, env);
     if (!target) return;
+    if (credentialId) target.stillAuthorized = stillAuthorized;
     const home = target.codexHome;
     const pending = inFlight.get(home);
     if (pending) return pending;
@@ -50,6 +65,7 @@ export function createCodexLoginRenewer() {
     const renewal = admit(() => {
       // Only an admitted run counts: one reader's refused permit must not hold back the others.
       // Set before the run, since exit 0 does not prove the login was renewed.
+      if (target.stillAuthorized?.() === false) return Promise.resolve();
       retryAt.set(home, now() + CODEX_LOGIN_RENEWAL_BACKOFF_MS);
       return run(target);
     })

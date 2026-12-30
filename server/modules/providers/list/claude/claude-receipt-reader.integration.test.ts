@@ -80,3 +80,26 @@ test('B-1078: real coordination rows pair for display through claimed, started a
     assert.deepEqual(await view(1), { display: 'cmid_mid', prune: undefined }, 'terminal error');
   } finally { closeConnection(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test('B-2293: a prompt sent in a chat past 32 MiB and 10,000 records shows as one bubble', async () => {
+  const directory = await mkdtemp('/var/tmp/claude-b2291-');
+  process.env.DATABASE_PATH = path.join(directory, 'db.sqlite');
+  await writeFile(process.env.DATABASE_PATH, ''); closeConnection(); await initializeDatabase();
+  try {
+    getConnection().prepare("INSERT INTO users (id,username,password_hash,role) VALUES (1,'owner','hash','admin')").run();
+    const uuid = '51111111-2222-4333-8444-555555555555';
+    const base = { userId: 1, clientMsgId: 'cmid_long', provider: 'claude', sessionId: 'session', canonicalContent: 'hello', coordinationLevel: 'direct' as const };
+    const nativePath = path.join(claudeProjectsSandbox('claude-reader-'), 'session.jsonl');
+    const filler = 'x'.repeat(3400);
+    const lines = Array.from({ length: 10_500 }, (_, i) => JSON.stringify({ type: 'progress', sessionId: 'session',
+      uuid: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, data: filler }));
+    lines.push(JSON.stringify({ uuid, sessionId: 'session', type: 'user', timestamp: '2026-12-30T06:52:20.912Z', message: { role: 'user', content: 'hello' } }));
+    await writeFile(nativePath, lines.join('\n') + '\n');
+    sessionsDb.createSession('session', 'claude', directory, undefined, undefined, undefined, nativePath);
+    assert.equal(messageCoordinationDb.claim(base).action, 'dispatch');
+    assert.equal(messageCoordinationDb.bindClaudeIdentity({ ...base, uuid, payloadSha256: claudeTextPayloadHash('hello')! }), true);
+    const page = projectClaudeHistoryReceipts(await new ClaudeSessionsProvider().fetchHistory('session', { limit: 50 }), 'session', 1);
+    const saved = page.messages.filter(message => message.kind === 'text' && message.role === 'user');
+    assert.deepEqual(saved.map(message => message.displayClientMsgId), ['cmid_long']);
+  } finally { closeConnection(); await rm(directory, { recursive: true, force: true }); }
+});

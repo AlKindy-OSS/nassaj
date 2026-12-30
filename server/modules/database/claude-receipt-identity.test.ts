@@ -44,8 +44,20 @@ test('Claude UUID CAS is scoped, immutable across conflict/retry/reopen, and uni
     assert.equal(messageCoordinationDb.readClaudeIdentities(1, 'session')[0].uuid, uuid);
     assert.ok(messageCoordinationDb.readClaudeIdentities(1, 'session')[0].acceptedAt);
     assert.equal(messageCoordinationDb.bindClaudeIdentity({ ...binding, sessionId: 'session' }), false);
-    const plan = getConnection().prepare("EXPLAIN QUERY PLAN SELECT claude_user_uuid FROM message_coordination_ingress INDEXED BY idx_coordination_claude_owner_session WHERE user_id=? AND provider='claude' AND session_id=? AND claude_user_uuid IS NOT NULL ORDER BY id LIMIT 1001").all(1, 'session');
+    const plan = getConnection().prepare("EXPLAIN QUERY PLAN SELECT claude_user_uuid FROM message_coordination_ingress INDEXED BY idx_coordination_claude_owner_session WHERE user_id=? AND provider='claude' AND session_id=? AND claude_user_uuid IS NOT NULL ORDER BY id DESC LIMIT 1000").all(1, 'session');
     assert.match(JSON.stringify(plan), /idx_coordination_claude_owner_session/);
+    // B-2293: past 1000 prompts in one chat the newest ones are still returned.
+    getConnection().transaction(() => {
+      for (let i = 0; i < 1001; i += 1) {
+        const next = { ...base, clientMsgId: `many-${i}`, sessionId: 'session' };
+        messageCoordinationDb.claim(next);
+        assert.equal(messageCoordinationDb.bindClaudeIdentity({ ...next, payloadSha256: digest,
+          uuid: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}` }), true);
+      }
+    })();
+    const newest = messageCoordinationDb.readClaudeIdentities(1, 'session');
+    assert.equal(newest.length, 1000);
+    assert.equal(newest[0].clientMsgId, 'many-1000');
 
   } finally { closeConnection(); await rm(directory, { recursive: true, force: true }); }
 });

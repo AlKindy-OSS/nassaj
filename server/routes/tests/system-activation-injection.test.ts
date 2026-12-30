@@ -50,7 +50,9 @@ const {
 } = await import('@/modules/database/repositories/source-update-jobs.db.js');
 const { pendingServerActionsDb } = await import('@/modules/database/repositories/pending-server-actions.db.js');
 const { deriveUpdateJobAutomaticReturn } = await import('../../services/update-job-snapshot.js');
-const { executeSourceUpdateActivation, reconcileStrandedActivationJobs, recordHandoffDrainMark } = await import('../system.js');
+const {
+    executeSourceUpdateActivation, reconcileStrandedActivationJobs, recordHandoffDrainMark, setUpdateRouteHooks,
+} = await import('../system.js');
 await initializeDatabase();
 
 const fixtures: Fixture[] = [];
@@ -629,6 +631,52 @@ test('B-1448: an open terminal defers a real activation untouched; after it clos
     assert.equal(readJournal(fx).phase, 'RESTARTING_HANDOFF');
     assert.equal(jobState(created.id), 'runtime_verifying');
     context.update.release();
+});
+
+test('B-2283: an activation takes the lock from a background build at once and hands off on its first attempt', async (t) => {
+    const fx = fixture();
+    const created = job(fx);
+    // The background build holds the shared writer lease until it is told to yield.
+    const build = await fx.gate.acquireWriterLease({ kind: 'source-update-prestage', waitMs: 100 });
+    let yields = 0;
+    setUpdateRouteHooks({ yieldPrestage: async () => { yields += 1; build.release(); return true; } });
+    t.after(() => { setUpdateRouteHooks({}); build.release(); });
+    const context = await activate(fx, created);
+    assert.equal(yields, 1);
+    assert.equal(readJournal(fx).phase, 'RESTARTING_HANDOFF');
+    assert.equal(jobState(created.id), 'runtime_verifying');
+    context.update.release();
+});
+
+test('B-2283: the gate does not close before the background build has yielded', async (t) => {
+    const fx = fixture();
+    const created = job(fx);
+    let release = () => {};
+    let begun = false;
+    const yielded = new Promise<void>((resolve) => { release = resolve; });
+    setUpdateRouteHooks({ yieldPrestage: () => yielded });
+    t.after(() => { setUpdateRouteHooks({}); release(); });
+    const beginUpdate = fx.gate.beginUpdate as AnyFunction;
+    const gate = { ...fx.gate, beginUpdate: (...args: unknown[]) => { begun = true; return beginUpdate(...args); } };
+    const activation = activate({ ...fx, gate }, created);
+    for (let waited = 0; waited < 2_000 && !begun; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+    const begunBeforeYield = begun;
+    release();
+    (await activation).update.release();
+    assert.deepEqual([begunBeforeYield, begun], [false, true]);
+});
+
+test('B-2283: a failing or absent prestage hook never fails the activation', async (t) => {
+    t.after(() => setUpdateRouteHooks({}));
+    const hooks: Array<Record<string, unknown>> = [
+        {}, { yieldPrestage: () => { throw new Error('x'); } }, { yieldPrestage: async () => { throw new Error('x'); } }];
+    for (const hook of hooks) {
+        setUpdateRouteHooks(hook);
+        const fx = fixture();
+        const context = await activate(fx, job(fx));
+        assert.equal(readJournal(fx).phase, 'RESTARTING_HANDOFF');
+        context.update.release();
+    }
 });
 
 test('a real beginUpdate refusal fails the job and leaves the gate exactly as it was', async () => {

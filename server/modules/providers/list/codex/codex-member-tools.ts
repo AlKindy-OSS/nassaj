@@ -2,7 +2,8 @@ import { z } from 'zod';
 
 import type { PeerRunState, RelayRunInput } from '@/modules/peer-relay/index.js';
 import {
-  createControlSessionsHandler, getSessionControlDependencies, parseSessionControlInput, SESSION_CONTROL_DEFINITION,
+  createControlSessionsHandler, CREATION_DEFINITIONS, getSessionControlDependencies, handleCreation,
+  isCreationPrincipal, parseSessionControlInput, SESSION_CONTROL_DEFINITION,
 } from '@/modules/session-control/index.js';
 
 import {
@@ -17,6 +18,8 @@ const TURN_METADATA = z.object({ 'x-codex-turn-metadata': z.looseObject({ thread
 type RunOrigin = {
   principal: unknown;
   signal: AbortSignal;
+  /** The live App Server turn is checked again after every asynchronous admission. */
+  currentTurnId?: (threadId: string) => string | null;
   /** Whether Claude's rules allowed exactly this call; each allowed call answers true once. */
   consumeApproval: ((tool: string, turnId: string, input: unknown) => boolean) | undefined;
   consumePeerClose?: (run: PeerRunState, turnId: string, input: unknown) => boolean;
@@ -28,8 +31,23 @@ export type CodexMemberOrigin = Pick<RunOrigin, 'principal' | 'signal'> & {
 };
 
 export type MemberHook = {
-  tool_name: string; session_id?: unknown; turn_id?: unknown; agent_id?: unknown; turn_trigger?: unknown; tool_input?: unknown;
+  tool_name: string; session_id?: unknown; turn_id?: unknown; agent_id?: unknown; turn_trigger?: unknown; tool_input?: unknown; thread_source?: unknown;
 };
+
+function humanPrincipal(principal: unknown) {
+  const user = principal as { userId?: unknown; id?: unknown } | null;
+  return isCreationPrincipal(principal, Number(user?.userId ?? user?.id));
+}
+
+/** Creation must come from the current interactive main turn, even in bypass. */
+export function creationAllowed(origin: CodexMemberOrigin, payload: Partial<MemberHook>, userId: unknown) {
+  const run = origin.peerRun();
+  return Boolean(run?.sessionId && run.hookArmed && run.userId === userId && isCreationPrincipal(origin.principal, run.userId)
+    && !origin.signal.aborted && !run.peerWoken && run.peerHop === 0 && run.foreignSenders?.().length === 0
+    && payload.agent_id == null && payload.thread_source !== 'subagent' && payload.turn_trigger === undefined
+    && payload.session_id === run.sessionId && typeof payload.turn_id === 'string' && payload.turn_id
+    && origin.currentTurnId(run.sessionId) === payload.turn_id);
+}
 
 /** B-2268: the only candidate for an explicit exception is the starter's own
  * App Server turn, joined by a report from that same member. Recheck the very
@@ -73,6 +91,30 @@ function originDenial(run: PeerRunState, origin: RunOrigin, call: { tool: string
   return origin.consumeApproval?.(call.tool, turn.turn_id, call.input) ? null : 'origin_denied';
 }
 
+// Consume once on entry, then recheck the live origin on every subsequent
+// authorization (including the last check before a child's provider launch).
+function creationTools(origin: RunOrigin): NonNullable<RelayRunInput['memberTools']> {
+  if (!origin.currentTurnId || !humanPrincipal(origin.principal)) return [];
+  return CREATION_DEFINITIONS.map(({ name, description, inputSchema }) => ({
+    definition: { name, description, inputSchema },
+    call: (run, input, meta) => {
+      const turn = TURN_METADATA.safeParse(meta).data?.['x-codex-turn-metadata'];
+      const denied = !turn || turn.thread_source === 'subagent' || turn.agent_id != null
+        || (turn.session_id !== undefined && turn.session_id !== run.sessionId)
+        ? 'origin_denied' : originDenial(run, origin, { tool: name, input, meta });
+      return handleCreation(name, input, {
+        userId: run.userId, principal: origin.principal, liveSessionId: () => run.sessionId, permissionMode: run.permissionMode,
+        originDenial: () => {
+          if (denied) return denied;
+          if (!turn || !run.sessionId || origin.currentTurnId?.(run.sessionId) !== turn.turn_id) return 'origin_denied';
+          if (run.peerHop !== 0 || run.peerWoken) return 'hop_denied';
+          return origin.signal.aborted || !run.hookArmed || run.foreignSenders?.().length !== 0 ? 'origin_denied' : null;
+        },
+      });
+    },
+  }));
+}
+
 /**
  * The privileged tools of the member who started this interactive turn. None without
  * `consumeApproval`: then no hook of Nassaj decides this run's tool calls.
@@ -80,15 +122,14 @@ function originDenial(run: PeerRunState, origin: RunOrigin, call: { tool: string
 export function codexMemberTools(origin: RunOrigin, allowVendor: boolean): RelayRunInput['memberTools'] {
   const { principal } = origin;
   if (!principal || !origin.consumeApproval) return undefined;
-  const tools: NonNullable<RelayRunInput['memberTools']> = [{
+  const tools: NonNullable<RelayRunInput['memberTools']>[number][] = [{
     definition: SESSION_CONTROL_DEFINITION,
     call: (run, input, meta) => createControlSessionsHandler({
       userId: run.userId, principal, liveSessionId: () => run.sessionId,
       originDenial: () => originDenial(run, origin, { tool: SESSION_CONTROL_DEFINITION.name, input, meta }),
     })(input),
   }];
-  if (!allowVendor) return tools;
-  return [...tools, {
+  if (allowVendor) tools.push({
     definition: { name: VENDOR_TOOL, description: VENDOR_DESCRIPTION, inputSchema: z.toJSONSchema(VENDOR_INPUT) },
     call: async (run, input, meta) => {
       const parsed = VENDOR_INPUT.safeParse(input);
@@ -99,5 +140,6 @@ export function codexMemberTools(origin: RunOrigin, allowVendor: boolean): Relay
       const { provider, prompt, model, max_tokens } = parsed.data;
       return createVendorDelegateHandler(run.userId)({ provider, prompt, model, max_tokens });
     },
-  }];
+  });
+  return [...tools, ...creationTools(origin)];
 }

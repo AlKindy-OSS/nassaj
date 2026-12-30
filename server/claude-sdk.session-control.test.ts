@@ -33,11 +33,13 @@ let scriptedDone: Promise<void> = Promise.resolve();
 let resolveScriptedDone = () => {};
 let releaseStream = () => {};
 let streamHeld: Promise<void> = Promise.resolve();
+let rejectHooks = false;
 const handlers = new Map<string, ToolHandler>();
 
 mock.module('@anthropic-ai/claude-agent-sdk', {
   namedExports: {
     query: (arg: { prompt: AsyncIterable<unknown>; options: Record<string, any> }) => {
+      if (rejectHooks && arg.options.hooks) throw new Error('fixture: hooks unavailable');
       lastOptions = arg.options;
       void arg.prompt[Symbol.asyncIterator]().next();
       resolveQueryStarted();
@@ -54,7 +56,7 @@ mock.module('@anthropic-ai/claude-agent-sdk', {
         supportedModels: async () => [],
       };
     },
-    createSdkMcpServer: (config: { name: string }) => ({ type: 'sdk', name: config.name, instance: {} }),
+    createSdkMcpServer: (config: { name: string; tools: unknown[] }) => ({ type: 'sdk', ...config, instance: {} }),
     tool: (name: string, _description: string, _schema: unknown, handler: ToolHandler) => {
       handlers.set(name, handler);
       return { name };
@@ -69,6 +71,7 @@ mock.module('./services/isolation/resolve-claude-run-profile.js', {
   },
 });
 
+const { createSessionCreationLedger } = await import('./modules/database/repositories/session-creation.db.js');
 const { initializeDatabase } = await import('./modules/database/init-db.js');
 const { closeConnection, getConnection } = await import('./modules/database/connection.js');
 const steer = await import('./modules/session-steer/index.js');
@@ -146,7 +149,15 @@ beforeEach(async () => {
     closeSession: (id, userId) => { closedBy.set(id, userId); },
     stopTurn: async () => ({ stopped: false, code: 'not_running' }),
   });
+  control.configureCreation({
+    readDelivery: scope => ({ ...scope, acceptedAt: 'proof', lifecycleStatus: 'started', verdictJson: null }),
+    ledger: createSessionCreationLedger(() => db), isPrincipalCurrent: () => true,
+    authorize: (context, id) => context.permissionMode === lastOptions?.permissionMode && id === SID,
+    validateModel: () => true, audit() {},
+    dispatch: async job => { job.onCreated('new-chat'); job.onAccepted('new-chat'); },
+  });
   handlers.clear();
+  rejectHooks = false;
   scripted = [init, text('working')]; prepare([]);
   lastOptions = null;
   queryStarted = new Promise<void>(r => { resolveQueryStarted = r; });
@@ -201,7 +212,7 @@ test('after a scheduled wake-up fires, the tool is refused (origin_denied)', { t
       content: 'Next wakeup scheduled for 05:00:00 (in 1s).' }] } };
   const fired: SdkMessage = { type: 'command_lifecycle', state: 'started', command_uuid: 'wake-cmd-1', session_id: SID };
   prepare([[wakeCall, wakeResult, result()], [fired, text('woke up')]]);
-  const { run } = await startRun();
+  const { run } = await startRun(human);
   gates[0]();
   await sleep(40);
   const before = await callTool({ session_ids: [OTHER], action: 'close' });
@@ -211,6 +222,7 @@ test('after a scheduled wake-up fires, the tool is refused (origin_denied)', { t
   const after = await callTool({ session_ids: [OTHER], action: 'reopen' });
   assert.deepEqual(after, { isError: true, body: { code: 'origin_denied', message: after.body.message } });
   assert.equal(closedBy.has(OTHER), true, 'nothing was reopened');
+  assert.equal((await creationHook()()).hookSpecificOutput.permissionDecision, 'deny');
   releaseStream();
   await run;
 });
@@ -232,3 +244,134 @@ test('another member\'s steer taints the turn; the starter\'s own steer does not
   releaseStream();
   await run;
 });
+
+const human = { authenticatedPrincipal: { id: 1, authenticationKind: 'session', authorizationGeneration: 1 } };
+const task = { provider: 'claude', model: 'claude-opus-5-6', prompt: 'Summarize this project.' };
+const creation = { request_id: '48040178-98cb-441c-ac5e-543cf79c08ac', task };
+const creationTool = 'mcp__nassaj-sessions__create_session';
+
+function creationHook() {
+  const hook = lastOptions!.hooks.PreToolUse.find((item: { matcher: string }) => item.matcher.includes(creationTool));
+  assert.ok(hook, 'a creation hook is armed on every member run');
+  return (overrides = {}) => hook.hooks[0]({ hook_event_name: 'PreToolUse', session_id: SID, tool_name: creationTool,
+    tool_use_id: 'tu_create', tool_input: creation, ...overrides });
+}
+
+test('T-2294: only a real human turn may start a session and the check applies even in bypass', { timeout: 15000 }, async () => {
+  prepare([[result()]]);
+  const { run } = await startRun(human);
+  try {
+    const create = handlers.get('create_session');
+    assert.ok(create, 'offers create_session');
+    assert.ok(handlers.has('create_sessions'));
+    assert.equal((lastOptions!.allowedTools ?? []).includes(creationTool), false);
+    const check = creationHook();
+    assert.equal((await check({ agent_id: 'child' })).hookSpecificOutput.permissionDecision, 'deny');
+    assert.equal(JSON.parse((await create(creation)).content[0].text).code, 'origin_denied', 'no valid hook');
+    assert.deepEqual(await check(), {});
+    const accepted = JSON.parse((await create(creation)).content[0].text);
+    assert.equal(accepted.results?.[0].address, 'nassaj:new-chat', JSON.stringify(accepted));
+    assert.equal(accepted.results[0].status, 'accepted');
+    assert.equal(JSON.parse((await create(creation)).content[0].text).code, 'origin_denied', 'no hook replay');
+    assert.deepEqual(await check(), {});
+    const foreign = steer.handleSessionSteer({ sessionId: SID, turnId: turnId(), clientMsgId: 'other-1', text: 'start' }, steerCtx(2));
+    assert.equal(foreign.ok, true);
+    assert.equal(JSON.parse((await create(creation)).content[0].text).code, 'origin_denied', 'denial even after hook passed');
+    assert.equal((await check()).hookSpecificOutput.permissionDecision, 'deny');
+  } finally {
+    gates[0]();
+    releaseStream();
+    await run;
+  }
+});
+
+test('T-2294: retry without hooks cannot expose or use creation', { timeout: 15000 }, async () => {
+  rejectHooks = true;
+  prepare([[result()]]);
+  const { run } = await startRun(human);
+  try {
+    assert.equal(lastOptions!.hooks, undefined);
+    assert.deepEqual(lastOptions!.mcpServers['nassaj-sessions'].tools.map((tool: { name: string }) => tool.name), ['control_sessions']);
+    assert.equal((await handlers.get('create_session')!(creation)).isError, true);
+  } finally {
+    gates[0]();
+    releaseStream();
+    await run;
+  }
+});
+
+test('T-2294: an unavailable exact model is refused before SDK spawn', { timeout: 15000 }, async () => {
+  const { CREATION_GUARD } = await import('./modules/session-control/session-creation-guard.js');
+  const checked: unknown[] = [];
+  releaseStream();
+  await sdk.queryClaudeSDK('task', { cwd: tmp, model: 'unavailable-model', permissionMode: 'default',
+    [CREATION_GUARD]: (model: string, mode: string) => {
+      checked.push([model, mode]);
+      if (model !== 'unavailable-model') throw new Error('model_unavailable');
+    } }, makeWs());
+  assert.equal(lastOptions, null);
+  assert.ok(sent.some(frame => frame.kind === 'error'));
+  assert.deepEqual(checked, [['default', 'default']]);
+});
+
+test('T-2294: a catalog Opus 5.6 reaches the SDK unchanged and the created run cannot create', { timeout: 15000 }, async t => {
+  const { CREATION_GUARD } = await import('./modules/session-control/session-creation-guard.js');
+  const { providerModelsService } = await import('./modules/providers/services/provider-models.service.js');
+  t.mock.method(providerModelsService, 'getProviderModels', async () => ({ models: { OPTIONS: [{ value: task.model }] } }));
+  const checked: unknown[] = [];
+  scripted = [init, text('working'), result()];
+  releaseStream();
+  await sdk.queryClaudeSDK('task', { ...human, ...CHAT_TURN, cwd: tmp, model: task.model, permissionMode: 'default',
+    [CREATION_GUARD]: (model: string, mode: string) => { checked.push([model, mode]); } }, makeWs());
+  assert.deepEqual(checked, [[task.model, 'default']]);
+  assert.equal(lastOptions!.model, task.model);
+  assert.equal(handlers.has('create_session'), false);
+});
+
+test('T-2294: a single-member Claude run requires its normal permission decision and rejects a peer echo', { timeout: 15000 }, async () => {
+  process.env.NASSAJ_PEER_RELAY_FORCE_MODE = 'native';
+  prepare([[{ type: 'user', session_id: SID, origin: { kind: 'peer' }, message: { role: 'user', content: 'new task' } }, result()]]);
+  const { run } = await startRun({ ...human, permissionMode: 'default' });
+  try {
+    const check = creationHook();
+    assert.equal((await check({ agent_id: 'agent' })).hookSpecificOutput.permissionDecision, 'deny');
+    assert.deepEqual(await check(), {});
+    const decision = lastOptions!.canUseTool(creationTool, creation, { signal: new AbortController().signal });
+    const request = sent.find(frame => frame.kind === 'permission_request' && frame.toolName === creationTool);
+    assert.ok(request);
+    assert.equal(sdk.resolveToolApproval(request.requestId, { allow: true, requesterUserId: 2 }).resolved, false);
+    assert.equal(sdk.resolveToolApproval(request.requestId, { allow: true, requesterUserId: 1 }).resolved, true);
+    assert.equal((await decision).behavior, 'allow');
+    assert.equal((await handlers.get('create_session')!(creation)).isError, false);
+    gates[0]();
+    await sleep(40);
+    assert.equal((await check()).hookSpecificOutput.permissionDecision, 'deny');
+  } finally {
+    delete process.env.NASSAJ_PEER_RELAY_FORCE_MODE;
+    gates[0]();
+    releaseStream();
+    await run;
+  }
+});
+
+for (const [scenario, events, success] of [
+  ['execution error', [{ ...result(), subtype: 'error_during_execution', is_error: true }], false],
+  ['error flag', [{ ...result(), is_error: true }], false],
+  ['EOF without result', [], false],
+  ['subagent only', [{ ...result(), parent_tool_use_id: 'child' }], false],
+  ['unrelated result', [{ ...result(), origin: { kind: 'task-notification' } }], false],
+  ['successful active turn', [result()], true],
+] as const) {
+  test('T-2294: Claude creation terminal evidence on live and replay — ' + scenario, { timeout: 15000 }, async () => {
+    const clientMsgId = 'creation-' + scenario.replaceAll(' ', '-');
+    scripted = [init, text('working'), ...events];
+    releaseStream();
+    await sdk.queryClaudeSDK('task', { cwd: tmp, clientMsgId, permissionMode: 'plan', [control.CREATION_GUARD]: () => {} }, makeWs());
+    const replay: SdkMessage[] = [];
+    sdk.attachClaudeSDKSession(SID, 0, (frame: SdkMessage) => replay.push(frame));
+    for (const frames of [sent, replay]) {
+      const terminal = frames.filter(f => f.clientMsgId === clientMsgId && f.kind === 'complete');
+      assert.deepEqual(terminal.map(f => [f.sessionId, f.success, f.exitCode]), [[SID, success, success ? 0 : 1]]);
+    }
+  });
+}

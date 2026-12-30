@@ -323,8 +323,8 @@ function EngineRowWithCredential({
 function EngineRow({ body, cell }: { body: AgentProvider; cell: BodyEngineCell }) {
   // ADR-085: this panel STATES capability and never collects a secret. A
   // credential belongs to the vendor that issues and bills it, not to the pair
-  // that spends it — one Moonshot key is read by the Kimi agent and by the Kimi
-  // engine under Claude. An input here would be a second writer for one record,
+  // that spends it. The Kimi engine and delegation tool share one Moonshot
+  // key. An input here would be a second writer for one record,
   // and on a pair whose body reads a different file it is exactly how B-343
   // shipped: a key stored, reported configured, and read by nothing.
   const slot = engineKeySlot(body, cell.engine);

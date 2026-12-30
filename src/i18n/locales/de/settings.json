@@ -201,6 +201,8 @@
     "escape": "Escape",
     "tab": "Tab",
     "shiftTab": "Shift+Tab",
+    "arrowLeft": "Pfeil links",
+    "arrowRight": "Pfeil rechts",
     "arrowUp": "Pfeil oben",
     "arrowDown": "Pfeil unten",
     "scrollDown": "Nach unten scrollen",
@@ -1223,6 +1225,20 @@
     "pendingLink": "Noch nicht verknüpft",
     "added": "Hinzugefügte Plattformen"
   },
+  "providerLogin": {
+    "action": {
+      "copyCode": "Code kopieren",
+      "copied": "Kopiert",
+      "codeCopyFailed": "Kopieren fehlgeschlagen. Markiere den Code und kopiere ihn manuell.",
+      "openLink": "Link öffnen"
+    },
+    "status": {
+      "replaced": "Ein neuer Anmeldeversuch wurde gestartet. Fahre im neuen Fenster fort."
+    },
+    "deviceAuth": {
+      "title": "Gerät autorisieren"
+    }
+  },
   "credentialGrants": {
     "heading": "Konto teilen",
     "given": {
@@ -1369,11 +1385,25 @@
       "vendorHeading": "Zusätzliche Schlüssel je Anbieter",
       "vendorIntro": "Der ausgewählte Schlüssel wird für Ihre Arbeit mit diesem Anbieter verwendet. Ein mit Ihnen geteilter Schlüssel gilt nur für an den Anbieter delegierte Aufgaben; Ihre Unterhaltungen mit dessen Modellen nutzen Ihre eigenen Schlüssel.",
       "vendorInUse": "An diesen Anbieter delegierte Aufgaben laufen mit dem Schlüssel von {{owner}}: Nutzung und Limits gehen auf dessen Konto.",
-      "extraInUse": "Neue Unterhaltungen laufen mit {{name}}. Die Nutzung dieses Schlüssels wird hier nicht angezeigt.",
+      "addSubscription": "Abonnement hinzufügen",
+      "signIn": "Anmelden",
+      "deviceInstructions": "Öffne den Link im Browser und gib den unten angezeigten Gerätecode ein. Aktiviere bei Bedarf die Gerätecode-Autorisierung für Codex in den Sicherheitseinstellungen von ChatGPT.",
+      "waitForSignIn": "Warten auf die Anmeldung im Browser…",
+      "enableKeyboard": "Tastatur aktivieren",
+      "loginSaveFailed": "Die Anmeldung konnte nicht gespeichert werden. Versuche es erneut.",
+      "signInAgain": "Erneut anmelden",
+      "accountLimit": "Das Kontolimit ist erreicht. Lösche ein zusätzliches Konto, um ein neues hinzuzufügen.",
+      "deleteSubscriptionBody": "Das Abonnement wird von Nassaj getrennt. Alle, mit denen du es geteilt hast, verlieren sofort den Zugriff. Dies kann nicht rückgängig gemacht werden.",
+      "extraInUse": "Neue Unterhaltungen laufen mit {{name}}. Die Nutzung dieses Kontos wird hier nicht angezeigt.",
       "deleteAnywayTitle": "{{name}} trotzdem löschen?",
       "deleteAnywayBody": "Nassaj kann nicht bestätigen, dass der Schlüssel in diesem Konto der gespeicherte ist. Er wurde möglicherweise außerhalb von Nassaj geändert. Wenn Sie fortfahren, wird auch dieser Schlüssel gelöscht; das lässt sich nicht rückgängig machen.",
       "deleteAnyway": "Trotzdem löschen",
       "deleteNamed": "{{name}} löschen",
+      "leftoverAccounts": {
+        "title": "Zuvor gespeicherte zusätzliche Konten",
+        "intro": "Zusätzliche Konten sind auf diesem Server deaktiviert. Du kannst sie weiterhin löschen.",
+        "none": "Hier sind keine Konten mehr gespeichert."
+      },
       "leftover": {
         "title": "Früher gespeicherte zusätzliche Schlüssel",
         "intro": "Zusätzliche Schlüssel sind auf diesem Server ausgeschaltet, daher werden diese nicht verwendet. Sie können sie löschen.",

@@ -17,7 +17,7 @@ const raw = (content: unknown = 'hello') => ({ type: 'user', uuid, sessionId: si
 const provider = new ClaudeSessionsProvider();
 function history(records = [raw()], page?: number): FetchHistoryResult {
   const collector = createClaudeRawIdentityCollector(sid);
-  for (const record of records) collector.observe(record, JSON.stringify(record).length);
+  for (const record of records) collector.observe(record);
   const messages = records.flatMap(record => provider.normalizeMessage(record, sid));
   const result = { messages: page === undefined ? messages : messages.slice(0, page), total: messages.length, hasMore: false, offset: 0, limit: null };
   return collector.attach(result, r => provider.normalizeMessage(r, sid));
@@ -133,7 +133,7 @@ test('captured SDK 0.3.152 / CLI 2.1.152 raw new/resume/image auth failures pres
   const fixture = JSON.parse(await fs.readFile(new URL('./__tests__/__fixtures__/claude-sdk-uuid-auth-failure.json', import.meta.url), 'utf8'));
   for (const user of fixture.records.filter((row: { type: string }) => row.type === 'user')) {
     const collector = createClaudeRawIdentityCollector(user.sessionId);
-    for (const row of fixture.records) collector.observe(row, JSON.stringify(row).length);
+    for (const row of fixture.records) collector.observe(row);
     const messages = fixture.records.flatMap((row: unknown) => provider.normalizeMessage(row, user.sessionId));
     const result = collector.attach({ messages, total: messages.length, hasMore: false, offset: 0, limit: null },
       row => provider.normalizeMessage(row, user.sessionId));
@@ -151,9 +151,8 @@ test('identical prompts with distinct exact UUIDs correlate independently; incom
   const second = { ...raw(), uuid: '31111111-2222-4333-8444-555555555555' };
   const rows = [receipt(), receipt({ uuid: second.uuid, clientMsgId: 'client-2' })];
   assert.deepEqual(projectClaudeHistoryReceipts(history([raw(), second]), sid, 1, () => rows).messages.map(m => m.clientMsgId), ['client-1', 'client-2']);
-  for (const invalidator of [(c: ReturnType<typeof createClaudeRawIdentityCollector>) => c.reject(),
-    (c: ReturnType<typeof createClaudeRawIdentityCollector>) => c.observe({}, 33 * 1024 * 1024)]) {
-    const collector = createClaudeRawIdentityCollector(sid); collector.observe(raw(), 100); invalidator(collector);
+  {
+    const collector = createClaudeRawIdentityCollector(sid); collector.observe(raw()); collector.reject();
     const messages = provider.normalizeMessage(raw(), sid);
     const result = collector.attach({ messages, total: 1, hasMore: false, offset: 0, limit: null }, r => provider.normalizeMessage(r, sid));
     assert.equal(projectClaudeHistoryReceipts(result, sid, 1, () => rows).messages[0].clientMsgId, undefined);
@@ -261,7 +260,7 @@ test('B-1078: production-derived mid-turn receipt pairs the trailing-space trans
   assert.equal(claudeTextPayloadHash(record.message.content), terminalReceipt.payloadSha256);
   const load = () => {
     const collector = createClaudeRawIdentityCollector(record.sessionId);
-    collector.observe(record, JSON.stringify(record).length);
+    collector.observe(record);
     const messages = provider.normalizeMessage(record, record.sessionId);
     return collector.attach({ messages, total: messages.length, hasMore: false, offset: 0, limit: null },
       row => provider.normalizeMessage(row, record.sessionId));
@@ -308,7 +307,7 @@ test('B-1078: an image-bearing message binds identity and pairs its folded trans
   // READ side: the folded-string transcript row correlates and receives displayClientMsgId.
   const load = () => {
     const collector = createClaudeRawIdentityCollector(record.sessionId);
-    collector.observe(record, JSON.stringify(record).length);
+    collector.observe(record);
     const messages = provider.normalizeMessage(record, record.sessionId);
     return collector.attach({ messages, total: messages.length, hasMore: false, offset: 0, limit: null },
       row => provider.normalizeMessage(row, record.sessionId));

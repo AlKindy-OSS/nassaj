@@ -19,7 +19,8 @@
  *    capability, INDEPENDENT of the worker (which is never even built in that
  *    state), so a parked job never blocks every future update forever (M7).
  *  - A single owner push when a deferred job reaches `restart_queued` (M3), via
- *    an injected notifier — the command-board confirmation stays human.
+ *    an injected notifier — the command-board confirmation stays human, and a job
+ *    that activates by itself is announced as such, not as awaiting it (B-2284).
  *
  * It presses no restart and confirms nothing itself. Every dependency is
  * injected so the loop is deterministic under test.
@@ -36,6 +37,7 @@ export function createUpdateDeferralScheduler({
     isReleaseSourceInvalid = () => false,
     wakeWorker = () => undefined,
     notifyOwner = () => undefined,
+    activatesByItself = () => false,
     auditLog = null,
     now = Date.now,
     intervalMs = DEFAULT_INTERVAL_MS,
@@ -123,8 +125,12 @@ export function createUpdateDeferralScheduler({
         for (const job of jobs.listRestartQueuedDeferred?.() || []) {
             if (alerted.has(job.id)) continue;
             alerted.add(job.id);
-            try { notifyOwner({ userId: job.owner_id, jobId: job.id }); } catch { /* push is best-effort */ }
-            audit('update_deferral_awaiting_confirmation', job);
+            let automatic = false;
+            try { automatic = activatesByItself(job) === true; } catch { /* unproven: ask the owner */ }
+            try {
+                notifyOwner({ userId: job.owner_id, jobId: job.id, activatesByItself: automatic });
+            } catch { /* push is best-effort */ }
+            audit(automatic ? 'update_deferral_awaiting_idle' : 'update_deferral_awaiting_confirmation', job);
         }
     };
 

@@ -1,6 +1,6 @@
 {
   "name": "nassaj",
-  "version": "2.4.0.12",
+  "version": "2.4.0.13",
   "description": "Nassaj — multi-provider AI coding workspace with RTL Arabic support",
   "type": "module",
   "private": true,
@@ -189,8 +189,8 @@
     "yaml": "^2.9.0"
   },
   "optionalDependencies": {
-    "@impeccable/cli-linux-arm64": "0.1.41",
-    "@impeccable/cli-linux-x64": "0.1.41"
+    "@impeccable/cli-linux-arm64": "0.1.57",
+    "@impeccable/cli-linux-x64": "0.1.57"
   },
   "devDependencies": {
     "@commitlint/cli": "^20.5.0",

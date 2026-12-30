@@ -60,13 +60,15 @@ import { multiCredentialsEnabled } from '@/services/isolation/multi-credentials-
 import { AppError } from '@/shared/utils.js';
 import { isMemberActor } from '@/services/isolation/credential-actor.js';
 import { credentialChoiceOf, resolveCredentialChoice, type CredentialHandle } from '@/services/isolation/credential-choice.js';
-import { extraHandleKey, isExtraHandle } from '@/services/isolation/credential-extras.js';
+import { checkedCodexLoginHome, codexSubscriptionTokens, extraHandleKey, isExtraHandle } from '@/services/isolation/credential-extras.js';
 import { userConfigDir } from '@/services/isolation/provision-user-dirs.js';
 import type {
   ProviderExtraUsageCredits,
   ProviderQuotaWindow,
   ProviderQuotaWindows,
 } from '@/shared/types.js';
+
+import { usesCodexDeviceAuth } from '../../../../../shared/harness-capabilities.contract.js';
 
 /**
  * نفس نافذة كاش حصّة كلود (‏180ث): الرقم لا يتحرّك بما يهمّ أسرع من ذلك،
@@ -88,7 +90,11 @@ export type ProviderQuotaDeps = {
   readAgy?: (actor: string | number | null, handle: CredentialHandle) => Promise<string | null>;
   fetchImpl?: typeof fetch;
   /** B-2251: has the Codex CLI renew this member's expired login (the reader's own, or one shared with them). */
-  renewCodexLogin?: (loginOwnerId: string | number) => Promise<void>;
+  renewCodexLogin?: (loginOwnerId: string | number, credentialId?: string) => Promise<void>;
+  /** ADR-273 P5: selected by the server from the live handle, never a client path. */
+  codexCredentialId?: string;
+  /** Re-check the selected subscription after any asynchronous read or renewal. */
+  codexAuthorized?: () => boolean;
   /** التوكن/المفتاح جاهزاً — يتجاوز قراءة القرص والمخزن. */
   credential?: string | null;
   now?: () => Date;
@@ -271,10 +277,12 @@ function codexHome(userId: string | number | null): string {
 
 async function readCodexAuth(
   userId: string | number | null,
+  credentialId?: string,
 ): Promise<{ accessToken: string; accountId: string } | null> {
   try {
-    const raw = await readFile(path.join(codexHome(userId), 'auth.json'), 'utf8');
-    const tokens = asRecord(asRecord(JSON.parse(raw))?.tokens);
+    const tokens = credentialId
+      ? asRecord(codexSubscriptionTokens(checkedCodexLoginHome(userId, credentialId)))
+      : asRecord(asRecord(JSON.parse(await readFile(path.join(codexHome(userId), 'auth.json'), 'utf8')))?.tokens);
     const accessToken = tokens?.access_token;
     const accountId = tokens?.account_id;
     if (typeof accessToken !== 'string' || !accessToken) return null;
@@ -288,10 +296,10 @@ async function readCodexAuth(
 async function readLiveCodexAuth(userId: string | number | null, deps: ProviderQuotaDeps): ReturnType<typeof readCodexAuth> {
   const expired = (auth: Awaited<ReturnType<typeof readCodexAuth>>) =>
     auth !== null && (codexTokenExpiresAt(auth.accessToken) ?? Infinity) <= (deps.now?.() ?? new Date()).getTime();
-  let auth = await readCodexAuth(userId);
+  let auth = await readCodexAuth(userId, deps.codexCredentialId);
   if (expired(auth) && deps.renewCodexLogin && userId !== null) {
-    await deps.renewCodexLogin(userId);
-    auth = await readCodexAuth(userId);
+    await deps.renewCodexLogin(userId, deps.codexCredentialId);
+    auth = await readCodexAuth(userId, deps.codexCredentialId);
   }
   return expired(auth) ? null : auth;
 }
@@ -303,7 +311,7 @@ async function readCodexQuota(
   const auth = deps.credential
     ? { accessToken: deps.credential, accountId: '' }
     : await readLiveCodexAuth(userId, deps);
-  if (!auth) return null;
+  if (!auth || deps.codexAuthorized?.() === false) return null;
 
   const body = asRecord(
     await fetchJson(
@@ -669,9 +677,13 @@ async function cachedQuota(
     throw new Error('QUOTA_AUTHENTICATED_EFFECT_RUNNER_REQUIRED');
   }
 
-  const liveRead = () => reader(userId, deps);
+  const liveRead = (): Promise<ProviderQuotaWindows | null> => reader(userId, deps.codexAuthorized ? {
+    ...deps, codexAuthorized: () => inFlight.get(key) === promise && deps.codexAuthorized!(),
+  } : deps);
   const promise = liveRead()
     .then((value) => {
+      // A successful relink invalidates this read, even if another read already took its place.
+      if (inFlight.get(key) !== promise) return null;
       const stamped = value
         ? { ...value, observedAt: new Date(nowMs).toISOString() }
         : null;
@@ -681,7 +693,7 @@ async function cachedQuota(
       return stamped;
     })
     .finally(() => {
-      inFlight.delete(key);
+      if (inFlight.get(key) === promise) inFlight.delete(key);
     });
 
   inFlight.set(key, promise);
@@ -689,6 +701,13 @@ async function cachedQuota(
 }
 
 export const providerQuotaService = {
+  /** Forget a relinked credential across readers, including all outstanding requests. */
+  invalidateCredential(credentialId: string): void {
+    const suffix = ',' + JSON.stringify(credentialId) + ']';
+    for (const key of cache.keys()) if (key.endsWith(suffix)) cache.delete(key);
+    for (const key of inFlight.keys()) if (key.endsWith(suffix)) inFlight.delete(key);
+  },
+
   /**
    * نوافذ الحصّة لهذا المزوّد، أو `null` إن لم يكن له مصدر أو تعذّرت القراءة.
    *
@@ -719,10 +738,18 @@ export const providerQuotaService = {
     };
     const chosen = choice();
     if (reader.byHandle && !liveHandle(chosen)) return null;
-    const readDeps = isExtraHandle(chosen) ? { ...deps, credential: extraQuotaKey(chosen, reader.byKey === true) } : deps;
+    // An unavailable extra must never display the primary's quota in its place.
+    if (credentialId && liveHandle(chosen)?.credentialId !== credentialId) return null;
     const credentialSource = sourceOfReading(chosen);
     const ownerUserId = chosen?.grantedBy ?? null;
     const key = JSON.stringify([vendor, userId, ownerUserId, ...(credentialSource.credentialId ? [credentialSource.credentialId] : [])]);
+    const extra = isExtraHandle(chosen) ? liveHandle(chosen) : null;
+    const readDeps = extra?.kind === 'subscription' && usesCodexDeviceAuth(extra.credentialUnit)
+      ? {
+        ...deps, credential: null, codexCredentialId: extra.credentialId,
+        codexAuthorized: () => liveHandle(choice())?.credentialId === extra.credentialId,
+      }
+      : extra ? { ...deps, credential: extraQuotaKey(extra, reader.byKey === true) } : deps;
     const quota = await cachedQuota(key, readDeps, ownerUserId ?? userId, async (id, options) => {
       const agyHandle = (reader.byHandle && liveHandle(chosen)) || undefined;
       const value = await reader.read(id, { ...options, agyHandle });

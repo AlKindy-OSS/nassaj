@@ -151,8 +151,7 @@ export function engineHasStorableKey(engine: EngineAxisId): engine is EngineProv
  * boxes on pairs whose body never reads that slot: opencode's GLM carrier takes
  * its key from opencode's own `auth.json` (target `glm`), not from the AES
  * store, so the box under opencode → Engines wrote a record nothing would ever
- * read — the operator types a key, saves it, and nothing changes. Kimi's body
- * likewise receives only its own vendor key at spawn, never DeepSeek's.
+ * read — the operator types a key, saves it, and nothing changes.
  *
  * So the slot is a property of the PAIR, and `null` means "no box here": we have
  * nowhere honest to put that key today.

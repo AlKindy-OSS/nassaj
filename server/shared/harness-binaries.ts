@@ -8,7 +8,7 @@
  * bundled or private vendor copies.
  *
  * Resolution rule (no exceptions, no PATH lookup):
- *   1. the operator override in the SERVER process env (`KIMI_PATH`, …) when set.
+ *   1. the operator override in the SERVER process env (`CODEX_PATH`, …) when set.
  *      It must be absolute and runnable; a bad override fails instead of silently
  *      falling back, because the operator asked for that exact file.
  *   2. the explicit measured install path under the operator home.

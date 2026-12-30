@@ -90,6 +90,9 @@ export function computeGlibcFloor(entries, { target } = {}) {
     return { floor: max < 0 ? null : `2.${max}`, elfFiles, foreignElfFiles };
 }
 
+/** Debian 13 and Ubuntu 24.04 satisfy it; install.sh checks the same number. */
+export const MAX_GLIBC_FLOOR = '2.38';
+
 /**
  * Compare two `2.x` floors; true when `floor` exceeds `limit`.
  * @param {string} floor

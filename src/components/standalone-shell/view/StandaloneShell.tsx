@@ -16,6 +16,8 @@ type StandaloneShellProps = {
    *  so a command-driven plain shell still declares its provider, enabling the
    *  backend per-user credential isolation (resolveProviderEnv → isolated HOME). */
   provider?: string | null;
+  credentialId?: string;
+  onDeviceCode?: (code: string | null) => void;
   isActive?: boolean;
   autoConnect?: boolean;
   onComplete?: ((exitCode: number) => void) | null;
@@ -37,6 +39,8 @@ export default function StandaloneShell({
   command = null,
   isPlainShell = null,
   provider = null,
+  credentialId,
+  onDeviceCode,
   isActive = true,
   autoConnect = true,
   onComplete = null,
@@ -73,13 +77,15 @@ export default function StandaloneShell({
         <StandaloneShellHeader title={title} isCompleted={isCompleted} onClose={onClose} />
       )}
 
-      <div className="min-h-0 w-full flex-1">
+      <div className={onDeviceCode ? 'flex min-h-0 w-full flex-1 flex-col' : 'min-h-0 w-full flex-1'}>
         <Shell
           selectedProject={project}
           selectedSession={session}
           initialCommand={command}
           isPlainShell={shouldUsePlainShell}
           provider={provider}
+          credentialId={credentialId}
+          onDeviceCode={onDeviceCode}
           isActive={isActive}
           onProcessComplete={handleProcessComplete}
           onShellError={onShellError}

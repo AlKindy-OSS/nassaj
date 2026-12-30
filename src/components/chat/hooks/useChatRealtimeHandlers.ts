@@ -403,7 +403,10 @@ export function useChatRealtimeHandlers({
    * النافذة كاملةً بدل الاعتماد على أوّل حدثٍ سلطويّ من الخادم.
    */
   const forgetPendingWorkflows = useCallback((sid: string | null | undefined) => {
-    if (sid) pendingWorkflowIdsRef.current.delete(sid);
+    if (!sid) return;
+    // A local send precedes the first server event of the new turn.
+    bumpSessionActivityEpoch(sid, 'live-turn');
+    pendingWorkflowIdsRef.current.delete(sid);
   }, [pendingWorkflowIdsRef]);
 
   /**
@@ -458,6 +461,21 @@ export function useChatRealtimeHandlers({
   /* ---------------------------------------------------------------- */
 
   /**
+   * B-2298: an idle provider ends the turn, including its entry in the
+   * session list. A pending Workflow has its own end signal (workflow_settled).
+   */
+  const applySessionIdle = useCallback((sessionId: string) => {
+    onSessionInactive?.(sessionId);
+    if (pendingWorkflowIdsRef.current.has(sessionId)) return;
+    onSessionNotProcessing?.(sessionId);
+    if (sessionId !== (selectedSession?.id || currentSessionId)) return;
+    setIsLoading(false);
+    setCanAbortSession(false);
+    setClaudeStatus(null);
+  }, [currentSessionId, onSessionInactive, onSessionNotProcessing, selectedSession?.id,
+    setCanAbortSession, setClaudeStatus, setIsLoading]);
+
+  /**
    * تطبيق إطار `session-status` واحد.
    *
    * كان هذا فرعاً داخل مُبدِّل `latestMessage`؛ نُقل إلى هنا لأن الإطار صار
@@ -498,21 +516,13 @@ export function useChatRealtimeHandlers({
       return;
     }
 
-    onSessionInactive?.(statusSessionId);
-    onSessionNotProcessing?.(statusSessionId);
-    if (isCurrentSession) {
-      setIsLoading(false);
-      setCanAbortSession(false);
-      setClaudeStatus(null);
-      // B-213: ردٌّ عاش بعد إعادة تشغيل الخادم انتهى الآن. لم يُبثّ منه شيء إلى هذا
-      // التبويب، فيُدمج ذيل السجلّ مرةً واحدة ليظهر النصّ كاملاً بلا تحديث الصفحة.
-      if (frame.runEnded === true) requestStreamGapRecovery(statusSessionId);
-    }
+    applySessionIdle(statusSessionId);
+    // B-213: merge the final tail of a reply that outlived the server.
+    if (isCurrentSession && frame.runEnded === true) requestStreamGapRecovery(statusSessionId);
   }, [
+    applySessionIdle,
     currentSessionId,
     onSessionActive,
-    onSessionInactive,
-    onSessionNotProcessing,
     onSessionProcessing,
     requestStreamGapRecovery,
     selectedSession,
@@ -643,7 +653,10 @@ export function useChatRealtimeHandlers({
         // late `workflow_settled` for the OLD turn can never clear a spinner
         // that belongs to a NEW one on either id.
         if (currentSessionId) pendingWorkflowIdsRef.current.delete(currentSessionId);
-        if (newSessionId) pendingWorkflowIdsRef.current.delete(newSessionId);
+        if (newSessionId) {
+          bumpSessionActivityEpoch(newSessionId, 'live-turn');
+          pendingWorkflowIdsRef.current.delete(newSessionId);
+        }
         // T-1295: مولدُ جلسةٍ بمعرّف فارغ = فشلُ إقلاعٍ صريح ⇒ الإدخال يُرفع
         // بطاقةً. وبمعرّفٍ صحيح = قبولٌ مؤكَّد (الجولة بدأت والرسالة في سجلّها)
         // ⇒ يُحذف الإدخال وكائن صوره معه، فلا تتراكم بطاقاتُ «نجحت».
@@ -1158,6 +1171,7 @@ export function useChatRealtimeHandlers({
         // A permission request for a background session must not pop into the
         // active view or hijack its spinner/status.
         if (!isActiveViewSession) break;
+        bumpSessionActivityEpoch(sid, 'live-turn');
         setPendingPermissionRequests((prev) => {
           if (prev.some((r: PendingPermissionRequest) => r.requestId === msg.requestId)) return prev;
           return [...prev, {
@@ -1767,6 +1781,7 @@ export function useChatRealtimeHandlers({
         // session's status must not overwrite the on-screen status line.
         if (!isActiveViewSession) break;
         if (msg.text) {
+          bumpSessionActivityEpoch(sid, 'live-turn');
           // T-1933 (review round 2, finding 3 — corrected): نصّ حالةٍ حيّ غير
           // نصّ انتظار الورشة يعني جولة جديدة تعمل فعلياً على هذه الجلسة
           // (إرسالٌ تالٍ بينما ورشةُ الجولة السابقة ما تزال معلّقة) — احذف
@@ -1836,5 +1851,5 @@ export function useChatRealtimeHandlers({
   // زرّ «استكمِل الآن» على صفّ `stream_recovery_gap` (بلا إخفاء تلقائي
   // للتنبيه): استدعاء صريح لنفس مسار الاسترجاع الموسَّع، خارج حارس الجلب
   // التلقائي — إجراء مستخدم متعمَّد لا يخضع لتقييد إعادة المحاولة.
-  return { requestStreamGapRecovery, forgetPendingWorkflows };
+  return { requestStreamGapRecovery, forgetPendingWorkflows, applySessionIdle };
 }

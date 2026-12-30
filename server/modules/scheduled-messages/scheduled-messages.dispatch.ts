@@ -1,3 +1,4 @@
+import { freshFrameGuard } from '@/shared/writer-target.js';
 import type { ScheduledMessage } from '@/modules/database/index.js';
 
 import { HARNESS_DISABLED_CODE, HARNESS_NOT_READY_ON_WINDOWS_CODE, harnessAvailabilityRefusal } from '../../../shared/harness-availability.contract.js';
@@ -41,26 +42,6 @@ export type ScheduledTurnDispatcherDeps<W extends TurnWriter> = {
 function isTerminalFrame(payload: unknown): payload is TerminalFrame {
   return Boolean(payload) && typeof payload === 'object'
     && ((payload as TerminalFrame).kind === 'complete' || (payload as TerminalFrame).kind === 'error');
-}
-
-// Only the provider dispatcher's verified workspace creation frame may bind a fresh writer.
-function freshFrameGuard(writer: TurnWriter, source: string, provider: string, onCreated?: (id: string) => void) {
-  let bound: string | null = null;
-  return (payload: unknown): boolean => {
-    if (!payload || typeof payload !== 'object') return true;
-    const frame = payload as Record<string, unknown>;
-    // WebSocketWriter routes explicit ids before consulting its own binding.
-    if (frame.sessionId === source || frame.newSessionId === source) return false;
-    if (frame.kind !== 'session_created') return true;
-    const id = frame.sessionId ?? frame.newSessionId;
-    if (frame.provider !== provider || typeof id !== 'string' || !id.trim()) return false;
-    if (frame.newSessionId && frame.newSessionId !== id) return false;
-    if (bound) return bound === id;
-    bound = id;
-    writer.setSessionId?.(id);
-    onCreated?.(id);
-    return true;
-  };
 }
 
 /** Maps a terminal frame that arrived BEFORE acceptance to the queue verdict. */

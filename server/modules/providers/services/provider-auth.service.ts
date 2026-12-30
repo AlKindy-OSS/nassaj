@@ -12,6 +12,8 @@ import { multiCredentialsEnabled } from '@/services/isolation/multi-credentials-
 import type { LLMProvider, ProviderAuthStatus } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
+import { usesCodexDeviceAuth } from '../../../../shared/harness-capabilities.contract.js';
+
 import { describeCredential, implicitPrimary, isLinked, kindOf } from './named-credentials.view.js';
 
 /** The isolation key of a provider id ('antigravity' is stored as 'agy'). */
@@ -69,7 +71,14 @@ export const providerAuthService = {
     userId?: string | number | null,
   ): Promise<ProviderAuthStatus> {
     const provider = providerRegistry.resolveProvider(providerName);
-    const status = presentGrantedStatus(await provider.auth.getStatus(userId), userId, providerName);
+    const selected = () => usesCodexDeviceAuth(providerName) ? resolveCredentialChoice({ user: userId, unit: 'codex' }) : null;
+    const initial = selected();
+    const raw = await provider.auth.getStatus(userId);
+    const current = selected();
+    if (initial?.credentialId !== current?.credentialId || initial?.grantedBy !== current?.grantedBy) {
+      throw new AppError('Account selection changed. Retry.', { code: 'CREDENTIAL_SELECTION_CHANGED', statusCode: 409 });
+    }
+    const status = presentGrantedStatus(initial?.grantedBy ? { ...raw, email: null } : raw, userId, providerName);
     return { ...status, ...accountFields(providerName, userId) };
   },
 

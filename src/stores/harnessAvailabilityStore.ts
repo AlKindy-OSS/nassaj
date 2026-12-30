@@ -27,6 +27,7 @@ import {
   type BodyAxisId,
   type HarnessAvailabilityResponse,
 } from '../../shared/harness-availability.contract';
+import { HARNESS_CAPABILITIES } from '../../shared/harness-capabilities.contract';
 import { authenticatedFetch } from '../utils/api';
 
 /**
@@ -49,6 +50,8 @@ export type HarnessAvailabilitySnapshot = Readonly<{
    * yet (T-2237). An answer without the field reads as true: nothing to ask.
    */
   defaultConfirmed: boolean;
+  /** Transport support is live-only: a prior server run may have used a different transport. */
+  antigravityPermissionModes?: HarnessAvailabilityResponse['antigravityPermissionModes'];
   /** Harnesses a server on Windows cannot start yet; absent elsewhere. */
   notReadyOnWindows?: readonly BodyAxisId[];
   /** `initial` = no answer yet; `cached` = last answer from a previous load. */
@@ -69,6 +72,15 @@ const INITIAL: HarnessAvailabilitySnapshot = Object.freeze({
 const isToggleable = (value: unknown): value is BodyAxisId =>
   typeof value === 'string' && OWNER_TOGGLEABLE_HARNESS_IDS.some((id) => id === value);
 
+// Only accept a complete, non-empty list of distinct, matrix-supported choices.
+// Salvaging a malformed list could turn it into a bypass-only transport.
+function readTransportModes(value: unknown) {
+  const supported = HARNESS_CAPABILITIES.antigravity.permissionModes;
+  if (!Array.isArray(value) || !value.length || value.length > supported.length) return undefined;
+  const modes = supported.filter((mode) => value.includes(mode));
+  return modes.length === value.length ? modes : undefined;
+}
+
 /**
  * Strict read of a GET / PUT / 409 body: closed ids, at least one enabled
  * (D9 `last_enabled`), a default that is null or enabled, a safe revision.
@@ -77,11 +89,13 @@ const isToggleable = (value: unknown): value is BodyAxisId =>
  */
 export function parseHarnessAvailabilityResponse(body: unknown): HarnessAvailabilityResponse | null {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) return null;
-  const { enabled, default: fallback, revision, defaultConfirmed, notReadyOnWindows } = body as Record<string, unknown>;
+  const { enabled, default: fallback, revision, defaultConfirmed, notReadyOnWindows, antigravityPermissionModes } = body as Record<string, unknown>;
   if (!Array.isArray(enabled) || enabled.length === 0 || !enabled.every(isToggleable)) return null;
   if (fallback !== null && !(isToggleable(fallback) && enabled.includes(fallback))) return null;
   if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) return null;
+  const modes = readTransportModes(antigravityPermissionModes);
   return {
+    ...(modes && { antigravityPermissionModes: modes }),
     enabled: OWNER_TOGGLEABLE_HARNESS_IDS.filter((id) => enabled.includes(id)),
     default: fallback,
     revision,
@@ -94,7 +108,7 @@ function readCache(): HarnessAvailabilitySnapshot {
   try {
     const raw = window.localStorage.getItem(CACHE_KEY);
     const parsed = raw ? parseHarnessAvailabilityResponse(JSON.parse(raw)) : null;
-    return parsed ? { ...parsed, source: 'cached', error: null } : INITIAL;
+    return parsed ? { ...parsed, antigravityPermissionModes: undefined, source: 'cached', error: null } : INITIAL;
   } catch {
     return INITIAL;
   }
@@ -102,7 +116,7 @@ function readCache(): HarnessAvailabilitySnapshot {
 
 function writeCache(response: HarnessAvailabilityResponse): void {
   try {
-    window.localStorage.setItem(CACHE_KEY, JSON.stringify(response));
+    window.localStorage.setItem(CACHE_KEY, JSON.stringify({ ...response, antigravityPermissionModes: undefined }));
   } catch { /* the in-memory copy still serves this tab */ }
 }
 

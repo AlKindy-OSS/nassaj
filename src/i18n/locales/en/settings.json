@@ -690,6 +690,8 @@
     "escape": "Escape",
     "tab": "Tab",
     "shiftTab": "Shift+Tab",
+    "arrowLeft": "Arrow Left",
+    "arrowRight": "Arrow Right",
     "arrowUp": "Arrow Up",
     "arrowDown": "Arrow Down",
     "scrollDown": "Scroll Down",
@@ -1783,7 +1785,6 @@
       "codexKimi": "Moonshot answers 404 on /v1/responses — measured. Closed at the vendor, not pending.",
       "codexDeepseek": "Same reason: no Responses endpoint to point Codex at.",
       "codexZen": "Zen does expose /responses, but this pair has never been run.",
-      "kimiGlm": "Works on the terminal. Inside nassaj it waits on its config guard.",
       "agyClosed": "Antigravity resolves its own model inside its CLI and accepts no external engine."
     },
     "managedInAccount": "Managed in this agent’s Account tab",
@@ -2200,6 +2201,7 @@
       "claudeBody": "the Claude agent",
       "codexBody": "the Codex agent",
       "kimiEngineOnClaude": "the Kimi engine under Claude",
+      "qwenPlanOnOpenCode": "OpenCode · qwen-plan",
       "glmEngineOnClaude": "the GLM engine under Claude",
       "glmCarrierInOpenCode": "the GLM carrier inside OpenCode",
       "deepseekBody": "the DeepSeek agent",
@@ -2324,6 +2326,10 @@
     },
     "close": "Close login modal",
     "action": {
+      "openLink": "Open link",
+      "copyCode": "Copy code",
+      "copied": "Copied",
+      "codeCopyFailed": "Could not copy. Select the code and copy it manually.",
       "close": "Close",
       "retry": "Run it again"
     },
@@ -2332,6 +2338,7 @@
       "chip": "Click here when the prompt appears, then type"
     },
     "status": {
+      "replaced": "A newer sign-in attempt started. Continue in the new window.",
       "preparing": "Starting the sign-in command. The keyboard is on hold until you click the terminal, so early keystrokes cannot reach it as stray characters.",
       "live": "The terminal has your keyboard. Follow the prompts above.",
       "succeeded": "Sign-in finished.",
@@ -2932,11 +2939,25 @@
       "vendorHeading": "Extra keys by vendor",
       "vendorIntro": "The selected key runs your work with that vendor. A key shared with you is used only for tasks delegated to the vendor; your conversations on its models use your own keys.",
       "vendorInUse": "Tasks delegated to this vendor run on {{owner}}'s key: usage and limits are theirs.",
-      "extraInUse": "New conversations run on {{name}}. The usage of that key is not shown here.",
+      "addSubscription": "Add a subscription",
+      "signIn": "Sign in",
+      "deviceInstructions": "Open the link in your browser and enter the device code shown below. If needed, enable device code authorization for Codex in ChatGPT security settings.",
+      "waitForSignIn": "Waiting for sign-in in your browser…",
+      "enableKeyboard": "Enable keyboard",
+      "loginSaveFailed": "Could not save this sign-in. Try again.",
+      "signInAgain": "Sign in again",
+      "accountLimit": "You’ve reached the account limit. Delete an extra account to add another.",
+      "deleteSubscriptionBody": "This removes the subscription from Nassaj. Everyone you shared it with loses access immediately. This cannot be undone.",
+      "extraInUse": "New conversations run on {{name}}. Usage for this account is not shown here.",
       "deleteAnywayTitle": "Delete {{name}} anyway?",
       "deleteAnywayBody": "Nassaj cannot confirm that the key in this account is the one it saved. It may have been changed outside Nassaj. If you continue, that key is deleted too, and this cannot be undone.",
       "deleteAnyway": "Delete anyway",
       "deleteNamed": "Delete {{name}}",
+      "leftoverAccounts": {
+        "title": "Extra accounts saved earlier",
+        "intro": "Extra accounts are turned off on this server. You can still delete them.",
+        "none": "No saved accounts are left here."
+      },
       "leftover": {
         "title": "Extra keys saved earlier",
         "intro": "Extra keys are turned off on this server, so nothing runs on these. You can delete them.",

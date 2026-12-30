@@ -22,3 +22,6 @@ export {
 export { createRunPrincipalCheck, createSessionWriteGate } from './session-control-gates.js';
 export type { RunPrincipalPorts, SessionWritePorts } from './session-control-gates.js';
 export { buildSessionControlMcp, createControlSessionsHandler, SESSION_CONTROL_DEFINITION } from './session-control-mcp.js';
+export { claudeCreationGate, CREATION_DEFINITIONS } from './session-control-mcp.js';
+export { configureCreation, handleCreation, isCreationPrincipal } from './session-creation.js';
+export { CREATION_GUARD } from './session-creation-guard.js';

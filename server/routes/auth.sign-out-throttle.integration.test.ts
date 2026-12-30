@@ -283,8 +283,12 @@ test('a token without tok_ep is valid at epoch 0 and dies with the first sign-ou
   const legacy = signSession(user);
   assert.equal(Object.hasOwn(jwt.decode(legacy) as object, 'tok_ep'), false);
   assert.equal((await probe(legacy)).status, 200, 'the deploy signs nobody out');
-  assert.ok(authenticateWebSocket(legacy));
+  const principal = authenticateWebSocket(legacy) as { tokenEpoch: number };
+  assert.equal(principal.tokenEpoch, 0);
   userDb.bumpTokenEpoch(user.id);
+  const refreshed = authenticateWebSocket(signSession(user, { tokEp: 1 })) as { tokenEpoch: number };
+  assert.equal(refreshed.tokenEpoch, 1);
+  assert.equal(principal.tokenEpoch, 0, 'old live turn retains its authenticated epoch');
   assert.equal((await probe(legacy)).status, 401);
   assert.equal(authenticateWebSocket(legacy), null);
 });

@@ -11,7 +11,7 @@ import {
   readLinkModeRecordState,
 } from '@/services/isolation/provider-secrets-store.js';
 import { credentialOwnerId, resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
-import { extraHandleKey, isExtraHandle } from '@/services/isolation/credential-extras.js';
+import { extraHandleLinked, isExtraHandle } from '@/services/isolation/credential-extras.js';
 
 import { readHarnessCredentialInventory, type LinkHarness } from './harness-credential-inventory.js';
 import { normalizeLinkModeRecord } from './harness-link-mode.policy.js';
@@ -69,8 +69,8 @@ export const linkModeScopeDeps: LinkModeRunDeps = {
  * off, pass through untouched. Synchronous and read-only. Pass
  * `honorGrants: false` only for a spawn whose env was built with grants off.
  *
- * ADR-273 M1: the gate reads the SELECTED credential's kind. An extra is an API key by
- * itself, so only its own key counts and the owner's link mode says nothing about it. A
+ * ADR-273 M1: the gate reads the SELECTED credential's kind. An extra uses its own key or
+ * subscription, so only its own login counts and the owner's link mode says nothing about it. A
  * primary is judged by its owner's link mode, as before. `credential` is the admitted
  * handle; without one the member's current choice is read.
  */
@@ -83,7 +83,7 @@ export function assertLinkModeRunAllowed(
   const { credential, ...rest } = options;
   const handle = rest.honorGrants === false ? null : credential ?? resolveCredentialChoice({ user: userId, unit: provider });
   if (handle && isExtraHandle(handle)) {
-    if (extraHandleKey(handle) === null) throw linkModeKeyMissingError(provider);
+    if (!extraHandleLinked(handle)) throw linkModeKeyMissingError(provider);
     return;
   }
   assertRunAllowedWith(linkModeScopeDeps, userId, provider, credential && handle ? { ...rest, treeOwnerId: handle.ownerId } : rest);

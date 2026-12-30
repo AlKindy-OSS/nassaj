@@ -1,12 +1,13 @@
 /**
  * B-2278 — a message the running reply cannot take yet.
  *
- * Pressed while an own reply is still starting, or refused `session_busy` by a reply this
- * page did not know of (a peer wake-up), the text stays in the composer with a visible line
+ * Pressed while a reply is still starting, or refused `session_busy` by a reply this page
+ * did not know of (a peer wake-up, another member's), the text stays in the composer with a visible line
  * and goes out by itself exactly once: as a steer when the reply can take it (the server
  * then applies B-2239 and B-2270 as for any steer), or as a normal message when the reply
  * ends naturally first. Editing it, Cancel, Stop, a failed or stopped reply, another
- * conversation or account, and a lost connection all end the wait and leave the text.
+ * conversation or account, a lost connection, and a member's reply that he turns out not to
+ * be allowed to steer (B-2292) all end the wait and leave the text.
  */
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
@@ -122,7 +123,7 @@ type ReleaseTools = {
 /** Sends the waiting text once the reply takes it or has ended; returns the cleanup of a pause. */
 function release(waiting: Waiting, args: Args, { finish, nextPass, noteTry }: ReleaseTools): (() => void) | undefined {
   const isPrefixed = isReservedSteerCommand(args.input);
-  if (args.steerAvailable && !args.context?.foreignRun) {
+  if (args.steerAvailable) {
     // The next pass, with the prefix on screen, sends it like any steer.
     if (!isPrefixed) { args.setInput(withSteerPrefix(args.input)); return undefined; }
     finish(waiting, null);
@@ -176,6 +177,13 @@ function isElsewhere(waiting: Waiting, { context, draftKey, sessionId, userId }:
   return !context?.connected || context.epoch !== waiting.epoch || userId !== waiting.userId
     || waiting.draftKey !== draftKey || (sessionId !== null && sessionId !== waiting.sessionId);
 }
+
+/**
+ * Another member's reply runs and this user may not steer it. A send already under way is the
+ * server's to answer, and a relayed reply (B-2270) is waited out to its proven end.
+ */
+const isRefusedByStarter = (waiting: Waiting, { context }: Args): boolean =>
+  !waiting.submitting && !waiting.provenOnly && context?.memberSteer === 'refused';
 
 /** The first message of a new chat gave it its id: the wait moves with the draft. */
 function followNewChat(waiting: Waiting, draftKey: string | null): boolean {
@@ -267,7 +275,8 @@ export function useWaitingSend(args: Args) {
     if (!waiting || waiting.dispatched) return;
     if (args.context) observe(waiting, args.context);
     if (followNewChat(waiting, args.draftKey)) setShown({ draftKey: waiting.draftKey, status: 'queued' });
-    if (isEdited(waiting, args) || waiting.cancelled || isElsewhere(waiting, args)) cancel();
+    if ((!waiting.onScreen && isEdited(waiting, args)) || waiting.cancelled
+      || isElsewhere(waiting, args) || isRefusedByStarter(waiting, args)) cancel();
   });
   useEffect(() => {
     const waiting = waitingRef.current;

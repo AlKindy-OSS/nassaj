@@ -55,6 +55,26 @@ async function collect(thread: { runStreamed: Function }, signal?: AbortSignal) 
 }
 
 describe('B-2038 App Server transport (fake App Server)', () => {
+  it('T-2294 refuses a changed model or revoked source before turn/start, without fallback', async () => {
+    for (const reason of ['wrong_model', 'revoked']) {
+      const start = fake.trace().length;
+      let current = true;
+      const { thread, sdkThread } = makeThread({}, {
+        threadOptions: { ...THREAD_OPTIONS, model: reason === 'wrong_model' ? 'gpt-5.5' : 'gpt-6.1-sol' },
+        verifyCreation(model: string) {
+          if (model !== (reason === 'wrong_model' ? 'gpt-5.5' : 'gpt-6.1-sol')) throw new Error('wrong_model');
+          if (!current) throw new Error('revoked');
+        },
+      });
+      const { events } = await thread.runStreamed('hello');
+      await assert.rejects(async () => {
+        for await (const event of events) if (event.type === 'thread.started') current = false;
+      }, new RegExp(reason));
+      assert.ok(!fake.trace().slice(start).some(row => row.method === 'turn/start'));
+      assert.equal(sdkThread.runs.length, 0);
+    }
+  });
+
   it('yields the same SDK events `codex exec` printed for the same turn', async () => {
     const { thread, sdkThread } = makeThread({ FAKE_CODEX_SCRIPT: fake.writeScript(APP_SERVER_TURN_STEPS) });
     const events = await collect(thread);

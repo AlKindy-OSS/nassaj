@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { getTurnCapabilities, resolveTurnOptions } from '../../../../shared/coordinationDirectives';
 import { authenticatedFetch } from '../../../utils/api';
-import { getProviderCapabilities } from '../constants/providerCapabilities';
+import { getPermissionModesForProvider } from '../utils/permissionModeDisplay';
 import { announceScheduledMessagesChanged } from '../../scheduled-messages/scheduledMessagesEvents';
 
 export type ScheduledMessageStatus = 'pending' | 'running' | 'sent' | 'failed' | 'cancelled';
@@ -34,7 +34,7 @@ type Repair = { field: OptionField; choices: readonly string[] };
  * composer bar offers for its harness, from the same descriptor.
  */
 export function scheduledPermissionModes(provider: string | null | undefined): readonly string[] {
-  return getProviderCapabilities(provider).permissions.modes;
+  return getPermissionModesForProvider(provider);
 }
 
 /** Test each option independently because the resolver returns only the first error. */
@@ -50,7 +50,8 @@ export function scheduledOptionRepairs(message: ScheduledMessage | null): Repair
     repairs.push({ field: 'effort', choices: ['auto', ...capabilities.effortValues] });
   }
   const modes = scheduledPermissionModes(provider);
-  if (options.permissionMode !== undefined && !modes.includes(String(options.permissionMode))) {
+  // An unknown transport cannot prove a stored choice invalid.
+  if (modes.length && options.permissionMode !== undefined && !modes.includes(String(options.permissionMode))) {
     repairs.push({ field: 'permissionMode', choices: modes });
   }
   return repairs;

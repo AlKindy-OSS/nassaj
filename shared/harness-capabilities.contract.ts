@@ -50,6 +50,8 @@ export interface HarnessAccountTraits {
   usageRoute?: 'usage';
   /** A shared account can run in the grantee's own settings folder, when the server says so. */
   ownDirGrants?: true;
+  /** T-2260: how an extra subscription is linked, independent of the primary account. */
+  namedSubscriptionLogin?: 'codex_device_auth';
 }
 
 export interface HarnessCapabilities {
@@ -145,7 +147,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<BodyAxisId, Readonly<HarnessC
     sharedWriting: 'supported',
     relay: { receive: 'cross_harness' },
     macosInstall: 'button',
-    accounts: {},
+    accounts: Object.freeze({ namedSubscriptionLogin: 'codex_device_auth' }),
   }),
   antigravity: cell({
     steer: { midTurn: 'none' },
@@ -256,6 +258,12 @@ export function harnessCapabilitiesOf(id: unknown): Readonly<HarnessCapabilities
 /** The account traits of a body or run id (ADR-273), or null when none can be chosen. */
 export function accountTraitsOf(id: unknown): Readonly<HarnessAccountTraits> | null {
   return harnessCapabilitiesOf(id)?.accounts ?? null;
+}
+
+/** Whether this exact credential unit supports Codex device login for a named subscription. */
+export function usesCodexDeviceAuth(unit: unknown): boolean {
+  const traits = declaredCapabilitiesOf(unit)?.accounts;
+  return !!traits && own(traits, 'namedSubscriptionLogin') && traits.namedSubscriptionLogin === 'codex_device_auth';
 }
 
 /** Shared-writing support of a provider id as declared; `unknown` without a cell of its own. */

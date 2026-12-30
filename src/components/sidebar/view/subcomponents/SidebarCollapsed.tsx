@@ -10,6 +10,7 @@ import { useAuth } from '../../../auth/context/AuthContext';
 import { useRawExecQueue } from '../../../../hooks/useRawExecConfig';
 import { MaintenanceButton } from '../../../mention-notifications/Maintenance';
 import NotificationBell from '../../../mention-notifications/NotificationBell';
+import { updateWaitLabel, type UpdateWait } from '../../../version-upgrade/updateWait';
 
 import { SystemStatsCollapsed } from './SystemStats';
 import { ClaudeUsageCollapsed } from './ClaudeUsageCollapsed';
@@ -26,6 +27,8 @@ type SidebarCollapsedProps = {
   updateAvailable: boolean;
   /** B-1055: the update is staged/promoted and only its activation is owed. */
   updatePrepared?: boolean;
+  /** B-2284: what the prepared update waits for (owner only); null when unknown. */
+  updateWait?: UpdateWait | null;
   /** ADR-207: the offered release is already prepared in the background. */
   prestageReady?: boolean;
   /** T-928: true when build:client ran after the server process started. */
@@ -54,6 +57,7 @@ export default function SidebarCollapsed({
   terminalsActive,
   updateAvailable,
   updatePrepared = false,
+  updateWait = null,
   prestageReady = false,
   restartRequired = false,
   pendingActionsCount = 0,
@@ -81,11 +85,13 @@ export default function SidebarCollapsed({
   // Red the moment free shell text is queued; amber for declared actions alone.
   const boardBadgeClass = rawCount > 0 ? 'bg-red-600' : 'bg-amber-500';
   // B-1055: the collapsed rail must say WHICH of the two update states this is.
-  const updateLabel = updatePrepared
-    ? t('version.updatePrepared')
-    : prestageReady
-      ? `${t('common:versionUpdate.ariaLabels.updateAvailable')} — ${t('version.prestageReady')}`
-      : t('common:versionUpdate.ariaLabels.updateAvailable');
+  const updateLabel = updateWait
+    ? updateWaitLabel(updateWait, t)
+    : updatePrepared
+      ? t('version.updatePrepared')
+      : prestageReady
+        ? `${t('common:versionUpdate.ariaLabels.updateAvailable')} — ${t('version.prestageReady')}`
+        : t('common:versionUpdate.ariaLabels.updateAvailable');
 
   return (
     <div className="flex h-full w-12 flex-col items-center gap-1 bg-background/80 py-3 backdrop-blur-sm">

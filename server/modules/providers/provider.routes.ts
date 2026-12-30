@@ -1159,7 +1159,9 @@ function quotaReader(req: Request, provider: string): NonNullable<ProviderQuotaD
 
 // B-2251: the CLI renews the expired login being read, under the requester's own catalog permit.
 const codexLoginRenewer = (req: Request): NonNullable<ProviderQuotaDeps['renewCodexLogin']> =>
-  loginOwnerId => renewCodexLogin(loginOwnerId, readRequesterUserId(req), (req as Request & { user?: unknown }).user);
+  (loginOwnerId, credentialId) => renewCodexLogin(
+    loginOwnerId, readRequesterUserId(req), (req as Request & { user?: unknown }).user, { credentialId },
+  );
 
 // Example: curl -b "$COOKIE_JAR" "$BASE_URL/api/providers/codex/quota/options"
 router.get(

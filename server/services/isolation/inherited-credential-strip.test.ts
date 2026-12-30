@@ -103,6 +103,12 @@ describe('§3.5 per provider × {member, grantee, SYSTEM_ACTOR}: only the owner\
   for (const provider of KNOWN_PROVIDERS as string[]) {
     for (const mode of ['chat', 'agent'] as const) {
       it(`${provider}/${mode}`, () => {
+        if (provider === 'qwen') {
+          for (const actor of [member.id, grantee.id, SYSTEM_ACTOR]) {
+            assert.throws(() => resolveProviderEnv(actor, provider, operatorEnv(), mode), { code: 'provider_removed' });
+          }
+          return;
+        }
         const asMember = resolveProviderEnv(member.id, provider, operatorEnv(), mode);
         const asGrantee = spawnEnv(grantee.id, provider, operatorEnv(), mode);
         const asSystem = resolveProviderEnv(SYSTEM_ACTOR as never, provider, operatorEnv(), mode);
@@ -163,7 +169,7 @@ describe('B-1745: HOME-steered providers never inherit an operator XDG base dir'
     PATH: '/usr/bin', HOME: operatorHome,
     ...Object.fromEntries(XDG.map((name) => [name, path.join(operatorHome, `.${name.toLowerCase()}`)])),
   });
-  for (const provider of ['agy', 'qwen']) {
+  for (const provider of ['agy', 'dsh']) {
     it(`${provider}: member and system actor envs carry no inherited XDG_*`, () => {
       for (const actor of [member.id, SYSTEM_ACTOR as never]) {
         const env = resolveProviderEnv(actor, provider, withXdg());

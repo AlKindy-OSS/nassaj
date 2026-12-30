@@ -36,6 +36,7 @@
 
 import { BODY_AXIS_IDS, type BodyAxisId } from './bodyEngineMatrix.js';
 import { isProviderGloballyDisabled } from './disabledProviders.js';
+import type { HarnessPermissionMode } from './harness-capabilities.contract.js';
 import { RETIRED_PROVIDER_IDS } from './retiredProviders.js';
 
 export { BODY_AXIS_IDS };
@@ -104,6 +105,9 @@ export interface HarnessAvailabilityResponse {
   revision: number;
   /** True once the owner chose the default agent on this node (T-2237). */
   defaultConfirmed: boolean;
+  /** T-1006: transport support only. A single mode describes print runs, never a requested default.
+   * Older servers omit this field, so their transport is unknown. */
+  antigravityPermissionModes?: readonly HarnessPermissionMode[];
   /** Harnesses that cannot start on this server whatever the owner chose. Only sent by a server on Windows. */
   notReadyOnWindows?: BodyAxisId[];
 }

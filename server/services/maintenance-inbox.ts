@@ -57,6 +57,7 @@ const sources: Record<string, Source> = {
   update_job_superseded: ['info', 'info', 'استُبدل تحديث نسّاج بتحديث آخر'],
   update_consent_recorded: ['info', 'info', 'سُجّلت الموافقة على تحديث نسّاج'],
   update_deferral_awaiting_confirmation: ['info', 'info', 'تحديث نسّاج ينتظر التأكيد'],
+  update_deferral_awaiting_idle: ['info', 'info', 'تحديث نسّاج جاهز، ويُفعَّل وحده عند خلوّ الخادم'],
   update_deferral_promoted: ['info', 'info', 'استؤنف تحديث نسّاج المؤجل'],
   update_deferral_expired: ['warning', 'info', 'انتهت مهلة تحديث نسّاج المؤجل'],
   update_deferral_capability_lost: ['warning', 'info', 'تعذّر استئناف تحديث نسّاج المؤجل'],

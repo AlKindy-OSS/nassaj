@@ -12,7 +12,7 @@ import { getSelectedProvider } from '../../../stores/selectedProviderStore';
 
 import { afterCodexCompact, newestContextUsage } from './contextUsagePresentation';
 import { normalizedToChatMessages } from './useChatMessages';
-import { runSessionActivityProbe, type SessionActivityProbeOutcome } from './sessionActivity';
+import { readSessionActivityEpoch, runSessionActivityProbe, type SessionActivityProbeOutcome } from './sessionActivity';
 import { findSearchTargetElement } from './searchTargetMatch';
 import { createHistoryReveal } from './historyReveal';
 
@@ -281,10 +281,11 @@ export function useChatSessionState({
   const loadAllFinishedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastLoadedSessionKeyRef = useRef<string | null>(null);
   /* --- لقطة نشاط الجلسة (B-208) ------------------------------------- */
-  /** حارس single-flight: لا لقطتان متزامنتان أبداً. */
-  const activityProbeInFlightRef = useRef(false);
-  /** طلب لقطة وصل أثناء لقطة جارية: يُنفَّذ مرّة واحدة بعدها (لا يُهمَل ولا يُكرَّر). */
-  const activityProbeQueuedRef = useRef(false);
+  const activityProbeInFlightRef = useRef<{
+    sessionId: string;
+    epoch: number;
+    result: Promise<SessionActivityProbeOutcome>;
+  } | null>(null);
   /** مفتاح آخر محادثة أُطلقت لها لقطة فتح — محاولة واحدة لكل محادثة مفتوحة. */
   const probedOpenKeyRef = useRef<string | null>(null);
   /** مفتاح آخر محادثة وُسّعت نافذتها — مرّة واحدة لكل (جلسة، مشروع). */
@@ -1310,55 +1311,40 @@ export function useChatSessionState({
   }, [currentSessionId, hydrateActiveRunWindow, isLoading, selectedProject, selectedSession?.id]);
 
   /**
-   * لقطة واحدة لحالة النشاط، **رافعة فقط** ومحروسة بالـepoch وبـsingle-flight.
-   *
-   * تُستدعى في ثلاث حالات: التحميل الأول، تحديث الصفحة، والتنقّل بين المحادثات
-   * (بما فيه المسار الذي يخرج مبكراً عند مخزن دافئ فلا يُرسل `check-session-status`
-   * أصلاً)، وكذلك مرّة عند إعادة الاتصال عبر `ChatInterface`. طلب وصل أثناء
-   * لقطة جارية يُنفَّذ مرّة واحدة بعدها بدل أن يُهمَل أو يُطلق حلقة.
-   *
-   * تُعيد نتيجة اللقطة (أو `'skipped'` حين ابتلعها حارس single-flight) كي يبني
-   * عليها المتصل قراراً قاطعاً — لا سيما ألّا يُنزِل المؤشّر على `'unknown'`.
-   * لا تُوسِّع النافذة بنفسها: ذلك مربوط بحافة `isLoading` أعلاه.
+   * Opening a session only raises its indicator. Recovery also needs the
+   * result to clear it. Share a matching read and serialize newer reads so
+   * neither a reconnect nor a session switch loses its result (B-2298).
    */
   const probeSessionActivity = useCallback(async (
     sessionId: string | null,
   ): Promise<SessionActivityProbeOutcome | 'skipped'> => {
-    if (!sessionId) return 'skipped';
-    if (activityProbeInFlightRef.current) {
-      activityProbeQueuedRef.current = true;
-      return 'skipped';
+    if (!sessionId || selectedSessionIdRef.current !== sessionId) return 'skipped';
+    const epoch = readSessionActivityEpoch(sessionId);
+    const isCurrent = () => selectedSessionIdRef.current === sessionId
+      && readSessionActivityEpoch(sessionId) === epoch;
+    while (activityProbeInFlightRef.current) {
+      const pending = activityProbeInFlightRef.current;
+      const outcome = await pending.result;
+      if (!isCurrent()) return 'stale';
+      if (pending.sessionId === sessionId && pending.epoch === epoch) return outcome;
     }
-    activityProbeInFlightRef.current = true;
+
+    const result = runSessionActivityProbe({
+      sessionId,
+      onActive: () => {
+        if (!isCurrent()) return;
+        setIsLoading(true);
+        setCanAbortSession(true);
+      },
+    });
+    activityProbeInFlightRef.current = { sessionId, epoch, result };
     try {
-      let again = true;
-      let lastOutcome: SessionActivityProbeOutcome = 'unknown';
-      while (again) {
-        again = false;
-        lastOutcome = await runSessionActivityProbe({
-          sessionId,
-          onActive: () => {
-            // حارس تنقّل: لقطة لجلسة سابقة عادت بعد فتح محادثة أخرى يجب ألّا
-            // ترفع مؤشّر المحادثة المعروضة الآن (حارس الـepoch يمنع التأخّر
-            // الزمني، وهذا يمنع التأخّر «المكاني»).
-            if (selectedSessionIdRef.current !== sessionId) return;
-            setIsLoading(true);
-            setCanAbortSession(true);
-          },
-        });
-        // ردّ قاطع (لا فشل شبكة/نقطة غائبة) ⇒ المصدر الحتمي متاح فعلاً.
-        if (lastOutcome === 'applied' || lastOutcome === 'idle') {
-          setActivitySourceAvailable(true);
-        }
-        if (selectedSessionIdRef.current !== sessionId) break;
-        if (activityProbeQueuedRef.current) {
-          activityProbeQueuedRef.current = false;
-          again = selectedSessionIdRef.current === sessionId;
-        }
-      }
-      return lastOutcome;
+      const outcome = await result;
+      if (!isCurrent()) return 'stale';
+      if (outcome === 'applied' || outcome === 'idle') setActivitySourceAvailable(true);
+      return outcome;
     } finally {
-      activityProbeInFlightRef.current = false;
+      activityProbeInFlightRef.current = null;
     }
   }, []);
 

@@ -271,6 +271,8 @@ export type {
 } from '@/modules/database/session-row-deletion.js';
 export { SessionPurgeBusyError } from '@/modules/database/session-content-purge.js';
 export { EMPTY_BODY_SHA256, SESSION_DELETED_CAUSE } from '@/modules/database/session-peer-purge.js';
+export { sessionCreationDb } from './repositories/session-creation.db.js';
+export type { CreationKey, CreationRow } from './repositories/session-creation.db.js';
 export { assertDeletionDependencies, findUnclassifiedDependencies } from '@/modules/database/deletion-dependency-manifest.js';
 export { onSessionProjectTransfer } from '@/modules/database/repositories/session-project-transfer-events.js';
 export {

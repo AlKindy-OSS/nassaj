@@ -6,6 +6,8 @@ import path from 'node:path';
 import pty, { type IPty } from 'node-pty';
 import { WebSocket, type RawData } from 'ws';
 
+// eslint-disable-next-line boundaries/no-unknown -- Shared HTTP/PTY middleware, outside the module inventory (ADR-273 S10).
+import { credentialWriteBudget } from '@/middleware/keyed-limiter.js';
 import { assertRealtimePrincipalCurrent } from '@/modules/account-wallet/index.js';
 import {
   isChatContinuableByUser,
@@ -54,6 +56,7 @@ import {
 } from '@/shared/codex-executable.js';
 import { assertCodexRuntimeCompatible, isCodexRuntimeIncompatible } from '@/shared/codex-runtime-compat.js';
 
+import { usesCodexDeviceAuth } from '../../../../shared/harness-capabilities.contract.js';
 import {
   PROVIDER_REMOVED_CODE,
   PROVIDER_REMOVED_MESSAGE,
@@ -97,6 +100,7 @@ type ShellIncomingMessage = {
   hasSession?: boolean;
   provider?: string;
   initialCommand?: string;
+  credentialId?: unknown;
   isPlainShell?: boolean;
   forceRestart?: boolean;
   /** T-2037: client-generated UUID of a composer shell one-shot. */
@@ -327,6 +331,7 @@ type PtySessionEntry = {
   writerLease: ShellWriterLease;
   releaseHarnessLaunch?: () => void;
   managedClaudeSelector?: string;
+  codexLogin?: boolean;
   /** T-2037: present only on a composer shell one-shot PTY. */
   oneShot?: OneShotState;
 };
@@ -573,6 +578,8 @@ export function terminateShellSessionsWhere(
 export function terminateShellSessionsForUser(userId: string | number): number {
   const prefix = `${String(userId)}_`;
   let ended = 0;
+  // Requests still waiting for their writer lease must not spawn after revocation.
+  for (const key of startingCodexLogins.keys()) if (key.startsWith(prefix)) startingCodexLogins.delete(key);
   for (const [key, entry] of ptySessionsMap) {
     if (!key.startsWith(prefix)) continue;
     endShellSession(key, entry, 4401, 'identity_revoked');
@@ -606,6 +613,19 @@ export function terminateAllShellSessionsForUpdate(): number {
     ended += 1;
   }
   return ended;
+}
+
+// The retired PTY's late exit is ignored, so invalidate its device code now.
+// A second init on the same socket already owns the new login UI.
+function notifyReplacedCodexLogin(entry: PtySessionEntry, nextSocket: WebSocket): void {
+  if (!entry.codexLogin || entry.ws === nextSocket || entry.ws?.readyState !== WebSocket.OPEN) return;
+  try {
+    entry.ws.send(JSON.stringify({
+      type: 'error',
+      code: 'CREDENTIAL_LOGIN_REPLACED',
+      message: 'A newer login attempt replaced this one.',
+    }));
+  } catch { /* A disconnected old client must not block the new login. */ }
 }
 
 /** Closes the socket, kills the PTY and releases everything it held. */
@@ -735,6 +755,34 @@ function resizeReattachedPty(pty: { resize(cols: number, rows: number): void }, 
     pty.resize(cols, rows);
   } catch (error) {
     console.error('[ERROR] Reattached PTY resize failed:', (error as Error).message);
+  }
+}
+
+// A synchronous reservation spans provider loading and writer-lease acquisition.
+const startingCodexLogins = new Map<string, symbol>();
+
+type CodexLogin = ReturnType<typeof import('@/modules/providers/index.js').namedCredentialsService.codexLogin>;
+
+/** An extra id cannot be attached to any other command, existing session or reconnect. */
+async function extraCodexLogin(data: ShellIncomingMessage, userId: number): Promise<CodexLogin | null> {
+  if (!usesCodexDeviceAuth(data.provider) || data.initialCommand !== 'codex login --device-auth'
+      || data.sessionId != null || data.hasSession !== false || data.attachOnly || data.runId != null
+      || data.isPlainShell !== true) return null;
+  try {
+    const { namedCredentialsService } = await import('@/modules/providers/index.js');
+    return namedCredentialsService.codexLogin({ userId, ipAddress: null }, data.credentialId);
+  } catch {
+    return null;
+  }
+}
+
+/** Never let a failed login or failed cleanup interrupt PTY lease release. */
+function settleCodexLogin(staged: ReturnType<CodexLogin['begin']>, success: boolean): boolean {
+  try {
+    return staged.finish(success);
+  } catch {
+    console.error('[shell] Failed to finish a Codex subscription login');
+    return false;
   }
 }
 
@@ -1125,6 +1173,7 @@ export function handleShellConnection(
 
   let shellProcess: IPty | null = null;
   let ptySessionKey: string | null = null;
+  let loginSocket = false;
   // One notice per ADMISSION CYCLE, not one per frame. The outer lease below
   // wraps EVERY inbound frame, `input` included, so an unthrottled refusal
   // turned a single keystroke into a log line plus a client banner — hundreds
@@ -1152,6 +1201,8 @@ export function handleShellConnection(
     // T-2037: a one-shot reserved but not yet handed to a live PTY entry. Every
     // path that leaves this frame without spawning settles it in `finally`.
     let pendingOneShot: PendingOneShot | null = null;
+    let reservedLogin: string | null = null;
+    let reservationToken: symbol | undefined;
     try {
       const data = parseShellMessage(rawMessage);
       if (!data?.type) {
@@ -1228,6 +1279,39 @@ export function handleShellConnection(
             );
           }
           ws.close(4401, 'Authentication required');
+          return;
+        }
+
+        if (loginSocket || (data.credentialId !== undefined && ptySessionKey !== null)) {
+          ws.send(JSON.stringify({ type: 'error', code: 'CREDENTIAL_LOGIN_IN_PROGRESS', message: 'Terminal already in use.' }));
+          return;
+        }
+        if (data.credentialId !== undefined) {
+          const limit = credentialWriteBudget.hit(String(userId));
+          if (!limit.allowed) {
+            ws.send(JSON.stringify({ type: 'error', code: 'CREDENTIAL_RATE_LIMITED', retryAfterSeconds: limit.retryAfterSeconds,
+              message: 'Too many credential changes. Try again later.' }));
+            return;
+          }
+          if (typeof data.credentialId !== 'string') {
+            ws.send(JSON.stringify({ type: 'error', code: 'CREDENTIAL_NOT_FOUND', message: 'No such credential.' }));
+            return;
+          }
+          // Preserve the user sweep prefix. No absolute project path can start with this namespace.
+          const key = `${Number(userId)}_codex-login:${data.credentialId}`;
+          if (startingCodexLogins.has(key)) {
+            ws.send(JSON.stringify({ type: 'error', code: 'CREDENTIAL_LOGIN_IN_PROGRESS', message: 'Login is starting.' }));
+            return;
+          }
+          reservedLogin = key;
+          reservationToken = Symbol();
+          startingCodexLogins.set(key, reservationToken);
+          loginSocket = true;
+        }
+        const login = data.credentialId === undefined ? null : await extraCodexLogin(data, Number(userId));
+        if (data.credentialId !== undefined && !login) {
+          ws.send(JSON.stringify({ type: 'error', code: 'CREDENTIAL_NOT_FOUND', message: 'No such credential.' }));
+          ws.close(4404, 'Credential not found');
           return;
         }
 
@@ -1358,9 +1442,9 @@ export function handleShellConnection(
         }
 
         const userKey = userId;
-        ptySessionKey = oneShot
+        ptySessionKey = reservedLogin ?? (oneShot
           ? `${userKey}_${projectPath}_oneshot_${oneShot.runId}`
-          : `${userKey}_${projectPath}_${sessionId ?? 'default'}${commandSuffix}`;
+          : `${userKey}_${projectPath}_${sessionId ?? 'default'}${commandSuffix}`);
 
         // T-2037 (qa critical-1): a runId runs at most once, across restarts —
         // the ledger is durable (shell_oneshot_runs). A live run reattaches; any
@@ -1420,6 +1504,7 @@ export function handleShellConnection(
             revokeManagedClaudeTerminal(oldSession.managedClaudeSelector);
             oldSession.writerLease.release();
             ptySessionsMap.delete(ptySessionKey);
+            notifyReplacedCodexLogin(oldSession, ws);
           }
         }
 
@@ -1604,7 +1689,8 @@ export function handleShellConnection(
           // B-1448 T5: the socket closed while the lease was awaited. Its close
           // handler found no session to detach, so a PTY spawned now would have
           // no socket and no kill timer — an orphan holding the update back.
-          if (ws.readyState !== WebSocket.OPEN) {
+          if (ws.readyState !== WebSocket.OPEN || (reservedLogin && (startingCodexLogins.get(reservedLogin) !== reservationToken
+              || !assertRealtimePrincipalCurrent(request.user)))) {
             writerLease.release();
             revokeManagedClaudeTerminal(broker?.selector);
             return;
@@ -1639,12 +1725,13 @@ export function handleShellConnection(
           // left with no terminal at all, not with the one they had.
           return;
         }
+        let stagedLogin: ReturnType<CodexLogin['begin']> | undefined;
         let releaseHarnessLaunch: (() => void) | undefined;
         try {
           // Atomic provider admission: reserve before the actual spawn and keep
           // the reservation until node-pty reports exit. Plain operator shells
           // do not execute a governed provider harness.
-          if (!isPlainShell || managedOpenCode) releaseHarnessLaunch = beginHarnessLaunch(isolationProvider);
+          if (!isPlainShell || managedOpenCode || login) releaseHarnessLaunch = beginHarnessLaunch(isolationProvider);
           if (!neutralLink && !isProjectPathWritableByUser(resolvedProjectPath, userId)) {
             const error = new Error('project access changed before PTY spawn') as NodeJS.ErrnoException;
             error.code = 'SESSION_WORKSPACE_FORBIDDEN';
@@ -1679,6 +1766,8 @@ export function handleShellConnection(
           }
           if (openCode && !openCode.current()) throw new Error('OpenCode changed before terminal launch');
           if (codexIdentity) assertCodexIdentityUnchanged(codexIdentity);
+          stagedLogin = login?.begin();
+          if (stagedLogin) terminalEnv.CODEX_HOME = stagedLogin.home;
           shellProcess = pty.spawn(ptyLaunch.cmd, ptyLaunch.args, {
           name: 'xterm-256color',
           cols: termCols,
@@ -1703,6 +1792,7 @@ export function handleShellConnection(
           });
           if (broker) bindManagedClaudeTerminal(broker.selector, shellProcess.pid);
         } catch (error) {
+          if (stagedLogin) settleCodexLogin(stagedLogin, false);
           releaseHarnessLaunch?.();
           revokeManagedClaudeTerminal(broker?.selector);
           writerLease.release();
@@ -1756,17 +1846,20 @@ export function handleShellConnection(
           writerLease,
           releaseHarnessLaunch,
           managedClaudeSelector: broker?.selector,
+          codexLogin: isCodexLoginCommand(initialCommand),
           oneShot: oneShotState,
         });
         if (oneShotState) ensureOneShotSweeper();
 
+        const exitingPty = shellProcess;
+        const launchKey = ptySessionKey;
         shellProcess.onData((chunk) => {
           if (!ptySessionKey) {
             return;
           }
 
-          const session = ptySessionsMap.get(ptySessionKey);
-          if (!session) {
+          const session = ptySessionsMap.get(launchKey);
+          if (!session || session.pty !== exitingPty) {
             return;
           }
 
@@ -1842,25 +1935,26 @@ export function handleShellConnection(
         // B-1448 M2: compare with THIS pty, not the connection's `shellProcess`,
         // which a later spawn on the same socket reassigns; the old PTY's exit
         // must never release or delete the newer session under the same key.
-        const exitingPty = shellProcess;
         const releaseClaudeHome = holdClaudeHome(terminalEnv.CLAUDE_CONFIG_DIR);
         shellProcess.onExit((exitCode) => {
           releaseClaudeHome();
-          if (!ptySessionKey) {
-            return;
-          }
-
-          const session = ptySessionsMap.get(ptySessionKey);
+          const success = exitCode.exitCode === 0 && !exitCode.signal;
+          const session = ptySessionsMap.get(launchKey);
+          const current = session?.pty === exitingPty;
+          const failedSave = stagedLogin && !settleCodexLogin(stagedLogin, success && current) && exitCode.exitCode === 0;
           if (!session || session.pty !== exitingPty) {
             if (shellProcess === exitingPty) shellProcess = null;
             return;
           }
 
-          if (session && session.ws && session.ws.readyState === WebSocket.OPEN) {
+          if (session.ws && session.ws.readyState === WebSocket.OPEN) {
+            if (failedSave) {
+              session.ws.send(JSON.stringify({ type: 'error', code: 'CREDENTIAL_NOT_LINKED', message: 'Login could not be saved.' }));
+            }
             session.ws.send(
               JSON.stringify({
                 type: 'output',
-                data: `\r\n\x1b[33mProcess exited with code ${exitCode.exitCode}${
+                data: `\r\n\x1b[33mProcess exited with code ${failedSave ? 1 : exitCode.exitCode}${
                   exitCode.signal != null ? ` (${exitCode.signal})` : ''
                 }\x1b[0m\r\n`,
               })
@@ -1875,7 +1969,7 @@ export function handleShellConnection(
           session.releaseHarnessLaunch?.();
           revokeManagedClaudeTerminal(session.managedClaudeSelector);
 
-          ptySessionsMap.delete(ptySessionKey);
+          ptySessionsMap.delete(launchKey);
           if (session.oneShot) {
             finalizeOneShot(session, exitCode.exitCode, 'exit');
             if (session.ws && session.ws.readyState === WebSocket.OPEN) {
@@ -1975,6 +2069,7 @@ export function handleShellConnection(
         );
       }
     } finally {
+      if (reservedLogin && startingCodexLogins.get(reservedLogin) === reservationToken) startingCodexLogins.delete(reservedLogin);
       if (pendingOneShot) abortPendingOneShot(ws, pendingOneShot);
     }
     }); gateDenialAnnounced = false; } catch (frameError) {

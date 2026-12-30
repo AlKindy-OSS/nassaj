@@ -150,12 +150,15 @@ async function engineFacts(source, version, checksums, previousVersion) {
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
+/** Licence text compared with CRLF read as LF; every other byte still counts (B-2294). */
+const normalizeLineEndings = text => String(text ?? '').replaceAll('\r\n', '\n');
+
 /** qa H1: the declared licence and the tarball LICENSE of an engine against the pinned one's. */
 function licenseFacts(engine, previous) {
   const fact = { declared: engine.manifest.license ?? null, sha256: sha256(engine.licenseText ?? ''),
     previousDeclared: previous.manifest.license ?? null, previousSha256: sha256(previous.licenseText ?? '') };
-  return { ...fact, changed: fact.declared !== fact.previousDeclared || fact.sha256 !== fact.previousSha256
-    || !engine.licenseText };
+  return { ...fact, changed: fact.declared !== fact.previousDeclared || !engine.licenseText
+    || normalizeLineEndings(engine.licenseText) !== normalizeLineEndings(previous.licenseText) };
 }
 
 /** Which red flags the facts raise. */
@@ -186,7 +189,6 @@ async function compareSkill(source, oldTag, newTag) {
   const [oldText, newText] = [treeText(oldTree.dir, oldTree.hookTexts), treeText(newTree.dir, newTree.hookTexts)];
   const hit = item => `${item.file}:${item.token}`;
   const oldHits = scanDesignSkillTree(oldTree.dir).map(hit);
-  const sha = text => createHash('sha256').update(text).digest('hex');
   return {
     newTree,
     tree: diffTrees(hashTree(oldTree.dir), hashTree(newTree.dir)),
@@ -197,7 +199,8 @@ async function compareSkill(source, oldTag, newTag) {
     nonRegularFiles: listNonRegularFiles(newTree.dir),
     newForbiddenTokens: scanDesignSkillTree(newTree.dir)
       .filter(item => !REPLACED_LAUNCHERS.has(item.file) && !oldHits.includes(hit(item))),
-    licenseChanged: sha(await source.license(oldTag)) !== sha(await source.license(newTag)),
+    licenseChanged: normalizeLineEndings(await source.license(oldTag))
+      !== normalizeLineEndings(await source.license(newTag)),
   };
 }
 

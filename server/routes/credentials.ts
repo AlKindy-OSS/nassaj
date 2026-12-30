@@ -18,6 +18,7 @@
  */
 import express, { type Request, type Response } from 'express';
 
+import { credentialWriteBudget } from '@/middleware/keyed-limiter.js';
 import { createRateLimiter } from '@/middleware/rate-limit.js';
 import { namedCredentialsService } from '@/modules/providers/index.js';
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
@@ -37,8 +38,7 @@ const callerOf = (req: Request) => {
 
 /** Per member, not per address: a shared office address must not lock its other members out. */
 const writeLimiter = createRateLimiter({
-  windowMs: 60_000,
-  max: 30,
+  budget: credentialWriteBudget,
   key: (req: Request) => String(callerOf(req).userId),
   message: 'Too many credential changes; try again in a minute.',
   code: 'CREDENTIAL_RATE_LIMITED',

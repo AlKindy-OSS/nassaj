@@ -77,7 +77,7 @@ export default function AgentCategoryContentSection({
         (‏Phase-MU) في البطاقة نفسها ويملك مودال الطرفية.
 
         ‏`CredentialGrantsSection` (‏T-1675) لا تُصيّر شيئاً لوكيلٍ لا اعتماد له
-        يُشارَك (sakana، qwen) فلا تُنتج فجوةً فارغة.
+        يُشارَك (sakana) فلا تُنتج فجوةً فارغة.
       */}
       {selectedCategory === 'account' && (
         <AccountTab

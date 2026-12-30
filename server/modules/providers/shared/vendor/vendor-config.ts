@@ -18,13 +18,9 @@ import type { VendorTextualToolCall } from './vendor-sessions.provider.js';
  * (see VendorCatalogClient), so a newer id (e.g. a promoted code model) surfaces
  * automatically without a code change.
  *
- * **kimi has TWO independent paths** (ADR-062 §4.6 M-1):
- *  • **API key** — `api.moonshot.ai/anthropic` (this file's KIMI_BASE), the
- *    metered chat path that reads KIMI_API_KEY from the secrets store.
- *  • **Subscription (Kimi Code)** — `api.kimi.com/coding/v1`, the OAuth CLI
- *    path whose credentials live in `~/.kimi-code/credentials/kimi-code.json`.
- *    It has its own quota endpoint (`/usages`) with weekly + 5-hour windows.
- * The two paths never share a base URL, a token, or a quota pool.
+ * Kimi uses the member's Moonshot API key. The legacy Kimi Code subscription
+ * quota reader (ADR-198) is independent of this runtime, with its own endpoint
+ * and credential. It never supplies the Moonshot API key.
  */
 
 export type VendorRuntimeConfig = {

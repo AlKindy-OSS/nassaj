@@ -5,20 +5,40 @@
  */
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
-import test, { type TestContext } from 'node:test';
+import { join } from 'node:path';
+import test, { after, type TestContext } from 'node:test';
 
-import { armCrossHarnessRelay, attachRelayToRun, stopRelayMcpListener, type RelayRunAttachment } from '@/modules/peer-relay/index.js';
+import type { RelayRunAttachment } from '@/modules/peer-relay/index.js';
 // eslint-disable-next-line boundaries/dependencies -- exercise the relay runtime's admission, not exported by the public barrel.
-import { admitPeerSteer, type PeerSteerAdmission } from '@/modules/peer-relay/peer-steer.js';
-import { configureSessionControl, resetSessionControlForTests } from '@/modules/session-control/index.js';
-import { resolveParityPermission } from '@/services/permission-parity/parity-permissions.js';
+import type { PeerSteerAdmission } from '@/modules/peer-relay/peer-steer.js';
 
-import { codexMemberTools } from '../codex-member-tools.js';
-import { openCodexRunPolicy } from '../codex-run-policy.js';
-import { armCodexSteerRun, findCodexPeerSteerTarget } from '../codex-steer-adapter.js';
 import type { CodexSteerObserver } from '../codex-app-server-run.js';
+
+// The singleton can be opened by a transitive import. Never let a direct test
+// run reuse a previous run's request ids or the repository's fallback database.
+const previousDb = process.env.DATABASE_PATH;
+const scratch = mkdtempSync(join(os.tmpdir(), 'codex-peer-close-'));
+const fixtureDb = join(scratch, 'test.sqlite');
+process.env.DATABASE_PATH = fixtureDb;
+const { closeConnection, getConnection, initializeDatabase, sessionCreationDb } = await import('@/modules/database/index.js');
+after(() => {
+  closeConnection();
+  if (previousDb === undefined) delete process.env.DATABASE_PATH;
+  else process.env.DATABASE_PATH = previousDb;
+  rmSync(scratch, { recursive: true, force: true });
+});
+assert.equal(getConnection().name, fixtureDb);
+const { armCrossHarnessRelay, attachRelayToRun, stopRelayMcpListener } = await import('@/modules/peer-relay/index.js');
+// eslint-disable-next-line boundaries/dependencies -- use the same live peer admission as the transport.
+const { admitPeerSteer } = await import('@/modules/peer-relay/peer-steer.js');
+const { configureCreation, configureSessionControl, resetSessionControlForTests } = await import('@/modules/session-control/index.js');
+const { resolveParityPermission } = await import('@/services/permission-parity/parity-permissions.js');
+const { codexMemberTools } = await import('../codex-member-tools.js');
+const { openCodexRunPolicy } = await import('../codex-run-policy.js');
+const { armCodexSteerRun, findCodexPeerSteerTarget } = await import('../codex-steer-adapter.js');
 
 const TOOL = 'mcp__nassaj_relay_2__control_sessions';
 const CLOSE = { action: 'close', session_ids: ['one', 'two', 'private'], reason: 'finished' };
@@ -63,7 +83,7 @@ function arm(t: TestContext, current: () => ReturnType<RelayRunAttachment['peerR
 async function fixture(t: TestContext, mode = 'bypassPermissions', disallowedTools: string[] = []) {
   const signal = new AbortController();
   const live = { turn: 'turn', current: true, foreign: [] as number[] };
-  const principal = { id: 7, authenticationKind: 'session' };
+  const principal = { id: 7, authenticationKind: 'session', authorizationGeneration: 1 };
   const effects: string[] = [];
   const audit: Record<string, unknown>[] = [];
   const frames: Card[] = [];
@@ -91,7 +111,7 @@ async function fixture(t: TestContext, mode = 'bypassPermissions', disallowedToo
   t.after(() => policy.end());
   relay = await attachRelayToRun({
     userId: 7, signal: signal.signal, sessionId: 'chat', cwd: home, permissionMode: mode, foreignSenders: () => [...foreignSenders(), ...live.foreign],
-    memberTools: codexMemberTools({ principal, signal: signal.signal, consumeApproval: policy.consumeMemberApproval,
+    memberTools: codexMemberTools({ principal, signal: signal.signal, currentTurnId: () => live.turn, consumeApproval: policy.consumeMemberApproval,
       consumePeerClose: policy.consumePeerClose }, true),
   });
   assert.ok(relay);
@@ -108,11 +128,11 @@ function requests(policy: NonNullable<Awaited<ReturnType<typeof openCodexRunPoli
     hook_event_name: 'PreToolUse', tool_name: TOOL, tool_input: CLOSE, tool_use_id: 'call-' + ++next,
     session_id: 'chat', turn_id: 'turn', cwd: os.homedir(), ...extra,
   });
-  const call = async (input: object = CLOSE, meta: object = TURN) => {
+  const call = async (input: object = CLOSE, meta: object = TURN, name = 'control_sessions') => {
     const response = await fetch(relay!.url, { method: 'POST', headers: { Authorization: 'Bearer ' + relay!.token,
       'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
-      params: { name: 'control_sessions', arguments: input, _meta: { 'x-codex-turn-metadata': meta } } }) });
+      params: { name, arguments: input, _meta: { 'x-codex-turn-metadata': meta } } }) });
     return JSON.parse((await response.json()).result.content[0].text);
   };
   const cards = () => frames.filter(frame => frame.kind === 'permission_request');
@@ -286,3 +306,75 @@ for (const change of ['foreign', 'turn', 'report', 'disconnect', 'toolDone', 'en
     assert.deepEqual(f.effects, []);
   });
 }
+
+test('T-2294: creation gets one approval per input, never a peer-close exception', async t => {
+  const f = await fixture(t);
+  const task = { provider: 'claude', model: 'claude-opus-5-6', prompt: 'Review scope' };
+  for (const tool of ['create_session', 'create_sessions']) {
+    const input = { request_id: '35b4d954-b783-45c2-8140-72e50d77a14e', ...(tool === 'create_session' ? { task } : { tasks: [task] }) };
+    const request = { tool_name: 'mcp__nassaj_relay_2__' + tool, tool_input: input };
+    for (const taint of [{ agent_id: 'sub' }, { turn_trigger: 'goal' }, { session_id: 'foreign' }, { turn_id: 'stale' }]) {
+      assert.equal((await f.decide({ ...request, ...taint })).decision, 'deny');
+    }
+    assert.equal((await f.decide(request)).decision, 'allow');
+    assert.equal(f.policy.consumeMemberApproval!(tool, 'turn', { ...input, request_id: 'another' }), false);
+    assert.equal(f.policy.consumeMemberApproval!(tool, 'turn', input), true);
+    assert.equal(f.policy.consumeMemberApproval!(tool, 'turn', input), false);
+  }
+  await f.report();
+  assert.equal((await f.decide({ tool_name: 'mcp__nassaj_relay_2__create_session' })).decision, 'deny');
+  assert.deepEqual(f.cards(), []);
+});
+
+test('T-2294: real policy and MCP accept one human batch, with the parent mode and no approval replay', async t => {
+  const f = await fixture(t);
+  await initializeDatabase();
+  const started: unknown[] = [];
+  let authorizedAfterAwait = true;
+  configureCreation({
+    readDelivery: scope => ({ ...scope, acceptedAt: 'proof', lifecycleStatus: 'started', verdictJson: null }),
+    ledger: sessionCreationDb, isPrincipalCurrent: user => user === f.principal,
+    authorize: (run, source) => run.permissionMode === 'bypassPermissions' && source === 'chat',
+    validateModel: () => true, audit() {},
+    dispatch: async job => {
+      if (job.task.prompt === 'Long lookup') {
+        await Promise.resolve();
+        f.live.turn = 'next-turn';
+        authorizedAfterAwait = job.isAuthorized();
+        return job.onFailed('source_unavailable');
+      }
+      started.push(job.task);
+      job.onCreated('new-' + started.length);
+      job.onAccepted('new-' + started.length);
+    },
+  });
+  const tasks = [{ provider: 'claude', model: 'claude-opus-5-6', prompt: 'Review scope' },
+    { provider: 'codex', model: 'gpt-5.5', prompt: 'Review budget' }];
+  const input = { request_id: 'review-batch', tasks };
+  const call = (meta: object = TURN) => f.call(input, meta, 'create_sessions');
+  const request = { tool_name: 'mcp__nassaj_relay_2__create_sessions', tool_input: input };
+  assert.equal((await call()).code, 'origin_denied');
+  assert.equal((await f.decide(request)).decision, 'allow');
+  for (const extra of [{ agent_id: 'agent' }, { thread_source: 'subagent' }, { turn_trigger: 'goal' }, { turn_id: 'stale' }]) {
+    assert.equal((await call({ ...TURN, ...extra })).code, 'origin_denied');
+  }
+  const response = await call();
+  assert.deepEqual(response.results?.map((r: { address: string }) => r.address), ['nassaj:new-1', 'nassaj:new-2'], JSON.stringify(response));
+  assert.equal((await call()).code, 'origin_denied');
+  const slow = { request_id: 'slow', task: { ...tasks[0], prompt: 'Long lookup' } };
+  assert.equal((await f.decide({ tool_name: 'mcp__nassaj_relay_2__create_session', tool_input: slow })).decision, 'allow');
+  assert.equal((await f.call(slow, TURN, 'create_session')).code, 'origin_denied');
+  assert.equal(authorizedAfterAwait, false, 'the native turn ended during catalog lookup');
+  f.live.turn = 'turn';
+  assert.equal((await f.decide(request)).decision, 'allow');
+  await f.report();
+  assert.equal((await call()).code, 'hop_denied');
+  assert.deepEqual(started, tasks);
+});
+
+test('T-2294: a Claude denial rule also blocks creation under a Codex relay alias', async t => {
+  const f = await fixture(t, 'bypassPermissions', ['mcp__nassaj-sessions__create_session']);
+  const input = { request_id: 'blocked', task: { provider: 'claude', model: 'claude-opus-5-6', prompt: 'Review' } };
+  assert.equal((await f.decide({ tool_name: 'mcp__nassaj_relay_2__create_session', tool_input: input })).decision, 'deny');
+  assert.equal(f.policy.consumeMemberApproval!('create_session', 'turn', input), false);
+});

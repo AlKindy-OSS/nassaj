@@ -367,7 +367,7 @@
     "src/components/chat/hooks/useChatComposerState.ts": {
       "antigravity": 3,
       "claude": 1,
-      "codex": 9,
+      "codex": 8,
       "deepseek": 3,
       "dsh": 4,
       "glm": 3,

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-import { isTurnEndingEvent, type ControlEventLogLike, type ControlFrameMapLike, type PeerTurnRefusal } from '../../session-steer/useSessionSteer';
+import { isTurnEndingEvent, type ControlEventLogLike, type ControlFrameMapLike, type MemberSteer, type PeerTurnRefusal } from '../../session-steer/useSessionSteer';
 import { isReservedSteerCommand, isSameSteerDraft, stripSteerPrefix } from '../utils/steerCommand';
 
 /** A steer the turn's end refused, as it stood in the composer when it was sent. */
@@ -23,12 +23,16 @@ export type SteerContext = {
   epoch: number;
   /** Latest `session-status` per session, on the same `seq` counter as the log (B-2278). */
   controlFrames?: ControlFrameMapLike;
-  /** The running reply is another member's: nothing is steered into it without a press. */
-  foreignRun?: boolean;
+  /** B-2292: another member's running reply; `refused` = nothing written here may wait for it. */
+  memberSteer?: MemberSteer;
 };
 
 /** The normal send rechecks this after every asynchronous guard. */
-export type PeerSubmit = { clientMsgId: string; cancelled: boolean; dispatched: boolean };
+export type PeerSubmit = {
+  clientMsgId: string; cancelled: boolean; dispatched: boolean;
+  /** Its bubble shows and the composer gave it up: what is typed now is the next message (B-2290). */
+  onScreen?: boolean;
+};
 
 export type PeerDraft = RefusedSteer & PeerSubmit & {
   sessionId: string;
@@ -147,8 +151,8 @@ function usePeerResend({
     if (draft.cancelled || (draft.unprovenEnd && draft.clientMsgId)
       || !context?.connected || context.epoch !== draft.epoch || userId !== draft.userId
       || sessionId !== draft.sessionId || currentDraftKey() !== draft.draftKey
-      || (input !== draft.input && !stripped)
-      || files !== draft.files || images !== draft.images || (draft.submitting && isRunActive)) {
+      || (!draft.onScreen && ((input !== draft.input && !stripped) || files !== draft.files || images !== draft.images))
+      || (draft.submitting && isRunActive)) {
       cancelPeerSend();
     }
   });

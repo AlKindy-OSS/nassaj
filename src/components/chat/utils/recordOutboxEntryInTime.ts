@@ -1,25 +1,54 @@
-import { recordOutboxEntryDurably, removeOutboxEntryExplicit, type OutboxEntry } from './messageOutbox';
+import {
+  getOutboxAccountEpoch,
+  recordOutboxEntryDurably,
+  subscribeOutbox,
+  type OutboxEntry,
+  type RecordOutboxInput,
+} from './messageOutbox';
 
-/** Longer than any healthy save; a browser lock another tab never frees must not hold the send forever. */
 const SAVE_TIMEOUT_MS = 10_000;
 
+async function saveAttempt(input: RecordOutboxInput, epoch: number, timeout: number) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const unsubscribe = subscribeOutbox(() => {
+    if (epoch !== getOutboxAccountEpoch()) controller.abort();
+  });
+  const timer = setTimeout(() => controller.abort(), timeout);
+  const cancelled = new Promise<null>(resolve => {
+    signal.addEventListener('abort', () => resolve(null), { once: true });
+  });
+  let transient = false;
+  try {
+    const saving = recordOutboxEntryDurably(input, {
+      signal,
+      onTransientFailure: () => { transient = true; },
+    });
+    const entry = await Promise.race([saving, cancelled]);
+    return { entry, retry: transient || signal.aborted, timedOut: signal.aborted };
+  } catch {
+    controller.abort();
+    return { entry: null, retry: true, timedOut: false };
+  } finally {
+    clearTimeout(timer);
+    unsubscribe();
+  }
+}
+
 /**
- * Saves the message before it leaves, or gives up in bounded time (B-2278). Without an entry it
- * was not saved and must not be sent; `failure` is the text that says why. A save that finishes
- * after that is taken back.
+ * One automatic retry for a stall or storage fault, sharing the original ten-second
+ * budget. Each attempt owns its cancellation and cleanup, even with the same message ID.
  */
 export async function recordOutboxEntryInTime(
-  input: Parameters<typeof recordOutboxEntryDurably>[0],
+  input: RecordOutboxInput,
 ): Promise<{ entry: OutboxEntry; failure?: never } | { entry: null; failure: string }> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let gaveUp = false;
-  const saving = recordOutboxEntryDurably(input);
-  const limit = new Promise<null>((resolve) => {
-    timer = setTimeout(() => { gaveUp = true; resolve(null); }, SAVE_TIMEOUT_MS);
-  });
-  void saving.then((saved) => (gaveUp && saved ? removeOutboxEntryExplicit(saved.id) : undefined));
-  const saved = await Promise.race([saving, limit]);
-  clearTimeout(timer);
-  if (saved) return { entry: saved };
-  return { entry: null, failure: gaveUp ? 'outbox.saveTimedOut' : 'outbox.storageFull' };
+  const epoch = getOutboxAccountEpoch();
+  const deadline = Date.now() + SAVE_TIMEOUT_MS;
+  let result = await saveAttempt(input, epoch, SAVE_TIMEOUT_MS / 2);
+  const remaining = deadline - Date.now();
+  if (!result.entry && result.retry && epoch === getOutboxAccountEpoch() && remaining > 0) {
+    result = await saveAttempt(input, epoch, remaining);
+  }
+  if (result.entry && epoch === getOutboxAccountEpoch()) return { entry: result.entry };
+  return { entry: null, failure: result.timedOut ? 'outbox.saveTimedOut' : 'outbox.storageFull' };
 }

@@ -44,11 +44,16 @@ describe('coverage and warning rule (per harness and state)', () => {
   const hookOk = { claudeHookState: 'ok' };
 
   it('maps every harness to its level; Codex and unknown ones are not enforced (before M7)', () => {
-    for (const id of ['opencode', 'glm', 'kimi', 'qwen', 'dsh']) expect(coverageFor(id)).toBe('enforced');
+    for (const id of ['opencode', 'glm', 'dsh']) expect(coverageFor(id)).toBe('enforced');
     expect(coverageFor('codex')).toBe('unenforced');
     expect(coverageFor('antigravity')).toBe('unenforced');
     expect(coverageFor('some-new-body')).toBe('unenforced');
     expect(coverageFor(undefined)).toBe('unenforced');
+  });
+
+  it.each(['kimi', 'qwen'])('does not claim standalone protection for retired %s', (id) => {
+    expect(coverageFor(id, hookOk)).toBe('unenforced');
+    expect(sessionWarnings(healthy, id, hookOk)).toEqual(['harness_unenforced']);
   });
 
   it.each(['not_installed', 'drift', 'unknown', undefined])(
@@ -63,6 +68,7 @@ describe('coverage and warning rule (per harness and state)', () => {
 
   it('is silent for an enforced harness on a healthy node', () => {
     expect(sessionWarnings(healthy, 'claude', hookOk)).toEqual([]);
+    expect(sessionWarnings(healthy, 'opencode')).toEqual([]);
     expect(sessionWarnings(healthy, 'dsh')).toEqual([]);
   });
 

@@ -65,7 +65,7 @@ export function selectableRows(userId: number, unit: string, ownOnly: boolean): 
 }
 
 function stateOf(userId: number, row: PickerRow, unit: string, ownOnly: boolean): Pick<PickerCredential, 'state' | 'reason'> {
-  if (!row.isPrimary && !extraKeyDeliverable(row.unit)) return { state: 'delivery_off', reason: 'delivery_unavailable' };
+  if (!row.isPrimary && row.kind === 'api_key' && !extraKeyDeliverable(row.unit)) return { state: 'delivery_off', reason: 'delivery_unavailable' };
   if (!isLinked(row)) return { state: 'not_linked', reason: row.sharedBy ? 'grantor_not_linked' : 'own_not_linked' };
   const lost = resolveCredentialChoice({ user: userId, unit, requestedCredentialId: row.id, ownOnly })?.selectionLost;
   return lost ? { state: 'lost', reason: lost.reason } : { state: 'usable' };

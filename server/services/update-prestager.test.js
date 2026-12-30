@@ -11,11 +11,14 @@ import test from 'node:test';
 
 import { buildMutexHolder, tryAcquireBuildMutex } from './source-update-build-mutex.js';
 import { createSourceUpdater as createHostSourceUpdater } from './source-updater.js';
+import { AUTO_ACTIVATE_INTERVAL_MS, CONTENTION_BACKOFF_CAP_MS } from './update-auto-activator.js';
 import { buildPrestageIdentityKey } from './update-prestage-identity.js';
+import { createUpdateMaintenanceGate } from './update-maintenance-gate.js';
 import { PRESTAGE_BUILD_MUTEX_KIND, createPrestageSlot, newPrestageTransactionId } from './update-prestage-slot.js';
 import {
     PRESTAGE_POLICY_DEFAULT, createUpdatePrestager, prestageBlocker, evaluatePrestagePolicy, prestageModeRefusal, resolvePrestageConfig,
 } from './update-prestager.js';
+import { ACTIVITY_WRITER_KINDS, summarizeOpenTerminals } from './update-writer-lease.js';
 
 // B-1948: free memory is a host fact; pin it ample so no test reads /proc/meminfo.
 const AMPLE_MEMORY = () => 64 * 1024 * 1024 * 1024;
@@ -98,11 +101,11 @@ function fixture(t, { env: extraEnv = {}, base = DELAYED_12H, ...overrides } = {
     const runGit = async (args) => {
         try { return { code: 0, stdout: git(appRoot, ...args) }; } catch { return { code: 1, stdout: '' }; }
     };
-    env.prestager = createUpdatePrestager({
+    const deps = {
         appRoot, slot: env.slot, buildPrestage: env.builder.build, env: processEnv, now: env.now, runGit,
         discoverRelease: async () => { env.discoveries += 1; return { release: { ...env.release } }; },
         readRuntime: () => ({ updateMode: 'release', isPlatform: false, hostReady: true, jobStrategy: 'git-checkout-v2',
-            runtimeVersion: '1.42.0.0', runtimeCommit: 'a'.repeat(40), builderBuildId: H('e') }),
+            runtimeVersion: '1.42.0.0', runtimeCommit: 'a'.repeat(40), builderBuildId: env.builderBuildId ?? H('e') }),
         hasActiveJob: () => env.activeJob, listJobReferences: () => env.jobs,
         lookupJob: (jobId) => env.jobs.find((job) => job.id === jobId) ?? null,
         readJournal: () => env.journal, runPreflight: async () => env.preflight,
@@ -116,7 +119,10 @@ function fixture(t, { env: extraEnv = {}, base = DELAYED_12H, ...overrides } = {
             clearInterval: (fn) => { env.intervals = env.intervals.filter((entry) => entry !== fn); },
         },
         ...overrides,
-    });
+    };
+    env.prestager = createUpdatePrestager(deps);
+    /** The same node with another builder. */
+    env.rebuild = (buildPrestage) => createUpdatePrestager({ ...deps, buildPrestage });
     return env;
 }
 
@@ -852,4 +858,221 @@ test('T-2025 qa 2: stop() then start() while a probe is in flight leaves exactly
     await flush();
     assert.equal(probeTimers(env).length, 1);
     await env.prestager.stop();
+});
+
+// ---------------------------------------------------------------------------
+// B-2283: preparing a newer release beside a job that only waits for the node
+// ---------------------------------------------------------------------------
+
+const RELEASE_2 = Object.freeze({ version: '1.42.0.2', tagName: 'v1.42.0.2', commit: COMMIT_2 });
+const RELEASE_3 = Object.freeze({ version: '1.42.0.3', tagName: 'v1.42.0.3', commit: '3'.repeat(40) });
+
+/** Release 1.42.0.1 is adopted by a queued job (candidate, plan and ref on disk); 1.42.0.2 is the newest. */
+function besideJob(t, { base = {}, ...overrides } = {}) {
+    const env = fixture(t, {
+        base, inspectActiveJobs: (newer) => ({ versions: [env.jobVersion], replaceable: env.replaceable && newer > env.jobVersion }),
+        ...overrides,
+    });
+    Object.assign(env, { activeJob: true, replaceable: true, jobVersion: '1.42.0.1', release: { ...RELEASE_2 } });
+    env.own = `update-pre-${process.pid}-${env.clock - HOUR}-abcdef`;
+    env.jobs = [{ id: 'job-1', state: 'restart_queued', transactionId: env.own }];
+    const candidate = path.join(env.controlRoot, 'candidates', env.own);
+    fs.mkdirSync(candidate, { mode: 0o700 });
+    fs.writeFileSync(path.join(candidate, 'candidate-manifest.json'), 'own');
+    fs.writeFileSync(path.join(env.controlRoot, `plan-${env.own}.json`), 'own');
+    const ref = `refs/nassaj-prestage/${env.own.slice('update-pre-'.length)}/tag`;
+    git(env.appRoot, 'update-ref', ref, 'HEAD');
+    env.assertOwnIntact = () => {
+        assert.equal(fs.readFileSync(path.join(candidate, 'candidate-manifest.json'), 'utf8'), 'own');
+        assert.equal(fs.readFileSync(path.join(env.controlRoot, `plan-${env.own}.json`), 'utf8'), 'own');
+        assert.ok(git(env.appRoot, 'rev-parse', '--verify', ref));
+    };
+    env.cycle = async () => { await env.prestager.runCycle(); await settle(env); return env.prestager.status(); };
+    return env;
+}
+const unadopted = (env) => candidates(env).filter((name) => name !== env.own);
+
+test('B-2283: beside a waiting job the newest release is prepared, superseded by a newer one, and the job keeps its own candidate', async (t) => {
+    const env = besideJob(t);
+    assert.deepEqual([(await env.cycle()).state, env.slot.read().target.version], ['ready', '1.42.0.2']);
+    env.assertOwnIntact();
+    env.release = { ...RELEASE_3 };
+    assert.deepEqual([(await env.cycle()).state, env.slot.read().target.version], ['ready', '1.42.0.3']);
+    assert.deepEqual(unadopted(env), [env.slot.read().transactionId], 'never more than one un-adopted candidate');
+    env.assertOwnIntact();
+});
+
+for (const [name, mutate, reason] of [
+    ['the job works, activates, verifies or recovers', (env) => { env.replaceable = false; }, 'job_active'],
+    ['the newest release is the one the job installs', (env) => { env.jobVersion = '1.42.0.2'; }, 'job_active'],
+    ['memory is short', (env) => { env.memAvailable = GIB; }, 'low_memory'],
+    ['the disk is short', (env) => { env.freeDisk = 5 * GIB; }, 'low_disk'],
+    ['the CPU is busy', (env) => { env.cpu = 90; }, 'resource_ceiling_cpu'],
+    ['the gate is not OPEN', (env) => { env.journal = { ...OPEN_JOURNAL, state: 'RECOVERING' }; }, 'journal_recovering'],
+]) {
+    test(`B-2283: nothing is prepared beside a job when ${name}`, async (t) => {
+        const env = besideJob(t);
+        mutate(env);
+        assert.deepEqual([(await env.cycle()).reasonCode, env.builder.calls, unadopted(env)], [reason, 0, []]);
+        env.assertOwnIntact();
+    });
+}
+
+test('B-2283: an unreadable job verdict blocks', async (t) => {
+    const env = besideJob(t, { inspectActiveJobs: () => { throw new Error('db'); } });
+    assert.deepEqual([(await env.cycle()).reasonCode, env.builder.calls], ['job_active', 0]);
+});
+
+test('B-2283: a job that starts moving between the checks and the build stops the build from starting', async (t) => {
+    const env = besideJob(t, { runPreflight: async () => { env.replaceable = false; return { ok: true }; } });
+    assert.deepEqual([(await env.cycle()).reasonCode, env.builder.calls, buildMutexHolder(env.appRoot)], ['job_active', 0, null]);
+});
+
+test('B-2283: a job that starts moving while the build runs aborts it on the next check', async (t) => {
+    const env = besideJob(t);
+    env.builder.hold = deferred();
+    await env.prestager.runCycle();
+    await building(env);
+    env.replaceable = false;
+    await env.prestager.runCycle();
+    assert.deepEqual([env.prestager.buildInFlight(), env.slot.read(), unadopted(env)], [null, null, []]);
+    env.assertOwnIntact();
+});
+
+test('B-2283: a discovered release wakes the prestager beside a waiting job, not beside a working one', async (t) => {
+    const env = besideJob(t);
+    env.prestager.start();
+    t.after(() => env.prestager.stop());
+    env.replaceable = false;
+    assert.equal(env.prestager.noteRelease({ ...RELEASE_2 }), null);
+    env.replaceable = true;
+    await env.prestager.noteRelease({ ...RELEASE_2 });
+    await settle(env);
+    assert.equal(env.slot.read().target.version, '1.42.0.2');
+});
+
+test('B-2283: the release already prepared for a parked job is kept for it, not replaced by the newer one', async (t) => {
+    const env = besideJob(t);
+    env.activeJob = false;
+    env.release = { version: '1.42.0.1', tagName: 'v1.42.0.1', commit: COMMIT_1 };
+    await env.cycle();
+    const prepared = env.slot.read().transactionId;
+    env.activeJob = true; // the owner clicked 1.42.0.1 while a session was live: awaiting_sessions, nothing adopted yet
+    env.jobs.push({ id: 'job-2', state: 'awaiting_sessions', transactionId: null });
+    env.release = { ...RELEASE_2 };
+    assert.equal((await env.cycle()).reasonCode, 'job_active');
+    assert.deepEqual([env.slot.read().state, env.slot.read().transactionId], ['ready', prepared]);
+});
+
+test('B-2283: the slot a parked job has prepared survives a cycle that cannot read the jobs', async (t) => {
+    let unreadable = false;
+    const env = besideJob(t, { inspectActiveJobs: (newer) => {
+        if (unreadable) throw new Error('db');
+        return { versions: ['1.42.0.1'], replaceable: newer > '1.42.0.1' };
+    } });
+    env.activeJob = false;
+    env.release = { version: '1.42.0.1', tagName: 'v1.42.0.1', commit: COMMIT_1 };
+    await env.cycle();
+    const prepared = env.slot.read().transactionId;
+    env.activeJob = true;
+    env.release = { ...RELEASE_2 };
+    unreadable = true;
+    assert.equal((await env.cycle()).reasonCode, 'job_active');
+    assert.deepEqual([env.slot.read()?.state, env.slot.read()?.transactionId, unadopted(env)], ['ready', prepared, [prepared]]);
+});
+
+test('B-2283: a slot a job has adopted but not recorded yet blocks as job_active and is left alone', async (t) => {
+    const env = besideJob(t);
+    env.activeJob = false;
+    env.release = { version: '1.42.0.1', tagName: 'v1.42.0.1', commit: COMMIT_1 };
+    await env.cycle();
+    const ready = env.slot.read();
+    await env.slot.adopt(ready, { jobId: 'job-2', keyDigest: ready.keyDigest });
+    env.jobs.push({ id: 'job-2', state: 'staging', transactionId: null });
+    env.activeJob = true;
+    env.release = { ...RELEASE_2 };
+    const status = await env.cycle();
+    assert.deepEqual([status.state, status.reasonCode, env.builder.calls], ['blocked', 'job_active', 1]);
+    assert.deepEqual([env.slot.read().state, unadopted(env)], ['adopted:job-2', [ready.transactionId]]);
+});
+
+test('B-2283: an activation frees the real update lock from a running build at once; the job keeps its candidate', async (t) => {
+    const env = besideJob(t);
+    const gate = createUpdateMaintenanceGate({ projectPath: env.appRoot });
+    const { build } = env.builder;
+    // This builder holds the real writer lease, like the production one.
+    const prestager = env.rebuild(async (input) => {
+        const lease = await gate.acquireWriterLease({ kind: 'source-update-prestage', waitMs: 500 });
+        try { return await build(input); } finally { lease.release(); }
+    });
+    env.builder.hold = deferred();
+    await prestager.runCycle();
+    await building(env);
+    const identityOf = (transactionId) => ({ transactionId, originalHead: git(env.appRoot, 'rev-parse', 'HEAD'),
+        targetCommit: COMMIT_1, expectedVersion: '1.42.0.1', manifestSha256: H('a') });
+    await assert.rejects(gate.beginUpdate(identityOf(env.own), { activityWaitMs: 50 }), /update_lock_contended/);
+    // The background build is not an activity the node waits for: no terminal, no turn.
+    assert.equal(ACTIVITY_WRITER_KINDS.includes('source-update-prestage'), false);
+    assert.equal(summarizeOpenTerminals().count, 0);
+
+    // The slot lock is busy, so the removal cannot finish: the activation still does not wait for it.
+    const slotBusy = deferred();
+    const holding = env.slot.withLock(() => slotBusy.promise);
+    assert.equal(await prestager.yieldToActivation(), true);
+    const update = await gate.beginUpdate(identityOf(env.own), { activityWaitMs: 50 });
+    assert.equal(gate.readPublicStatus().gateClosed, true);
+    update.release();
+    slotBusy.resolve();
+    await holding;
+    for (let attempt = 0; attempt < 200 && prestager.buildInFlight(); attempt += 1) await new Promise((r) => setTimeout(r, 5));
+    env.assertOwnIntact();
+    assert.deepEqual([env.slot.read(), unadopted(env)], [null, []]);
+});
+
+test('B-2283: after an activation attempt no build starts beside the job until the next attempt is due; a deferred one then resumes', async (t) => {
+    const env = besideJob(t);
+    assert.equal(await env.prestager.yieldToActivation(), true, 'nothing to stop');
+    assert.deepEqual([(await env.cycle()).reasonCode, env.builder.calls], ['job_active', 0]);
+    // The latest next attempt: the longest lock backoff, then one activator tick.
+    env.tick(CONTENTION_BACKOFF_CAP_MS + AUTO_ACTIVATE_INTERVAL_MS);
+    assert.deepEqual([(await env.cycle()).reasonCode, env.builder.calls], ['job_active', 0]);
+    env.tick(AUTO_ACTIVATE_INTERVAL_MS);
+    assert.deepEqual([(await env.cycle()).state, env.builder.calls], ['ready', 1]);
+});
+
+test('B-2283: a build that does not stop never holds the activation past the bound', async (t) => {
+    const env = besideJob(t);
+    const stuck = deferred();
+    const prestager = env.rebuild(() => stuck.promise);
+    await prestager.runCycle();
+    const yielded = prestager.yieldToActivation();
+    const [bound] = env.timeouts.filter((handle) => handle.ms === 10_000 && !handle.cleared);
+    bound.fn();
+    assert.equal(await yielded, false);
+    stuck.resolve({ manifest: { trees: {} }, manifestRaw: Buffer.from('{}') });
+    for (let attempt = 0; attempt < 200 && prestager.buildInFlight(); attempt += 1) await new Promise((r) => setTimeout(r, 5));
+});
+
+test('B-2283: a crash during a build beside a job is cleaned up by the next cycle; the job keeps its candidate', async (t) => {
+    const env = besideJob(t);
+    const dead = newPrestageTransactionId();
+    fs.mkdirSync(path.join(env.controlRoot, 'candidates', dead));
+    await env.slot.beginBuild({ target: { version: '1.42.0.2', tag: 'v1.42.0.2', releaseCommit: COMMIT_2 },
+        identity: identity(COMMIT_2).key, transactionId: dead, owner: { pid: 999_999, startTicks: '1', bootId: 'gone' } });
+    assert.equal((await env.cycle()).state, 'ready');
+    assert.notEqual(env.slot.read().transactionId, dead);
+    assert.deepEqual(unadopted(env), [env.slot.read().transactionId]);
+    env.assertOwnIntact();
+});
+
+test('B-2283: a candidate built by the replaced server is rebuilt, since adoption would refuse it', async (t) => {
+    const env = besideJob(t);
+    await env.cycle();
+    const old = env.slot.read().transactionId;
+    env.activeJob = false; // the waiting job activated 1.42.0.1 and a new server process runs
+    env.builderBuildId = H('f');
+    await env.cycle();
+    assert.equal(env.builder.calls, 2);
+    assert.notEqual(env.slot.read().transactionId, old);
+    assert.equal(unadopted(env).includes(old), false);
 });

@@ -282,6 +282,9 @@
       "ctrlEnter": "Ctrl+Enterで送信 • Shift+Enterで改行",
       "enter": "Enterで送信 • Shift+Enterで改行"
     },
+    "modeUnavailable": "利用不可",
+    "modeUnconfirmed": "対応未確認",
+    "chooseBypass": "「権限をバイパス」を選択",
     "clickToChangeMode": "クリックで権限モードを変更（または入力欄でTab）",
     "showAllCommands": "すべてのコマンドを表示",
     "clearInput": "入力をクリア",

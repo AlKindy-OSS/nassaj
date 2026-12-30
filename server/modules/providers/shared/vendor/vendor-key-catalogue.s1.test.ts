@@ -132,6 +132,10 @@ describe('canonical records are unreadable by every slot reader', () => {
     assert.ok(resolveProviderEnv(MEMBER, 'claude', {}, 'agent').CLAUDE_CONFIG_DIR);
     for (const provider of KNOWN_PROVIDERS) {
       for (const mode of ['chat', 'agent']) {
+        if (provider === 'qwen') {
+          assert.throws(() => resolveProviderEnv(MEMBER, provider, {}, mode), { code: 'provider_removed' });
+          continue;
+        }
         const env = resolveProviderEnv(MEMBER, provider, {}, mode);
         const leaked = Object.values(env).filter((value) => secrets.some((s) => String(value).includes(s)));
         assert.deepEqual(leaked, [], `${provider}/${mode} received a canonical key`);

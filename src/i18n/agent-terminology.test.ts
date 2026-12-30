@@ -2,7 +2,7 @@
  * Agent terminology guard (B-1740).
  *
  * The programs Nassaj runs (Claude Code, Codex CLI, OpenCode, Antigravity,
- * Kimi CLI, DeepSeek Harness…) are "coding agents" / «وكلاء برمجيون»; the
+ * DeepSeek Harness…) are "coding agents" / «وكلاء برمجيون»; the
  * company that serves the model over an API and bills for it stays the
  * "model provider" / «مزوّد النموذج». "Harness" is an internal word and never a
  * UI label, and the Arabic coinages «جسد/أجساد/الجسم/جسمان» are retired.

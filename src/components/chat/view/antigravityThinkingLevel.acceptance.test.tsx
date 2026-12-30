@@ -113,7 +113,10 @@ beforeEach(async () => {
   sessionStorage.clear();
   localStorage.setItem('auth-token', 'test');
   __resetHarnessAvailabilityStore();
-  applyHarnessAvailabilityResponse({ enabled: ['antigravity', 'claude'], default: 'antigravity', revision: 1 });
+  applyHarnessAvailabilityResponse({
+    enabled: ['antigravity', 'claude'], default: 'antigravity', revision: 1,
+    antigravityPermissionModes: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
+  });
   localStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify({ antigravity: false }));
   vi.stubGlobal('fetch', vi.fn((url: string | URL, init?: RequestInit) => answer(String(url), init)));
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 0; });
@@ -568,4 +571,44 @@ describe('a change that is still being saved', () => {
 it('says a failed save in Arabic too', () => {
   expect(arChat.modelChange.failed).toMatch(/تعذّر/);
   expect(arChat.modelChange.notSent).toMatch(/لم تُرسل/);
+});
+
+describe('T-1006 — Antigravity permission choices follow the live transport', () => {
+  const announce = (antigravityPermissionModes?: unknown) => act(() => {
+    applyHarnessAvailabilityResponse({ enabled: ['antigravity'], default: 'antigravity', revision: 1, antigravityPermissionModes });
+  });
+  const acp = ['default', 'acceptEdits', 'bypassPermissions', 'plan'];
+  const tab = () => fireEvent.keyDown(draft(), { key: 'Tab' });
+  const saved = () => localStorage.getItem('permissionMode-s1');
+
+  it('retains an unavailable saved plan, never switches to bypass on Tab and names the explicit action', async () => {
+    announce(['bypassPermissions']);
+    localStorage.setItem('permissionMode-s1', 'plan');
+    await openChat('s1', 'gemini-helium-low');
+    tab();
+    expect(saved()).toBe('plan');
+    const button = screen.getByRole('button', { name: /Plan Mode.*unavailable.*Bypass Permissions/i });
+    fireEvent.click(button);
+    expect(saved()).toBe('bypassPermissions');
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    announce(acp);
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(button);
+    expect(saved()).toBe('plan');
+  });
+
+  it('skips bypass on repeated Tab even when ACP supports it, and updates without losing the stored choice', async () => {
+    announce(acp);
+    await openChat('s1', 'gemini-helium-low');
+    tab();
+    expect(saved()).toBe('acceptEdits');
+    tab();
+    expect(saved()).toBe('plan');
+    announce(['bypassPermissions']);
+    expect(screen.getByText(/Plan Mode.*unavailable/i)).toBeTruthy();
+    announce();
+    expect(screen.getByText(/Plan Mode.*unconfirmed/i)).toBeTruthy();
+    tab();
+    expect(saved()).toBe('plan');
+  });
 });

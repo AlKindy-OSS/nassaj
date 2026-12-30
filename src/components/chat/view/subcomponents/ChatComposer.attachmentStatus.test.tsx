@@ -145,3 +145,28 @@ describe('composer attachment status area', () => {
     expect(screen.getByTestId('attachment-send-status').textContent).toBe('');
   });
 });
+
+describe('composer save recovery', () => {
+  it('requires an explicit recovery offer, even when the error text matches', () => {
+    render(<ChatComposer {...props({ sendError: 'outbox.saveTimedOut' })} />);
+    expect(screen.getByRole('alert').textContent).toBe('outbox.saveTimedOut');
+    expect(screen.queryByText('outbox.sendWithoutSaving')).toBeNull();
+  });
+
+  it('explains the risk in the same alert and invokes only the chosen action', () => {
+    const saveRecovery = { retry: vi.fn(), sendDirect: vi.fn() };
+    const onSubmit = vi.fn();
+    render(<ChatComposer {...props({ sendError: 'outbox.saveTimedOut', saveRecovery, onSubmit })} />);
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('outbox.unsavedRisk');
+    const [retry, direct] = alert.querySelectorAll('button');
+    expect(retry.textContent).toBe('outbox.retrySave');
+    expect(direct.textContent).toBe('outbox.sendWithoutSaving');
+    fireEvent.click(retry);
+    expect(saveRecovery.retry).toHaveBeenCalledOnce();
+    expect(saveRecovery.sendDirect).not.toHaveBeenCalled();
+    fireEvent.click(direct);
+    expect(saveRecovery.sendDirect).toHaveBeenCalledOnce();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+});

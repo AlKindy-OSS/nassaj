@@ -325,7 +325,15 @@
     "updatePreparedTitle": "Prepared release",
     "currentVersionLabel": "Nassaj v{{version}}",
     "updateToLabel": "Update to",
-    "prestageReady": "Prepared in advance"
+    "prestageReady": "Prepared in advance",
+    "waiting": {
+      "terminals_one": "Ready, waiting for 1 terminal to close",
+      "terminals_other": "Ready, waiting for {{count}} terminals to close",
+      "sessions_one": "Ready, waiting for 1 chat to finish",
+      "sessions_other": "Ready, waiting for {{count}} chats to finish",
+      "scheduled_one": "Ready, waiting for 1 scheduled message",
+      "scheduled_other": "Ready, waiting for {{count}} scheduled messages"
+    }
   },
   "restart": {
     "modalTitle": "Server Restart",

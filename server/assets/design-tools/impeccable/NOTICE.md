@@ -4,24 +4,25 @@ This folder is a vendored copy of the Impeccable design skill, distributed with
 Nassaj under the Apache License, Version 2.0 (see `LICENSE` in this folder).
 
 - Source: https://github.com/pbakaus/impeccable
-- Tag: `skill-v4.13.7` (commit 95457464444ec627ded315fb29e146216c1cf348)
+- Tag: `skill-v4.13.22` (commit 0e1a11e3f501388468b5d9949534f95a45dbb554)
 - Files: the `.claude/skills/impeccable/` folder of the tag's release asset
-  `universal.zip` (sha256 8fb51bbe1402ef39fa710707e00b43d4c6a1875e1829d7e993026ec0f6d03982),
+  `universal.zip` (sha256 d63f7aa169d6f7f8840e5f503cc1bc63a4e9a993350e4e84638437f8f869c586),
   copied byte-exact except the files listed below. `LICENSE` is the tag's root `LICENSE`.
 - Engine: the detector engine is not in this folder. It is the npm package
   `@impeccable/cli-linux-x64` or `@impeccable/cli-linux-arm64`, pinned to the exact
-  version in `scripts/VERSION` (0.1.41), whose binaries match `scripts/engine-checksums.txt`.
+  version in `scripts/VERSION` (0.1.57), whose binaries match `scripts/engine-checksums.txt`.
 
 ## Modified by Nassaj
 
 - `scripts/impeccable`: replaced. Upstream's launcher could download an engine. This one
   runs only the pinned engine from Nassaj's `node_modules`, offline, with a minimal env and
-  an empty per-run `HOME`. It refuses the verbs that install, update or rewrite harness
+  an empty per-run `HOME`. It refuses the verbs that sign in, install, update or rewrite harness
   settings, every `hooks` verb except `hooks ignore-value` (which writes only the project's
   own `.impeccable/config.json`), and `doctor --fix`.
 - `scripts/impeccable.cmd`: replaced by a stub. Nassaj does not run on Windows.
-- `reference/routing.md`, `reference/doctor.md`, `reference/hooks.md`: one sentence each
-  that pointed at a package runner or a download, reworded for the pinned offline copy.
+- `reference/routing.md`, `reference/doctor.md`, `reference/hooks.md`, `reference/new-work.md`,
+  `reference/new-work-world.md`: one passage each that pointed at a package runner, a download
+  or the network, reworded for the pinned offline copy.
 - `NOTICE.md`: this file, added.
 
 ## Upstream NOTICE.md (verbatim, from the tag)

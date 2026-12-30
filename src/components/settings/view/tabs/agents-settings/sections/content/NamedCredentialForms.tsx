@@ -18,13 +18,14 @@ type FormShellProps = {
   error: string | null;
   saving: boolean;
   canSave: boolean;
+  submitLabel?: string;
   onSubmit: () => void;
   onCancel: () => void;
   children: ReactNode;
 };
 
 /** Fields over Save and Cancel; Escape cancels the form and leaves Settings open. */
-function FormShell({ label, error, saving, canSave, onSubmit, onCancel, children }: FormShellProps) {
+function FormShell({ label, error, saving, canSave, submitLabel, onSubmit, onCancel, children }: FormShellProps) {
   const { t } = useTranslation('settings');
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -42,7 +43,7 @@ function FormShell({ label, error, saving, canSave, onSubmit, onCancel, children
       <div className="flex flex-wrap gap-2">
         <Button data-keep-fill type="submit" size="sm" className={TOUCH_TARGET} disabled={!canSave || saving}>
           {saving && <Loader2 className="animate-spin" aria-hidden="true" />}
-          {t('credentialGrants.named.save')}
+          {submitLabel ?? t('credentialGrants.named.save')}
         </Button>
         <Button type="button" size="sm" variant="ghost" className={TOUCH_TARGET} onClick={onCancel}>
           {t('credentialGrants.named.cancel')}
@@ -75,7 +76,7 @@ function NameField({ value, onChange, hint, inputRef }: {
       {({ id, hintId }) => (
         <Input
           ref={inputRef} id={id} type="text" value={value} maxLength={NAME_MAX} aria-describedby={hintId}
-          className={TOUCH_TARGET} onChange={(event) => onChange(event.target.value)}
+          className={`${TOUCH_TARGET} max-md:text-base`} onChange={(event) => onChange(event.target.value)}
         />
       )}
     </Field>
@@ -124,6 +125,20 @@ export function AddKeyForm({ onSave, ...shell }: FormProps & { onSave: (name: st
     >
       <NameField value={name} onChange={setName} hint={t('credentialGrants.named.nameHint')} inputRef={nameRef} />
       <KeyField inputRef={key.ref} onFilled={key.setFilled} />
+    </FormShell>
+  );
+}
+
+/** The optional account name is all the device flow needs from this form. */
+export function AddSubscriptionForm({ onSave, ...shell }: FormProps & { onSave: (name: string) => void }) {
+  const { t } = useTranslation('settings');
+  const [name, setName] = useState('');
+  const nameRef = useRef<HTMLInputElement>(null);
+  useFocusOnMount(nameRef);
+  return (
+    <FormShell {...shell} label={t('credentialGrants.named.addSubscription')} canSave
+      submitLabel={t('credentialGrants.named.signIn')} onSubmit={() => onSave(name.trim())}>
+      <NameField value={name} onChange={setName} hint={t('credentialGrants.named.nameHint')} inputRef={nameRef} />
     </FormShell>
   );
 }

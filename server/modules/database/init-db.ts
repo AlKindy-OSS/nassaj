@@ -46,6 +46,7 @@ import { migrateReminders } from './reminders.migration.js';
 import { migrateSsoLinkedSessions } from './sso-linked-sessions.migration.js';
 import { migratePeerMessages } from './peer-messages.migration.js';
 import { migratePeerHolds } from './peer-holds.migration.js';
+import { migrateSessionCreation } from './session-creation.migration.js';
 import { migrateSessionContentPurge } from './session-purge.migration.js';
 import { evaluateHardDeleteReadiness, startSessionPurgeSweepScheduler } from './session-row-deletion.js';
 import { migrateApiKeyGenerationDecoupling } from './api-key-generation-decoupling.migration.js';
@@ -126,6 +127,7 @@ export const initializeAdmittedDatabase = (db: ReturnType<typeof getConnection>,
     migratePeerMessages(db);
     // ADR-219 P2a-min (T-2074): cross-member holds (new table + guarded hold_id column).
     migratePeerHolds(db);
+    migrateSessionCreation(db);
     // ADR-241 (B-1880): the absence grace queue and four purge lookup indexes (additive).
     migrateSessionContentPurge(db);
     // ADR-240 D1 (B-1881): the forward snapshot still carries the three API-key
@@ -216,6 +218,7 @@ const runSecondaryMigrations = (db: ReturnType<typeof getConnection>, freshInsta
     migratePeerMessages(db);
     // ADR-219 P2a-min (T-2074): cross-member holds (idempotent).
     migratePeerHolds(db);
+    migrateSessionCreation(db);
     // ADR-241 (B-1880): absence grace queue + purge lookup indexes (idempotent).
     migrateSessionContentPurge(db);
     migrateConnectorAuthSchema(db);

@@ -21,6 +21,8 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { vendorForSlot } from '../../shared/vendors';
+
 const root = path.resolve(__dirname, '../..');
 const localesDir = path.join(root, 'src/i18n/locales');
 type Tree = { [key: string]: string | Tree };
@@ -127,5 +129,18 @@ describe('keys of the removed placement UI', () => {
   it('are no longer referenced by the code', () => {
     const used = REMOVED.filter((key) => SOURCE.includes(`'${key}`) || SOURCE.includes(`"${key}`));
     expect(used).toEqual([]);
+  });
+});
+
+describe('standalone agent retirement', () => {
+  it.each(['ar', 'en'])('keeps only the active Kimi and Qwen uses in %s', (locale) => {
+    const settings = loadSettings(locale);
+    expect(settings).not.toHaveProperty('engines.cell.kimiGlm');
+    expect(settings).not.toHaveProperty('vendors.consumer.kimiBody');
+    expect(settings).not.toHaveProperty('vendors.consumer.qwenBody');
+    expect(settings).toHaveProperty('vendors.consumer.kimiEngineOnClaude', expect.stringContaining('Kimi'));
+    const plan = vendorForSlot('qwen')?.consumers.find(({ body }) => body === 'opencode');
+    expect(plan?.labelKey).toBe('vendors.consumer.qwenPlanOnOpenCode');
+    expect(settings).toHaveProperty('vendors.consumer.qwenPlanOnOpenCode', 'OpenCode · qwen-plan');
   });
 });

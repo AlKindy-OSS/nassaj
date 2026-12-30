@@ -41,9 +41,10 @@ import {
   type StoredHarnessAvailability,
 } from '../../../shared/harness-availability.contract.js';
 import { isProviderGloballyDisabled } from '../../../shared/disabledProviders.js';
-import { declaredCapabilitiesOf } from '../../../shared/harness-capabilities.contract.js';
+import { declaredCapabilitiesOf, HARNESS_CAPABILITIES } from '../../../shared/harness-capabilities.contract.js';
 import { isRetiredProvider } from '../../../shared/retiredProviders.js';
 import { platformSupports } from '../../platform/capabilities.js';
+import { isAgyAcpEnabled } from '../../shared/agy-acp-enabled.js';
 
 function refusalMessage(code: HarnessAvailabilityRefusal['code'], harnessId: string | null): string {
   if (code === HARNESS_NOT_READY_ON_WINDOWS_CODE) return HARNESS_NOT_READY_ON_WINDOWS_MESSAGE;
@@ -112,6 +113,9 @@ function responseOf(stored: StoredHarnessAvailability): HarnessAvailabilityRespo
     default: deriveDefaultHarness(enabled, stored.defaultHarness),
     revision: stored.revision,
     defaultConfirmed: harnessAvailabilityDb.isDefaultConfirmed(),
+    antigravityPermissionModes: isAgyAcpEnabled()
+      ? HARNESS_CAPABILITIES.antigravity.permissionModes
+      : ['bypassPermissions'],
     ...(notReadyOnWindows.length > 0 ? { notReadyOnWindows } : {}),
   };
 }

@@ -670,10 +670,10 @@ export const api = {
   // a key travels one way (setSecret) and no answer ever carries one.
   credentials: {
     overview: () => authenticatedFetch('/api/credentials'),
-    create: ({ unit, displayName }) =>
+    create: ({ unit, displayName, kind = 'api_key' }) =>
       authenticatedFetch('/api/credentials', {
         method: 'POST',
-        body: JSON.stringify({ unit, kind: 'api_key', ...(displayName ? { displayName } : {}) }),
+        body: JSON.stringify({ unit, kind, ...(displayName ? { displayName } : {}) }),
       }),
     rename: (id, displayName) =>
       authenticatedFetch(`/api/credentials/${encodeURIComponent(id)}`, {

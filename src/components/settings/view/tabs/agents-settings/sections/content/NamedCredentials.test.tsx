@@ -179,6 +179,15 @@ describe('keys left from before the feature was turned off', () => {
     expect(screen.queryByRole('button', { name: 'Delete Work key' })).toBeNull();
   });
 
+  it('identifies a saved subscription before deletion even when the feature is off', async () => {
+    const subscription = { id: WORK, unit: 'codex', kind: 'subscription', label: 'Work' };
+    await mount({ ...OFF, removable: [subscription, left[1]] }, { agent: 'codex' });
+    expect(screen.getByText('Extra accounts saved earlier')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Work' }));
+    expect(screen.getByRole('alertdialog').textContent).toContain('removes the subscription from Nassaj');
+    expect(api.credentials.remove).not.toHaveBeenCalled();
+  });
+
   it('a refusal is explained beside the key', async () => {
     await mount({ ...OFF, removable: left });
     api.credentials.remove.mockResolvedValue(refused(429, 'CREDENTIAL_RATE_LIMITED'));

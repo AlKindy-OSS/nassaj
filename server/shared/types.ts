@@ -736,7 +736,7 @@ export type ProviderSkill = {
  * `nassaj-shared`   — nassaj's portable skills materialized into a Codex home
  *                     (ADR-202), owned per `<CODEX_HOME>/skills/.nassaj-sync-state.json`.
  * `operator-shared` — the operator-global library every member reads (Claude
- *                     `~/.claude/skills`, a Qwen skills root linked to the operator's).
+ *                     `~/.claude/skills`).
  *                     A display tag: per-skill `readOnly` decides deletability.
  */
 export type ProviderSkillOrigin = 'nassaj-shared' | 'operator-shared';
@@ -1335,7 +1335,7 @@ export type ProviderQuotaWindows = {
  * flag must survive the wire.
  */
 export type ProviderBillingCycle = {
-  /** Harness provider id: claude, codex, opencode, kimi, glm, hermes… */
+  /** Billing provider id, including hosted vendor keys. */
   provider: string;
   displayName: string;
   plan: string | null;

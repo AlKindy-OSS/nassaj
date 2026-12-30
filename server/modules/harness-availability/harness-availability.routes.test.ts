@@ -45,6 +45,7 @@ let owner: TestUser;
 let member: TestUser;
 let makeUser: (name: string, role: 'owner' | 'user') => TestUser;
 const broadcasts: number[] = [];
+const originalAcpSetting = process.env.NASSAJ_AGY_ACP;
 
 async function call(method: 'GET' | 'PUT', user: TestUser | null, body?: unknown) {
   currentUser = user;
@@ -74,6 +75,7 @@ function disableBody(id: BodyAxisId, revision = 0) {
 }
 
 before(async () => {
+  delete process.env.NASSAJ_AGY_ACP;
   closeConnection();
   dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ha-routes-db-'));
   process.env.DATABASE_PATH = path.join(dbDir, 'db.sqlite');
@@ -97,12 +99,14 @@ before(async () => {
 });
 
 afterEach(() => {
+  delete process.env.NASSAJ_AGY_ACP;
   getConnection().prepare("DELETE FROM app_config WHERE key LIKE 'harness_availability.%'").run();
   getConnection().prepare("DELETE FROM audit_log WHERE action = 'harness_availability_changed'").run();
   broadcasts.length = 0;
 });
 
 after(async () => {
+  if (originalAcpSetting !== undefined) process.env.NASSAJ_AGY_ACP = originalAcpSetting;
   await new Promise<void>((resolve) => server.close(() => resolve()));
   closeConnection();
   fs.rmSync(dbDir, { recursive: true, force: true });
@@ -114,15 +118,32 @@ test('no row: every toggleable harness is enabled, revision 0, the same answer f
   assert.equal(ownerView.status, 200);
   assert.deepEqual(ownerView.json, {
     enabled: [...OWNER_TOGGLEABLE_HARNESS_IDS], default: UNSET_DEFAULT, revision: 0, defaultConfirmed: false,
+    antigravityPermissionModes: ['bypassPermissions'],
   });
   assert.deepEqual(memberView.json, ownerView.json);
   for (const id of OWNER_TOGGLEABLE_HARNESS_IDS) assert.equal(availabilityRefusal(id), null, id);
+});
+
+test('T-1006: members see only the permission modes supported by the current Antigravity transport', async () => {
+  const selectable = ['default', 'acceptEdits', 'bypassPermissions', 'plan'];
+  for (const value of ['1', 'TRUE', ' On ', 'yes', '0', 'false', 'unknown-setting']) {
+    process.env.NASSAJ_AGY_ACP = value;
+    const response = await call('GET', member);
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.json, {
+      enabled: [...OWNER_TOGGLEABLE_HARNESS_IDS], default: UNSET_DEFAULT, revision: 0, defaultConfirmed: false,
+      antigravityPermissionModes: ['0', 'false', 'unknown-setting'].includes(value) ? ['bypassPermissions'] : selectable,
+    });
+  }
+  assert.deepEqual(auditRows(), []);
+  assert.deepEqual(broadcasts, []);
 });
 
 for (const id of OWNER_TOGGLEABLE_HARNESS_IDS) {
   test(`owner turns ${id} off: refused for launches, audited once, broadcast by revision only`, async () => {
     const saved = await call('PUT', owner, disableBody(id));
     assert.equal(saved.status, 200, JSON.stringify(saved.json));
+    assert.deepEqual(saved.json.antigravityPermissionModes, ['bypassPermissions']);
     assert.equal(saved.json.revision, 1);
     assert.ok(!saved.json.enabled.includes(id));
     assert.notEqual(saved.json.default, id);
@@ -183,10 +204,16 @@ test('a stored row that breaks last_enabled reads as corrupt', () => {
 
 test('B3: a stale revision answers 409 with the current state and changes nothing', async () => {
   const [first, second] = OWNER_TOGGLEABLE_HARNESS_IDS.slice(1);
-  assert.equal((await call('PUT', owner, { disabled: [first], defaultHarness: null, revision: 0 })).status, 200);
+  process.env.NASSAJ_AGY_ACP = '1';
+  const saved = await call('PUT', owner, { disabled: [first], defaultHarness: null, revision: 0 });
+  assert.equal(saved.status, 200);
+  assert.ok(!('antigravityPermissionModes' in JSON.parse(readStoredRow())));
+  process.env.NASSAJ_AGY_ACP = '0';
   const stale = await call('PUT', owner, { disabled: [second], defaultHarness: null, revision: 0 });
   assert.equal(stale.status, 409);
   assert.equal(stale.json.code, 'harness_availability_conflict');
+  assert.deepEqual(stale.json.antigravityPermissionModes, ['bypassPermissions']);
+  assert.deepEqual(saved.json.antigravityPermissionModes, ['default', 'acceptEdits', 'bypassPermissions', 'plan']);
   assert.equal(stale.json.revision, 1);
   assert.ok(!stale.json.enabled.includes(first));
   assert.equal(auditRows().length, 1);
@@ -223,6 +250,7 @@ test('strict body: unknown keys, unknown ids and bad revisions are malformed', a
   const strictOwner = makeUser('ha_strict_owner', 'owner');
   for (const body of [
     { disabled: [], defaultHarness: null, revision: 0, extra: 1 },
+    { disabled: [], defaultHarness: null, revision: 0, antigravityPermissionModes: ['bypassPermissions'] },
     { disabled: ['nope'], defaultHarness: null, revision: 0 },
     { disabled: [], defaultHarness: null, revision: -1 },
     { disabled: [], defaultHarness: null },

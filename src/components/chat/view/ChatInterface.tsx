@@ -20,6 +20,7 @@ import type { SteerDeliveryStatus, SteerFileUpload } from '../../../../shared/se
 import { useChatProviderState } from '../hooks/useChatProviderState';
 import {
   bumpSessionActivityEpoch,
+  readSessionTurnEpoch,
   resolveScrollResyncRoute,
   shouldClearLoadingAfterRecovery,
   shouldShowManualRefresh,
@@ -180,6 +181,8 @@ function ChatInterface({
   // One fetch per reconnect event; additional events within the same inflight
   // window are no-ops (the fetch already covers them idempotently).
   const reconnectInFlightRef = useRef(false);
+  // The realtime hook below owns both the session list callbacks and pending Workflows.
+  const applySessionIdleRef = useRef<(sessionId: string) => void>(() => {});
   const reconnectControllerRef = useRef<AbortController | null>(null);
   const reconnectSessionRef = useRef(selectedSession?.id);
   reconnectSessionRef.current = selectedSession?.id;
@@ -784,6 +787,7 @@ function ChatInterface({
     turnState: steerTurnState,
     events: steerEvents,
     canSteer,
+    memberSteer,
     sendSteer,
   } = useSessionSteer({
     sessionId: currentSessionId ?? selectedSession?.id ?? null,
@@ -1022,6 +1026,7 @@ function ChatInterface({
     closeCommandModal,
     executingCommand,
     sendError,
+    saveRecovery,
     attachmentSendStatus,
     dismissAttachmentAlerts,
     outboxEntries,
@@ -1059,7 +1064,7 @@ function ChatInterface({
     bufferedAmount,
     connectionEpoch,
     requestSessionStatus,
-    steerContext: { controlEvents, controlFrames, foreignRun: isKnownNonStarter && !ownsRelayedTurn, turnId: steerTurnState?.turnId, connected: isConnected, epoch: reconnectEpoch },
+    steerContext: { controlEvents, controlFrames, memberSteer: ownsRelayedTurn ? null : memberSteer, turnId: steerTurnState?.turnId, connected: isConnected, epoch: reconnectEpoch },
     onSteerTurnEnded: handleSteerTurnEnded,
     onSteerUnproven: handleSteerUnproven,
     steerAvailable: canSteer,
@@ -1236,6 +1241,10 @@ function ChatInterface({
     reconnectInFlightRef.current = true;
     const controller = new AbortController();
     reconnectControllerRef.current = controller;
+    // A local send can precede provider registration while history is merging.
+    // A session-status snapshot alone must still allow a fresh activity check.
+    const turnEpoch = readSessionTurnEpoch(selectedSession.id);
+    const sameTurn = () => readSessionTurnEpoch(selectedSession.id) === turnEpoch;
     const isCurrent = () => !controller.signal.aborted && reconnectSessionRef.current === selectedSession.id;
     try {
       const resolvedProvider = resolveHarness(selectedSession.__provider) as LLMProvider;
@@ -1277,7 +1286,7 @@ function ChatInterface({
         if (!isCurrent()) return;
         await sessionStore.mergeTailFromServer(selectedSession.id, opts);
       }
-      if (!isCurrent()) return;
+      if (!isCurrent() || !sameTurn()) return;
 
       // B-208 (بند 6 + حرج 3): كان المسح غير مشروط ويعتمد على مصادفة أن ترفعه
       // مزامنةُ `processingSessions` مجدداً (وهي أحادية الاتجاه: ترفع ولا
@@ -1287,9 +1296,8 @@ function ChatInterface({
       // نترك المؤشّر كما هو — إنزاله كان يُخفي البطاقة وزر STOP لبقية التشغيل.
       bumpSessionActivityEpoch(selectedSession.id);
       const outcome = await probeSessionActivity(selectedSession.id);
-      if (isCurrent() && shouldClearLoadingAfterRecovery(outcome)) {
-        setIsLoading(false);
-        setCanAbortSession(false);
+      if (isCurrent() && sameTurn() && shouldClearLoadingAfterRecovery(outcome)) {
+        applySessionIdleRef.current(selectedSession.id);
       }
     } finally {
       if (reconnectControllerRef.current === controller) {
@@ -1307,8 +1315,6 @@ function ChatInterface({
     selectedSession,
     sessionStore,
     sendMessage,
-    setIsLoading,
-    setCanAbortSession,
     probeSessionActivity,
     recoverHistoryNow,
   ]);
@@ -1342,6 +1348,7 @@ function ChatInterface({
   const {
     requestStreamGapRecovery: resumeStreamRecovery,
     forgetPendingWorkflows: forgetPendingWorkflowsImpl,
+    applySessionIdle,
   } = useChatRealtimeHandlers({
     latestMessage,
     reconnectEpoch,
@@ -1377,7 +1384,8 @@ function ChatInterface({
 
   useEffect(() => {
     forgetPendingWorkflowsRef.current = forgetPendingWorkflowsImpl;
-  }, [forgetPendingWorkflowsImpl]);
+    applySessionIdleRef.current = applySessionIdle;
+  }, [applySessionIdle, forgetPendingWorkflowsImpl]);
 
   // T-1904 e2e (BLOCKER) — Esc يوقف الدور فقط حين يُعرَف صراحةً أن المستخدم
   // الحالي هو البادئ (أو صاحب جلسة يعمل فيها دورٌ مُرحَّل، `mayStopTurn`، فشلٌ مغلَق — انظر تعليقه أعلاه). لا
@@ -1854,6 +1862,7 @@ function ChatInterface({
           workflowAgents={observedWorkflowAgents}
           sessionAgents={sessionAgents.agents}
           workflowStatus={workflowStripStatus}
+          isViewerOfOthersRun={isViewerOfOthersRun}
           viewerStarterName={viewerStarterName}
           steerable={canSteer}
           runActiveOverride={isRunActiveForViewer && !isLoading}
@@ -1944,6 +1953,7 @@ function ChatInterface({
           enterSends={enterSends}
           isWsConnected={isConnected}
           executingCommand={executingCommand}
+          saveRecovery={saveRecovery}
           sendError={sendError ?? serverError ?? (hasModelChangeFailed ? t('modelChange.failed') : null)}
           attachmentSendStatus={attachmentSendStatus}
           onDismissAttachmentAlerts={dismissAttachmentAlerts}

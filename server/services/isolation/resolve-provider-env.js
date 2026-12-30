@@ -61,6 +61,7 @@
 
 import path from 'path';
 
+import { PROVIDER_REMOVED_CODE, PROVIDER_REMOVED_MESSAGE } from '../../../shared/retiredProviders.js';
 import { requirePlatformCapability } from '../../platform/capabilities.js';
 import { HARNESS_UPDATER_OFF_ENV } from '../../shared/harness-updater-switches.js';
 import { AppError } from '../../shared/utils.js';
@@ -105,7 +106,7 @@ export { INHERITED_CREDENTIAL_ENV };
  * OPERATOR's tree. They are removed for every actor.
  * @type {ReadonlySet<string>}
  */
-const HOME_STEERED_PROVIDERS = new Set(['agy', 'qwen', 'dsh']);
+const HOME_STEERED_PROVIDERS = new Set(['agy', 'dsh']);
 const XDG_BASE_DIRS = Object.freeze(['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']);
 
 /**
@@ -145,6 +146,10 @@ function resolveIsolatedProviderEnv(actor, provider, baseEnv, mode, credential) 
   // ADR-152 A1 §3.4: the actor check comes first; a missing actor throws before
   // any environment exists.
   const normalized = normalizeCredentialActor(actor);
+  // A personal plan key is never a spawn target, including for system probes.
+  if (provider === 'qwen') {
+    throw new AppError(PROVIDER_REMOVED_MESSAGE, { code: PROVIDER_REMOVED_CODE, statusCode: 400 });
+  }
   const env = { ...baseEnv };
   // ADR-152 A1 §3.5: no inherited credential survives into any child.
   for (const name of INHERITED_CREDENTIAL_ENV) delete env[name];
@@ -261,8 +266,8 @@ function resolveIsolatedProviderEnv(actor, provider, baseEnv, mode, credential) 
       // the GOVERNED CARRIER shape (mode==='agent'), opencode runs the custom
       // `glm` provider (Anthropic-wire → api.z.ai). Gate OCC-2 confirmed that
       // @ai-sdk/anthropic inside opencode READS ANTHROPIC_API_KEY/ANTHROPIC_BASE_URL
-      // from the environment whenever its explicit options are absent — exactly
-      // the kimi-native hazard (§2). So a leaked operator CLAUDE_CODE_OAUTH_TOKEN
+      // from the environment whenever its explicit options are absent.
+      // A leaked operator CLAUDE_CODE_OAUTH_TOKEN
       // or ANTHROPIC_BASE_URL could route the carrier through the owner's Claude
       // subscription (IRON RULE / ToS). Apply the shared SL-3 sanitizer as the
       // LAST step — ONLY in carrier (agent) mode. The GLM key lives in the
@@ -272,16 +277,6 @@ function resolveIsolatedProviderEnv(actor, provider, baseEnv, mode, credential) 
       if (mode === 'agent') {
         return sanitizeVendorAgentEnv(env);
       }
-      return env;
-    }
-    case 'qwen': {
-      // ADR-101/T-1374: Qwen Code keeps user state under ~/.qwen. Its package is
-      // not installed on this host, so no dedicated QWEN_* variable has been
-      // measured. HOME is the fail-closed isolation primitive: it moves the
-      // entire user tree without relying on an assumed vendor-specific knob.
-      // Credential injection is intentionally absent; the future launcher must
-      // consume the personal `sk-sp-*` slot through its measured auth contract.
-      env.HOME = homeRoot();
       return env;
     }
     case 'dsh': {
@@ -357,7 +352,6 @@ function systemActorEnv(provider, env, mode) {
       env.CODEX_HOME = path.join(root, '.codex');
       return env;
     case 'agy':
-    case 'qwen':
     case 'dsh':
       env.HOME = root;
       return env;

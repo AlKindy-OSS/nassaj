@@ -145,10 +145,7 @@ describe('credential kind', () => {
     //
     // B-372 — the assertion used to demand `api_key` exactly, which asks the
     // WRONG question of the WRONG field. `credential` describes the vendor as a
-    // whole, and a vendor can serve both axes by different means: Moonshot's
-    // BODY has a real subscription path (Kimi Code OAuth, its own base URL and
-    // quota pool — ADR-062 §4.6) while its ENGINE takes only a key. `both` is
-    // therefore true, and the old form made truthfulness a test failure.
+    // whole. A vendor supporting both methods can still provide an API key.
     //
     // What the engine seam actually requires is that a key path EXIST. A vendor
     // that is subscription-ONLY has nothing to inject — that is the real defect

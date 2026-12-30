@@ -188,6 +188,19 @@ test('npx in the two upstream launchers Nassaj replaces is ignored; anywhere els
   assert.equal(elsewhere.recommendation, 'never');
 });
 
+test('a licence that differs only in line endings is unchanged; any other byte still flags', async () => {
+  const crlf = LICENSE.replaceAll('\n', '\r\n');
+  const facts = await review(fakeSource({ license: crlf, engineLicense: crlf }));
+  assert.equal(facts.licenseChanged, false);
+  assert.notEqual(facts.engineLicense.x64.sha256, facts.engineLicense.x64.previousSha256);
+  assert.deepEqual(facts.redFlags, []);
+  assert.equal(facts.recommendation, 'eligible');
+  for (const text of [`${crlf}Extra term.\r\n`, LICENSE.replace('2.0', '2.1'), LICENSE.replace('Apache', 'Apa\rche'), '']) {
+    const changed = await review(fakeSource({ engineLicense: text }));
+    assert.deepEqual(changed.redFlags.map(item => item.code), ['engine_license_change', 'engine_license_change']);
+  }
+});
+
 test('H1: the engine licence facts name the declared licence and the tarball LICENSE sha256', async () => {
   const facts = await review(fakeSource());
   const sha256 = createHash('sha256').update(LICENSE).digest('hex');
@@ -211,7 +224,7 @@ test('the current pin must agree with NOTICE.md and package.json', () => {
 
 test('the shipped repo pin is consistent and fresh enough today', () => {
   const pin = readDesignSkillPin(path.resolve(import.meta.dirname, '..'));
-  assert.equal(pin.skillTag, 'skill-v4.13.7');
+  assert.match(pin.skillTag, /^skill-v\d+\.\d+\.\d+$/);
   assert.equal(designSkillPinWarning(pin, Date.parse(`${pin.reviewedAt}T00:00:00Z`)), null);
 });
 

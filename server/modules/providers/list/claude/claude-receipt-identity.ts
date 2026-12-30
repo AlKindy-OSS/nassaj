@@ -102,18 +102,19 @@ export function isTrustedClaudeActivity(raw: ObjectRow): boolean {
     && assistant.model.length > 0 && !assistant.model.startsWith('<') && assistant.error == null;
 }
 
-/** Observe ALL raw records before session/role filtering; ambiguity or bounds disable correlation. */
+/**
+ * Observe ALL raw records before session/role filtering; ambiguity disables correlation.
+ * No size cap here (B-2293): the reader already holds every record, and a cap left each
+ * prompt of a long chat unpaired, so it showed twice. Bounded reads are capped by their lease.
+ */
 export function createClaudeRawIdentityCollector(sessionId: string) {
   const counts = new Map<string, number>();
   const candidates = new Map<string, ObjectRow>();
-  let totalBytes = 0, records = 0, invalid = false;
+  let invalid = false;
   return {
-    observe(raw: ObjectRow, bytes: number) {
-      totalBytes += bytes; records++;
-      if (records > 100000 || totalBytes > 32 * MAX_BYTES) { invalid = true; candidates.clear(); counts.clear(); }
+    observe(raw: ObjectRow) {
       if (invalid || !raw || typeof raw.uuid !== 'string' || !UUID.test(raw.uuid)) return;
       counts.set(raw.uuid, (counts.get(raw.uuid) ?? 0) + 1);
-      if (counts.size > 10000) { invalid = true; candidates.clear(); counts.clear(); return; }
       if (raw.type !== 'user' || raw.sessionId !== sessionId || raw.message?.role !== 'user'
         || raw.isSidechain === true || raw.isMeta === true || raw.isSynthetic === true
         || raw.isCompactSummary === true || raw.isReplay === true || raw.shouldQuery === false
@@ -124,7 +125,7 @@ export function createClaudeRawIdentityCollector(sessionId: string) {
         || !claudeTextPayloadHash(raw.message.content)) return;
       candidates.set(raw.uuid, raw);
     },
-    reject() { invalid = true; candidates.clear(); },
+    reject() { invalid = true; candidates.clear(); counts.clear(); },
     attach(result: FetchHistoryResult, normalize: (raw: unknown) => NormalizedMessage[]) {
       const rows: NativeReceipt[] = [];
       if (!invalid) for (const [uuid, raw] of candidates) {
@@ -178,13 +179,23 @@ export function projectClaudeHistoryReceipts(result: FetchHistoryResult, session
   if (requester === null || !histories.has(result)) return clone;
   let receipts: ReturnType<typeof read>;
   try { receipts = read(requester, sessionId, lease); } catch { return clone; }
+  const natives = histories.get(result) ?? [];
+  lease?.charge('comparisons', receipts.length + clone.messages.length + natives.length);
+  const receiptsByUuid = new Map<string, ClaudeIdentityRow[]>();
+  for (const row of receipts) {
+    const same = receiptsByUuid.get(row.uuid);
+    if (same) same.push(row); else receiptsByUuid.set(row.uuid, [row]);
+  }
   const messageCounts = new Map<string, number>();
-  for (const message of clone.messages) messageCounts.set(message.id, (messageCounts.get(message.id) ?? 0) + 1);
-  for (const native of histories.get(result) ?? []) {
-    lease?.charge('comparisons', receipts.length + native.messageIds.length * clone.messages.length);
-    const matches = receipts.filter(row => row.uuid === native.uuid && row.payloadSha256 === native.payloadSha256);
+  const messagesById = new Map<string, NormalizedMessage>();
+  for (const message of clone.messages) {
+    messageCounts.set(message.id, (messageCounts.get(message.id) ?? 0) + 1);
+    messagesById.set(message.id, message);
+  }
+  for (const native of natives) {
+    const matches = (receiptsByUuid.get(native.uuid) ?? []).filter(row => row.payloadSha256 === native.payloadSha256);
     if (matches.length !== 1) continue;
-    const parts = native.messageIds.map(id => clone.messages.find(message => message.id === id));
+    const parts = native.messageIds.map(id => messagesById.get(id));
     if (parts.some(part => !part || messageCounts.get(part.id) !== 1 || part.role !== 'user'
       || part.kind !== 'text' || part.provider !== 'claude' || part.sessionId !== sessionId)) continue;
     parts[0]!.displayClientMsgId = matches[0].clientMsgId;

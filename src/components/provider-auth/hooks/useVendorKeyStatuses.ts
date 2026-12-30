@@ -17,8 +17,7 @@ import {
  * body card and drives no Claude engine): its personal Coding Plan key still
  * gates a real picker group — the `qwen-plan/*` models under the OpenCode
  * carrier (owner decision 2026-09-28). It is queried the same way, by the same
- * `/api/providers/:provider/api-key` status endpoint the Qwen body already
- * answers.
+ * `/api/providers/:provider/api-key` status endpoint for its key slot.
  */
 const QUERYABLE_VENDOR_PROVIDERS: readonly (VendorProvider | 'qwen')[] = Array.from(
   new Set<VendorProvider | 'qwen'>([...ENABLED_VENDOR_PROVIDERS, ...ENGINE_VENDOR_PROVIDERS, 'qwen']),

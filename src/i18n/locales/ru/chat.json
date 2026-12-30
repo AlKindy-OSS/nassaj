@@ -285,6 +285,9 @@
       "ctrlEnter": "Ctrl+Enter для отправки • Shift+Enter для новой строки",
       "enter": "Enter для отправки • Shift+Enter для новой строки"
     },
+    "modeUnavailable": "недоступно",
+    "modeUnconfirmed": "поддержка не подтверждена",
+    "chooseBypass": "Выбрать «Обход разрешений»",
     "clickToChangeMode": "Нажмите для смены режима разрешений (или нажмите Tab в поле ввода)",
     "showAllCommands": "Показать все команды",
     "clearInput": "Очистить ввод",

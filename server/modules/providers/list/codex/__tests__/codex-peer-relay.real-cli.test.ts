@@ -45,7 +45,9 @@ const SKIP = process.env.NASSAJ_TEST_CODEX_REAL !== '1' ? 'opt-in: NASSAJ_TEST_C
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-'));
 const ORIGINAL = { ...process.env };
 const home = path.join(sandbox, 'home');
-const cwd = path.join(sandbox, 'project');
+// Bound the project-role scan at the synthetic HOME. Otherwise a project-local
+// TMPDIR can inherit the host's .codex/agents and prevent the F2 child from starting.
+const cwd = path.join(home, 'project');
 const seenByStdio = path.join(sandbox, 'private-server-saw.jsonl');
 
 /** Scan at spawn. Keep only observations and a digest for comparing SDK grants. */

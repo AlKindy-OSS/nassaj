@@ -8,6 +8,7 @@ import { countPendingServerActions, useServerActions } from '../../../hooks/useS
 import { useUiPreferences } from '../../../hooks/useUiPreferences';
 import { useSidebarController } from '../hooks/useSidebarController';
 import { usePaletteOps } from '../../../contexts/PaletteOpsContext';
+import { useUpdateWait } from '../../version-upgrade/useUpdateWait';
 import type { LLMProvider } from '../../../types/app';
 import type { SidebarProps } from '../types/types';
 import { SidebarSessionExtrasProvider } from '../context/SidebarSessionExtrasContext';
@@ -80,10 +81,12 @@ function Sidebar({
   );
   const updatePrepared = updatePreparedFromHealth
     || isUpdatePrepared(preparedSignals, queuedRestartBuildIds);
-  const updateAvailable = updateAvailableFromHealth || updatePrepared;
+  // B-2284: the queued restart is the owner's sign that a prepared update waits; the job says for what.
+  const updateWait = useUpdateWait(actionUser?.role === 'owner' && queuedRestartBuildIds.length > 0);
+  const updateAvailable = updateAvailableFromHealth || updatePrepared || updateWait !== null;
   // ADR-207: a staged build awaiting activation is the stronger news; the
   // background-prepared mark applies only to a release not yet started.
-  const prestageReady = prestageReadyFromCheck && !updatePrepared;
+  const prestageReady = prestageReadyFromCheck && !updatePrepared && !updateWait;
   const { preferences, setPreference } = useUiPreferences();
   const { sidebarVisible, showSidebarSearch } = preferences;
   const showScheduledMessages = scheduledMessagesEnabled && !preferences.hideSchedulingTools;
@@ -327,6 +330,7 @@ function Sidebar({
           terminalsActive={activeSection === 'terminals'}
           updateAvailable={updateAvailable}
           updatePrepared={updatePrepared}
+          updateWait={updateWait}
           prestageReady={prestageReady}
           restartRequired={restartRequired}
           pendingActionsCount={countPendingServerActions(actions)}
@@ -380,6 +384,7 @@ function Sidebar({
             onProjectSelect={handleProjectSelect}
             updateAvailable={updateAvailable}
             updatePrepared={updatePrepared}
+            updateWait={updateWait}
             prestageReady={prestageReady}
             degradedReason={degradedReason}
             restartRequired={restartRequired}

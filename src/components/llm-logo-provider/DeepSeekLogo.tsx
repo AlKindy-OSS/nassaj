@@ -5,7 +5,7 @@ import { useTheme } from '../../contexts/ThemeContext';
  * github.com/deepseek-ai/DeepSeek-V2/blob/main/figures/logo.svg
  * (the whale/D glyph, geometry unaltered; colour swapped to white in dark mode).
  *
- * Same nominative-use rationale as CodexLogo, CursorLogo and QwenLogo:
+ * Same nominative-use rationale as CodexLogo:
  * this identifies the provider whose surface the tile selects — no mark is
  * recoloured beyond the light/dark swap, cropped, or composed into nassaj's
  * own identity.

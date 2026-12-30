@@ -58,7 +58,8 @@ test('file locks, harness updates and HOME-steered harnesses refuse by name', as
         assert.throws(() => acquireHarnessLease('claude', 'job'), /platform_capability_unknown/, 'no caller can forget it');
         assert.ok('lease' in acquireHarnessLease('claude', 'job', 'harness-install'), 'installing works on Windows');
         releaseHarnessLease('claude', 'job');
-        for (const provider of ['agy', 'qwen', 'dsh']) {
+        assert.throws(() => resolveProviderEnv(1, 'qwen', {}), { code: 'provider_removed' });
+        for (const provider of ['agy', 'dsh']) {
             assert.throws(() => resolveProviderEnv(1, provider, {}), /platform_feature_unsupported: harness-home-isolation/, provider);
         }
     });

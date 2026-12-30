@@ -201,6 +201,8 @@
     "escape": "Esci (Escape)",
     "tab": "Tabulazione (Tab)",
     "shiftTab": "Shift+Tab",
+    "arrowLeft": "Freccia sinistra",
+    "arrowRight": "Freccia destra",
     "arrowUp": "Freccia su",
     "arrowDown": "Freccia giù",
     "scrollDown": "Scorri giù",
@@ -1223,6 +1225,20 @@
     "pendingLink": "Collegamento non completato",
     "added": "Piattaforme aggiunte"
   },
+  "providerLogin": {
+    "action": {
+      "copyCode": "Copia codice",
+      "copied": "Copiato",
+      "codeCopyFailed": "Copia non riuscita. Seleziona il codice e copialo manualmente.",
+      "openLink": "Apri link"
+    },
+    "status": {
+      "replaced": "È iniziato un nuovo tentativo di accesso. Continua nella nuova finestra."
+    },
+    "deviceAuth": {
+      "title": "Autorizzazione del dispositivo"
+    }
+  },
   "credentialGrants": {
     "heading": "Condivisione dell'account",
     "given": {
@@ -1369,11 +1385,25 @@
       "vendorHeading": "Chiavi aggiuntive per fornitore",
       "vendorIntro": "La chiave selezionata serve per il tuo lavoro con quel fornitore. Una chiave condivisa con te si usa solo per le attività delegate al fornitore; le tue conversazioni sui suoi modelli usano le tue chiavi.",
       "vendorInUse": "Le attività delegate a questo fornitore usano la chiave di {{owner}}: utilizzo e limiti sono suoi.",
-      "extraInUse": "Le nuove conversazioni usano {{name}}. L'utilizzo di questa chiave non è mostrato qui.",
+      "addSubscription": "Aggiungi un abbonamento",
+      "signIn": "Accedi",
+      "deviceInstructions": "Apri il link nel browser e inserisci il codice dispositivo mostrato qui sotto. Se necessario, abilita l’autorizzazione con codice dispositivo per Codex nelle impostazioni di sicurezza di ChatGPT.",
+      "waitForSignIn": "In attesa dell’accesso nel browser…",
+      "enableKeyboard": "Attiva tastiera",
+      "loginSaveFailed": "Impossibile salvare questo accesso. Riprova.",
+      "signInAgain": "Accedi di nuovo",
+      "accountLimit": "Hai raggiunto il limite di account. Elimina un account aggiuntivo per aggiungerne un altro.",
+      "deleteSubscriptionBody": "L’abbonamento verrà scollegato da Nassaj. Le persone con cui lo hai condiviso perderanno subito l’accesso. L’operazione è irreversibile.",
+      "extraInUse": "Le nuove conversazioni usano {{name}}. L’utilizzo di questo account non è mostrato qui.",
       "deleteAnywayTitle": "Eliminare comunque {{name}}?",
       "deleteAnywayBody": "Nassaj non può confermare che la chiave in questo account sia quella salvata. Potrebbe essere stata modificata fuori da Nassaj. Se continui, viene eliminata anche quella chiave e l'operazione non si può annullare.",
       "deleteAnyway": "Elimina comunque",
       "deleteNamed": "Elimina {{name}}",
+      "leftoverAccounts": {
+        "title": "Account aggiuntivi salvati in precedenza",
+        "intro": "Gli account aggiuntivi sono disattivati su questo server. Puoi ancora eliminarli.",
+        "none": "Non ci sono più account salvati qui."
+      },
       "leftover": {
         "title": "Chiavi aggiuntive salvate in precedenza",
         "intro": "Le chiavi aggiuntive sono disattivate su questo server, quindi queste non vengono usate. Puoi eliminarle.",

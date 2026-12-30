@@ -18,6 +18,11 @@ const net = vi.hoisted(() => ({
   delivered: new Set<string>(),
   uploadHangs: false,
   saveHangs: false,
+  saveFails: false,
+  /** Holds the local save open until the test ends it. */
+  saveGate: null as Promise<void> | null,
+  saves: [] as string[],
+  uploads: 0,
   receiptHangs: false,
   imageData: 'AAAA',
   lookups: 0,
@@ -27,7 +32,10 @@ const auth = vi.hoisted(() => ({ value: { token: 'test-token', user: { id: 1, us
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
-vi.mock('../../auth/context/AuthContext', () => ({ useAuth: () => auth.value }));
+vi.mock('../../auth/context/AuthContext', () => ({
+  useAuth: () => auth.value, useOptionalAuth: () => ({ user: { ...auth.value.user, role: 'owner' } }),
+}));
+vi.mock('../../../hooks/useRawExecConfig', () => ({ useRawExecConfig: () => ({ canUseRaw: true, loading: false }) }));
 vi.mock('react-dropzone', () => ({
   useDropzone: () => ({ getRootProps: () => ({}), getInputProps: () => ({}), isDragActive: false, open: () => {} }),
 }));
@@ -54,6 +62,7 @@ vi.mock('../../../utils/api', async (importOriginal) => ({
       if (net.ledger === 'offline') throw new TypeError('Failed to fetch');
       return { ok: true, status: 200, json: async () => ({ status: net.ledger }) };
     }
+    if (url.includes('/upload-')) net.uploads += 1;
     if (net.uploadHangs && url.includes('/upload-')) {
       return new Promise((_resolve, reject) => {
         init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
@@ -69,13 +78,22 @@ vi.mock('../utils/messageOutbox', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../utils/messageOutbox')>();
   return {
     ...actual,
-    recordOutboxEntryDurably: async (entry: Parameters<typeof actual.recordOutboxEntry>[0]) => (
-      net.saveHangs ? new Promise(() => {}) : actual.recordOutboxEntry(entry)),
+    recordOutboxEntryDurably: async (entry: Parameters<typeof actual.recordOutboxEntry>[0]) => {
+      net.saves.push(entry.id);
+      if (net.saveGate) await net.saveGate;
+      if (net.saveFails) return null;
+      return net.saveHangs ? new Promise(() => {}) : actual.recordOutboxEntry(entry);
+    },
   };
 });
 
 import { useWebSocket, WebSocketProvider } from '../../../contexts/WebSocketContext';
 import { useSessionStore } from '../../../stores/useSessionStore';
+import { setPickedCredential } from '../../credential-switch/credentialTurns';
+import {
+  beginIdentityTransition, cancelIdentityTransition, commitIdentityTransition, stabilizeIdentityBarrier,
+} from '../../auth/accountIdentityBarrier';
+import { purgeAccountIdentityState } from '../../auth/accountIdentityIsolation';
 import { useSessionSteer } from '../../session-steer/useSessionSteer';
 import { resetDraftMemoryForTests, setDraftBlobStore } from '../drafts/draftStore';
 import { clearOutbox, getOutboxSnapshot, outboxRetryMode, setOutboxBlobStore, setOutboxUser } from '../utils/messageOutbox';
@@ -83,6 +101,7 @@ import { clearOutbox, getOutboxSnapshot, outboxRetryMode, setOutboxBlobStore, se
 import { useAutoSteerPrefix } from './useAutoSteerPrefix';
 import { useChatComposerState } from './useChatComposerState';
 import { useChatRealtimeHandlers } from './useChatRealtimeHandlers';
+import { useComposerShellMode, type ComposerShellMode } from './useComposerShellMode';
 
 type Wire = Record<string, any>;
 class FakeWebSocket {
@@ -108,15 +127,17 @@ const fakeEvent = { preventDefault: noop } as any;
 const PROJECT = { projectId: 'p1', name: 'p', path: '/p', fullPath: '/p' };
 let composer: ReturnType<typeof useChatComposerState> & Record<string, any>;
 let store: ReturnType<typeof useSessionStore>;
+let shell: ComposerShellMode;
 let shownErrors: string[] = [];
 let unproven: string[] = [];
+let notices: unknown[] = [];
 let loading = false;
 let setLoading: (loading: boolean) => void;
 
-type PageProps = { sessionId: string | null; provider?: string; busy?: boolean; newSession?: number; wait?: () => Promise<boolean> };
+type PageProps = { sessionId: string | null; provider?: string; readOnly?: boolean; busy?: boolean; newSession?: number; wait?: () => Promise<boolean> };
 
 /** The parts of ChatInterface a send passes through, wired as they are there. */
-function Page({ sessionId, provider = 'claude', busy = false, newSession = 0, wait }: PageProps) {
+function Page({ sessionId, readOnly, provider = 'claude', busy = false, newSession = 0, wait }: PageProps) {
   const socket = useWebSocket();
   store = useSessionStore();
   const [isLoading, setIsLoading] = useState(busy);
@@ -135,7 +156,7 @@ function Page({ sessionId, provider = 'claude', busy = false, newSession = 0, wa
   }, [appendRealtime, provider, sessionId]);
   composer = useChatComposerState({
     newSessionTrigger: newSession, onSteerUnproven: (_text: string, code: string) => { unproven.push(code); },
-    selectedProject: PROJECT, selectedSession, currentSessionId: sessionId,
+    selectedProject: readOnly ? { ...PROJECT, canWrite: false } : PROJECT, selectedSession, currentSessionId: sessionId,
     provider, displayProvider: provider, engineProvider: null, permissionMode: 'default', cyclePermissionMode: noop,
     claudeModel: 'claude', codexModel: 'gpt', isLoading, canAbortSession: isLoading, tokenBudget: null,
     sendMessage: socket.sendMessage, reconnect: socket.reconnect,
@@ -145,7 +166,7 @@ function Page({ sessionId, provider = 'claude', busy = false, newSession = 0, wa
     setPendingPermissionRequests: noop, waitForModelChange: wait,
     steerContext: { controlEvents: socket.controlEvents, controlFrames: socket.controlFrames,
       turnId: steer.turnState?.turnId, connected: socket.isConnected, epoch: socket.reconnectEpoch,
-      foreignRun: steer.turnState != null && !steer.isStarter },
+      memberSteer: steer.memberSteer },
     onSteerSend: async (text: string, images?: unknown[], files?: any[], autoSteer?: true) => {
       const outcome = await steer.sendSteer(text, images, files, autoSteer) as any;
       if (outcome.ok) return true;
@@ -161,6 +182,7 @@ function Page({ sessionId, provider = 'claude', busy = false, newSession = 0, wa
     autoSteerRef: composer.autoSteerRef, steerOptOutRef: composer.steerOptOutRef,
     hasAttachments: composer.attachedImages.length + composer.attachedFiles.length > 0,
     textareaRef: composer.textareaRef } as any);
+  shell = useComposerShellMode({ input: composer.input, onClearInput: composer.handleClearInput });
   const { setInput } = composer;
   // Before B-2278 the page only refilled an empty composer.
   const refill = useCallback((text: string) => { setInput((current) => (current.trim() ? current : text)); }, [setInput]);
@@ -172,7 +194,7 @@ function Page({ sessionId, provider = 'claude', busy = false, newSession = 0, wa
     streamTimerRef: { current: null }, accumulatedStreamRef: { current: new Map() },
     onServerError: (message: string) => { shownErrors.push(message); },
     onRejectedSendRestore: composer.restoreRejectedSend ?? refill, currentUserId: net.userId,
-    onSharedWritingNotice: noop, sessionStore: store,
+    onSharedWritingNotice: (notice: unknown) => { if (typeof notice !== 'function') notices.push(notice); }, sessionStore: store,
   } as any);
   return null;
 }
@@ -196,6 +218,7 @@ function openPage(props: Partial<PageProps> = {}) {
     provider: view.provider ?? 'claude', clientMsgId: normals().at(-1)!.options.clientMsgId, ...extra });
   return {
     show, server, steers, normals, result, busy,
+    unmount: page.unmount,
     remount: () => show({ mount: view.mount + 1 }),
     reload: async () => { page.unmount(); resetDraftMemoryForTests(); return openPage({ ...view }); },
     type: (text: string) => act(async () => { composer.setInput(text); }),
@@ -222,8 +245,13 @@ beforeEach(() => {
   setOutboxUser(1);
   Object.assign(net, { userId: 1, ledger: 'recorded', uploadHangs: false, saveHangs: false, receiptHangs: false, imageData: 'AAAA', lookups: 0 });
   net.delivered.clear();
+  net.saves = [];
+  net.saveFails = false;
+  net.saveGate = null;
+  net.uploads = 0;
   shownErrors = [];
   unproven = [];
+  notices = [];
   auth.value = { token: 'test-token', user: { id: 1, username: 'khalid' } };
 });
 afterEach(() => {
@@ -596,6 +624,247 @@ describe('a message the running reply cannot take yet waits and goes out by itse
   });
 });
 
+/** B-2292: member 2 started the reply; the one writing here is member 1. */
+describe("a message written during another member's reply", () => {
+  const OTHERS = { ...TURN, starterUserId: 2 };
+  const CLOSED = { ...OTHERS, steerable: false, starterSteerable: false };
+  const NOT_ALLOWED = { ...OTHERS, steerable: false };
+  const RUNNING = { type: 'session-status', sessionId: 's1', isProcessing: true };
+  const outcome = (page: ReturnType<typeof openPage>) => [page.steers().length, page.normals().length];
+
+  async function pressedAtTheirStart(props: Partial<PageProps> = {}) {
+    const page = openPage({ busy: true, ...props });
+    await page.type('and the tests');
+    await page.press();
+    return page;
+  }
+  async function refusedByTheirs(extra: Record<string, unknown> = {}) {
+    const page = openPage();
+    await page.type('and the tests');
+    await page.press();
+    await page.busy({ busyBy: 2, phase: 'replying', stuck: false, canStop: false, ...extra });
+    return page;
+  }
+
+  it.each([true, false])('text already in the box is steered on send, at once and once (reply known to run: %s)', async (busy) => {
+    const page = openPage({ busy });
+    await page.type('and the tests');
+    await page.server(OTHERS);
+    expect(composer.input).toBe('and the tests');
+    await page.press();
+    expect(page.steers()).toMatchObject([{ text: 'and the tests', turnId: 't1', autoSteer: true }]);
+    await page.result();
+    await page.server(CLOSED);
+    await page.complete();
+    await page.after(60_000);
+    expect(outcome(page)).toEqual([1, 0]);
+    expect([composer.input, composer.peerSendStatus, composer.sendError]).toEqual(['', null, null]);
+  });
+
+  it('pressed while it is starting, it waits visibly, then is steered once', async () => {
+    const page = await pressedAtTheirStart();
+    expect([composer.peerSendStatus, composer.sendError, ...outcome(page)]).toEqual(['queued', null, 0, 0]);
+    await page.server({ ...CLOSED, turnId: null }); // joined before the reply could take anything
+    expect(composer.peerSendStatus).toBe('queued');
+    await page.server(OTHERS);
+    await page.result();
+    await page.complete();
+    await page.after(60_000);
+    expect(outcome(page)).toEqual([1, 0]);
+    expect([composer.input, composer.peerSendStatus]).toEqual(['', null]);
+  });
+
+  it('pressed while it is starting, and it ends first: it goes out once as his message', async () => {
+    const page = await pressedAtTheirStart();
+    await page.server(CLOSED);
+    await page.complete();
+    await page.after(60_000);
+    expect(page.normals().map((m) => m.command)).toEqual(['and the tests']);
+    expect([composer.input, page.steers().length]).toEqual(['', 0]);
+  });
+
+  it('refused busy by it, the text comes back without a notice and is steered once', async () => {
+    const page = await refusedByTheirs();
+    expect([composer.input, composer.peerSendStatus]).toEqual(['and the tests', 'queued']);
+    expect([notices, shownErrors]).toEqual([[], []]);
+    await page.server(RUNNING, OTHERS);
+    await page.result();
+    await page.complete();
+    await page.after(60_000);
+    expect(outcome(page)).toEqual([1, 1]);
+    expect([composer.input, cards()]).toEqual(['', []]);
+  });
+
+  it('refused busy by it, and it ends first: it goes out once more, under a new id', async () => {
+    const page = await refusedByTheirs();
+    await page.server(RUNNING);
+    await page.complete();
+    await page.after(60_000);
+    expect(page.normals()).toHaveLength(2);
+    expect(page.normals()[1].options.clientMsgId).not.toBe(page.normals()[0].options.clientMsgId);
+    expect([composer.input, page.steers().length]).toEqual(['', 0]);
+  });
+
+  it('refused busy by a stuck reply keeps the notice that can stop it', async () => {
+    const page = await refusedByTheirs({ stuck: true, canStop: true });
+    expect([composer.input, composer.peerSendStatus]).toEqual(['and the tests', null]);
+    expect(notices).toMatchObject([{ kind: 'busy', busyBy: 2, stuck: true }]);
+    expect(outcome(page)).toEqual([0, 1]);
+  });
+
+  it('refused busy while he is known not to be allowed: the notice, and nothing by itself', async () => {
+    const page = openPage();
+    await page.server(NOT_ALLOWED);
+    await page.type('and the tests');
+    await page.press();
+    await page.busy({ busyBy: 2, phase: 'replying' });
+    expect(notices).toMatchObject([{ kind: 'busy', busyBy: 2 }]);
+    await page.complete();
+    await page.after(60_000);
+    expect([composer.input, ...outcome(page)]).toEqual(['and the tests', 0, 1]);
+  });
+
+  it.each([['pressed', pressedAtTheirStart], ['refused busy', refusedByTheirs]] as const)(
+    '%s, and the starter turns out not to allow it: the wait ends and the text stays', async (_how, begin) => {
+      const page = await begin();
+      const sent = page.normals().length;
+      await page.server(RUNNING, NOT_ALLOWED);
+      expect(composer.peerSendStatus).toBe('cancelled');
+      await page.server(CLOSED);
+      await page.complete();
+      await page.after(60_000);
+      expect([composer.input, ...outcome(page)]).toEqual(['and the tests', 0, sent]);
+    });
+
+  it.each([['one after the other', false], ['in one batch', true]] as const)(
+    'not allowed, then steering closes (%s) while the reply still runs: the hint, and nothing by itself', async (_how, batch) => {
+      const page = openPage({ busy: true });
+      await page.type('and the tests');
+      if (batch) await page.server(NOT_ALLOWED, CLOSED);
+      else { await page.server(NOT_ALLOWED); await page.server(CLOSED); }
+      await page.press();
+      expect([composer.peerSendStatus, composer.sendError]).toEqual([null, 'composer.replyInProgress']);
+      await page.complete();
+      await page.after(60_000);
+      expect([composer.input, ...outcome(page)]).toEqual(['and the tests', 0, 0]);
+    });
+
+  it('not allowed, then steering closes, and his message is refused busy: the notice, and nothing by itself', async () => {
+    const page = openPage();
+    await page.server(NOT_ALLOWED, CLOSED);
+    await page.type('and the tests');
+    await page.press();
+    await page.busy({ busyBy: 2, phase: 'replying' });
+    expect([composer.peerSendStatus, notices.length]).toEqual([null, 1]);
+    await page.complete();
+    await page.after(60_000);
+    expect([composer.input, ...outcome(page)]).toEqual(['and the tests', 0, 1]);
+  });
+
+  it('the starter allows it again during the same reply: it is steered', async () => {
+    const page = openPage({ busy: true });
+    await page.type('and the tests');
+    await page.server(NOT_ALLOWED, OTHERS);
+    await page.press();
+    expect(page.steers()).toMatchObject([{ text: 'and the tests' }]);
+  });
+
+  it('the starter allows it again, then steering closes: it waits for the end', async () => {
+    const page = openPage({ busy: true });
+    await page.type('and the tests');
+    await page.server(NOT_ALLOWED, OTHERS, CLOSED);
+    await page.press();
+    expect(composer.peerSendStatus).toBe('queued');
+  });
+
+  it('a refusal in one reply says nothing about the next one', async () => {
+    const page = openPage({ busy: true });
+    await page.server(NOT_ALLOWED, CLOSED);
+    await page.complete();
+    await act(async () => { setLoading(true); });
+    await page.type('and the tests');
+    await page.server({ ...CLOSED, turnId: 't2' });
+    await page.press();
+    expect(composer.peerSendStatus).toBe('queued');
+    await page.server({ ...OTHERS, turnId: 't2' });
+    expect(page.steers()).toMatchObject([{ turnId: 't2' }]);
+  });
+
+  it('a waiting message already on its way out is not stopped by the next reply', async () => {
+    let saved!: (ok: boolean) => void;
+    const page = await pressedAtTheirStart({ wait: () => new Promise<boolean>((resolve) => { saved = resolve; }) });
+    await page.complete();
+    await page.server({ ...NOT_ALLOWED, turnId: 't2' });
+    await act(async () => { saved(true); });
+    expect(page.normals().map((m) => m.command)).toEqual(['and the tests']);
+    expect(composer.input).toBe('');
+  });
+
+  it('a relayed reply keeps its own rule: the wait lasts until its proven end', async () => {
+    const page = await refusedByTheirs({ peerRelayTurn: true });
+    await page.server(RUNNING, NOT_ALLOWED);
+    expect(composer.peerSendStatus).toBe('queued');
+    await page.complete({ steerTurnId: 't1' });
+    await page.after(60_000);
+    expect([composer.input, ...outcome(page)]).toEqual(['', 0, 2]);
+  });
+
+  it('a steer the server refuses for consent stays in the box, and the next press gives the hint', async () => {
+    const page = openPage({ busy: true });
+    await page.server(OTHERS);
+    await page.type('and the tests');
+    await page.press();
+    await page.result({ ok: false, status: 403, deliveryStatus: 'rejected', code: 'steer_not_consented' });
+    expect(composer.input).toBe('and the tests');
+    await page.press();
+    expect([composer.peerSendStatus, composer.sendError]).toEqual([null, 'composer.replyInProgress']);
+    await page.complete();
+    await page.after(60_000);
+    expect(outcome(page)).toEqual([1, 0]);
+  });
+
+  it('a prefix removed by hand keeps the hint', async () => {
+    const page = openPage({ busy: true });
+    await page.server(OTHERS);
+    await page.type('and the tests');
+    await page.type('and the tests ');
+    await page.press();
+    expect([composer.sendError, ...outcome(page)]).toEqual(['composer.replyInProgress', 0, 0]);
+  });
+
+  it.each([['a slash command', {}, '/clear'], ['a read-only project', { readOnly: true }, 'and the tests'],
+    ['a harness without mid-reply messages', { provider: 'opencode' }, 'and the tests']] as const)(
+    '%s never waits', async (_what, props, text) => {
+      const page = openPage({ busy: true, ...props });
+      await page.type(text);
+      await page.press();
+      expect(composer.peerSendStatus).toBeNull();
+      await page.complete();
+      await page.after(60_000);
+      expect(outcome(page)).toEqual([0, 0]);
+    });
+
+  it.each(['cancel', 'edit', 'switch', 'account', 'aborted', 'reconnect'] as const)(
+    '%s ends the wait and keeps the text', async (cause) => {
+      const page = await pressedAtTheirStart();
+      expect(composer.peerSendStatus).toBe('queued');
+      switch (cause) {
+        case 'cancel': await act(async () => { composer.cancelPeerSend(); }); break;
+        case 'edit': await page.type('and the tests, all of them'); break;
+        case 'switch': await page.show({ sessionId: 's2' }); await page.show({ sessionId: 's1' }); break;
+        case 'account': net.userId = 3; auth.value = { token: 'test-token', user: { id: 3, username: 'noura' } }; await page.show({}); break;
+        case 'aborted': await page.complete({ aborted: true }); break;
+        case 'reconnect': await act(async () => { FakeWebSocket.last.onclose?.({ code: 1006 }); }); break;
+      }
+      await page.server(OTHERS);
+      await page.complete();
+      await page.after(10_000);
+      expect(outcome(page)).toEqual([0, 0]);
+      expect(composer.input).toContain('and the tests');
+      expect(composer.peerSendStatus).not.toBe('queued');
+    });
+});
+
 describe('a send in flight is visible and never blocks another conversation', () => {
   it('a press in another conversation goes out while a steer waits for its answer', async () => {
     const page = openPage({ busy: true });
@@ -946,5 +1215,450 @@ describe('a message still leaving over a slow link', () => {
     expect(FakeWebSocket.all).toHaveLength(2);
     await act(async () => { FakeWebSocket.last.onopen?.(); await vi.advanceTimersByTimeAsync(0); });
     expect(page.steers()).toHaveLength(2);
+  });
+});
+
+
+describe('recovering a new message after its local save failed', () => {
+  async function unsaved(props: Partial<PageProps> = {}) {
+    net.saveFails = true;
+    const page = openPage(props);
+    await page.type('راجع الملف');
+    await act(async () => { composer.setAttachedFiles([new File(['a'], 'plan.pdf')]); });
+    await page.press();
+    await page.after(12_000);
+    expect(page.normals()).toHaveLength(0);
+    expect(composer.input).toBe('راجع الملف');
+    expect(composer.attachedFiles).toHaveLength(1);
+    expect(composer.sendError).toBe('outbox.storageFull');
+    expect(composer.saveRecovery).toBeTruthy();
+    expect(composer.attachmentSendStatus).toBeNull();
+    return page;
+  }
+
+  it('retries the same saved upload and identity, once, with normal durability', async () => {
+    const page = await unsaved();
+    net.saveFails = false;
+    const actions = composer.saveRecovery!;
+    await act(async () => { actions.retry(); actions.sendDirect(); });
+    expect(net.saves).toEqual([net.saves[0], net.saves[0]]);
+    expect(net.uploads).toBe(1);
+    expect(page.normals()).toMatchObject([{ options: { clientMsgId: net.saves[0] } }]);
+    expect(cards()).toHaveLength(1);
+    expect(composer.input).toBe('');
+    expect(composer.saveRecovery).toBeNull();
+  });
+
+  it('sends directly only once, retaining the draft until its own server acceptance', async () => {
+    const page = await unsaved();
+    const actions = composer.saveRecovery!;
+    await act(async () => { actions.sendDirect(); actions.sendDirect(); });
+    await page.press();
+    const [clientMsgId] = net.saves;
+    expect(net.saves).toHaveLength(1);
+    expect(net.uploads).toBe(1);
+    expect(page.normals()).toMatchObject([{ command: 'راجع الملف', options: { clientMsgId, files: [{ name: 'plan.pdf' }] } }]);
+    expect(cards()).toHaveLength(0);
+    await page.complete({ clientMsgId: 'different' });
+    await page.server({ kind: 'status', clientMsgId, sessionId: 's1' });
+    expect(composer.input).toBe('راجع الملف');
+    expect(composer.attachedFiles).toHaveLength(1);
+    await page.complete({ clientMsgId });
+    expect(composer.input).toBe('');
+    expect(composer.attachedFiles).toHaveLength(0);
+    expect(composer.saveRecovery).toBeNull();
+  });
+
+  it('does not resend an unconfirmed direct send or consume later edits', async () => {
+    net.ledger = 'absent';
+    const page = await unsaved();
+    await act(async () => { composer.saveRecovery!.sendDirect(); });
+    await page.after(60_000);
+    expect(composer.sendError).toBe('outbox.directUnconfirmed');
+    expect(composer.input).toBe('راجع الملف');
+    expect(page.normals()).toHaveLength(1);
+    expect(FakeWebSocket.all).toHaveLength(1);
+    await page.type('تعديل جديد');
+    await page.attach();
+    await page.complete({ clientMsgId: net.saves[0] });
+    expect(composer.input).toBe('تعديل جديد');
+    expect(composer.attachedImages).toHaveLength(1);
+  });
+
+  it('keeps the rejected draft and clears its warning on a later normal send', async () => {
+    const page = await unsaved();
+    await act(async () => { composer.saveRecovery!.sendDirect(); });
+    await page.busy();
+    expect(composer.sendError).toBe('outbox.directRejected');
+    expect(composer.input).toBe('راجع الملف');
+    expect(composer.attachedFiles).toHaveLength(1);
+    await page.after(30_000);
+    expect(page.normals()).toHaveLength(1);
+    net.saveFails = false;
+    await page.press();
+    expect(net.saves).toHaveLength(2);
+    await page.complete({ clientMsgId: net.saves[1] });
+    await page.type('راجع الملف');
+    expect(composer.sendError).toBeNull();
+  });
+
+  it('does not consume a newly typed identical draft when the old receipt arrives', async () => {
+    const page = await unsaved();
+    await act(async () => { composer.saveRecovery!.sendDirect(); });
+    await page.after(30_000);
+    await page.press();
+    expect(composer.sendError).toBe('outbox.directUnconfirmed');
+    expect(page.normals()).toHaveLength(1);
+    await page.type('');
+    await page.type('راجع الملف');
+    await page.complete({ clientMsgId: net.saves[0] });
+    expect(composer.input).toBe('راجع الملف');
+  });
+
+  it('accepts a canonical receipt, never a claim or a different provider or session', async () => {
+    const page = await unsaved();
+    await act(async () => { composer.saveRecovery!.sendDirect(); });
+    const [clientMsgId] = net.saves;
+    await page.complete({ clientMsgId, provider: 'codex' });
+    await page.complete({ clientMsgId, sessionId: 's2' });
+    expect(composer.input).toBe('راجع الملف');
+    net.delivered.add(clientMsgId);
+    await page.after(15_000);
+    expect(composer.input).toBe('');
+    expect(composer.attachedFiles).toHaveLength(0);
+  });
+
+  it('confirms the first message only for a matching session creation', async () => {
+    const page = await unsaved({ sessionId: null });
+    await act(async () => { composer.saveRecovery!.sendDirect(); });
+    await page.server({ kind: 'session_created', clientMsgId: 'other', newSessionId: 's3' });
+    expect(composer.input).toBe('راجع الملف');
+    await page.server({ kind: 'session_created', clientMsgId: net.saves[0], newSessionId: 's4' });
+    expect(composer.input).toBe('');
+  });
+
+  it('uses a normal durable retry on Enter and ignores the previous buttons', async () => {
+    const page = await unsaved();
+    const stale = composer.saveRecovery!;
+    await page.press();
+    await act(async () => { stale.sendDirect(); });
+    expect(net.saves).toEqual([net.saves[0], net.saves[0]]);
+    expect(net.uploads).toBe(1);
+    expect(page.normals()).toHaveLength(0);
+    expect(composer.saveRecovery).toBeTruthy();
+  });
+
+  it('keeps a timed out image upload for the one-off send and accepts a late matching receipt', async () => {
+    net.saveHangs = true;
+    net.receiptHangs = true;
+    const page = openPage();
+    await page.attach();
+    await page.press();
+    await page.after(12_000);
+    expect(composer.sendError).toBe('outbox.saveTimedOut');
+    expect(net.saves).toEqual([net.saves[0], net.saves[0]]);
+    await act(async () => { composer.saveRecovery!.sendDirect(); });
+    expect(net.uploads).toBe(1);
+    expect(page.normals()).toMatchObject([{ options: { clientMsgId: net.saves[0], images: [{ name: 'shot.png' }] } }]);
+    await page.after(30_000);
+    expect(composer.sendError).toBe('outbox.directUnconfirmed');
+    expect(composer.attachedImages).toHaveLength(1);
+    await page.complete({ clientMsgId: net.saves[0] });
+    expect(composer.attachedImages).toHaveLength(0);
+    expect(composer.sendError).toBeNull();
+  });
+
+  it.each(['epoch', 'identity'])('does not save or dispatch after an account %s change during preparation', async (change) => {
+    let finish!: (ok: boolean) => void;
+    const page = openPage({ wait: () => new Promise<boolean>(resolve => { finish = resolve; }) });
+    await page.type('خاص');
+    await page.attach();
+    await page.press();
+    await act(async () => {
+      if (change === 'identity') window.dispatchEvent(new Event('auth:identity-changing'));
+      else { setOutboxUser(2); setOutboxUser(1); }
+      finish(true);
+    });
+    expect(net.saves).toHaveLength(0);
+    expect(page.normals()).toHaveLength(0);
+  });
+
+  it('invalidates a Codex direct send after tool permissions change in a different tab', async () => {
+    const page = await unsaved({ provider: 'codex' });
+    localStorage.setItem('claude-settings', JSON.stringify({ skipPermissions: true }));
+    await act(async () => { composer.saveRecovery!.sendDirect(); });
+    expect(page.normals()).toHaveLength(0);
+    expect(composer.saveRecovery).toBeNull();
+  });
+
+  it('invalidates a direct click if the picked account has changed without a render', async () => {
+    const page = await unsaved();
+    const target = { sessionId: 's1', provider: 'claude', engine: null };
+    setPickedCredential(target, 'different');
+    try {
+      await act(async () => { composer.saveRecovery!.sendDirect(); });
+      expect(page.normals()).toHaveLength(0);
+    } finally {
+      setPickedCredential(target, null);
+    }
+  });
+
+  it.each(['text', 'file', 'session', 'account', 'provider', 'permission', 'disconnect'] as const)('invalidates stale buttons after a change of %s', async (change) => {
+    const page = await unsaved();
+    const actions = composer.saveRecovery!;
+    if (change === 'text') await page.type('نص جديد');
+    if (change === 'file') await page.attach();
+    if (change === 'session') { await page.show({ sessionId: 's2' }); await page.show({ sessionId: 's1' }); }
+    if (change === 'provider') await page.show({ provider: 'codex' });
+    if (change === 'permission') await page.show({ readOnly: true });
+    if (change === 'disconnect') await act(async () => { FakeWebSocket.last.onclose?.({ code: 1006 }); });
+    if (change === 'account') await act(async () => { setOutboxUser(2); setOutboxUser(1); });
+    await act(async () => { actions.retry(); actions.sendDirect(); });
+    expect(net.saves).toHaveLength(1);
+    expect(page.normals()).toHaveLength(0);
+    expect(composer.saveRecovery).toBeNull();
+  });
+});
+
+describe('a message on screen has left the composer (B-2290)', () => {
+  const sent = 'هذه الصور الأربع';
+  const bubbles = () => store.getMessages('s1').filter((row: any) => row.role === 'user').map((row: any) => row.content);
+  const names = () => composer.attachedImages.map((file: File) => file.name);
+  const storedText = () => JSON.parse(localStorage.getItem('draft_input_v2:s1') ?? '{"text":""}').text;
+
+  /** Four images and their text, sent; `beforeBubble` is typed while they upload. */
+  async function sending({ beforeBubble, props = {}, text = sent }: { beforeBubble?: string; props?: Partial<PageProps>; text?: string } = {}) {
+    let endSave!: () => void;
+    let endUpload: ((ok: boolean) => void) | undefined;
+    net.saveGate = new Promise((resolve) => { endSave = resolve; });
+    const page = openPage({ ...props, wait: () => (endUpload ? Promise.resolve(true) : new Promise<boolean>((resolve) => { endUpload = resolve; })) });
+    await page.type(text);
+    for (const name of ['1.png', '2.png', '3.png', '4.png']) await page.attach(new File([name], name, { type: 'image/png' }));
+    await page.press();
+    expect(bubbles()).toEqual([]);
+    expect(composer.input).toBe(text);
+    if (beforeBubble !== undefined) await page.type(beforeBubble);
+    await act(async () => { endUpload!(true); });
+    return { ...page, endSave: () => act(async () => { net.saveGate = null; endSave(); }) };
+  }
+
+  it('the box is empty as soon as the bubble shows, and what is typed next stays alone', async () => {
+    const page = await sending();
+    expect(bubbles()).toEqual([sent]);
+    expect([composer.input, names()]).toEqual(['', []]);
+    await page.type('وأضف هذا');
+    expect(page.normals()).toHaveLength(0);
+    await page.endSave();
+    expect(page.normals().map((message) => message.command)).toEqual([sent]);
+    expect([composer.input, names(), storedText()]).toEqual(['وأضف هذا', [], 'وأضف هذا']);
+  });
+
+  it('a next message that begins with the same words is not cut', async () => {
+    const page = await sending();
+    await page.type(`${sent} مرة ثانية`);
+    await page.endSave();
+    expect([composer.input, storedText()]).toEqual([`${sent} مرة ثانية`, `${sent} مرة ثانية`]);
+  });
+
+  it.each([
+    ['only the addition stays', sent, `${sent} وأضف هذا`, 'وأضف هذا'],
+    ['a longer word is another text', 'ok', 'okay then', 'okay then'],
+    ['a rewritten text stays as it is', sent, 'نص مختلف', 'نص مختلف'],
+  ])('typed during the upload: %s', async (_name, text, typed, left) => {
+    const page = await sending({ text, beforeBubble: typed });
+    expect(composer.input).toBe(left);
+    await page.endSave();
+    expect(page.normals().map((message) => message.command)).toEqual([text]);
+    expect([composer.input, storedText()]).toEqual([left, left]);
+  });
+
+  it('a failed save brings back everything, with what was typed and attached meanwhile', async () => {
+    net.saveFails = true;
+    const page = await sending();
+    await page.type('وأضف هذا');
+    await page.attach(new File(['5'], '5.png', { type: 'image/png' }));
+    await page.endSave();
+    expect(composer.input).toBe(`${sent}\n\nوأضف هذا`);
+    expect(names()).toEqual(['1.png', '2.png', '3.png', '4.png', '5.png']);
+    expect(storedText()).toBe(composer.input);
+    expect([bubbles(), page.normals().length, composer.sendError]).toEqual([[], 0, 'outbox.storageFull']);
+    expect(composer.saveRecovery).toBeNull();
+  });
+
+  it.each(['retry', 'sendDirect'] as const)('a failed save with nothing typed offers %s, and it works', async (choice) => {
+    net.saveFails = true;
+    const page = await sending();
+    await page.endSave();
+    expect([composer.input, names().length]).toEqual([sent, 4]);
+    net.saveFails = false;
+    let endRetry!: () => void;
+    net.saveGate = new Promise((resolve) => { endRetry = resolve; });
+    await act(async () => { composer.saveRecovery![choice](); });
+    if (choice === 'retry') {
+      expect([composer.input, names()]).toEqual(['', []]);
+      await page.type('وأضف هذا');
+    }
+    await act(async () => { endRetry(); });
+    expect(page.normals()).toMatchObject([{ command: sent, options: { clientMsgId: net.saves[0] } }]);
+    await page.complete({ clientMsgId: net.saves[0] });
+    expect([composer.input, names(), net.uploads]).toEqual([choice === 'retry' ? 'وأضف هذا' : '', [], 1]);
+  });
+
+  it('text added to a direct send while its answer is awaited does not keep the sent part', async () => {
+    net.saveFails = true;
+    const page = await sending();
+    await page.endSave();
+    await act(async () => { composer.saveRecovery!.sendDirect(); });
+    await page.type(`${sent} وأضف هذا`);
+    await page.complete({ clientMsgId: net.saves[0] });
+    expect([composer.input, names()]).toEqual(['وأضف هذا', []]);
+  });
+
+  it('a socket that closed leaves the message on its card, and the addition in the box', async () => {
+    const page = await sending();
+    await page.type('وأضف هذا');
+    FakeWebSocket.last.readyState = 3;
+    await page.endSave();
+    expect(cards()).toMatchObject([{ text: sent, status: 'failed' }]);
+    expect(composer.input).toBe('وأضف هذا');
+  });
+
+  it('a page reloaded during the save has the draft back', async () => {
+    const page = await sending();
+    await page.type('وأضف هذا');
+    await page.reload();
+    expect(composer.input).toBe(`${sent}\n\nوأضف هذا`);
+  });
+
+  it('a page mounted again during the save shows only the new text, until the save fails', async () => {
+    net.saveFails = true;
+    const page = await sending();
+    await page.type('وأضف هذا');
+    await page.remount();
+    expect(composer.input).toBe('وأضف هذا');
+    await page.endSave();
+    expect([composer.input, names().length]).toEqual([`${sent}\n\nوأضف هذا`, 4]);
+  });
+
+  it.each([true, false])('another conversation opened during the save (save fails: %s)', async (fails) => {
+    net.saveFails = fails;
+    const page = await sending();
+    await page.show({ sessionId: 's2' });
+    await page.type('لمحادثة أخرى');
+    await page.show({ sessionId: 's1' });
+    expect([composer.input, names()]).toEqual(['', []]);
+    await page.show({ sessionId: 's2' });
+    await page.endSave();
+    expect([composer.input, names()]).toEqual(['لمحادثة أخرى', []]);
+    await page.show({ sessionId: 's1' });
+    expect([composer.input, names().length]).toEqual(fails ? [sent, 4] : ['', 0]);
+  });
+
+  it('another account change during the save keeps the text and sends nothing', async () => {
+    const page = await sending();
+    await act(async () => { setOutboxUser(2); setOutboxUser(1); });
+    await page.endSave();
+    expect([composer.input, names().length, page.normals().length]).toEqual([sent, 4, 0]);
+  });
+
+  it('an account switch the server refuses, then a failed save, loses nothing', async () => {
+    net.saveFails = true;
+    const page = await sending();
+    await page.type('وأضف هذا');
+    let version!: string;
+    await act(async () => { version = beginIdentityTransition('switch'); });
+    await act(async () => { cancelIdentityTransition(version); });
+    await page.endSave();
+    await page.type(`${composer.input}.`);
+    expect([composer.input, storedText()]).toEqual([`${sent}\n\nوأضف هذا.`, `${sent}\n\nوأضف هذا.`]);
+    expect([names().length, page.normals().length]).toEqual([4, 0]);
+  });
+
+  it('a completed account switch leaves nothing of the old account', async () => {
+    const page = await sending();
+    await page.type('وأضف هذا');
+    let version!: string;
+    await act(async () => { version = beginIdentityTransition('switch'); });
+    // AuthProvider takes the chat off the page when the switch commits, then cleans up.
+    await act(async () => { commitIdentityTransition(version, 'switch'); page.unmount(); });
+    await act(async () => { await purgeAccountIdentityState(); setOutboxUser(2); stabilizeIdentityBarrier(version); });
+    await page.endSave();
+    net.userId = 2;
+    auth.value = { token: 'test-token', user: { id: 2, username: 'noura' } };
+    const next = openPage();
+    expect([composer.input, names(), next.normals().length]).toEqual(['', [], 0]);
+    expect(Object.keys(localStorage).filter((key) => key.startsWith('draft_input_'))).toEqual([]);
+  });
+
+  it.each([
+    ['a command', 'ls -la', sent],
+    ['chat text, not edited since', null, `${sent}\n\nوأضف هذا`],
+  ])('a failed save while the box is in shell mode, holding %s', async (_name, command, back) => {
+    net.saveFails = true;
+    const page = await sending();
+    await page.type('وأضف هذا');
+    await act(async () => { shell.toggle(); });
+    if (command) await page.type(command);
+    expect(shell.active).toBe(true);
+    await page.endSave();
+    expect([shell.active, composer.input, storedText()]).toEqual([false, back, back]);
+    expect(names()).toHaveLength(4);
+    await act(async () => { await expect(shell.run()).resolves.toBe(false); });
+  });
+
+  it('a message that is saved leaves the shell mode and its command alone', async () => {
+    const page = await sending();
+    await act(async () => { shell.toggle(); });
+    await page.type('ls -la');
+    await page.endSave();
+    expect([shell.active, composer.input, storedText()]).toEqual([true, 'ls -la', '']);
+  });
+
+  it('a comma typed right after the text, then a second send: the first text goes out once', async () => {
+    const page = await sending({ beforeBubble: `${sent}، وأضف هذا` });
+    expect(composer.input).toBe('، وأضف هذا');
+    await page.endSave();
+    await page.complete();
+    await page.press();
+    expect(page.normals().map((message) => message.command)).toEqual([sent, '، وأضف هذا']);
+  });
+
+  it('a send that breaks on its way out ends as a card, and the box still works', async () => {
+    const page = await sending();
+    await page.type('وأضف هذا');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(FakeWebSocket.last, 'send').mockImplementation(() => { throw new Error('broken'); });
+    await page.endSave();
+    expect(cards()).toMatchObject([{ text: sent, status: 'failed' }]);
+    expect([composer.input, storedText(), bubbles()]).toEqual(['وأضف هذا', 'وأضف هذا', []]);
+    expect([loading, composer.isSubmitSealed]).toEqual([false, false]);
+    vi.restoreAllMocks();
+  });
+
+  it('text that waited for a reply leaves the box the same way, once', async () => {
+    const page = openPage();
+    await page.type('first');
+    await page.press();
+    await page.type('and the tests');
+    await page.press();
+    let endSave!: () => void;
+    net.saveGate = new Promise((resolve) => { endSave = resolve; });
+    await page.complete();
+    expect(composer.input).toBe('');
+    await page.type('next');
+    await act(async () => { endSave(); });
+    expect(page.normals().map((message) => message.command)).toEqual(['first', 'and the tests']);
+    expect(composer.input).toBe('next');
+  });
+
+  it('a steer that is accepted leaves only the addition, still marked as a steer', async () => {
+    const page = openPage({ busy: true });
+    await page.server(TURN);
+    await page.type('and the tests');
+    await page.press();
+    await page.type('/steer and the tests, please');
+    await page.type('/steer and the tests and the docs');
+    await page.result();
+    expect(composer.input).toBe('/steer and the docs');
   });
 });

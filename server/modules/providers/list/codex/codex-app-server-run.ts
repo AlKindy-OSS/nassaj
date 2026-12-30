@@ -105,6 +105,8 @@ export type CodexAppServerThreadInput = {
   onRelayUnavailable?: () => void;
   /** Revoke the App Server grant without announcing loss during transport handover. */
   onSdkFallback?: () => void;
+  /** A fresh tool launch must still be authorized and pinned at the actual RPC. */
+  verifyCreation?: (model: unknown) => void;
   codexHome: string;
   /** Hooks ensureCodexHomeHookTrust trusted for this home (empty for a local run). */
   expectedHookTrust: readonly CodexHookTrustEntry[];
@@ -396,7 +398,7 @@ async function assertHooksTrusted(session: AppServerSession, input: CodexAppServ
  * thread is opened without them.
  */
 async function openThread(session: AppServerSession, method: 'thread/start' | 'thread/resume', params: AnyRecord,
-  { relay, policy, onRelayUnavailable }: Pick<CodexAppServerThreadInput, 'relay' | 'policy' | 'onRelayUnavailable'>): Promise<AnyRecord> {
+  { relay, policy, onRelayUnavailable, verifyCreation }: Pick<CodexAppServerThreadInput, 'relay' | 'policy' | 'onRelayUnavailable' | 'verifyCreation'>): Promise<AnyRecord> {
   const timeout = codexAppServerRuntime.startTimeoutMs;
   if (relay) {
     session.rpc.redact(relay.token);
@@ -404,6 +406,7 @@ async function openThread(session: AppServerSession, method: 'thread/start' | 't
       const read = await session.rpc.call('config/read', { cwd: params.cwd, includeLayers: false }, timeout);
       const name = codexRelayServerName(Object.keys(read?.config?.mcp_servers ?? {}));
       if (onRelayUnavailable) session.relayWatch = { name, unavailable: onRelayUnavailable };
+      verifyCreation?.(params.model);
       const opened = await session.rpc.call(method, { ...params, config: composeCodexRelayThreadConfig(relay, name) }, timeout);
       policy?.allowRelay?.(name, relay.toolNames);
       if (relay.memberToolNames) policy?.bindMemberTools?.(name, relay.memberToolNames);
@@ -415,6 +418,7 @@ async function openThread(session: AppServerSession, method: 'thread/start' | 't
       console.warn('[Codex] the session relay could not be attached; this turn runs without it', { reason: error.message });
     }
   }
+  verifyCreation?.(params.model);
   return session.rpc.call(method, params, timeout);
 }
 
@@ -454,6 +458,7 @@ async function openSession(input: CodexAppServerThreadInput, signal: AbortSignal
       params.path = input.sharedBridge.path;
     }
     const result = await openThread(session, method, params, input);
+    input.verifyCreation?.(result?.model);
     input.sharedBridge?.resumed(result?.thread?.id, result?.thread?.path);
     const threadId = result?.thread?.id;
     if (typeof threadId !== 'string' || !threadId) throw new PreTurnFailure(`${method} returned no thread`);
@@ -469,6 +474,8 @@ async function openSession(input: CodexAppServerThreadInput, signal: AbortSignal
     if (input.sharedBridge && child.pid) await exited(child);
     // A drain killed the child mid-startup: refuse, so no `codex exec` fallback outlives final cleanup.
     if (session.shutdown) throw refusal(CODEX_APP_SERVER_SHUTDOWN, 'The server stopped while Codex was starting; this turn was interrupted.');
+    // A rejected or ambiguous creation must not start a second thread via SDK fallback.
+    if (input.verifyCreation) throw error;
     const known = error instanceof PreTurnFailure || (error as { code?: string })?.code === HOOK_TRUST_CODE
       || (error as { name?: string })?.name === 'AbortError';
     throw known ? error : new PreTurnFailure('App Server did not start', error);
@@ -540,7 +547,7 @@ async function startTurn(session: AppServerSession, prompt: unknown): Promise<vo
 
 /** The App Server turn as SDK ThreadEvents. */
 async function* runOnAppServer(session: AppServerSession, prompt: unknown, signal?: AbortSignal,
-  bridge?: CodexAppServerThreadInput['sharedBridge']): AsyncGenerator<CodexSdkEvent> {
+  bridge?: CodexAppServerThreadInput['sharedBridge'], beforeTurn?: () => void): AsyncGenerator<CodexSdkEvent> {
   let finished = false;
   const aborted = abortPromise(signal);
   try {
@@ -549,6 +556,7 @@ async function* runOnAppServer(session: AppServerSession, prompt: unknown, signa
       try { bridge.verify(); }
       catch { throw refusal('shared_write_transcript_unavailable', 'Shared Codex resume unavailable'); }
     }
+    beforeTurn?.();
     await startTurn(session, prompt);
     bridge?.started?.();
     for (;;) {
@@ -589,6 +597,7 @@ export function createCodexAppServerThread(input: CodexAppServerThreadInput): Co
       session = await openSession(input, signal, () => observer);
     } catch (error) {
       if (signal?.aborted) throw abortError();
+      if (input.verifyCreation) throw error;
       if (input.sharedBridge) throw refusal('shared_write_transcript_unavailable', 'Shared Codex resume unavailable');
       if (!(error instanceof PreTurnFailure)) throw error;
       if (input.policy && !input.policy.unrestricted) {
@@ -605,7 +614,7 @@ export function createCodexAppServerThread(input: CodexAppServerThreadInput): Co
       yield* (await input.sdkThread.runStreamed(prompt, { signal })).events;
       return;
     }
-    yield* runOnAppServer(session, prompt, signal, input.sharedBridge);
+    yield* runOnAppServer(session, prompt, signal, input.sharedBridge, () => input.verifyCreation?.(input.threadOptions.model));
   }
   return {
     get id() { return fellBack ? input.sdkThread.id : session?.threadId ?? input.resumeThreadId; },

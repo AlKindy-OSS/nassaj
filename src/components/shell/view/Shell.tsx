@@ -36,6 +36,8 @@ type ShellProps = {
   /** Explicit provider for the PTY init message (e.g. 'agy'), forwarded so the
    *  backend applies per-user credential isolation for the terminal process. */
   provider?: string | null;
+  credentialId?: string;
+  onDeviceCode?: (code: string | null) => void;
   onProcessComplete?: ((exitCode: number) => void) | null;
   /** Server refusal frames (`type: 'error'`), and `null` when one is
    *  superseded. Not a process exit. */
@@ -60,6 +62,8 @@ export default function Shell({
   initialCommand = null,
   isPlainShell = false,
   provider = null,
+  credentialId,
+  onDeviceCode,
   onProcessComplete = null,
   onShellError = null,
   minimal = false,
@@ -120,6 +124,8 @@ export default function Shell({
     initialCommand,
     isPlainShell,
     provider,
+    credentialId,
+    onDeviceCode,
     onShellError: handleShellError,
     minimal,
     autoConnect,
@@ -143,6 +149,14 @@ export default function Shell({
   }, [oneShotRunId, wsRef]);
 
   const { themeId: terminalThemeId, setThemeId: setTerminalThemeId } = useTerminalTheme(terminalRef);
+
+  // Codex prints the link and device code in ANSI bright blue, which is
+  // otherwise unreadable against the light terminal theme.
+  useEffect(() => {
+    if (onDeviceCode && isInitialized && terminalRef.current) {
+      terminalRef.current.options.minimumContrastRatio = 4.5;
+    }
+  }, [isInitialized, onDeviceCode, terminalRef]);
 
   // Check xterm.js buffer for CLI prompt patterns (❯ N. label)
   const checkBufferForPrompt = useCallback(() => {
@@ -320,16 +334,20 @@ export default function Shell({
           authUrl={authUrl}
           authUrlVersion={authUrlVersion}
           initialCommand={initialCommand}
+          hasDeviceControls={Boolean(onDeviceCode)}
           isConnected={isConnected}
           openAuthUrlInBrowser={openAuthUrlInBrowser}
           copyAuthUrlToClipboard={copyAuthUrlToClipboard}
         />
-        <TerminalShortcutsPanel
-          wsRef={wsRef}
-          terminalRef={terminalRef}
-          isConnected={isConnected}
-          bottomOffset="bottom-0"
-        />
+        {(!onDeviceCode || isActive) && (
+          <TerminalShortcutsPanel
+            inline={Boolean(onDeviceCode)}
+            wsRef={wsRef}
+            terminalRef={terminalRef}
+            isConnected={isConnected}
+            bottomOffset="bottom-0"
+          />
+        )}
       </>
     );
   }

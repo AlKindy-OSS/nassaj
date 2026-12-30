@@ -283,6 +283,9 @@
       "ctrlEnter": "Göndermek için Ctrl+Enter • Yeni satır için Shift+Enter",
       "enter": "Göndermek için Enter • Yeni satır için Shift+Enter"
     },
+    "modeUnavailable": "kullanılamıyor",
+    "modeUnconfirmed": "destek doğrulanmadı",
+    "chooseBypass": "“İzinleri Atla” seçeneğini seç",
     "clickToChangeMode": "İzin modunu değiştirmek için tıkla (veya girdide Tab tuşuna bas)",
     "showAllCommands": "Tüm komutları göster",
     "clearInput": "Girdiyi temizle",

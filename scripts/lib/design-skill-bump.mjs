@@ -18,18 +18,31 @@ const SKILL_REL = `${TOOLS_REL}/impeccable`;
 const POLICY_REL = 'scripts/release-license-allowlist.json';
 const KEPT_NASSAJ_FILES = ['scripts/impeccable', 'scripts/impeccable.cmd'];
 const ARCHES = ['arm64', 'x64'];
-const MARKER = '\n<!-- Modified by Nassaj: one package-runner/download instruction reworded for the pinned'
+const MARKER = '\n<!-- Modified by Nassaj: one package-runner/network passage reworded for the pinned'
   + ' offline copy (see NOTICE.md). -->\n';
 
-/** The three upstream sentences Nassaj rewords in every vendored copy. */
+/** The upstream passages Nassaj rewords in every vendored copy. */
 export const MD_EDITS = Object.freeze([
   ['reference/routing.md', '(the bundled detector over local files: no network, no npx;',
     '(the bundled detector over local files: no network;'],
   ['reference/doctor.md', 'fixed by `npx impeccable update` or the plugin manager, not doctor)',
     'fixed only by a Nassaj update, not doctor)'],
   ['reference/hooks.md',
-    'tell the user to run `npx impeccable install` and `hermes plugins enable impeccable-design-hook`.',
+    'tell the user to run `npx impeccable install` and `hermes plugins enable impeccable-design-hook`.'
+      + ' On Pi: `npx impeccable install`, then `/reload`.',
     "tell the user automatic hooks are not available in Nassaj's pinned copy and run the detector manually instead."],
+  ['reference/new-work.md',
+    "unless DESIGN.md names it, first run `.claude/skills/impeccable/scripts/impeccable world <id>` (stop on failure;"
+      + ' never rerun `context`; while shaping, only read `--print`). If it writes nothing, ask, then replace DESIGN.md'
+      + " and `.impeccable/design.json` with `--print`'s `design_md` and `sidecar`. Then step 2 and"
+      + ' `concept-seed --scope surface`.',
+    "unless DESIGN.md names it, catalog worlds are not available in Nassaj's pinned offline copy. Tell the user once,"
+      + ' then shape the direction from their own words through the normal steps.'],
+  ['reference/new-work-world.md',
+    'run it and start the decision page outside the sandbox: the roll is one GET to https://impeccable.style/api/roll'
+      + ' and deals no worlds without the network, and the page binds a port.',
+    'start only the decision page outside the sandbox, because it binds a port; the roll needs no network in'
+      + " Nassaj's pinned offline copy and reports itself as degraded."],
 ]);
 
 /**
@@ -56,12 +69,13 @@ Nassaj under the Apache License, Version 2.0 (see \`LICENSE\` in this folder).
 
 - \`scripts/impeccable\`: replaced. Upstream's launcher could download an engine. This one
   runs only the pinned engine from Nassaj's \`node_modules\`, offline, with a minimal env and
-  an empty per-run \`HOME\`. It refuses the verbs that install, update or rewrite harness
+  an empty per-run \`HOME\`. It refuses the verbs that sign in, install, update or rewrite harness
   settings, every \`hooks\` verb except \`hooks ignore-value\` (which writes only the project's
   own \`.impeccable/config.json\`), and \`doctor --fix\`.
 - \`scripts/impeccable.cmd\`: replaced by a stub. Nassaj does not run on Windows.
-- \`reference/routing.md\`, \`reference/doctor.md\`, \`reference/hooks.md\`: one sentence each
-  that pointed at a package runner or a download, reworded for the pinned offline copy.
+- \`reference/routing.md\`, \`reference/doctor.md\`, \`reference/hooks.md\`, \`reference/new-work.md\`,
+  \`reference/new-work-world.md\`: one passage each that pointed at a package runner, a download
+  or the network, reworded for the pinned offline copy.
 - \`NOTICE.md\`: this file, added.
 
 ## Upstream NOTICE.md (verbatim, from the tag)
@@ -120,7 +134,8 @@ function stageTree(root, staging, upstreamDir, { license, notice }) {
     const file = path.join(staging, rel);
     if (!fs.existsSync(file)) continue;
     const text = fs.readFileSync(file, 'utf8');
-    if (text.includes(from)) fs.writeFileSync(file, `${text.replace(from, to)}${MARKER}`);
+    if (text.includes(from)) fs.writeFileSync(file, `${text.replace(from, () => to)}${MARKER}`);
+    else if (!text.includes(to)) throw new Error(`refusing: upstream reworded the passage Nassaj edits in ${rel}`);
   }
   fs.writeFileSync(path.join(staging, 'LICENSE'), license);
   fs.writeFileSync(path.join(staging, 'NOTICE.md'), notice);
@@ -135,9 +150,10 @@ function freshOverrides(facts, tag, previousVersion, now) {
   return ARCHES.map(arch => {
     const name = `@impeccable/cli-linux-${arch}`;
     const lic = facts.engineLicense[arch];
+    const sameText = lic.sha256 === lic.previousSha256 ? 'same bytes' : 'same text except line endings';
     return {
       package: `${name}@${engineVersion}`, license: 'Apache-2.0',
-      evidence: `package.json declares "${lic.declared}"; tarball LICENSE sha256 ${lic.sha256}, unchanged from`
+      evidence: `package.json declares "${lic.declared}"; tarball LICENSE sha256 ${lic.sha256}, ${sameText} as`
         + ` the reviewed ${name}@${previousVersion}; ${name}@${engineVersion} is the engine of ${tag}`
         + ' (T-2179 monthly review, no red flag)',
       reviewed: `${day(now)} design-skill-bump (T-2179, ADR-251); legal confirmation pending`,

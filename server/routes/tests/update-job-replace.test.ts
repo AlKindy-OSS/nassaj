@@ -474,3 +474,70 @@ test('B-1957: a failing or empty discovery is re-warmed by peek() at most once p
     await flush();
     assert.equal(calls, 3, 'a known version is served without discovery');
 });
+
+test('B-2283: over the real jobs table, a newer release is prepared beside the waiting job and the replacement adopts it', async (t) => {
+    const { execFileSync } = await import('node:child_process');
+    const { createActiveJobInspector } = await import('../../services/update-job-replace.js');
+    const { createUpdatePrestager } = await import('../../services/update-prestager.js');
+    const { createPrestageSlot } = await import('../../services/update-prestage-slot.js');
+    const { buildPrestageIdentityKey } = await import('../../services/update-prestage-identity.js');
+    const appRoot = path.join(sandbox, 'node-b2283');
+    fs.mkdirSync(appRoot, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: appRoot });
+    const waiting = job();
+    const LATEST_COMMIT = '9'.repeat(40);
+    const H = (c: string) => c.repeat(64);
+    const identity = buildPrestageIdentityKey({
+        releaseCommit: LATEST_COMMIT,
+        sourcePin: { repositoryUrl: 'https://github.com/AlKindy-OSS/nassaj.git', remote: 'origin', branch: 'main', tag: `v${LATEST}` },
+        runtime: { version: 'v24.0.0', modules: '137', napi: '10', platform: 'linux', arch: 'x64',
+            binary: { realpath: '/usr/bin/node', dev: 1, ino: 2, size: 3, mtimeMs: 4 } },
+        npm: { realpath: '/usr/bin/npm', version: '11.0.0' }, builderBuildId: H('e'),
+        buildInputs: { candidateScriptSha256: H('1'), publicViteSha256: H('2'), buildEnvSha256: H('3'),
+            packageLockBlob: 'f'.repeat(40), strategy: 'git-checkout-v2' },
+    });
+    const slot = createPrestageSlot({ appRoot, controlRoot, lockWaitMs: 2_000 });
+    const prestager = createUpdatePrestager({
+        appRoot, slot, env: {}, logger: { info() {} }, sleep: async () => {},
+        buildPrestage: async ({ transactionId, beforeCandidate }: any) => {
+            await beforeCandidate({ releaseCommit: LATEST_COMMIT, identity });
+            fs.mkdirSync(path.join(controlRoot, 'candidates', transactionId), { recursive: true });
+            const tree = (sha256: string) => ({ sha256, files: 1 });
+            const manifest = { trees: { client: tree(H('1')), server: tree(H('2')), nodeModules: tree(H('3')) } };
+            return { transactionId, manifest, manifestRaw: Buffer.from(JSON.stringify(manifest)) };
+        },
+        discoverRelease: async () => ({ release: { version: LATEST, tagName: `v${LATEST}`, commit: LATEST_COMMIT } }),
+        readRuntime: () => ({ updateMode: 'release', isPlatform: false, hostReady: true, jobStrategy: 'git-checkout-v2',
+            runtimeVersion: '2.3.3.14', runtimeCommit: PREVIOUS, builderBuildId: H('e') }),
+        hasActiveJob: () => sourceUpdateJobsDb.listRuntimeReferences().length > 0,
+        inspectActiveJobs: createActiveJobInspector({ jobs: sourceUpdateJobsDb, evaluate: replacer.evaluate }),
+        listJobReferences: () => sourceUpdateJobsDb.listCandidateRetentionReferences(),
+        lookupJob: () => null, readJournal: () => OPEN_GATE,
+        sampleResources: async () => ({ cpuPercent: 5, memoryPercent: 5 }),
+        readMemAvailable: () => 64 * 1024 ** 3, readFreeDisk: () => 64 * 1024 ** 3,
+    } as never);
+    t.after(() => prestager.stop());
+    const cycle = async () => {
+        await prestager.runCycle();
+        for (let attempt = 0; attempt < 400 && prestager.buildInFlight(); attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        return prestager.status();
+    };
+    // While the job is still working, activating or settling, nothing is prepared.
+    for (const state of ['accepted', 'staging', 'candidate_sealed', 'activating', 'runtime_verifying', 'rollback_pending', 'manual_recovery_required']) {
+        getConnection().prepare('UPDATE source_update_jobs SET state = ? WHERE id = ?').run(state, waiting.id);
+        assert.deepEqual([(await cycle()).reasonCode, slot.read()], ['job_active', null], state);
+    }
+    getConnection().prepare("UPDATE source_update_jobs SET state = 'restart_queued' WHERE id = ?").run(waiting.id);
+    assert.equal((await cycle()).state, 'ready');
+
+    const transactionOf = (id: string) => sourceUpdateJobsDb.getById(id)!.transaction_id as string;
+    assert.ok(fs.existsSync(path.join(controlRoot, 'candidates', transactionOf(waiting.id), 'activation-action.json')));
+    const response = await replace(waiting.id);
+    assert.equal(response.status, 202);
+    const ready = slot.read();
+    assert.deepEqual([ready.state, ready.target.version], ['ready', LATEST]);
+    const adopted = await prestager.adoptionPort().slot.adopt(ready, { jobId: response.body.jobId, keyDigest: identity.digest });
+    assert.equal(adopted.state, `adopted:${response.body.jobId}`);
+});

@@ -37,4 +37,4 @@ Severity prescribes the action, not urgency; report all three groups in one pass
 
 `impeccable context` runs a weekly cheap subset at boot. Silence it via `"stalenessCheck": false` in `.impeccable/config.json` or `IMPECCABLE_NO_STALENESS_CHECK=1` (`doctor` still runs on demand). The launcher uses its bundled or once-downloaded binary with no Node runtime needed.
 
-<!-- Modified by Nassaj: one package-runner/download instruction reworded for the pinned offline copy (see NOTICE.md). -->
+<!-- Modified by Nassaj: one package-runner/network passage reworded for the pinned offline copy (see NOTICE.md). -->

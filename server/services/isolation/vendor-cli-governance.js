@@ -2,7 +2,7 @@
  * vendor-cli-governance — the vendor-NEUTRAL, fail-closed governance GATE (SL-2,
  * ADR-062). Generalizes Codex's ensureCodexGovernance (codex-governance.ts) into a
  * vendorId-parametrized gate so a single mechanism guards EVERY governed CLI
- * provider spawn (kimi native + the opencode carrier next) and any future one.
+ * provider spawn.
  *
  * PRINCIPLE (inherited verbatim from the 2026-07-12 Codex remediation, ADR-057 §5):
  * a governed vendor CLI must NEVER run outside nassaj governance. Before a turn is
@@ -21,7 +21,7 @@
  * multiple launchers, so it makes refusal structural: a launcher that does not
  * explicitly catch-and-degrade CANNOT spawn an ungoverned turn. A returning call is
  * the proof governance is in place. (The caller maps this to its own vendor-specific
- * quota-style user error, e.g. kimi/opencode "session blocked: governance not
+ * quota-style user error, e.g. OpenCode "session blocked: governance not
  * initialized".)
  *
  * IDENTITY, not existence: a pre-remediation guard that accepts any non-empty file
@@ -111,7 +111,7 @@ export class VendorGovernanceMissingError extends Error {
  * the gate neutral — it hardcodes no vendor filename. A vendor that ingests the same
  * content under a different name overrides it via `options.filename`.
  *
- * @param {string} vendorId the vendor being launched (e.g. 'kimi', 'opencode') —
+ * @param {string} vendorId the vendor being launched (e.g. 'opencode') —
  *   used for the structured result and the fail-closed error/log context.
  * @param {string} home the vendor's effective per-user config-home.
  * @param {string} sourcePath absolute path to the neutral governance source.

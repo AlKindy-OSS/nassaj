@@ -59,10 +59,7 @@ export function _setAgyAcpCapacityForTests(fn) {
   capacityOverride = fn;
 }
 
-/** NASSAJ_AGY_ACP, re-read on every turn (QA 5). */
-export function isAgyAcpEnabled(env = process.env) {
-  return ['1', 'true', 'on', 'yes'].includes(String(env.NASSAJ_AGY_ACP ?? '').trim().toLowerCase());
-}
+export { isAgyAcpEnabled } from '../../../../shared/agy-acp-enabled.js';
 
 /**
  * Pool key: one process per member per conversation (brain UUID). A missing

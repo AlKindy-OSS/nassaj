@@ -1,16 +1,10 @@
 /**
  * known-providers — the providers the credential-isolation seam governs.
  *
- * Being listed is what makes a provider runnable for a member at all (ADR-105):
- * resolveProviderEnv refuses any id absent from this list instead of handing it
- * the operator's environment. Every listed provider is ALWAYS isolated per user
- * (ADR-152 amendment 1): there is no install-wide sharing policy, and another
- * member's credential is reachable only through a grant its owner made
- * (credential-principal.js).
- *
- * A deleted body (hermes, T-1953; cursor, ADR-229 amendment) is absent on purpose. Qwen stays listed while
- * its body is globally disabled (ADR-101): an omitted provider would reach the
- * operator environment on first wiring.
+ * Covers both isolated launchers and isolated credential slots. Kimi is a
+ * hosted API and a grantable key. The personal Qwen slot is consumed through
+ * OpenCode only. Cost visibility and credential checks need both ids even
+ * though neither is a standalone harness (ADR-229).
  */
 
 /** @type {ReadonlyArray<'claude'|'codex'|'agy'|'opencode'|'kimi'|'deepseek'|'glm'|'qwen'|'dsh'>} */

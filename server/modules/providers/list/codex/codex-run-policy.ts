@@ -11,6 +11,7 @@
  * hook; the member is then told which of his other hooks did not run.
  */
 
+import { CREATION_DEFINITIONS } from '@/modules/session-control/index.js';
 import { claudeSpawnEnvFor } from '@/services/isolation/claude-spawn-env.js';
 import { resolveCredentialChoice } from '@/services/isolation/credential-choice.js';
 import { resolveClaudeEffectivePermissionMode, resolveClaudeRequestedPermissionMode }
@@ -28,7 +29,7 @@ import { decidingHooksText, hooksNotRunText, memberHookEvents } from '@/services
 import { withRelayTools } from '@/services/permission-parity/relay-tool-allowance.js';
 
 import type { CodexHookTrustEntry } from './codex-app-server-launch.js';
-import { classifyPeerClose, type CodexMemberOrigin, type MemberHook } from './codex-member-tools.js';
+import { classifyPeerClose, creationAllowed, type CodexMemberOrigin, type MemberHook } from './codex-member-tools.js';
 import { CODEX_WEB_TOOLS } from './codex-web-search.js';
 
 export const CODEX_POLICY_CODES = Object.freeze({
@@ -296,7 +297,16 @@ async function openRun(input: CodexRunPolicyInput, deps: LaunchDeps): Promise<Co
   const activeTrust = hook.trust.filter(({ key }, index) => index === 0 || activeKeys.has(key));
   const memberShell = input.env.SHELL || '/bin/sh';
   const answers = createHookAnswers({ events, member, turn, stopping: () => stopping });
-  const server = await startCodexPolicyServer({ decide: answers.decide, memberShell }).catch((error: unknown) => {
+  const decide = (payload: Parameters<typeof answers.decide>[0] & Partial<MemberHook>, signal: AbortSignal) => {
+    const alias = payload.tool_name && memberNames.get(payload.tool_name);
+    if (payload.hook_event_name === 'PreToolUse' && CREATION_DEFINITIONS.some(d => d.fullName === alias)
+      && (input.transport !== 'app-server' || input.unattended || !input.memberOrigin
+        || !creationAllowed(input.memberOrigin, payload, input.userId))) {
+      return Promise.resolve({ decision: 'deny' as const, reason: 'origin_denied' });
+    }
+    return answers.decide(payload, signal);
+  };
+  const server = await startCodexPolicyServer({ decide, memberShell }).catch((error: unknown) => {
     throw new CodexPolicyRefusal(CODEX_POLICY_CODES.retry, undefined, { cause: error });
   });
   return {
@@ -312,6 +322,9 @@ async function openRun(input: CodexRunPolicyInput, deps: LaunchDeps): Promise<Co
     consumePeerClose: (run, turnId, input) => [...memberNames].some(([name, alias]) =>
       alias === 'mcp__nassaj-sessions__control_sessions' && turn.consumePeerClose(name, run, turnId, input)),
     bindMemberTools: (server, tools) => {
+      for (const { name, fullName } of CREATION_DEFINITIONS) {
+        if (tools.includes(name)) memberNames.set(`mcp__${server}__${name}`, fullName);
+      }
       if (tools.includes('control_sessions')) memberNames.set(`mcp__${server}__control_sessions`, 'mcp__nassaj-sessions__control_sessions');
       if (tools.includes('delegate_to_vendor')) memberNames.set(`mcp__${server}__delegate_to_vendor`, 'mcp__vendor-delegate__delegate_to_vendor');
     },

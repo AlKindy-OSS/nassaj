@@ -90,16 +90,16 @@
       "reviewed": "2026-09-28 devops agent (ADR-174 P1 stage 3); legal confirmation pending"
     },
     {
-      "package": "@impeccable/cli-linux-arm64@0.1.41",
+      "package": "@impeccable/cli-linux-arm64@0.1.57",
       "license": "Apache-2.0",
-      "evidence": "package.json declares \"SEE LICENSE IN LICENSE\"; the tarball's LICENSE is the Apache License 2.0 text, byte-identical to the root LICENSE of github.com/pbakaus/impeccable tag skill-v4.13.7; engine binary sha256 matches that tag's engine-checksums.txt (T-2179, ADR-251)",
-      "reviewed": "2026-12-10 backend-dev agent (T-2179, ADR-251 approved design); legal confirmation pending"
+      "evidence": "package.json declares \"SEE LICENSE IN LICENSE\"; tarball LICENSE sha256 fc0673369dae07c045c46869d3d4c9113678c77fcc7d3b4e3a39ac074cfa68b6, same text except line endings as the reviewed @impeccable/cli-linux-arm64@0.1.41; @impeccable/cli-linux-arm64@0.1.57 is the engine of skill-v4.13.22 (T-2179 monthly review, no red flag)",
+      "reviewed": "2026-12-30 design-skill-bump (T-2179, ADR-251); legal confirmation pending"
     },
     {
-      "package": "@impeccable/cli-linux-x64@0.1.41",
+      "package": "@impeccable/cli-linux-x64@0.1.57",
       "license": "Apache-2.0",
-      "evidence": "package.json declares \"SEE LICENSE IN LICENSE\"; the tarball's LICENSE is the Apache License 2.0 text, byte-identical to the root LICENSE of github.com/pbakaus/impeccable tag skill-v4.13.7; engine binary sha256 matches that tag's engine-checksums.txt (T-2179, ADR-251)",
-      "reviewed": "2026-12-10 backend-dev agent (T-2179, ADR-251 approved design); legal confirmation pending"
+      "evidence": "package.json declares \"SEE LICENSE IN LICENSE\"; tarball LICENSE sha256 fc0673369dae07c045c46869d3d4c9113678c77fcc7d3b4e3a39ac074cfa68b6, same text except line endings as the reviewed @impeccable/cli-linux-x64@0.1.41; @impeccable/cli-linux-x64@0.1.57 is the engine of skill-v4.13.22 (T-2179 monthly review, no red flag)",
+      "reviewed": "2026-12-30 design-skill-bump (T-2179, ADR-251); legal confirmation pending"
     },
     {
       "package": "@openai/codex@0.169.0",

@@ -232,7 +232,10 @@ const messageCoordinationDbUnguarded = {
       .run(input.uuid, input.payloadSha256, input.clientMsgId, input.userId, input.sessionId).changes === 1;
   },
 
-  /** Bounded indexed owner-only projection; never scan another participant's receipts. */
+  /**
+   * Bounded indexed owner-only projection; never scan another participant's receipts.
+   * Newest 1000 (B-2293): only a recent prompt can still be waiting for its saved row.
+   */
   readClaudeIdentities(userId: number, sessionId: string, lease?: HistoryReadLease) {
     if (!Number.isSafeInteger(userId) || userId <= 0 || !sessionId || Buffer.byteLength(sessionId) > 256) return [];
     const db = getConnection(), sql = `SELECT client_msg_id AS clientMsgId, claude_user_uuid AS uuid,
@@ -240,10 +243,9 @@ const messageCoordinationDbUnguarded = {
       lifecycle_status AS lifecycleStatus, verdict_json AS verdictJson
       FROM message_coordination_ingress INDEXED BY idx_coordination_claude_owner_session
       WHERE user_id = ? AND provider = 'claude'
-        AND session_id = ? AND claude_user_uuid IS NOT NULL AND delivery_kind = 'message' ORDER BY id LIMIT 1001`;
-    const rows = (lease ? lease.queryRows(db, sql, [userId, sessionId]) : db.prepare(sql).all(userId, sessionId)) as Array<{clientMsgId: string; uuid: string; payloadSha256: string;
+        AND session_id = ? AND claude_user_uuid IS NOT NULL AND delivery_kind = 'message' ORDER BY id DESC LIMIT 1000`;
+    return (lease ? lease.queryRows(db, sql, [userId, sessionId]) : db.prepare(sql).all(userId, sessionId)) as Array<{clientMsgId: string; uuid: string; payloadSha256: string;
         acceptedAt: string | null; lifecycleStatus: string; verdictJson: string | null}>;
-    return rows.length > 1000 ? [] : rows;
   },
 
   /** Atomic ingress claim. The first accepted payload is immutable. */

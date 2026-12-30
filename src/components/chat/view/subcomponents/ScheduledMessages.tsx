@@ -2,13 +2,15 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertCircle, CalendarClock, Loader2, Pencil, RefreshCcw, ShieldAlert, Trash2, X } from 'lucide-react';
 
+import { useHarnessAvailabilitySnapshot } from '../../../../stores/harnessAvailabilityStore';
 import { useUiPreferences } from '../../../../hooks/useUiPreferences';
 import { Button, Dialog, DialogContent, DialogTitle, PromptInputButton } from '../../../../shared/view/ui';
 import { getProviderDisplayName } from '../../constants/providerCapabilities';
 import {
   correctedScheduleOptions, scheduledOptionRepairs, type OptionField, type ScheduledMessage,
 } from '../../hooks/useScheduledMessages';
-import { autoAsksLikeDefault, isUnattendedRiskMode, permissionModeDotClass, permissionModeLabelKey } from '../../utils/permissionModeDisplay';
+import { autoAsksLikeDefault, isUnattendedRiskMode, permissionModeDotClass, permissionModeLabelKey, permissionModeStatusKey } from '../../utils/permissionModeDisplay';
+
 import { COMPOSER_ICON_BUTTON_CLASS } from './composerToolbarStyles';
 
 const MIN_DELAY_MS = 60_000;
@@ -56,6 +58,7 @@ export function ScheduledPermissionMode({ mode, provider, withPrefix = true, cla
   className?: string;
 }) {
   const { t } = useTranslation('chat');
+  const status = permissionModeStatusKey(provider, mode, useHarnessAvailabilitySnapshot());
   const risky = isUnattendedRiskMode(mode, provider);
   const tone = risky ? 'border-warning/30 bg-warning/10 text-warning' : 'border-border/60 bg-muted/60 text-muted-foreground';
   return (
@@ -63,7 +66,7 @@ export function ScheduledPermissionMode({ mode, provider, withPrefix = true, cla
       className={`inline-flex max-w-full items-center gap-1.5 rounded-full border font-medium ${tone} ${className}`}>
       <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${permissionModeDotClass(mode)}`} />
       {withPrefix && <span className="sr-only">{t('scheduled.permissionMode.label')}: </span>}
-      {t(permissionModeLabelKey(mode))}
+      {t(permissionModeLabelKey(mode))}{status && ` · ${t(status)}`}
     </span>
   );
 }
@@ -103,6 +106,7 @@ export function ScheduledMessagesPanel({
   onRefresh: () => void;
 }) {
   const { t, i18n } = useTranslation('chat');
+  useHarnessAvailabilitySnapshot(); // Re-evaluate repairs when the server changes transport.
   const language = i18n.language || 'en';
   if (!loading && !error && messages.length === 0) return null;
   return (
@@ -182,6 +186,7 @@ export function ScheduleMessageDialog({
   onSave: (content: string, scheduledFor: string | undefined, options?: ScheduledMessage['options']) => Promise<void>;
 }) {
   const { t, i18n } = useTranslation('chat');
+  useHarnessAvailabilitySnapshot(); // Re-evaluate repairs when the server changes transport.
   const language = i18n.language || 'en';
   const direction = ['ar', 'fa', 'ur'].some((code) => language.toLowerCase().startsWith(code)) ? 'rtl' : 'ltr';
   const contentId = useId();
@@ -196,8 +201,17 @@ export function ScheduleMessageDialog({
   const options = repairing && message ? correctedScheduleOptions(message, choices) : undefined;
   const blocked = busy || message?.invalidOptions || options === null;
   const canRetry = repairing && message?.status === 'failed' && Date.parse(message.scheduledFor) <= Date.now();
-  const runMode = scheduledRunMode(message, permissionMode, choices.permissionMode,
-    repairs.some(({ field }) => field === 'permissionMode'));
+  const modeRepair = repairs.find(({ field }) => field === 'permissionMode');
+  const selectedMode = choices.permissionMode && modeRepair?.choices.includes(choices.permissionMode)
+    ? choices.permissionMode : undefined;
+  // A transport change can withdraw a pending replacement. If the picker
+  // reappears, do not silently resurrect the prior request to bypass.
+  useEffect(() => {
+    if (choices.permissionMode && !selectedMode) {
+      setChoices((current) => ({ ...current, permissionMode: undefined }));
+    }
+  }, [choices.permissionMode, selectedMode]);
+  const runMode = scheduledRunMode(message, permissionMode, selectedMode, !!modeRepair);
   const provider = message?.provider ?? composerProvider;
   const [content, setContent] = useState('');
   const [date, setDate] = useState('');

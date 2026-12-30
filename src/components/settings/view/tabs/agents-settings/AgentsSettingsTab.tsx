@@ -77,8 +77,8 @@ export default function AgentsSettingsTab({
     if (!visibleCategories.includes(selectedCategory)) {
       const category = visibleCategories[0] ?? 'account';
       setSelectedCategory(category);
-      // A category may be syntactically valid yet unavailable to this agent
-      // (for example `permissions` on Kimi). Canonicalize the shared URL.
+      // A category may be syntactically valid yet unavailable to this agent.
+      // Canonicalize the shared URL.
       //
       // B-1133 guard: only call onDestinationChange when the category
       // actually changes. For coming-soon providers (visibleCategories=[]) the

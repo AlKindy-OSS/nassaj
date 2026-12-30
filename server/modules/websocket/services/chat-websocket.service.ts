@@ -95,7 +95,7 @@ import {
   AGY_BRAIN_ID_PATTERN,
   AGY_SPAWN_KEY_PATTERN,
 } from '@/modules/providers/list/antigravity/agy-session-ids.js';
-import { SESSION_CONTROL_TURN, type StopOutcome } from '@/modules/session-control/index.js';
+import { CREATION_GUARD, SESSION_CONTROL_TURN, type StopOutcome } from '@/modules/session-control/index.js';
 import { createSessionHandoverGate } from '@/modules/websocket/services/session-handover.js';
 import { activeTurnRegistry, type ActiveTurnRegistry } from '@/modules/websocket/services/active-turn-registry.js';
 import { pendingTurnStarts, type PendingTurnStart, type PendingTurnStarts } from '@/modules/websocket/services/pending-turn-starts.js';
@@ -787,10 +787,8 @@ const COMMAND_TYPE_TO_PROVIDER: Record<string, LLMProvider> = {
   'cursor-command': 'cursor',
   'codex-command': 'codex',
   'antigravity-command': 'antigravity',
-  'kimi-command': 'kimi',
   'deepseek-command': 'deepseek',
   'glm-command': 'glm',
-  'qwen-command': 'qwen',
   'opencode-command': 'opencode',
   'dsh-command': 'dsh',
 };
@@ -2619,6 +2617,17 @@ async function dispatchFencedProviderCommand(
     provider: targetProvider, mode: hostedMode, model: requestedModel,
   }) === true;
 
+  // An independent creation must cross the provider's final exact-model and
+  // permission checks. A supervised cell cannot carry the server-only guard.
+  const creation = typeof (data.options as Record<PropertyKey, unknown> | undefined)?.[CREATION_GUARD] === 'function';
+  if (creation && (requestsHostedSupervision || cliCellEnabled || cliSupervisionSupported)) {
+    writer.send(createNormalizedMessage({
+      kind: 'complete', provider: targetProvider, exitCode: 1, success: false,
+      code: 'provider_unsupported', notStarted: true, ...clientMsgIdEcho(data),
+    }));
+    return;
+  }
+
   // An OFF cell is completely inert and preserves the legacy provider path.
   // Once armed, every advertised coordination level (including direct) is
   // mechanical; an unsupported armed request is refused before provider start.
@@ -3381,7 +3390,7 @@ async function dispatchFencedProviderCommand(
     if (!codexOptions) return;
     // Same order as the admitted adapters: a revoked run never pays for a capture.
     if ((writer as FencedWriter).runFenceRevoked === true) return;
-    const chatTurnOptions = mentionOriginForPrincipal(authenticatedPrincipal) !== null
+    const chatTurnOptions = !creation && mentionOriginForPrincipal(authenticatedPrincipal) !== null
       ? Object.freeze({ ...codexOptions, [SESSION_CONTROL_TURN]: true }) : codexOptions;
     await runCheckpointedTurn('codex', (credential) => runLegacyProviderCallWithShadow(writer, () =>
       dependencies.queryCodex(command, withCredentialHandle(chatTurnOptions, credential), writer)));
@@ -3440,7 +3449,7 @@ async function dispatchFencedProviderCommand(
     // Same order as the admitted adapters: a revoked run never pays for a capture.
     if ((writer as FencedWriter).runFenceRevoked === true) return;
     // ADR-254 (qa I1): only a member's chat turn may carry the session-control tool.
-    const chatTurnOptions = Object.freeze({ ...claudeOptions, [SESSION_CONTROL_TURN]: true });
+    const chatTurnOptions = creation ? claudeOptions : Object.freeze({ ...claudeOptions, [SESSION_CONTROL_TURN]: true });
     await runCheckpointedTurn('claude', (credential) => runLegacyProviderCallWithShadow(writer, () =>
       dependencies.queryClaudeSDK(
         command,

@@ -973,6 +973,9 @@ const authenticateWebSocket = (token) => {
       // T-2035: tags the socket so this device's sign-out closes it; a
       // pre-release token is tagged with its derived sid.
       tokenSid: sessionSidOf(decoded, token),
+      // T-2294: a live creator may outlast this socket. Pin the epoch just
+      // verified above so sign-out everywhere prevents any later child launch.
+      tokenEpoch: currentTokenEpoch(user),
     };
   } catch {
     return null;

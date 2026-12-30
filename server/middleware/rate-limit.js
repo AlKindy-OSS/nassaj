@@ -11,9 +11,9 @@ import { clientIp } from '../utils/client-ip.js';
 
 import { createKeyedLimiter } from './keyed-limiter.js';
 
-export function createRateLimiter({ windowMs, max, message, key, code } = {}) {
+export function createRateLimiter({ windowMs, max, message, key, code, budget } = {}) {
   const errorMessage = message ?? 'Too many requests, please try again later';
-  const limiter = createKeyedLimiter({ windowMs, max });
+  const limiter = budget ?? createKeyedLimiter({ windowMs, max });
 
   return function rateLimit(req, res, next) {
     // Unified IP source (T-182/ADR-040): the real client behind the tunnel, not

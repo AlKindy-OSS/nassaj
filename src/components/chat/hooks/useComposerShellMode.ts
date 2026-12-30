@@ -20,6 +20,7 @@ import { requestOneShotRun } from '../../shell/oneShot/oneShotRunsStore';
 import {
   setComposerShellModeActive,
   subscribeComposerInserts,
+  subscribeComposerShellExit,
 } from '../../../stores/composerInsertStore';
 import { subscribePlacedDrafts } from '../drafts/draftStore';
 import { classifyShellCommand, needsShellConfirm } from '../utils/shellCommandRisk';
@@ -77,6 +78,9 @@ export function useComposerShellMode({ input, onClearInput }: Options): Composer
     setComposerShellModeActive(false);
     setEnabled(false);
   }), []);
+
+  // B-2290: a message that could not be sent comes back to the box as chat text.
+  useEffect(() => subscribeComposerShellExit(() => setEnabled(false)), []);
 
   useEffect(() => {
     setComposerShellModeActive(active);

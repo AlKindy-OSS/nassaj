@@ -6,7 +6,7 @@ import type { NamedCredentials } from '../../../../../hooks/useNamedCredentials'
 import SettingsConfirmDialog from '../../../../SettingsConfirmDialog';
 
 type DeleteCredentialDialogProps = {
-  credential: { id: string; label: string };
+  credential: { id: string; label: string; kind?: string | null };
   named: NamedCredentials;
   onRemoved: () => void;
   /** Cancelled or refused: nothing was deleted. */
@@ -22,7 +22,7 @@ export default function DeleteCredentialDialog({ credential, named, onRemoved, o
   const [unrecognised, setUnrecognised] = useState(false);
   const text = unrecognised
     ? { title: 'deleteAnywayTitle', body: 'deleteAnywayBody', confirm: 'deleteAnyway' }
-    : { title: 'deleteTitle', body: 'deleteBody', confirm: 'delete' };
+    : { title: 'deleteTitle', body: credential.kind === 'subscription' ? 'deleteSubscriptionBody' : 'deleteBody', confirm: 'delete' };
 
   const confirm = async () => {
     const outcome = await named.remove(credential.id, unrecognised);

@@ -74,7 +74,7 @@ export const KNOWN_UNTOUCHED = Object.freeze([
   'agent_review_quarantine_incidents', 'agent_review_receipts', 'agent_review_results', 'agent_review_states',
   'connector_owner_auth_sessions', 'connector_owner_operation_nonces', 'conversation_usage_snapshots',
   'deletion_source_manifest_members', 'device_account_slots', 'peer_holds', 'peer_messages', 'permission_launch_decisions',
-  'session_artifact_cleanup_outbox', 'session_delete_batch_members', 'session_delete_intents', 'session_generation_bindings',
+  'session_artifact_cleanup_outbox', 'session_creation_ledger', 'session_delete_batch_members', 'session_delete_intents', 'session_generation_bindings',
   'session_internal_messages', 'session_internal_notifications', 'session_internal_room_members', 'session_internal_rooms',
   'session_purge_queue', 'session_tombstones', 'sessions', 'sessions__new', 'usage_duration_events', 'usage_request_events',
   'usage_request_occurrences', 'usage_root_authority_v3', 'usage_source_links', 'usage_statistics_lineage',

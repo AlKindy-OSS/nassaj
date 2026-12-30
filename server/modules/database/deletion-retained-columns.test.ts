@@ -26,6 +26,8 @@ const AGENT_REVIEW = 'metadata (ids, enums, timestamps, hashes of agent result p
 
 /** Column classification of every retained ledger. Only `scrub` columns are blanked. */
 const RETAINED_COLUMNS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  session_creation_ledger: Object.fromEntries(['user_id', 'source_session_id', 'request_hash', 'item_index',
+    'batch_hash', 'client_msg_id', 'session_id', 'accepted', 'status', 'code', 'created_at'].map((c) => [c, 'metadata'])),
   conversation_usage_snapshots: Object.fromEntries([
     ...['session_id', 'attribution_kind', 'attribution_id', 'attribution_scope', 'provider', 'harness', 'project_id',
       'project_path', 'revision', 'generation', 'snapshot_status', 'as_of', 'measured', 'ingest_complete', 'pricing_complete',

@@ -50,21 +50,31 @@ export function readIsProcessing(
 /*  2. سجلّ الـepoch                                                    */
 /* ------------------------------------------------------------------ */
 
-const epochs = new Map<string, number>();
+const epochs = new Map<string, { activity: number; turn: number }>();
 
 /**
  * يرفع epoch الجلسة. يُستدعى عند كل حدث سُلطوي يحسم حالة التشغيل:
  * إطار `session-status`، ‏`complete`، ‏`error`، ومسح التعافي بعد إعادة الاتصال.
  */
-export function bumpSessionActivityEpoch(sessionId: string | null | undefined): void {
+export function bumpSessionActivityEpoch(
+  sessionId: string | null | undefined,
+  source?: 'live-turn',
+): void {
   if (!sessionId) return;
-  epochs.set(sessionId, (epochs.get(sessionId) ?? 0) + 1);
+  const previous = epochs.get(sessionId);
+  const activity = (previous?.activity ?? 0) + 1;
+  epochs.set(sessionId, { activity, turn: source === 'live-turn' ? activity : previous?.turn ?? 0 });
 }
 
 /** يقرأ epoch الجلسة الحالي (0 لجلسة لم يُسجَّل لها حدث بعد). */
 export function readSessionActivityEpoch(sessionId: string | null | undefined): number {
   if (!sessionId) return 0;
-  return epochs.get(sessionId) ?? 0;
+  return epochs.get(sessionId)?.activity ?? 0;
+}
+
+/** Last live turn signal, excluding the session-status reply requested by recovery itself. */
+export function readSessionTurnEpoch(sessionId: string): number {
+  return epochs.get(sessionId)?.turn ?? 0;
 }
 
 /** للاختبارات فقط: يمسح السجلّ بين الحالات. */

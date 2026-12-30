@@ -16,12 +16,16 @@ import test from 'node:test';
 
 import { closeConnection, getConnection } from '@/modules/database/connection.js';
 import { initializeDatabase } from '@/modules/database/init-db.js';
+import { notificationPreferencesDb } from '@/modules/database/repositories/notification-preferences.js';
+import { pushSubscriptionsDb } from '@/modules/database/repositories/push-subscriptions.js';
 import {
     hashSourceUpdateIdempotencyKey,
     sourceUpdateJobsDb,
     sourceUpdateRequestFingerprint,
 } from '@/modules/database/repositories/source-update-jobs.db.js';
 
+import { createNotificationOrchestrator, updateQueuedEvent } from './notification-orchestrator.js';
+import { hasCurrentUpdateConsent } from './update-auto-activator.js';
 import { createUpdateDeferralScheduler } from './update-deferral-scheduler.js';
 
 async function withDb(run) {
@@ -227,6 +231,58 @@ test('W7: the owner is alerted exactly once when a deferred job reaches restart_
         await scheduler.tick();
         await scheduler.tick();
         assert.equal(alerts.length, 1, 'a single push, not one per tick');
-        assert.deepEqual(alerts[0], { userId: ownerId, jobId: job.id });
+        assert.deepEqual(alerts[0], { userId: ownerId, jobId: job.id, activatesByItself: false });
+    });
+});
+
+/** What the owner's phone and notification centre receive for one job waiting at restart_queued. */
+async function alertFor(ownerId, { autoActivate, queuedAt = null }) {
+    const job = park(ownerId, 'awaiting_sessions', Date.now() + 3_600_000);
+    getConnection().prepare(`UPDATE source_update_jobs SET state = 'restart_queued', auto_activate = ?,
+        updated_at = COALESCE(?, CURRENT_TIMESTAMP) WHERE id = ?`).run(autoActivate ? 1 : 0, queuedAt, job.id);
+    notificationPreferencesDb.updatePreferences(ownerId, {
+        channels: { inApp: false, webPush: true, sound: true }, events: { actionRequired: true, stop: true, error: true },
+    });
+    pushSubscriptionsDb.saveSubscription(ownerId, 'https://push.example/owner', 'p256dh', 'auth');
+    const pushes = [];
+    const orchestrator = createNotificationOrchestrator({
+        sendNotification: async (_device, payload) => { pushes.push(JSON.parse(payload).protectedPush.body); }, autoDrain: false,
+    });
+    const audits = [];
+    await createUpdateDeferralScheduler({
+        jobs: sourceUpdateJobsDb,
+        countGovernedActiveSessions: () => 0,
+        readGateSessionCount: async () => ({ count: 0, reason: null }),
+        activatesByItself: (row) => hasCurrentUpdateConsent(sourceUpdateJobsDb, row),
+        notifyOwner: ({ userId, ...alert }) => orchestrator.notifyUserIfEnabled({ userId, event: updateQueuedEvent(alert) }),
+        auditLog: { record: ({ action }) => audits.push(action) },
+    }).tick();
+    await orchestrator.drainOutbox();
+    return { pushes, audits };
+}
+
+const ASKS_TO_CONFIRM = {
+    pushes: ['System: A deferred update is staged and awaiting your confirmation.'],
+    audits: ['update_deferral_awaiting_confirmation'],
+};
+
+test('B-2284: an update that activates by itself does not ask the owner to confirm', async () => {
+    await withDb(async (ownerId) => {
+        assert.deepEqual(await alertFor(ownerId, { autoActivate: true }), {
+            pushes: ['System: An update is ready. It activates by itself when the server is idle; nothing to confirm.'],
+            audits: ['update_deferral_awaiting_idle'],
+        });
+    });
+});
+
+test('B-2284: a job without consent still asks for the confirmation it needs', async () => {
+    await withDb(async (ownerId) => {
+        assert.deepEqual(await alertFor(ownerId, { autoActivate: false }), ASKS_TO_CONFIRM);
+    });
+});
+
+test('B-2284: a job whose consent expired asks for confirmation again', async () => {
+    await withDb(async (ownerId) => {
+        assert.deepEqual(await alertFor(ownerId, { autoActivate: true, queuedAt: '2020-01-01 00:00:00' }), ASKS_TO_CONFIRM);
     });
 });

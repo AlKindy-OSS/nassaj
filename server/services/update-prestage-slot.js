@@ -362,7 +362,8 @@ export function createPrestageSlot({
         if (!PRESTAGE_TX.test(transactionId)) throw new PrestageSlotError('prestage_transaction_invalid');
         const candidate = path.join(paths.candidatesRoot, transactionId);
         if (path.dirname(candidate) !== paths.candidatesRoot) throw new PrestageSlotError('prestage_transaction_invalid');
-        await runGit(['worktree', 'remove', '--force', path.join(candidate, 'source')]);
+        // Twice: a killed `git worktree add` leaves the entry locked, and one --force is refused then.
+        await runGit(['worktree', 'remove', '--force', '--force', path.join(candidate, 'source')]);
         await fs.promises.rm(candidate, { recursive: true, force: true });
         fs.rmSync(path.join(controlRoot, `plan-${transactionId}.json`), { force: true });
         await dropRefs((ref) => ref.startsWith(prestageRefPrefix(transactionId)));

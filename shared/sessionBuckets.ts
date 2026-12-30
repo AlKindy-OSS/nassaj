@@ -41,8 +41,8 @@ export const SESSION_BUCKET_PROVIDERS = [
   'antigravity',
   'opencode',
   'qwen',
-  // Hosted vendor providers (ADR-036). Each is its own provider over
-  // server/modules/providers and can write a session row of its own.
+  // Retired ids keep their payload keys for compatibility. Their rows
+  // are hidden at read time (ADR-229).
   'kimi',
   'deepseek',
   'glm',

@@ -292,6 +292,30 @@ test('discard: a ready slot is discarded explicitly, with history', async (t) =>
     assert.equal(history.at(-1).reason, 'superseded');
 });
 
+test('B-2283: a killed git worktree add leaves a locked entry; the discard removes it too', async (t) => {
+    const env = fixture(t);
+    fs.writeFileSync(path.join(env.appRoot, 'file'), 'x');
+    git(env.appRoot, 'add', 'file');
+    git(env.appRoot, 'commit', '-q', '-m', 'file');
+    // A slow checkout filter keeps the add running, so SIGKILL lands in the middle of it.
+    fs.writeFileSync(path.join(env.appRoot, '.git', 'info', 'attributes'), 'file filter=slow\n');
+    const started = path.join(env.appRoot, 'checkout-started');
+    const transactionId = newPrestageTransactionId();
+    const candidate = path.join(env.controlRoot, 'candidates', transactionId);
+    fs.mkdirSync(candidate, { mode: 0o700 });
+    const add = spawn('git', ['-c', `filter.slow.smudge=touch '${started}'; sleep 30`, 'worktree', 'add', '--detach',
+        path.join(candidate, 'source'), 'HEAD'], { cwd: env.appRoot, detached: true, stdio: 'ignore' });
+    const exited = new Promise((resolve) => add.once('exit', resolve));
+    for (let attempt = 0; attempt < 1_000 && !fs.existsSync(started); attempt += 1) await sleep(5);
+    process.kill(-add.pid, 'SIGKILL');
+    await exited;
+    assert.match(git(env.appRoot, 'worktree', 'list', '--porcelain'), /^locked initializing$/m);
+
+    const { slot } = await building(env, { transactionId, files: false });
+    assert.equal((await env.slot.discard(slot, 'job_claimed')).discarded, true);
+    assert.deepEqual([worktrees(env), fs.existsSync(candidate)], [0, false]);
+});
+
 // ---------------------------------------------------------------------------
 // Invariant: at most one un-adopted update-pre-* candidate (M4)
 // ---------------------------------------------------------------------------

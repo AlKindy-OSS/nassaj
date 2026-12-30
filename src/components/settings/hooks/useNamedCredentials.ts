@@ -147,6 +147,16 @@ export function useNamedCredentials(active: boolean) {
     return { id: created.id, linked: linked !== null };
   }), [changeOwn, exclusively, read]);
 
+  /** Device login writes the subscription. A cancelled login leaves this row available for retry. */
+  const createSubscription = useCallback((displayName: string) => exclusively(async () => {
+    const created = await changeOwn(addScope('codex'), () => api.credentials.create({
+      unit: 'codex', kind: 'subscription', displayName,
+    }), displayName);
+    if (!created) return null;
+    void read();
+    return created.id;
+  }), [changeOwn, exclusively, read]);
+
   const setSecret = useCallback((id: string, apiKey: string) => exclusively(async () => {
     const saved = await changeOwn(id, () => api.credentials.setSecret(id, apiKey));
     if (!saved) return false;
@@ -188,7 +198,7 @@ export function useNamedCredentials(active: boolean) {
 
   return {
     phase, overview, pending, failure, notice,
-    reload: load, refresh, clearFailure, create, setSecret, rename, remove, setGrantees, respond, setDefault,
+    reload: load, refresh, clearFailure, create, createSubscription, setSecret, rename, remove, setGrantees, respond, setDefault,
   };
 }
 

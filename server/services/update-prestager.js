@@ -12,6 +12,12 @@
  * Job always wins (§3.4): `abortForJob()` aborts a running prestage, waits for
  * its discard and for the mutex, and only then lets the job take the mutex.
  *
+ * B-2283: a job that only waits for the node (`inspectActiveJobs`, the same
+ * verdict as ADR-253's replace) does not stop a NEWER release from being
+ * prepared, so replacing it adopts that candidate. The job's own candidate, plan
+ * and refs are never touched: the sweeps stay off while any job is active. Its
+ * activation wins: `yieldToActivation()` kills the build and frees its writer lease.
+ *
  * Every refusal is a reason code in `status()` (S5 shows it to the owner);
  * each change of state or reason code is also logged (T-2025), so a node that
  * did not prestage can be diagnosed from its logs.
@@ -60,7 +66,10 @@ export const PRESTAGE_DEFAULTS = Object.freeze({
     watchdogMinFreeBytes: 2 * GIB, watchdogMinMemBytes: 1024 * MIB,
     resourceCeilingPercent: 80, resourceSamples: 3, resourceSampleGapMs: 1_000,
     backoffBaseMs: 30 * MINUTE, backoffMaxMs: 24 * HOUR, maxFailuresPerTarget: 3,
-    abortWaitMs: 60_000,
+    abortWaitMs: 60_000, activationYieldMs: 10_000,
+    // Longer than the auto-activator's CONTENTION_BACKOFF_CAP_MS plus its tick (a test checks it), so no build
+    // starts just before the next attempt. Not imported: plain-Node scripts load this file and cannot load that one.
+    activationPauseMs: 11 * MINUTE,
 });
 
 // Aborts that are not the build's fault never count toward the backoff.
@@ -202,6 +211,9 @@ export function readPrestageSlotState(controlRoot) {
  * @param {() => {updateMode?: string, isPlatform?: boolean, hostReady?: boolean, jobStrategy?: string|null,
  *   runtimeVersion?: string|null, runtimeCommit?: string|null, builderBuildId?: string|null}} deps.readRuntime
  * @param {() => boolean} deps.hasActiveJob
+ * @param {(newerVersion: string) => ({versions: string[], replaceable: boolean})} [deps.inspectActiveJobs]
+ *   B-2283: the active jobs' versions, and whether every one only waits for the node and may be replaced by
+ *   `newerVersion`; absent, any active job blocks prestaging
  * @param {() => Array<{transactionId: string|null, state: string}>} deps.listJobReferences every job row
  * @param {(jobId: string) => ({state: string, transactionId: string|null} | null)} deps.lookupJob
  * @param {() => object} deps.readJournal maintenance-gate recovery evidence
@@ -213,8 +225,8 @@ export function readPrestageSlotState(controlRoot) {
  */
 export function createUpdatePrestager(deps) {
     const {
-        appRoot, slot, buildPrestage, discoverRelease, readRuntime, hasActiveJob, listJobReferences, lookupJob,
-        readJournal, runPreflight = null, sampleResources, readMemAvailable, readFreeDisk, runGit = null,
+        appRoot, slot, buildPrestage, discoverRelease, readRuntime, hasActiveJob, inspectActiveJobs = null,
+        listJobReferences, lookupJob, readJournal, runPreflight = null, sampleResources, readMemAvailable, readFreeDisk, runGit = null,
         env = process.env, verifySignedRelease = verifySignedReleaseStub, now = Date.now, random = Math.random,
         timers = { setTimeout, clearTimeout, setInterval, clearInterval }, sleep = (ms) => new Promise((r) => timers.setTimeout(r, ms)),
         logger = console, options = {},
@@ -225,6 +237,8 @@ export function createUpdatePrestager(deps) {
             quarantineUntil: null, updatedAt: null },
         pending: null, build: null, cycle: null, timer: null, probeTimer: null, probeEnded: false, waking: new Set(), stopped: true, failures: new Map(),
         woken: new Set(),
+        // B-2283: no build beside an active job before this time (its activation was just attempted).
+        besideJobNotBefore: 0,
     };
 
     /** Update the status; a change of state or reason code is logged (T-2025), a repeat is not. */
@@ -267,6 +281,8 @@ export function createUpdatePrestager(deps) {
             if (off) return await standDown(off);
             const decision = await decide(config);
             if (!decision.build) return decision.status;
+            // Last look, with no await before the build starts: a job may have moved since the checks.
+            if (jobBlocks(decision.target)) return refuse('job_active', { state: 'blocked', version: decision.target.version });
             handedOff = startBuild(mutex, decision.target);
             return state.status;
         } finally {
@@ -352,11 +368,19 @@ export function createUpdatePrestager(deps) {
             // Another server process (drain) still owns it; recovery settles it once that owner is gone.
             return { status: setStatus({ state: 'blocked', reasonCode: 'slot_busy_elsewhere', version: target.version }) };
         }
-        if (sameTarget(current, target) && current.state === 'ready') {
+        if (current && !current.corrupt && adoptedJobId(current.state)) {
+            // A job still owns the slot; recovery releases the marker once its row carries the candidate.
+            return { status: refuse('job_active', { state: 'blocked', version: target.version }) };
+        }
+        if (sameTarget(current, target) && current.state === 'ready' && !builtByThisServer(current)) {
+            // B-2283: prepared beside a job whose activation replaced this server; adoption would refuse it.
+            await discardUnadopted('builder_changed', { keep: (slotNow) => slotNow.slotId !== current.slotId });
+        } else if (sameTarget(current, target) && current.state === 'ready') {
             return { status: setStatus({ state: 'ready', reasonCode: null, version: target.version, readyAt: current.readyAt, quarantineUntil: null }) };
         }
         // Supersede (§3.3): an older ready slot is discarded first, then the new one settles.
-        await discardUnadopted('superseded', { keep: (slotNow) => sameTarget(slotNow, target) });
+        // B-2283: never the one prepared for the active job itself, which adopts it when it runs.
+        await discardUnadopted('superseded', { keep: (slotNow) => sameTarget(slotNow, target) || preparedForActiveJob(slotNow) });
         const firstSeen = await slot.observeFirstSeen({ tag: target.tag, targetCommit: target.releaseCommit });
         if (!settled(target, config)) {
             return { status: setStatus({ state: 'settling', reasonCode: 'settling', version: target.version, readyAt: null }) };
@@ -375,6 +399,36 @@ export function createUpdatePrestager(deps) {
     async function latestTarget() {
         const { release } = await discoverRelease();
         return newerTarget(release, readRuntime());
+    }
+
+    /** Whether the running server built this slot; the adoption's identity key includes the builder. */
+    function builtByThisServer(current) {
+        const { builderBuildId } = readRuntime();
+        return !builderBuildId || current.identity?.builderBuildId === builderBuildId;
+    }
+
+    /** B-2283: the active jobs as a replacement by `version` sees them; null when unknown (then they block). */
+    function activeJobs(version) {
+        return typeof inspectActiveJobs === 'function' ? safe(() => inspectActiveJobs(version), null) : null;
+    }
+
+    /** Whether this un-adopted slot holds the release an active job is going to install; unknown counts as yes. */
+    function preparedForActiveJob(current) {
+        if (!safe(hasActiveJob, true)) return false;
+        const { version } = current.target;
+        return activeJobs(version)?.versions.includes(version) ?? true;
+    }
+
+    /**
+     * Whether an active job forbids preparing `target` now. Fail closed: only
+     * jobs proven to wait for the node, replaceable by `target`, do not, and
+     * never right after an activation attempt or over the job's own ready slot.
+     */
+    function jobBlocks(target) {
+        if (!safe(hasActiveJob, true)) return false;
+        if (now() < state.besideJobNotBefore || activeJobs(target.version)?.replaceable !== true) return true;
+        const current = slot.read();
+        return current?.state === 'ready' && preparedForActiveJob(current);
     }
 
     function sameTarget(current, target) {
@@ -397,7 +451,7 @@ export function createUpdatePrestager(deps) {
 
     /** §3.2 rules 5–8 and the backoff; null when the build may start. */
     async function eligibilityRefusal(config, target) {
-        if (safe(hasActiveJob, true)) return 'job_active';
+        if (jobBlocks(target)) return 'job_active';
         const journal = journalRefusal(safe(readJournal, null));
         if (journal) return journal;
         const backoff = backoffRefusal(target);
@@ -457,6 +511,8 @@ export function createUpdatePrestager(deps) {
         const controller = new AbortController();
         const transactionId = newPrestageTransactionId();
         const build = { target, transactionId, controller, reason: null, done: null };
+        // Settles when the builder returned, so its writer lease is free; `done` also waits for the discard.
+        build.leaseFreed = new Promise((resolve) => { build.freeLease = resolve; });
         state.build = build;
         setStatus({ state: 'building', reasonCode: null, version: target.version, readyAt: null, quarantineUntil: null });
         build.done = runBuild(build).finally(() => {
@@ -479,7 +535,7 @@ export function createUpdatePrestager(deps) {
                         transactionId: build.transactionId });
                 },
                 onBuildEffect: async (effect) => { record = await slot.recordBuildEffect(record, effect); },
-            });
+            }).finally(build.freeLease);
             if (build.controller.signal.aborted) throw abortError(build);
             record = await slot.markReady(record, outputsOf(built));
             state.failures.delete(build.target.releaseCommit);
@@ -488,6 +544,7 @@ export function createUpdatePrestager(deps) {
         } catch (error) {
             await failBuild(build, error);
         } finally {
+            build.freeLease();
             stopWatch();
         }
     }
@@ -552,7 +609,7 @@ export function createUpdatePrestager(deps) {
             // S7 finding: report the stand-down now, not at the next poll.
             return setStatus({ state: 'off', reasonCode: off, version: null, readyAt: null, quarantineUntil: null });
         }
-        if (safe(hasActiveJob, false)) return abortBuild('job_claimed');
+        if (jobBlocks(build.target)) return abortBuild('job_claimed');
         let target;
         try { target = await latestTarget(); } catch { return null; }
         if (target && targetKey(target) !== targetKey(build.target)) {
@@ -591,6 +648,29 @@ export function createUpdatePrestager(deps) {
         } finally {
             timers.clearTimeout(timer);
         }
+    }
+
+    /**
+     * B-2283: a queued job is being activated. Kill a build running beside it
+     * and resolve once the build's shared writer lease is free, so the
+     * activation's exclusive lock never waits for it. The candidate's removal is
+     * not awaited (recovery finishes it if this process ends first), and no build
+     * starts beside a job again for `activationPauseMs`. Never rejects; false on timeout
+     * (the activation then defers on the lock as for any other writer).
+     * @returns {Promise<boolean>}
+     */
+    async function yieldToActivation() {
+        state.besideJobNotBefore = now() + settings.activationPauseMs;
+        const { build } = state;
+        if (!build) return true;
+        const startedAt = now();
+        void abortBuild('job_claimed');
+        let timer;
+        const deadline = new Promise((resolve) => { timer = timers.setTimeout(() => resolve(false), settings.activationYieldMs); });
+        const freed = await Promise.race([build.leaseFreed.then(() => true), deadline]);
+        timers.clearTimeout(timer);
+        log('yielded_to_activation', { version: build.target.version, freed, waitedMs: now() - startedAt });
+        return freed;
     }
 
     /**
@@ -638,7 +718,7 @@ export function createUpdatePrestager(deps) {
      * T-2025: a release seen by another discovery path wakes one cycle now,
      * once per release (`tag@commit`), instead of waiting up to a poll
      * interval. Nothing is woken when the release is not newer than the
-     * runtime, the prestager is stopped or off, or a job is active. The release's wake is used up only once the woken cycle has
+     * runtime, the prestager is stopped or off, or a job blocks it. The release's wake is used up only once the woken cycle has
      * taken the release on (settling, or building it); a cycle that could not
      * (mutex taken, discovery failed) leaves it for the next call. The woken
      * cycle keeps every gate (policy and quarantine, journal, backoff,
@@ -655,7 +735,7 @@ export function createUpdatePrestager(deps) {
             rememberWoken(key); // the prestager already took it on: its own timers carry it
             return null;
         }
-        if (offReason(currentConfig()) || safe(hasActiveJob, true)) return null;
+        if (offReason(currentConfig()) || jobBlocks(target)) return null;
         state.waking.add(key);
         log('wake_on_discovery', { version: target.version });
         return wake().finally(() => {
@@ -750,7 +830,7 @@ export function createUpdatePrestager(deps) {
     }
 
     return {
-        start, stop, runCycle, wake, noteRelease, probe, abortForJob, discardForJob, adoptionPort,
+        start, stop, runCycle, wake, noteRelease, probe, abortForJob, yieldToActivation, discardForJob, adoptionPort,
         status: () => ({ ...state.status }),
         /** Test seam: the running build's transaction, or null. */
         buildInFlight: () => state.build?.transactionId ?? null,

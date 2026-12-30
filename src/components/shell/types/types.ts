@@ -12,6 +12,8 @@ export type ShellInitMessage = {
   sessionId: string | null;
   hasSession: boolean;
   provider: string;
+  /** ADR-273: only for a named Codex subscription login. */
+  credentialId?: string;
   cols: number;
   rows: number;
   initialCommand: string | null | undefined;
@@ -110,6 +112,8 @@ export type UseShellRuntimeOptions = {
    * provider, enabling backend per-user credential isolation.
    */
   provider?: string | null;
+  credentialId?: string;
+  onDeviceCode?: (code: string | null) => void;
   minimal: boolean;
   autoConnect: boolean;
   isRestarting: boolean;

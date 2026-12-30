@@ -74,7 +74,7 @@ export function operatorGovernanceSource() {
  * WHY THIS EXISTS: the governance gate is fail-closed by design (ADR-057 §5) — a
  * governed CLI must never run ungoverned. But before this fallback, "governed" meant
  * "the operator installed ~/.claude/AGENTS.md", which nobody who merely clones this
- * repository has. The result was that EVERY Codex/Kimi/opencode launch on a fresh
+ * repository has. The result was that EVERY Codex/OpenCode launch on a fresh
  * checkout was refused with an opaque structural error, with nothing in the tree to
  * explain why. Governance is a runtime CONTRACT: what is operator-specific is its
  * CONTENT, not its existence — so the tool ships a neutral default and the operator

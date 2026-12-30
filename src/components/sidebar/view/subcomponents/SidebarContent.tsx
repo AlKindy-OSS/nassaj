@@ -10,6 +10,7 @@ import type { ArchivedProjectListItem, ArchivedSessionListItem, SidebarSection, 
 import type { PublicAction, ExecuteOutcome, DismissOutcome, HistoryEntry } from '../../../../hooks/useServerActions';
 import type { DegradedReason } from '../../../../hooks/useVersionCheck';
 import type { BulkProjectAction, BulkSelectionKind, BulkSessionAction } from '../../hooks/useSidebarController';
+import type { UpdateWait } from '../../../version-upgrade/updateWait';
 import { useAuth } from '../../../auth';
 import PresencePanel from '../../../presence/PresencePanel';
 import { getAllSessions } from '../../utils/utils';
@@ -58,6 +59,8 @@ type SidebarContentProps = {
   updateAvailable: boolean;
   /** B-1055: the update is staged/promoted and only its activation is owed. */
   updatePrepared?: boolean;
+  /** B-2284: what the prepared update waits for (owner only); null when unknown. */
+  updateWait?: UpdateWait | null;
   /** ADR-207: the offered release is already prepared in the background. */
   prestageReady?: boolean;
   /** ADR-156 WI-6: null when healthy, otherwise the published reason code. */
@@ -122,6 +125,7 @@ export default function SidebarContent({
   onProjectSelect,
   updateAvailable,
   updatePrepared = false,
+  updateWait = null,
   prestageReady = false,
   degradedReason = null,
   restartRequired,
@@ -406,6 +410,7 @@ export default function SidebarContent({
       <SidebarFooter
         updateAvailable={updateAvailable}
         updatePrepared={updatePrepared}
+        updateWait={updateWait}
         prestageReady={prestageReady}
         restartRequired={restartRequired}
         actions={actions}

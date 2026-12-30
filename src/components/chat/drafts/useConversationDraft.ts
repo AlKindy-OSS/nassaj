@@ -21,9 +21,10 @@ import {
   moveDraft,
   readDraft,
   saveDraft,
-  subscribeConsumedDrafts,
   subscribePlacedDrafts,
+  subscribeSentDrafts,
   type DraftContent,
+  type HeldSend,
   type SentDraft,
 } from './draftStore';
 
@@ -38,8 +39,10 @@ type UseConversationDraftArgs = {
   setFiles: Dispatch<SetStateAction<File[]>>;
   /** Shell-mode text is never saved: it would come back as chat text (T-2037). */
   isShellMode: () => boolean;
-  /** A send of the conversation on screen was delivered: take what it carried out of the composer. */
+  /** A send of the conversation on screen is a bubble now, or was delivered: take what it carried out of the composer. */
   onConsumed: (sent: SentDraft) => void;
+  /** It could not leave after all: its text goes back above the chat text typed since (B-2290). */
+  onRestored: (send: HeldSend) => void;
   /** A send of this draft is on its way, so the new-session button must not carry it along. */
   isInFlight: (key: string) => boolean;
 };
@@ -110,7 +113,7 @@ function carriesDraft(previous: string | null, next: string | null, carryPending
 /** What a send takes out of the drafts once it is delivered. */
 function useSentDrafts(
   activeKeyRef: DraftRefs['activeKeyRef'], sentFromNewRef: DraftRefs['activeKeyRef'],
-  onConsumed: UseConversationDraftArgs['onConsumed'],
+  { onConsumed, onRestored, setImages, setFiles }: UseConversationDraftArgs,
 ) {
   /** A confirmed send consumed the draft of `key`. */
   const discardDraft = useCallback((key: string | null) => {
@@ -119,11 +122,17 @@ function useSentDrafts(
     if (isNewDraftKey(key) && activeKeyRef.current === key) sentFromNewRef.current = key;
   }, [activeKeyRef, sentFromNewRef]);
 
-  useEffect(() => subscribeConsumedDrafts((key, sent) => {
+  useEffect(() => subscribeSentDrafts((key, step, send) => {
     if (activeKeyRef.current !== key) return;
-    if (isNewDraftKey(key)) sentFromNewRef.current = key;
-    onConsumed(sent);
-  }), [activeKeyRef, onConsumed, sentFromNewRef]);
+    if (step === 'restored') {
+      onRestored(send);
+      setImages(mergeLoaded(send.images));
+      setFiles(mergeLoaded(send.files));
+      return;
+    }
+    if (step !== 'held' && isNewDraftKey(key)) sentFromNewRef.current = key;
+    if (step !== 'settled') onConsumed(send.sent);
+  }), [activeKeyRef, onConsumed, onRestored, sentFromNewRef, setFiles, setImages]);
 
   /** A delivered send of `key` takes only its own content out of that draft (B-2278). */
   const consumeSent = useCallback((key: string | null, sent: SentDraft) => {
@@ -135,7 +144,7 @@ function useSentDrafts(
 
 /** Keeps the composer and the conversation's stored draft in step. */
 export function useConversationDraft(args: UseConversationDraftArgs) {
-  const { draftKey, newSessionTrigger, input, images, files, isShellMode, onConsumed, isInFlight } = args;
+  const { draftKey, newSessionTrigger, input, images, files, isShellMode, isInFlight } = args;
   const activeKeyRef = useRef<string | null>(draftKey);
   const triggerRef = useRef(newSessionTrigger);
   const carryPendingRef = useRef(false);
@@ -175,6 +184,6 @@ export function useConversationDraft(args: UseConversationDraftArgs) {
   /** The conversation the composer is bound to now (capture it when a send starts). */
   const currentDraftKey = useCallback(() => activeKeyRef.current, []);
 
-  const { discardDraft, consumeSent } = useSentDrafts(activeKeyRef, sentFromNewRef, onConsumed);
+  const { discardDraft, consumeSent } = useSentDrafts(activeKeyRef, sentFromNewRef, args);
   return { currentDraftKey, discardDraft, consumeSent };
 }

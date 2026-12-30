@@ -18,6 +18,7 @@ import {
   HARNESS_AVAILABILITY_CHANGED_KIND,
   OWNER_TOGGLEABLE_HARNESS_IDS,
 } from '../../shared/harness-availability.contract';
+import { useHarnessAvailability } from '../components/settings/hooks/useHarnessAvailability';
 
 const fetchMock = vi.fn();
 vi.mock('../utils/api', () => ({
@@ -226,5 +227,35 @@ describe('overlapping reads and saves', () => {
     __resetHarnessAvailabilityStore({ keepCache: true });
     fetchMock.mockResolvedValueOnce(json(200, { enabled: ['claude'], default: 'claude', revision: 0 }));
     expect(await refreshHarnessAvailability()).toMatchObject({ default: 'claude', revision: 0, source: 'live' });
+  });
+});
+
+describe('T-1006 — live Antigravity modes', () => {
+  const response = { enabled: ['antigravity'], default: 'antigravity', revision: 1 };
+  it('updates on GET, successful PUT and 409 even with an unchanged revision', async () => {
+    const acp = ['default', 'acceptEdits', 'bypassPermissions', 'plan'];
+    fetchMock.mockResolvedValueOnce(json(200, { ...response, antigravityPermissionModes: acp }));
+    await refreshHarnessAvailability();
+    const { result } = renderHook(() => useHarnessAvailability(false));
+    expect(result.current.snapshot.antigravityPermissionModes).toEqual(acp);
+    const update = { disabled: [], defaultHarness: null };
+    fetchMock.mockResolvedValueOnce(json(200, { ...response, antigravityPermissionModes: ['bypassPermissions'] }));
+    await act(async () => { expect(await result.current.save(update)).toBeNull(); });
+    expect(result.current.snapshot.antigravityPermissionModes).toEqual(['bypassPermissions']);
+    fetchMock.mockResolvedValueOnce(json(409, { current: { ...response, antigravityPermissionModes: acp } }));
+    await act(async () => { expect(await result.current.save(update)).toBe('conflict'); });
+    expect(result.current.snapshot.antigravityPermissionModes).toEqual(acp);
+  });
+
+  it('does not infer bypass from cached, missing or malformed modes', () => {
+    const print = { ...response, antigravityPermissionModes: ['bypassPermissions'] };
+    applyHarnessAvailabilityResponse(print);
+    __resetHarnessAvailabilityStore({ keepCache: true });
+    expect(getHarnessAvailabilitySnapshot().antigravityPermissionModes).toBeUndefined();
+    for (const modes of [undefined, [], null, 'bypassPermissions', ['bypassPermissions', 'auto'], ['bypassPermissions', 'bypassPermissions']]) {
+      applyHarnessAvailabilityResponse(print);
+      expect(applyHarnessAvailabilityResponse({ ...response, antigravityPermissionModes: modes })).toBe(true);
+      expect(getHarnessAvailabilitySnapshot().antigravityPermissionModes).toBeUndefined();
+    }
   });
 });

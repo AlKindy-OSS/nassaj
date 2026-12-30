@@ -40,10 +40,15 @@
  * offering both next steps.
  */
 
-import { AlertTriangle, CheckCircle2, Keyboard, RotateCcw } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Copy, ExternalLink, Keyboard, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { usesCodexDeviceAuth } from '../../../../shared/harness-capabilities.contract';
+import { Button } from '../../../shared/view/ui';
+import { copyTextToClipboard } from '../../../utils/clipboard';
+import { CODEX_DEVICE_AUTH_URL } from '../../shell/constants/constants';
+import { CODEX_DEVICE_COMMAND } from '../../shell/utils/auth';
 import StandaloneShell from '../../standalone-shell/view/StandaloneShell';
 import type { ShellErrorInfo } from '../../shell/types/types';
 import type { Project } from '../../../types/app';
@@ -55,15 +60,87 @@ type ProviderLoginTerminalProps = {
   project: Project;
   command: string;
   provider: string;
+  credentialId?: string;
   /** Bubbles the real exit code up to the caller (auth-status refresh, etc.). */
   onComplete?: (exitCode: number) => void;
   onClose: () => void;
 };
 
+type DeviceCode = { value: string; expiresAt: number };
+
+// Codex's documented 15-minute window is an upper bound. A socket replay
+// during this run must not grant another fifteen minutes to the same prompt.
+function useDeviceCode() {
+  const [code, setCode] = useState<DeviceCode | null>(null);
+  const deadline = useRef<number | null>(null);
+  const clear = useCallback(() => setCode(null), []);
+  const reset = useCallback(() => {
+    deadline.current = null;
+    clear();
+  }, [clear]);
+  const receive = useCallback((value: string | null) => {
+    if (!value) return clear();
+    const now = Date.now();
+    const expiresAt = deadline.current ??= now + 15 * 60 * 1000;
+    setCode(now < expiresAt ? { value, expiresAt } : null);
+  }, [clear]);
+
+  useEffect(() => {
+    if (!code) return;
+    const check = () => { if (Date.now() >= code.expiresAt) clear(); };
+    const timer = window.setTimeout(clear, Math.max(0, code.expiresAt - Date.now()));
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('pageshow', check);
+    window.addEventListener('focus', check);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', check);
+      window.removeEventListener('pageshow', check);
+      window.removeEventListener('focus', check);
+    };
+  }, [clear, code]);
+  return { code, clear, reset, receive };
+}
+
+/** This lives outside the keyboard shield so copying never enables input. */
+function DeviceActions({ code, clear }: { code: DeviceCode | null; clear: () => void }) {
+  const { t } = useTranslation('settings');
+  const [feedback, setFeedback] = useState('');
+  useEffect(() => setFeedback(''), [code]);
+  return (
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 bg-card px-3 py-1">
+      <a href={CODEX_DEVICE_AUTH_URL} target="_blank" rel="noopener noreferrer"
+        className="inline-flex min-h-11 items-center gap-1 rounded-md text-sm font-medium text-foreground underline underline-offset-4 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">
+        {t('providerLogin.action.openLink')}
+        <ExternalLink className="h-4 w-4" aria-hidden="true" />
+      </a>
+      {code && (
+        <>
+          <code dir="ltr" className="select-text whitespace-nowrap font-mono text-lg font-semibold text-foreground [-webkit-user-select:text] [unicode-bidi:isolate]">
+            {code.value}
+          </code>
+          <Button type="button" variant="outline" size="sm" className="min-h-11"
+            onClick={async () => {
+              if (Date.now() >= code.expiresAt) return clear();
+              const copied = await copyTextToClipboard(code.value);
+              setFeedback(t(copied ? 'providerLogin.action.copied' : 'providerLogin.action.codeCopyFailed'));
+            }}>
+            <Copy aria-hidden="true" />
+            {t('providerLogin.action.copyCode')}
+          </Button>
+        </>
+      )}
+      <span role="status" className="basis-full text-sm text-foreground empty:hidden">{feedback}</span>
+    </div>
+  );
+}
+
+/** Hosts a single login run, retaining the terminal after completion. */
 export default function ProviderLoginTerminal({
   project,
   command,
   provider,
+  credentialId,
   onComplete,
   onClose,
 }: ProviderLoginTerminalProps) {
@@ -72,6 +149,8 @@ export default function ProviderLoginTerminal({
   // Bumping this remounts the shell, which is what "run it again" means: a new
   // pty running the same command, not a reconnect to the dead one.
   const [runId, setRunId] = useState(0);
+  const deviceLogin = usesCodexDeviceAuth(provider) && command === CODEX_DEVICE_COMMAND;
+  const { code: deviceCode, clear, reset, receive } = useDeviceCode();
   const [phase, setPhase] = useState<RunPhase>('preparing');
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [shellError, setShellError] = useState<ShellErrorInfo | null>(null);
@@ -132,16 +211,23 @@ export default function ProviderLoginTerminal({
   }, [phase, shellError]);
 
   const takeKeyboard = useCallback(() => {
+    // iOS needs synchronous focus inside the tap, before the next animation frame.
+    const shell = shellWrapRef.current;
+    if (deviceLogin && shell) {
+      shell.inert = false;
+      shell.querySelector('textarea')?.focus({ preventScroll: true });
+    }
     setPhase((current) => (current === 'preparing' ? 'live' : current));
-  }, []);
+  }, [deviceLogin]);
 
   const handleComplete = useCallback(
     (code: number) => {
+      clear();
       setExitCode(code);
       setPhase('exited');
       onComplete?.(code);
     },
-    [onComplete],
+    [clear, onComplete],
   );
 
   // The one copy of the refusal state. The shell hook both sets it (error
@@ -152,15 +238,17 @@ export default function ProviderLoginTerminal({
   // refusal is not a process exit, and a fabricated exit code would be a lie
   // the caller acts on.
   const handleShellError = useCallback((error: ShellErrorInfo | null) => {
+    if (error) clear();
     setShellError(error);
-  }, []);
+  }, [clear]);
 
   const handleRetry = useCallback(() => {
+    reset();
     setExitCode(null);
     setShellError(null);
     setPhase('preparing');
     setRunId((n) => n + 1);
-  }, []);
+  }, [reset]);
 
   const succeeded = phase === 'exited' && exitCode === 0;
   // The refusal outranks 'preparing'/'live' — those describe a pty that exists.
@@ -174,6 +262,8 @@ export default function ProviderLoginTerminal({
   // fallbacks. An unknown or absent code keeps the generic sentence and shows
   // the server's own text beside it.
   const errorCode = shellError?.code ?? null;
+  const replaced = deviceLogin && errorCode === 'CREDENTIAL_LOGIN_REPLACED';
+  const saveFailed = credentialId && errorCode === 'CREDENTIAL_NOT_LINKED';
   const isUpdateGateCode = errorCode !== null && errorCode.startsWith('update_');
   const blockedReason = isUpdateGateCode
     ? t('providerLogin.status.blockedUpdateGate', {
@@ -189,24 +279,29 @@ export default function ProviderLoginTerminal({
           defaultValue: 'The server refused to open this terminal.',
         });
   // Only worth showing when the code did not already carry the meaning.
-  const showServerText = !isUpdateGateCode
+  const showServerText = !saveFailed && !isUpdateGateCode
     && errorCode !== 'forbidden'
     && Boolean(shellError?.message);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div ref={shellWrapRef} className="relative min-h-0 flex-1">
+      {deviceLogin && !showActions && <DeviceActions code={deviceCode} clear={clear} />}
+      <div ref={shellWrapRef} className={deviceLogin ? 'relative min-h-24 flex-1 overflow-hidden' : 'relative min-h-0 flex-1'}
+        {...(deviceLogin && keyboardHeld ? { inert: '' } : {})}>
         <StandaloneShell
           key={runId}
           project={project}
           command={command}
           provider={provider}
+          credentialId={credentialId}
           onComplete={handleComplete}
           onShellError={handleShellError}
+          onDeviceCode={deviceLogin ? receive : undefined}
+          isActive={!deviceLogin || phase === 'live'}
           minimal={true}
         />
 
-        {keyboardHeld && (
+        {!deviceLogin && keyboardHeld && (
           // A button, not a div: the shield must be reachable and releasable by
           // keyboard alone, and it is the only control over this region while
           // it is up.
@@ -214,14 +309,14 @@ export default function ProviderLoginTerminal({
             type="button"
             onClick={takeKeyboard}
             data-testid="login-keyboard-shield"
-            aria-label={t('providerLogin.shield.action', {
+            aria-label={credentialId ? undefined : t('providerLogin.shield.action', {
               defaultValue: 'Take the keyboard and start typing in the terminal',
             })}
             className="absolute inset-0 z-10 flex cursor-text items-end justify-center bg-transparent p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           >
             <span className="pointer-events-none inline-flex items-center gap-2 rounded-md border border-border bg-card/95 px-3 py-1.5 text-[13px] text-foreground shadow-sm backdrop-blur">
               <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              {t('providerLogin.shield.chip', {
+              {credentialId ? t('credentialGrants.named.enableKeyboard') : t('providerLogin.shield.chip', {
                 defaultValue: 'Click here when the prompt appears, then type',
               })}
             </span>
@@ -235,7 +330,9 @@ export default function ProviderLoginTerminal({
         role="status"
         aria-live="polite"
         data-testid="login-run-status"
-        className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border bg-card px-4 py-3"
+        className={deviceLogin
+          ? 'flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-card px-3 py-1'
+          : 'flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border bg-card px-4 py-3'}
       >
         {blocked || phase === 'exited' ? (
           succeeded ? (
@@ -254,8 +351,12 @@ export default function ProviderLoginTerminal({
             بعرض بضع كلمات بجانب الزرّين يجعلها غير مقروءة على الهاتف. من sm
             يتكفّل sm:flex-1 بالأمر (وهو يحمل flex-basis:0% ضمناً، فلا حاجة
             لصنف basis منفصل عنده). */}
-        <p className="min-w-0 basis-full text-[13px] leading-relaxed text-foreground sm:flex-1">
-          {blocked && (
+        <p className={deviceLogin && !showActions
+          ? 'min-w-0 flex-1 text-sm leading-relaxed text-foreground'
+          : 'min-w-0 basis-full text-[13px] leading-relaxed text-foreground sm:flex-1'}>
+          {saveFailed && t('credentialGrants.named.loginSaveFailed')}
+          {replaced && t('providerLogin.status.replaced')}
+          {blocked && !saveFailed && !replaced && (
             <>
               <span className="font-semibold">
                 {t('providerLogin.status.blocked', {
@@ -303,7 +404,8 @@ export default function ProviderLoginTerminal({
               ) : null}
             </>
           )}
-          {!blocked && phase === 'preparing' && (
+          {!blocked && phase === 'preparing' && (deviceLogin || credentialId) && t('credentialGrants.named.waitForSignIn')}
+          {!blocked && phase === 'preparing' && !deviceLogin && !credentialId && (
             <>
               {t('providerLogin.status.preparing', {
                 defaultValue:
@@ -351,6 +453,13 @@ export default function ProviderLoginTerminal({
           )}
         </p>
 
+        {deviceLogin && keyboardHeld && (
+          <Button type="button" data-testid="login-keyboard-shield" variant="outline" size="sm"
+            className="min-h-11" onClick={takeKeyboard}>
+            <Keyboard aria-hidden="true" />
+            {t('credentialGrants.named.enableKeyboard')}
+          </Button>
+        )}
         {showActions && (
           <span className="flex shrink-0 items-center gap-2">
             {!succeeded && (

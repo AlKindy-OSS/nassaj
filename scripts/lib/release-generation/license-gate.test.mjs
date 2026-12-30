@@ -182,14 +182,16 @@ test('author formatting', () => {
 /* T-2179: the pinned design-skill engine declares `SEE LICENSE IN LICENSE`; a reviewed
  * per-version override naming the SPDX id is the only way past, the real policy carries one
  * per shipped arch, and without it the declaration is still refused. */
-const IMPECCABLE_ENGINES = ['@impeccable/cli-linux-x64@0.1.41', '@impeccable/cli-linux-arm64@0.1.41'];
+const ENGINE_VERSION = JSON.parse(fs.readFileSync(
+    new URL('../../../server/assets/design-tools/pin.json', import.meta.url), 'utf8')).engineVersion;
+const IMPECCABLE_ENGINES = ['x64', 'arm64'].map(arch => `@impeccable/cli-linux-${arch}@${ENGINE_VERSION}`);
 
 function seeLicenseEngine(key) {
     const name = key.slice(0, key.lastIndexOf('@'));
     const spec = withLicense('SEE LICENSE IN LICENSE');
     spec.manifest.name = name;
-    spec.manifest.version = '0.1.41';
-    spec.lock.version = '0.1.41';
+    spec.manifest.version = ENGINE_VERSION;
+    spec.lock.version = ENGINE_VERSION;
     spec.files = { LICENSE: fs.readFileSync(new URL('../../../server/assets/design-tools/impeccable/LICENSE', import.meta.url)) };
     return spec;
 }
@@ -202,7 +204,7 @@ test('SEE LICENSE IN is passed only by a reviewed override for that exact name@v
     assert.deepEqual(ok.findings, []);
     assert.equal(ok.record.license, 'Apache-2.0');
     assert.deepEqual(findingCode(evaluate(t, `node_modules/${name}`, seeLicenseEngine(key))), ['license_see_file']);
-    const otherVersion = { ...override, package: `${name}@0.1.42` };
+    const otherVersion = { ...override, package: `${name}@0.0.1` };
     assert.deepEqual(findingCode(evaluate(t, `node_modules/${name}`, seeLicenseEngine(key), { overrides: [otherVersion] })),
         ['license_see_file']);
     const plain = withLicense('ISC');

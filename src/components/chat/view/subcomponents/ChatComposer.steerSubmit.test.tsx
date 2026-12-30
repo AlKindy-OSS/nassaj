@@ -143,6 +143,14 @@ describe('ChatComposer /steer submit readiness while streaming', () => {
     expect(busyButton).not.toBeNull();
   });
 
+  it("another member's reply never turns the send button into the busy square (B-2292)", () => {
+    const { container } = render(
+      <ChatComposer {...props({ isLoading: true, input: 'plain message', isViewerOfOthersRun: true, isConfirmedStarter: false })} />,
+    );
+    const submit = container.querySelector<HTMLButtonElement>('button[type="submit"]');
+    expect(submit?.disabled).toBe(false);
+  });
+
   it('/btw readiness is unchanged: still requires sideChannel support + sessionId, unlike /steer', () => {
     // codex + sessionId ⇒ /btw ready mid-run (existing contract).
     const { container: withSession } = render(

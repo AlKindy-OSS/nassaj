@@ -1,9 +1,17 @@
 import { readFileSync } from 'node:fs';
 
+import { act, cleanup, renderHook } from '@testing-library/react';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { canAutomaticallyReadHistory, historyRetryDelay, type HistoryError, type HistoryFailure } from '../../../stores/useSessionStore';
+import type { ControlEventLog, ControlFrameMap } from '../../../contexts/WebSocketContext';
+import { useSessionProtection } from '../../../hooks/useSessionProtection';
+import { canAutomaticallyReadHistory, historyRetryDelay, type HistoryError, type HistoryFailure, useSessionStore } from '../../../stores/useSessionStore';
+import {
+  bumpSessionActivityEpoch, readSessionTurnEpoch, resetSessionActivityEpochs,
+  runSessionActivityProbe, shouldClearLoadingAfterRecovery,
+} from '../hooks/sessionActivity';
+import { useChatRealtimeHandlers } from '../hooks/useChatRealtimeHandlers';
 import { clearOutbox, getOutboxSnapshot, hasOutboxDeliveryEvidence, recordOutboxEntry,
   setOutboxUser, verifyOutboxReceipt } from '../utils/messageOutbox';
 
@@ -20,7 +28,7 @@ function callbackSource(name = 'handleWebSocketReconnect') {
   if (!callback) throw new Error(`Callback not found: ${name}`);
   return ts.transpileModule(`(${callback.getText(source)})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 }
-function mount(failure: HistoryFailure) {
+function mount(failure: HistoryFailure | null, activity: Record<string, unknown> = {}) {
   const controllerRef = { current: null as AbortController | null };
   const sessionRef = { current: 's1' };
   const merge = vi.fn(async () => false);
@@ -28,10 +36,10 @@ function mount(failure: HistoryFailure) {
   const deps = {
     selectedProject: { projectId: 'p1' }, selectedSession: { id: 's1', __provider: 'claude' },
     reconnectInFlightRef: { current: false }, reconnectControllerRef: controllerRef, reconnectSessionRef: sessionRef,
-    historyRetryDelay, canAutomaticallyReadHistory, sendMessage: vi.fn(), bumpSessionActivityEpoch: vi.fn(),
+    historyRetryDelay, canAutomaticallyReadHistory, sendMessage: vi.fn(), bumpSessionActivityEpoch: vi.fn(), readSessionTurnEpoch,
     sessionStore: { mergeTailFromServer: merge, getLastSeq: () => 0, getSessionSlot: () => ({ historyError: merge.mock.calls.length ? failure : null }) },
     probeSessionActivity: vi.fn(async () => 'idle'), shouldClearLoadingAfterRecovery: () => true,
-    setIsLoading: clear, setCanAbortSession: clear,
+    setIsLoading: clear, setCanAbortSession: clear, applySessionIdleRef: { current: clear },
     // T-1660: the reconnect callback now also nudges the sticky-banner recovery
     // loop (useHistoryAutoRetry). It is a free variable of the extracted source,
     // so the eval harness must provide it; a no-op spy keeps these assertions
@@ -39,12 +47,138 @@ function mount(failure: HistoryFailure) {
     recoverHistoryNow: vi.fn(),
     // ADR-258 D7: the one client resolver; the session's own provider wins.
     resolveHarness: (sessionProvider: string) => sessionProvider,
+    ...activity,
   };
   const handler = new Function(...Object.keys(deps), `return ${callbackSource()}`)(...Object.values(deps));
   return { handler, merge, clear, controllerRef, sessionRef };
 }
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
+
+type ActivityFrames = {
+  latestMessage?: { kind: 'status'; text: string; sessionId: string };
+  controlEvents?: ControlEventLog;
+  controlFrames?: ControlFrameMap;
+};
+
+function mountActivity(fetchActivity = async () => ({ isProcessing: false })) {
+  const setIsLoading = vi.fn();
+  const setCanAbortSession = vi.fn();
+  const setClaudeStatus = vi.fn();
+  const { result, rerender } = renderHook((frames: ActivityFrames) => {
+    const protection = useSessionProtection();
+    const handlers = useChatRealtimeHandlers({
+      latestMessage: null, ...frames, provider: 'claude', currentSessionId: 's1', selectedSession: { id: 's1' },
+      setIsLoading, setCanAbortSession, setClaudeStatus, setCurrentSessionId: vi.fn(),
+      setTokenBudget: vi.fn(), setPendingPermissionRequests: vi.fn(),
+      onSessionInactive: protection.markSessionAsInactive, onSessionActive: protection.markSessionAsActive,
+      onSessionProcessing: protection.markSessionAsProcessing, onSessionNotProcessing: protection.markSessionAsNotProcessing,
+      pendingViewSessionRef: { current: null }, streamTimerRef: { current: null }, accumulatedStreamRef: { current: new Map() },
+      sessionStore: useSessionStore(),
+    });
+    return { ...protection, ...handlers };
+  }, { initialProps: { controlFrames: new Map(), controlEvents: { events: [], droppedBeforeSeq: 0 } } as ActivityFrames });
+  const status = (isProcessing: boolean, seq: number) => rerender({
+    controlFrames: new Map([['s1', { seq, frame: { type: 'session-status', sessionId: 's1', isProcessing } }]]),
+  });
+  status(true, 1);
+  act(() => {
+    result.current.markSessionAsActive('s2');
+    result.current.markSessionAsProcessing('s2');
+  });
+  const reconnect = mount(null, {
+    applySessionIdleRef: { current: result.current.applySessionIdle },
+    bumpSessionActivityEpoch, shouldClearLoadingAfterRecovery,
+    probeSessionActivity: (sessionId: string) => runSessionActivityProbe({ sessionId, onActive: vi.fn(), fetchActivity }),
+  });
+  return { ...reconnect, result, rerender, status, setIsLoading, setCanAbortSession, setClaudeStatus };
+}
+
+describe('session activity after losing the completion frame while offline', () => {
+  beforeEach(resetSessionActivityEpochs);
+  afterEach(cleanup);
+
+  it('removes the recovered session from both running sets so its indicator stays off', async () => {
+    const h = mountActivity();
+    expect(h.result.current.processingSessions.has('s1')).toBe(true);
+
+    await act(async () => { await h.handler(); });
+
+    expect(h.setIsLoading).toHaveBeenLastCalledWith(false);
+    expect(h.setCanAbortSession).toHaveBeenLastCalledWith(false);
+    expect(h.setClaudeStatus).toHaveBeenLastCalledWith(null);
+    expect(h.result.current.processingSessions).toEqual(new Set(['s2']));
+    expect(h.result.current.activeSessions).toEqual(new Set(['s2']));
+  });
+
+  it('keeps a pending workflow through idle status and recovery until that workflow settles', async () => {
+    const h = mountActivity();
+    const complete = { seq: 1, frame: { kind: 'complete', sessionId: 's1', pendingWorkflowIds: ['wf'] } };
+    h.rerender({ controlEvents: { events: [complete], droppedBeforeSeq: 0 } });
+
+    h.status(false, 2);
+    await act(async () => { await h.handler(); });
+
+    expect(h.setIsLoading).not.toHaveBeenCalledWith(false);
+    expect(h.result.current.processingSessions.has('s1')).toBe(true);
+    const settled = { seq: 2, frame: { kind: 'workflow_settled', sessionId: 's1', toolUseId: 'wf' } };
+    h.rerender({ controlEvents: { events: [complete, settled], droppedBeforeSeq: 0 } });
+    expect(h.setIsLoading).toHaveBeenLastCalledWith(false);
+    expect(h.result.current.processingSessions).toEqual(new Set(['s2']));
+  });
+
+  it('keeps a local send that began while reconnect was merging the transcript', async () => {
+    const h = mountActivity();
+    let finishMerge!: (value: boolean) => void;
+    h.merge.mockImplementationOnce(() => new Promise(resolve => { finishMerge = resolve; }));
+    const pending = h.handler();
+    expect(h.merge).toHaveBeenCalledOnce();
+
+    h.result.current.forgetPendingWorkflows('s1');
+    await act(async () => { finishMerge(true); await pending; });
+
+    expect(h.setIsLoading).not.toHaveBeenCalledWith(false);
+    expect(h.result.current.processingSessions.has('s1')).toBe(true);
+  });
+
+  it('still recovers from a replayed active snapshot during the history merge', async () => {
+    const h = mountActivity();
+    const pending = h.handler();
+    expect(h.merge).toHaveBeenCalledOnce();
+
+    h.status(true, 2);
+    await act(async () => { await pending; });
+
+    expect(h.setIsLoading).toHaveBeenLastCalledWith(false);
+    expect(h.result.current.processingSessions).toEqual(new Set(['s2']));
+  });
+
+  it.each(['new turn', 'navigation', 'live status', 'permission request'])('discards idle arriving after %s during a probe', async cause => {
+    let release!: () => void;
+    const reply = new Promise<void>(resolve => { release = resolve; });
+    const fetchActivity = vi.fn(async () => { await reply; return { isProcessing: false }; });
+    const h = mountActivity(fetchActivity);
+    const pending = h.handler();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchActivity).toHaveBeenCalledOnce();
+
+    if (cause === 'new turn') h.status(true, 2);
+    else if (cause === 'navigation') h.sessionRef.current = 's2';
+    else if (cause === 'live status') {
+      h.rerender({ latestMessage: { kind: 'status', sessionId: 's1', text: 'Processing' } });
+      expect(h.setClaudeStatus).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'Processing' }));
+    } else {
+      const frame = { kind: 'permission_request', requestId: 'req', sessionId: 's1' };
+      h.rerender({ controlEvents: { events: [{ seq: 1, frame }], droppedBeforeSeq: 0 } });
+      expect(h.setClaudeStatus).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'Waiting for permission' }));
+    }
+    await act(async () => { release(); await pending; });
+
+    expect(h.setIsLoading).not.toHaveBeenCalledWith(false);
+    expect(h.result.current.processingSessions).toEqual(new Set(['s1', 's2']));
+  });
+});
+
 describe('actual reconnect callback bounded history recovery', () => {
   it.each([[413, 'HISTORY_BUDGET_EXCEEDED'], [409, 'HISTORY_SOURCE_INCOMPLETE'], [409, 'HISTORY_REVISION_CHANGED']])(
     'never automatically retries %i %s', async (status, code) => {

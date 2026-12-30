@@ -35,7 +35,7 @@ const hookState = (view: ModelRedactionView) =>
   view.claudeHook && HOOK_STATES.has(view.claudeHook.state) ? view.claudeHook.state : 'unknown';
 
 const HARNESS_LABEL: Record<string, string> = {
-  claude: 'Claude', opencode: 'OpenCode', glm: 'GLM', kimi: 'Kimi', qwen: 'Qwen',
+  claude: 'Claude', opencode: 'OpenCode', glm: 'GLM',
   dsh: 'DeepSeek Harness', codex: 'Codex', antigravity: 'Antigravity',
 };
 

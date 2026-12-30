@@ -226,9 +226,8 @@ async function prestageIdentity(env) {
     return __test__.collectPrestageIdentity(ctx, { releaseCommit: RELEASE, builderBuildId: H('e') });
 }
 
-/** Lay out a built prestage candidate and record it `ready` in the slot, as the prestager does. */
-async function readySlot(env, { version = VERSION, files = 40 } = {}) {
-    const transactionId = newPrestageTransactionId();
+/** A built prestage candidate on disk: plan, trees hashed by the real hasher, 0600 manifest. */
+function layOutCandidate(env, { transactionId, version = VERSION, files = 40 }) {
     const candidateRoot = path.join(env.controlRoot, 'candidates', transactionId);
     const outputs = {
         client: path.join(candidateRoot, 'client'), server: path.join(candidateRoot, 'server'),
@@ -247,6 +246,13 @@ async function readySlot(env, { version = VERSION, files = 40 } = {}) {
     const trees = { client: hashTree(outputs.client), server: hashTree(outputs.server), nodeModules: hashTree(outputs.nodeModules) };
     const manifestRaw = Buffer.from(JSON.stringify(candidateManifest(plan, trees)));
     fs.writeFileSync(outputs.manifest, manifestRaw, { mode: 0o600 });
+    return { candidateRoot, outputs, trees, manifestRaw };
+}
+
+/** Lay out a built prestage candidate and record it `ready` in the slot, as the prestager does. */
+async function readySlot(env, { version = VERSION, files = 40 } = {}) {
+    const transactionId = newPrestageTransactionId();
+    const { candidateRoot, outputs, trees, manifestRaw } = layOutCandidate(env, { transactionId, version, files });
     const identity = await prestageIdentity(env);
     const mutex = tryAcquireBuildMutex(env.appRoot, { kind: PRESTAGE_BUILD_MUTEX_KIND });
     try {
@@ -600,4 +606,59 @@ test('S8 hasher: client and server are required; node_modules is optional; nothi
         }
         assert.throws(() => hashCandidateTrees({ ...at(['client', 'server']), other: base }), /prestage_tree_input_invalid/);
     } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+// --- B-2283: a newer release is prepared while an older update only waits for the node to be idle ---
+
+test('B-2283 ACCEPTANCE: an update waits for an open terminal, a newer release appears, it is prepared, and replacing adopts it with no build', async (t) => {
+    const env = fixture(t);
+    const PENDING = '1.42.0.0';
+    // The pending update: 1.42.0.0 is prepared, adopted and queued; only an open terminal holds it.
+    const pendingTransaction = newPrestageTransactionId();
+    const pendingRoot = path.join(env.controlRoot, 'candidates', pendingTransaction);
+    fs.mkdirSync(pendingRoot, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(pendingRoot, 'activation-action.json'), '{"pending":true}\n', { mode: 0o600 });
+    const jobs = [{ id: 'job-pending', version: PENDING, state: 'restart_queued', transactionId: pendingTransaction }];
+    const active = () => jobs.filter((job) => job.state !== 'superseded');
+    let builds = 0;
+    env.prestager = createUpdatePrestager({
+        appRoot: env.appRoot, slot: env.slot, env: {}, logger: { info() {} }, sleep: async () => {},
+        buildPrestage: async ({ transactionId, expectedVersion, beforeCandidate }) => {
+            builds += 1;
+            await beforeCandidate({ releaseCommit: RELEASE, identity: await prestageIdentity(env) });
+            const { trees, manifestRaw } = layOutCandidate(env, { transactionId, version: expectedVersion });
+            return { transactionId, manifest: { trees }, manifestRaw };
+        },
+        discoverRelease: async () => ({ release: { version: VERSION, tagName: `v${VERSION}`, commit: RELEASE } }),
+        readRuntime: () => ({ updateMode: 'release', isPlatform: false, hostReady: true, jobStrategy: 'git-checkout-v2',
+            runtimeVersion: '1.41.0.9', runtimeCommit: LOADED, builderBuildId: H('e') }),
+        hasActiveJob: () => active().length > 0,
+        inspectActiveJobs: (newer) => ({ versions: active().map((job) => job.version),
+            replaceable: active().every((job) => job.state === 'restart_queued' && newer > job.version) }),
+        listJobReferences: () => jobs, lookupJob: (id) => jobs.find((job) => job.id === id) ?? null,
+        readJournal: () => ({ state: 'OPEN', gateClosed: false, phase: null }),
+        sampleResources: async () => ({ cpuPercent: 5, memoryPercent: 5 }),
+        readMemAvailable: AMPLE_MEMORY, readFreeDisk: AMPLE_MEMORY,
+    });
+    t.after(() => env.prestager.stop());
+
+    await env.prestager.runCycle();
+    for (let attempt = 0; attempt < 400 && env.prestager.buildInFlight(); attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.deepEqual([env.prestager.status().state, env.prestager.status().version, env.prestager.status().reasonCode],
+        ['ready', VERSION, null], 'the newer release is prepared while the older update waits');
+    const prepared = env.slot.read().transactionId;
+    assert.equal(fs.readFileSync(path.join(pendingRoot, 'activation-action.json'), 'utf8'), '{"pending":true}\n',
+        'the waiting update still owns its own candidate, untouched');
+
+    // The owner replaces the waiting update with the newer release.
+    jobs[0].state = 'superseded';
+    jobs.push({ id: JOB, version: VERSION, state: 'accepted', transactionId: null });
+    env.state.trace.length = 0;
+    const result = await createSourceUpdater(updaterDeps(env))(VERSION, jobIdentity(env));
+    assert.equal(result.success, true);
+    assert.equal(result.transactionId, prepared, 'the prepared candidate is the one installed');
+    assert.deepEqual(buildCommands(env), [], 'nothing is built after the click');
+    assert.equal(builds, 1);
 });

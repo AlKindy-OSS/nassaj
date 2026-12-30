@@ -8,10 +8,15 @@
  * Always the owner's own storage: a write never follows a grant (S7, B-1251). Nothing here
  * returns or logs a key.
  */
+import fs from 'node:fs';
+import path from 'node:path';
+
 import { removeCodexHomeApiKey, writeCodexHomeApiKey } from '@/modules/providers/list/codex/codex-credentials.writer.js';
 import { assertNotClaudeSubscriptionToken } from '@/modules/providers/shared/credentials/subscription-token-guard.js';
 import {
+  checkedCodexLoginHome,
   codexCredentialHome,
+  codexSubscriptionTokens,
   extraCredentialKey,
   extraLivesInOwnHome,
 } from '@/services/isolation/credential-extras.js';
@@ -105,4 +110,46 @@ export async function removeExtraCredentialKey(ref: ExtraKeyRef, confirmed = fal
   if (extraLivesInOwnHome(ref.unit)) await removeCodexKey(ref, confirmed);
   else withProviderSecretsStore(() => deleteNamespacedSecret(ref.ownerUserId, 'credential', ref.id));
   return linked;
+}
+
+/** At most one attempt per credential may publish, even if an older PTY exits later. */
+const pendingLogins = new Map<string, string>();
+
+/**
+ * Device login writes to an empty private home. Publish only its auth file,
+ * atomically and only after another ownership check, preserving chat history.
+ */
+export function stageCodexSubscription(ref: ExtraKeyRef, stillOwned: () => boolean) {
+  const target = provisionCodexCredentialHome(ref.ownerUserId, checkedCodexLoginHome(ref.ownerUserId, ref.id));
+  const home = fs.mkdtempSync(path.join(path.dirname(target), '.device-login-'));
+  pendingLogins.set(ref.id, home);
+  return {
+    home,
+    finish(success: boolean): boolean {
+      try {
+        if (!success || pendingLogins.get(ref.id) !== home || !stillOwned()) return false;
+        if (checkedCodexLoginHome(ref.ownerUserId, ref.id) !== target || !fs.lstatSync(home).isDirectory()) return false;
+        if (!codexSubscriptionTokens(home)) return false;
+        const file = path.join(home, 'auth.json');
+        fs.chmodSync(file, 0o600);
+        fs.renameSync(file, path.join(target, 'auth.json'));
+        return true;
+      } finally {
+        if (pendingLogins.get(ref.id) === home) pendingLogins.delete(ref.id);
+        fs.rmSync(home, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
+/** Remove only the selected extra login; leave its session files and the primary alone. */
+export function removeCodexSubscription(ref: ExtraKeyRef): boolean {
+  try {
+    const file = path.join(checkedCodexLoginHome(ref.ownerUserId, ref.id), 'auth.json');
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })) return false;
+    fs.unlinkSync(file);
+    return true;
+  } catch {
+    throw new AppError('Cannot safely remove this login.', { code: 'CREDENTIAL_UNLINK_FAILED', statusCode: 409 });
+  }
 }

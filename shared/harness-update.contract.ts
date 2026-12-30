@@ -24,7 +24,7 @@
  *   GET  /api/providers/:id/snapshots           → HarnessSnapshotSummary[]
  *
  * `:id` is a harness id — the provider registry id where one exists
- * (`claude`, `codex`, `antigravity`, `opencode`, `qwen`, `kimi`,
+ * (`claude`, `codex`, `antigravity`, `opencode`, `dsh`,
  * `glm`, `deepseek`). The route also accepts the alias `agy`
  * (→ antigravity) and normalises it.
  */

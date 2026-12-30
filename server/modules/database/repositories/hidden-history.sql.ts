@@ -25,12 +25,15 @@ const HIDDEN_ID_LIST_SQL = [...HIDDEN_HISTORY_PROVIDER_IDS]
   .join(', ');
 
 /**
- * Returns `<providerColumn> NOT IN (...)` for the hidden harnesses. A NULL
+ * Matches isHiddenHistoryProvider, including ECMAScript trim characters. A NULL
  * provider stays visible (COALESCE), matching the pre-ADR-229 behaviour.
  *
  * @param providerColumn qualified column, e.g. `sessions.provider` or `s.provider`
  *   — a fixed identifier written in the repository, never caller input.
  */
 export function visibleHistoryPredicateSql(providerColumn: string): string {
-  return `COALESCE(${providerColumn}, '') NOT IN (${HIDDEN_ID_LIST_SQL})`;
+  const whitespace = 'char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)';
+  // SQLite LOWER handles ASCII only. JavaScript also maps the Kelvin sign to k.
+  const normalized = `REPLACE(COALESCE(${providerColumn}, ''), char(8490), 'k')`;
+  return `LOWER(TRIM(${normalized}, ${whitespace})) NOT IN (${HIDDEN_ID_LIST_SQL})`;
 }

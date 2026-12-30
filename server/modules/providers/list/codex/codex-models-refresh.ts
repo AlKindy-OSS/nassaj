@@ -91,7 +91,12 @@ export const readCodexModelsCacheMeta = async (codexHome: string): Promise<Codex
 };
 
 /** The env a refresh runs under and the CODEX_HOME it rewrites (derived from that env). */
-export type CodexRefreshTarget = { codexHome: string; env: NodeJS.ProcessEnv };
+export type CodexRefreshTarget = {
+  codexHome: string;
+  env: NodeJS.ProcessEnv;
+  /** A shared subscription must still be authorized after the launch identity resolves. */
+  stillAuthorized?: () => boolean;
+};
 
 export type CodexRefreshTargetDeps = {
   resolveOwnEnv?: (userId: string | number) => NodeJS.ProcessEnv;
@@ -192,7 +197,7 @@ export const runCodexModelsRefreshProcess = async (
     ?? ((identity, env, args, options) => spawnReservedCodex(spawn, identity, env, args, options));
   const hardTimeoutMs = deps.hardTimeoutMs ?? CODEX_MODELS_REFRESH_HARD_TIMEOUT_MS;
   const identity = await identityFor(scope);
-  if (scope.signal.aborted) throw permitEndedError();
+  if (scope.signal.aborted || target.stillAuthorized?.() === false) throw permitEndedError();
   await new Promise<void>((resolve, reject) => {
     const child = spawnReserved(identity, target.env, ['debug', 'models'], {
       cwd: target.codexHome,

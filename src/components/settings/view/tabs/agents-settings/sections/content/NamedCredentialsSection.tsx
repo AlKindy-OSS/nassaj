@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '../../../../../../../lib/utils';
-import { accountTraitsOf } from '../../../../../../../../shared/harness-capabilities.contract';
+import { accountTraitsOf, usesCodexDeviceAuth } from '../../../../../../../../shared/harness-capabilities.contract';
 import { Button } from '../../../../../../../shared/view/ui';
 import { credentialProviderName } from '../../../../../../credential-link/credentialNotLinked';
 import { useAuth } from '../../../../../../auth/context/AuthContext';
@@ -17,7 +17,7 @@ import SettingsReadFailure from '../../../../SettingsReadFailure';
 import SettingsSection from '../../../../SettingsSection';
 
 import { CREDENTIAL_GRANTS_SECTION_ID } from './credentialGrantsAnchor';
-import { AddKeyForm, RefusalText, TOUCH_TARGET } from './NamedCredentialForms';
+import { AddKeyForm, AddSubscriptionForm, RefusalText, TOUCH_TARGET } from './NamedCredentialForms';
 import OwnCredentialRow, { type CredentialEditor } from './OwnCredentialRow';
 import SharedCredentialRow from './SharedCredentialRow';
 
@@ -74,53 +74,74 @@ function CannotAdd({ id, refused, children }: { id: string; refused: boolean; ch
   );
 }
 
-/** «Add an API key», its form, or the reason this agent takes none now. Nothing where it never does. */
+/** Key delivery and subscription login are independent. Both draw from the same allowance. */
 function AddCredential({ slot, named, onAdded }: {
   slot: NamedCredentials['overview']['creatable'][number];
   named: NamedCredentials;
-  onAdded: (id: string, linked: boolean) => void;
+  onAdded: (id: string, editor: CredentialEditor) => void;
 }) {
   const { t } = useTranslation('settings');
   const { unit } = slot;
   const full = slot.remaining === 0;
-  const canAdd = slot.available && !full;
+  const subscriptions = usesCodexDeviceAuth(unit) && slot.kinds?.includes('subscription');
+  const canAddKey = slot.available && !full;
   const refusal = named.failure?.scope === addScope(unit) ? named.failure.code : null;
-  const [adding, setAdding] = useState(false);
-  const buttonRef = useRef<HTMLButtonElement>(null);
+  const [adding, setAdding] = useState<'key' | 'subscription' | null>(null);
+  const keyRef = useRef<HTMLButtonElement>(null);
+  const subscriptionRef = useRef<HTMLButtonElement>(null);
   const reasonId = useId();
-  if (adding && !canAdd) setAdding(false);
+  if ((adding === 'key' && !canAddKey) || (adding === 'subscription' && (!subscriptions || full))) setAdding(null);
+
   const close = () => {
-    setAdding(false);
+    (adding === 'subscription' ? subscriptionRef : keyRef).current?.focus();
+    setAdding(null);
     named.clearFailure();
-    buttonRef.current?.focus();
+  };
+  const toggle = (kind: 'key' | 'subscription') => {
+    if (adding === kind) return close();
+    named.clearFailure();
+    setAdding(kind);
   };
   const save = async (name: string, apiKey: string) => {
     const created = await named.create(unit, name, apiKey);
     if (!created) return;
-    setAdding(false);
-    if (created.linked) buttonRef.current?.focus();
-    onAdded(created.id, created.linked);
+    setAdding(null);
+    if (created.linked) keyRef.current?.focus();
+    onAdded(created.id, created.linked ? null : 'key');
   };
+  const signIn = async (name: string) => {
+    const id = await named.createSubscription(name);
+    if (!id) return;
+    setAdding(null);
+    onAdded(id, 'login');
+  };
+  const form = { error: refusal && t(credentialErrorKey(refusal)), saving: named.pending !== null, onCancel: close };
   return (
     <div className="space-y-3">
-      <Button ref={buttonRef} type="button" size="sm" variant="outline" className={TOUCH_TARGET}
-        disabled={!canAdd} aria-expanded={adding} aria-describedby={canAdd ? undefined : reasonId}
-        onClick={() => (adding ? close() : setAdding(true))}>
-        <Plus aria-hidden="true" />
-        {t('credentialGrants.named.add')}
-      </Button>
-      {!canAdd && (
-        <CannotAdd id={reasonId} refused={refusal !== null}>
-          {t(slot.available ? credentialErrorKey('CREDENTIAL_LIMIT_REACHED') : 'credentialGrants.named.unavailable')}
+      <div className="flex flex-wrap gap-2">
+        {subscriptions && (
+          <Button ref={subscriptionRef} type="button" size="sm" variant="outline" className={TOUCH_TARGET}
+            disabled={full} aria-expanded={adding === 'subscription'} aria-describedby={full ? reasonId : undefined}
+            onClick={() => toggle('subscription')}>
+            <Plus aria-hidden="true" />
+            {t('credentialGrants.named.addSubscription')}
+          </Button>
+        )}
+        <Button ref={keyRef} type="button" size="sm" variant="outline" className={TOUCH_TARGET}
+          disabled={!canAddKey} aria-expanded={adding === 'key'} aria-describedby={canAddKey ? undefined : reasonId}
+          onClick={() => toggle('key')}>
+          <Plus aria-hidden="true" />
+          {t('credentialGrants.named.add')}
+        </Button>
+      </div>
+      {!canAddKey && (
+        <CannotAdd id={reasonId} refused={refusal === 'CREDENTIAL_LIMIT_REACHED'}>
+          {subscriptions && full ? t('credentialGrants.named.accountLimit')
+            : t(slot.available ? credentialErrorKey('CREDENTIAL_LIMIT_REACHED') : 'credentialGrants.named.unavailable')}
         </CannotAdd>
       )}
-      {adding && (
-        <AddKeyForm
-          error={refusal && t(credentialErrorKey(refusal))}
-          saving={named.pending !== null} onCancel={close}
-          onSave={(name, apiKey) => { void save(name, apiKey); }}
-        />
-      )}
+      {adding === 'key' && <AddKeyForm {...form} onSave={save} />}
+      {adding === 'subscription' && <AddSubscriptionForm {...form} onSave={signIn} />}
     </div>
   );
 }
@@ -155,9 +176,9 @@ function OwnCredentials({ provider, group, named, claudeGrantOwnDir, underVendor
     setOpenIds((ids) => (ids.includes(id) ? ids.filter((open) => open !== id) : [...ids, id]));
     setEditing(null);
   };
-  const onAdded = (id: string, linked: boolean) => {
+  const onAdded = (id: string, editor: CredentialEditor) => {
     setOpenIds((ids) => [...ids, id]);
-    if (!linked) setEditing({ id, editor: 'key' });
+    if (editor) setEditing({ id, editor });
   };
 
   return (

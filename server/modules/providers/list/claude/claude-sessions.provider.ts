@@ -232,7 +232,7 @@ async function getSessionMessages(
 
       try {
         const entry = (lease ? lease.parse(line) : JSON.parse(line)) as AnyRecord;
-        identity?.observe(entry, Buffer.byteLength(line));
+        identity?.observe(entry);
         if (entry.sessionId === sessionId) {
           messages.push(entry);
         }

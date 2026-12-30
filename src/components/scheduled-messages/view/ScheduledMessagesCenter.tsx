@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertCircle, CalendarClock, Eye, EyeOff, Loader2, MessageSquare, Pencil, RefreshCcw, Trash2 } from 'lucide-react';
 
+import { useHarnessAvailabilitySnapshot } from '../../../stores/harnessAvailabilityStore';
 import { Button } from '../../../shared/view/ui';
 import type { Project } from '../../../types/app';
 import { scheduledOptionRepairs, type ScheduledMessage } from '../../chat/hooks/useScheduledMessages';
@@ -35,6 +36,7 @@ export default function ScheduledMessagesCenter({
   onOpenSession: (sessionId: string) => void;
 }) {
   const { t, i18n } = useTranslation('chat');
+  useHarnessAvailabilitySnapshot(); // Refresh repair actions on a live transport change.
   const [filter, setFilter] = useState<Filter>('all');
   const [revealed, setRevealed] = useState<Set<string>>(() => new Set());
   const [editing, setEditing] = useState<ScheduledMessage | null>(null);

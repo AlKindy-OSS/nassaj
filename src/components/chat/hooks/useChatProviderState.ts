@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { nextPermissionMode } from '../utils/permissionModeDisplay';
 import { initialComposerPermissionMode } from '../utils/codexPermissionMode';
 import { authenticatedFetch } from '../../../utils/api';
 import type { VendorProvider } from '../../provider-auth/vendorProviders';
@@ -51,10 +52,7 @@ import {
 // source of truth). The former local copy had claude:'opus' which is not a
 // valid Claude model value, and was missing hermes and sakana entries.
 
-// T-904 (ADR-047 م0): قارئة رفيعة فوق واصف القدرات — لا تُعرِّف مجموعات
-// الأذونات بنفسها، تقرأها من PROVIDER_UI_CAPABILITIES (مصدر وحيد للحقيقة).
-export const getPermissionModesForProvider = (provider: LLMProvider | string): PermissionMode[] =>
-  getProviderCapabilities(provider).permissions.modes;
+export { getPermissionModesForProvider } from '../utils/permissionModeDisplay';
 
 interface UseChatProviderStateArgs {
   selectedSession: ProjectSession | null;
@@ -404,7 +402,9 @@ export function useChatProviderState({
     // against another provider's mode set.
     const sessionProvider = selectedSession.__provider ?? provider;
     const savedMode = localStorage.getItem(`permissionMode-${selectedSession.id}`) as PermissionMode | null;
-    const validModes = getPermissionModesForProvider(sessionProvider);
+    // Live transport support narrows the picker only. Keep a known saved mode
+    // visible, even when today's transport cannot implement it.
+    const validModes = getProviderCapabilities(sessionProvider).permissions.modes;
     setPermissionMode(savedMode && validModes.includes(savedMode)
       ? savedMode
       : initialComposerPermissionMode(sessionProvider, localStorage.getItem('codex-settings')));
@@ -458,20 +458,18 @@ export function useChatProviderState({
     );
   }, [selectedSession?.id]);
 
-  const cyclePermissionMode = useCallback(() => {
+  const cyclePermissionMode = useCallback((explicitBypass?: 'bypassPermissions') => {
     // T-904: rotate within the OPEN SESSION's own mode set, not the global
     // picker's — see the seeding effect above for the same rationale.
     const sessionProvider = selectedSession?.__provider ?? provider;
-    const modes = getPermissionModesForProvider(sessionProvider);
-
-    const currentIndex = modes.indexOf(permissionMode);
-    const nextIndex = (currentIndex + 1) % modes.length;
-    const nextMode = modes[nextIndex];
+    const nextMode = nextPermissionMode(sessionProvider, permissionMode, explicitBypass);
+    if (!nextMode) return false;
     setPermissionMode(nextMode);
 
     if (selectedSession?.id) {
       localStorage.setItem(`permissionMode-${selectedSession.id}`, nextMode);
     }
+    return true;
   }, [permissionMode, provider, selectedSession?.id, selectedSession?.__provider]);
 
   const selectProviderModel = useCallback(async (

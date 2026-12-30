@@ -11,6 +11,7 @@ import type { Project, ProjectSession } from '../../../types/app';
 import { isIdentityRevocationClose } from '../../auth/accountIdentityBarrier';
 import { handleIdentityRevocation } from '../../auth/bearerRevocation';
 import type { OneShotFrame, ShellErrorInfo } from '../types/types';
+import { createCodexDeviceCodeReader } from '../utils/auth';
 import { TERMINAL_INIT_DELAY_MS } from '../constants/constants';
 import { getShellWebSocketUrl, parseShellMessage, sendSocketMessage } from '../utils/socket';
 import { resolveHarness } from '../../../stores/harnessAvailabilityStore';
@@ -62,6 +63,8 @@ type UseShellConnectionOptions = {
   selectedSessionRef: MutableRefObject<ProjectSession | null | undefined>;
   initialCommandRef: MutableRefObject<string | null | undefined>;
   isPlainShellRef: MutableRefObject<boolean>;
+  credentialId?: string;
+  onDeviceCode?: (code: string | null) => void;
   /**
    * Optional explicit provider for the PTY init message. When set (e.g. 'agy'),
    * it overrides the default provider resolution so a command-driven plain
@@ -122,6 +125,8 @@ export function useShellConnection({
   initialCommandRef,
   isPlainShellRef,
   providerOverrideRef,
+  credentialId,
+  onDeviceCode,
   onProcessCompleteRef,
   onShellErrorRef,
   oneShotRunIdRef,
@@ -142,6 +147,9 @@ export function useShellConnection({
   const connectingRef = useRef(false);
   const forceRestartOnInitRef = useRef(false);
   const suppressAutoConnectRef = useRef(false);
+  // A replaced login or a failed save is final, even if the CLI exited with zero.
+  // Only a deliberate Retry remounts the terminal and starts another login.
+  const loginEnded = useRef(false);
   // Identity-barrier transitions dispatch `auth:identity-changing` on EVERY
   // non-stable phase (both 'changing' and 'committed' — accountIdentityBarrier.ts
   // applySnapshot), so ONE revocation cycle fires the event twice. Without this
@@ -207,7 +215,7 @@ export function useShellConnection({
   );
 
   const handleSocketMessage = useCallback(
-    (rawPayload: string) => {
+    (rawPayload: string, readDeviceCode?: (chunk: string) => void) => {
       const message = parseShellMessage(rawPayload);
       if (!message) {
         console.error('[Shell] Error handling WebSocket message:', rawPayload);
@@ -215,10 +223,12 @@ export function useShellConnection({
       }
 
       if (message.type === 'output') {
+        if (loginEnded.current) return;
         // Output after a refusal proves the PTY is alive after all (the update
         // gate reopened, the retry landed): the banner has outlived its truth.
         clearShellError();
         const output = typeof message.data === 'string' ? message.data : '';
+        if (!message.errorCode) readDeviceCode?.(output);
         handleProcessCompletion(output);
         terminalRef.current?.write(translateShellErrorFrame(message.errorCode) ?? output);
         onOutputRef?.current?.();
@@ -260,6 +270,12 @@ export function useShellConnection({
           `\r\n\u001b[1;33m${sanitizeTerminalText(text)}${suffix}\u001b[0m\r\n`,
         );
         hasShellErrorRef.current = true;
+        if ((credentialId && code === 'CREDENTIAL_NOT_LINKED') ||
+            (onDeviceCode && code === 'CREDENTIAL_LOGIN_REPLACED')) {
+          loginEnded.current = true;
+          suppressAutoConnectRef.current = true;
+          clearReconnectTimer();
+        }
         if (code === UPDATE_TERMINALS_CLOSED_REASON) {
           setClosedForUpdate(true);
         }
@@ -300,7 +316,9 @@ export function useShellConnection({
     [
       clearReconnectTimer,
       clearShellError,
+      credentialId,
       handleProcessCompletion,
+      onDeviceCode,
       onOneShotFrameRef,
       onOutputRef,
       onShellErrorRef,
@@ -451,14 +469,19 @@ export function useShellConnection({
               rows: currentTerminal.rows,
               initialCommand: initialCommandRef.current,
               isPlainShell: isPlainShellRef.current,
+              ...(credentialId !== undefined ? { credentialId } : {}),
               forceRestart,
             });
           }, TERMINAL_INIT_DELAY_MS);
         };
 
+        // Only the dedicated login UI supplies this sink. A reconnect must
+        // never complete a partial prompt from an earlier socket.
+        const readDeviceCode = onDeviceCode && createCodexDeviceCodeReader(onDeviceCode);
         socket.onmessage = (event) => {
+          if (wsRef.current !== socket) return;
           const rawPayload = typeof event.data === 'string' ? event.data : String(event.data ?? '');
-          handleSocketMessage(rawPayload);
+          handleSocketMessage(rawPayload, readDeviceCode);
         };
 
         socket.onclose = (event) => {
@@ -470,6 +493,7 @@ export function useShellConnection({
             return;
           }
           wsRef.current = null;
+          onDeviceCode?.(null);
           setIsConnected(false);
           setIsConnecting(false);
           connectingRef.current = false;
@@ -567,6 +591,8 @@ export function useShellConnection({
       oneShotRunIdRef,
       claimOneShotLaunchRef,
       providerOverrideRef,
+      credentialId,
+      onDeviceCode,
       scheduleReconnect,
       selectedProjectRef,
       selectedSessionRef,
@@ -583,7 +609,7 @@ export function useShellConnection({
   }, [connectWebSocket]);
 
   const connectToShell = useCallback((options?: { forceRestart?: boolean }) => {
-    if (!isInitialized || isConnected || isConnecting || connectingRef.current) {
+    if (loginEnded.current || !isInitialized || isConnected || isConnecting || connectingRef.current) {
       return;
     }
     // A settled one-shot (finished/refused) is never re-initialised from here.
@@ -615,6 +641,7 @@ export function useShellConnection({
     isReconnectAttemptRef.current = false;
     setIsReconnecting(false);
     closeSocket();
+    onDeviceCode?.(null);
     clearTerminalScreen();
     setIsConnected(false);
     setIsConnecting(false);
@@ -623,7 +650,7 @@ export function useShellConnection({
     setAuthUrl('');
     // A deliberate teardown wipes the pane, so the banner goes with it.
     clearShellError();
-  }, [clearReconnectTimer, clearShellError, clearTerminalScreen, closeSocket, setAuthUrl]);
+  }, [clearReconnectTimer, clearShellError, clearTerminalScreen, closeSocket, onDeviceCode, setAuthUrl]);
 
   useEffect(() => {
     const disconnectForIdentityChange = () => {

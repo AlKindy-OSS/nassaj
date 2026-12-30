@@ -1,8 +1,13 @@
-import { Info, X } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { Copy, Info, X } from 'lucide-react';
+import { type ReactNode, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 
+import { usesCodexDeviceAuth } from '../../../../shared/harness-capabilities.contract';
 import { DEFAULT_PROJECT_FOR_EMPTY_SHELL } from '../../../constants/config';
+import { CODEX_DEVICE_AUTH_URL } from '../../shell/constants/constants';
+import { CODEX_DEVICE_COMMAND } from '../../shell/utils/auth';
+import { copyTextToClipboard } from '../../../utils/clipboard';
+import { Button, Dialog, DialogContent } from '../../../shared/view/ui';
 import type { ActiveBodyProvider } from '../../../types/app';
 
 import ProviderLoginTerminal from './ProviderLoginTerminal';
@@ -11,6 +16,8 @@ type ProviderLoginModalProps = {
   isOpen: boolean;
   onClose: () => void;
   provider?: ActiveBodyProvider;
+  /** Extra Codex login: identify the same account on screen and in the terminal. */
+  credential?: { id: string; label: string };
   onComplete?: (exitCode: number) => void;
   customCommand?: string;
   isAuthenticated?: boolean;
@@ -48,7 +55,7 @@ const getProviderCommand = ({
     // flow can never complete. Use --device-auth unconditionally: it prints a
     // link + device code in the terminal; the user opens the link in their own
     // browser and enters the code without needing localhost.
-    return 'codex login --device-auth';
+    return CODEX_DEVICE_COMMAND;
   }
 
   if (provider === 'opencode') {
@@ -159,10 +166,38 @@ const DEVICE_AUTH_NOTICES: Partial<
   },
 };
 
+function DeviceInstructions({ paragraphs }: { paragraphs: ReactNode[] }) {
+  const { t } = useTranslation('settings');
+  const [feedback, setFeedback] = useState('');
+  return (
+    <details className="shrink-0 border-b border-border bg-muted px-3 text-sm text-foreground">
+      <summary className="cursor-pointer py-3 font-medium focus-visible:ring-2 focus-visible:ring-ring">
+        {t('providerLogin.deviceAuth.title', { defaultValue: 'Device Authorization' })}
+      </summary>
+      <div className="space-y-2 pb-2 leading-relaxed">
+        {paragraphs.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
+        <div className="flex flex-wrap items-center gap-2">
+          <bdi dir="ltr" className="select-text [overflow-wrap:anywhere]">{CODEX_DEVICE_AUTH_URL}</bdi>
+          <Button type="button" variant="outline" className="min-h-11" onClick={async () => {
+            const copied = await copyTextToClipboard(CODEX_DEVICE_AUTH_URL);
+            setFeedback(copied ? t('providerLogin.action.copied') : t('terminals:copyFailed'));
+          }}>
+            <Copy aria-hidden="true" />
+            {t('chat:inlineCode.copyLink')}
+          </Button>
+          <span role="status">{feedback}</span>
+        </div>
+      </div>
+    </details>
+  );
+}
+
+/** Codex runs without typing. Reserve the visible window for its prompt and copy controls. */
 export default function ProviderLoginModal({
   isOpen,
   onClose,
   provider = 'claude',
+  credential,
   onComplete,
   customCommand,
   isAuthenticated = false,
@@ -174,6 +209,7 @@ export default function ProviderLoginModal({
   }
 
   const command = getProviderCommand({ provider, customCommand, isAuthenticated });
+  const deviceLogin = usesCodexDeviceAuth(provider) && command === CODEX_DEVICE_COMMAND;
   const titleDefault = PROVIDER_TITLE_DEFAULTS[provider];
   const title = titleDefault
     ? t(`providerLogin.title.${provider}`, { defaultValue: titleDefault })
@@ -181,29 +217,36 @@ export default function ProviderLoginModal({
         provider,
         defaultValue: '{{provider}} CLI Configuration',
       });
-  const deviceAuthNotice = DEVICE_AUTH_NOTICES[provider];
+  const deviceAuthNotice = credential && usesCodexDeviceAuth(provider)
+    ? { title: undefined, body: [t('credentialGrants.named.deviceInstructions')] }
+    : DEVICE_AUTH_NOTICES[provider];
 
   const handleComplete = (exitCode: number) => {
     onComplete?.(exitCode);
     // Keep the modal open so users can read terminal output before closing.
   };
 
-  return (
-    <div role="dialog" aria-modal="true" aria-labelledby="provider-login-title" className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 max-md:items-stretch max-md:justify-stretch">
-      <div className="flex h-3/4 w-full max-w-4xl flex-col rounded-lg bg-card shadow-xl max-md:m-0 max-md:h-full max-md:max-w-none max-md:rounded-none md:m-4 md:h-3/4 md:max-w-4xl md:rounded-lg">
-        <div className="flex items-center justify-between border-b border-border p-4">
-          <h3 id="provider-login-title" className="text-lg font-semibold text-foreground">{title}</h3>
+  const content = (
+    <>
+        <div className={deviceLogin
+          ? 'flex shrink-0 items-center justify-between border-b border-border px-3'
+          : 'flex items-center justify-between border-b border-border p-4'}>
+          <h3 id="provider-login-title" className="min-w-0 text-lg font-semibold text-foreground">
+            {title}
+            {credential && <bdi className="block text-sm font-medium [overflow-wrap:anywhere]">{credential.label}</bdi>}
+          </h3>
           <button
-            onClick={onClose}
-            className="text-muted-foreground transition-colors hover:text-foreground"
+            type="button" onClick={onClose}
+            className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             aria-label={t('providerLogin.close', { defaultValue: 'Close login modal' })}
           >
             <X className="h-6 w-6" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-hidden">
-          {deviceAuthNotice ? (
+        {deviceLogin && deviceAuthNotice && <DeviceInstructions paragraphs={deviceAuthNotice.body} />}
+        <div className={deviceLogin ? 'min-h-40 flex-1' : 'flex-1 overflow-hidden'}>
+          {deviceAuthNotice && !deviceLogin ? (
             <div className="flex h-full flex-col">
               <div className="flex-shrink-0 border-b border-amber-200 bg-amber-50 px-4 py-3 dark:border-amber-800/50 dark:bg-amber-900/20">
                 <div className="flex gap-3">
@@ -230,6 +273,7 @@ export default function ProviderLoginModal({
                   project={DEFAULT_PROJECT_FOR_EMPTY_SHELL}
                   command={command}
                   provider={provider}
+                  credentialId={credential?.id}
                   onComplete={handleComplete}
                   onClose={onClose}
                 />
@@ -237,6 +281,8 @@ export default function ProviderLoginModal({
             </div>
           ) : (
             <ProviderLoginTerminal
+              key={credential?.id}
+              credentialId={credential?.id}
               project={DEFAULT_PROJECT_FOR_EMPTY_SHELL}
               command={command}
               provider={provider}
@@ -245,6 +291,38 @@ export default function ProviderLoginModal({
             />
           )}
         </div>
+    </>
+  );
+
+  if (deviceLogin) {
+    // AppContent publishes the keyboard-adjusted top and height. Keep the
+    // dialog centred inside that region, including landscape and split view.
+    const top = 'calc(var(--vv-top, 0px) + var(--shell-safe-top, 0px))';
+    const height = `min(calc(var(--vv-height, 100dvh) - var(--shell-safe-top, 0px)), calc(100dvh - ${top}))`;
+    return (
+      <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+        <DialogContent layerClassName="z-[10000]" aria-labelledby="provider-login-title"
+          style={{ insetBlockStart: `calc(${top} + ${height} / 2)`, blockSize: height }}
+          className="flex max-w-4xl flex-col overflow-y-auto rounded-none bg-card md:max-h-[max(36rem,75dvh)] md:rounded-lg">
+          {content}
+        </DialogContent>
+      </Dialog>
+    );
+  }
+  if (credential) {
+    return (
+      <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+        <DialogContent layerClassName="z-[10000]" aria-labelledby="provider-login-title"
+          className="flex h-dvh max-w-4xl flex-col overflow-y-auto rounded-none bg-card max-md:pb-12 md:h-3/4 md:rounded-lg">
+          {content}
+        </DialogContent>
+      </Dialog>
+    );
+  }
+  return (
+    <div role="dialog" aria-modal="true" aria-labelledby="provider-login-title" className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 max-md:items-stretch max-md:justify-stretch">
+      <div className="flex h-3/4 w-full max-w-4xl flex-col rounded-lg bg-card shadow-xl max-md:m-0 max-md:h-full max-md:max-w-none max-md:rounded-none md:m-4 md:h-3/4 md:max-w-4xl md:rounded-lg">
+        {content}
       </div>
     </div>
   );

@@ -18,6 +18,7 @@ import {
   harnessCapabilitiesOf,
   matrixShapeViolations,
   sharedWritingOf,
+  usesCodexDeviceAuth,
 } from './harness-capabilities.contract.js';
 import { RETIRED_PROVIDER_IDS } from './retiredProviders.js';
 
@@ -41,6 +42,14 @@ describe('G1 harness capability matrix', () => {
   it('only Claude and OpenCode are verified on Windows (ADR-276, T-2255)', () => {
     const providers = [...BODY_AXIS_IDS, ...Object.keys(RUN_ID_CAPABILITY_OVERLAYS), 'agy', 'constructor', null];
     assert.deepEqual(providers.filter(id => declaredCapabilitiesOf(id)?.windows === 'verified'), ['claude', 'opencode']);
+  });
+
+  it('T-2260: only Codex accepts named subscriptions via device login', () => {
+    const ids = new Set([...BODY_AXIS_IDS, ...Object.keys(RUN_ID_CAPABILITY_OVERLAYS),
+      ...Object.keys(RUN_PROVIDER_TO_HARNESS), ...RETIRED_PROVIDER_IDS,
+      'vendor:anthropic', 'constructor', '__proto__', 'CODEX', ' codex ', null, undefined, ['codex']]);
+    assert.deepEqual([...ids].filter(usesCodexDeviceAuth), ['codex']);
+    assert.equal(accountTraitsOf('codex')?.namedSubscriptionLogin, 'codex_device_auth');
   });
 
   it('account traits (ADR-273): who follows an engine, spends another provider, or offers no choice', () => {

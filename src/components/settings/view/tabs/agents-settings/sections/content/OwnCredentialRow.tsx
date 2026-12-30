@@ -1,7 +1,8 @@
 import { ChevronDown } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { lazy, Suspense, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { usesCodexDeviceAuth } from '../../../../../../../../shared/harness-capabilities.contract';
 import { cn } from '../../../../../../../lib/utils';
 import { Button } from '../../../../../../../shared/view/ui';
 import { isolateBidi } from '../../../../../../quick-settings-panel/subscriptionHelpers';
@@ -15,8 +16,9 @@ import GranteePicker from './GranteePicker';
 import GrantUsageLog from './GrantUsageLog';
 import { RefusalText, RenameForm, SetKeyForm, TOUCH_TARGET } from './NamedCredentialForms';
 
-export type CredentialEditor = 'rename' | 'key' | null;
+export type CredentialEditor = 'rename' | 'key' | 'login' | null;
 
+const ProviderLoginModal = lazy(() => import('../../../../../../provider-auth/view/ProviderLoginModal'));
 const NAMES_SHOWN = 3;
 
 const listSeparator = (language: string): string => {
@@ -41,7 +43,7 @@ function Badges({ credential }: { credential: OwnCredential }) {
       {credential.kind && <StatusBadge>{t(`credentialGrants.named.kind.${credential.kind}`)}</StatusBadge>}
       {!credential.linked && (
         <StatusBadge tone="warning">
-          {t(credential.isPrimary ? 'credentialGrants.named.notLinked' : 'credentialGrants.named.noKey')}
+          {t(credential.isPrimary || credential.kind === 'subscription' ? 'credentialGrants.named.notLinked' : 'credentialGrants.named.noKey')}
         </StatusBadge>
       )}
     </>
@@ -75,6 +77,8 @@ function OwnCredentialActions({ credential, named, keyDeliverable, editor, onEdi
   const keyRef = useRef<HTMLButtonElement>(null);
   const deleteRef = useRef<HTMLButtonElement>(null);
   const { id } = credential;
+  const subscription = credential.kind === 'subscription';
+  const deviceLogin = subscription && usesCodexDeviceAuth(credential.unit) && credential.isPrimary === false && !!id;
   const keyText = t(credential.linked ? 'credentialGrants.named.replaceKey' : 'credentialGrants.named.addKey');
   const refusal = named.failure?.scope === id ? t(credentialErrorKey(named.failure.code)) : null;
   const form = { error: refusal, saving: named.pending === id };
@@ -87,6 +91,11 @@ function OwnCredentialActions({ credential, named, keyDeliverable, editor, onEdi
     (editor === 'key' ? keyRef : renameRef).current?.focus();
     named.clearFailure();
     onEdit(null);
+  };
+  const closeLogin = () => {
+    onEdit(null);
+    keyRef.current?.focus();
+    void named.refresh();
   };
   const saved = (done: boolean | null) => {
     if (!done) return;
@@ -103,10 +112,18 @@ function OwnCredentialActions({ credential, named, keyDeliverable, editor, onEdi
         </Button>
         {!credential.isPrimary && (
           <>
-            <Button ref={keyRef} type="button" size="sm" variant="outline" className={TOUCH_TARGET}
-              aria-expanded={editor === 'key'} disabled={!keyDeliverable} onClick={() => edit('key')}>
-              {keyText}
-            </Button>
+            {deviceLogin && (
+              <Button ref={keyRef} type="button" size="sm" variant="outline" className={TOUCH_TARGET}
+                aria-haspopup="dialog" onClick={() => edit('login')}>
+                {t(credential.linked ? 'credentialGrants.named.signInAgain' : 'credentialGrants.named.signIn')}
+              </Button>
+            )}
+            {!subscription && (
+              <Button ref={keyRef} type="button" size="sm" variant="outline" className={TOUCH_TARGET}
+                aria-expanded={editor === 'key'} disabled={!keyDeliverable} onClick={() => edit('key')}>
+                {keyText}
+              </Button>
+            )}
             <Button ref={deleteRef} type="button" size="sm" variant="outline" className={cn(TOUCH_TARGET, 'text-danger hover:text-danger')}
               onClick={() => { named.clearFailure(); onEdit(null); setConfirming(true); }}>
               {t('credentialGrants.named.delete')}
@@ -118,7 +135,13 @@ function OwnCredentialActions({ credential, named, keyDeliverable, editor, onEdi
         <RenameForm {...form} current={credential.displayName} onCancel={close}
           onSave={(name) => { void named.rename(id, name).then(saved); }} />
       )}
-      {editor === 'key' && (
+      {deviceLogin && editor === 'login' && (
+        <Suspense fallback={<p role="status">{t('credentialGrants.named.waitForSignIn')}</p>}>
+          <ProviderLoginModal isOpen provider="codex" credential={credential}
+            onClose={closeLogin} onComplete={() => { void named.refresh(); }} />
+        </Suspense>
+      )}
+      {!subscription && editor === 'key' && (
         <SetKeyForm {...form} label={keyText} onCancel={close}
           onSave={(apiKey) => { void named.setSecret(id, apiKey).then(saved); }} />
       )}

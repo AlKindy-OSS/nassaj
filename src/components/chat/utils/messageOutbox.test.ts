@@ -20,6 +20,7 @@ import assert from 'node:assert/strict';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { recordOutboxEntryInTime } from './recordOutboxEntryInTime';
 import {
   createOutboxReceiptRecovery,
   MAX_OUTBOX_ENTRIES,
@@ -1001,6 +1002,7 @@ function makeMemoryIDB() {
     } as unknown as IDBObjectStore;
   }
 
+  const finish = { transaction: (complete: () => void) => { setTimeout(complete, 0); } };
   const factory = {
     open: (name: string, _version?: number) => {
       const storesByName = getDB(name);
@@ -1015,7 +1017,7 @@ function makeMemoryIDB() {
             tx.objectStore = (sn: string) => txStores[sn];
             tx.abort = () => { pendingOps.length = 0; queueMicrotask(() => { if (tx.onabort) tx.onabort.call(tx); }); };
             // commit ops and fire oncomplete after all microtasks from run() settle
-            setTimeout(() => { pendingOps.forEach(op => op()); if (tx.oncomplete) tx.oncomplete.call(tx); }, 0);
+            finish.transaction(() => { pendingOps.forEach(op => op()); if (tx.oncomplete) tx.oncomplete.call(tx); });
             return tx as IDBTransaction;
           },
           close: () => {},
@@ -1029,7 +1031,7 @@ function makeMemoryIDB() {
   };
 
   return {
-    factory,
+    factory, finish,
     clear: () => dbs.clear(),
     getStoreMap: (dbName: string, storeName: string): Map<IDBValidKey, unknown> =>
       getDB(dbName).get(storeName) ?? new Map<IDBValidKey, unknown>(),
@@ -1074,6 +1076,146 @@ describe('B-1034 — إخلاء تلقائي في مسار v2', () => {
     Object.defineProperty(window, 'indexedDB', { value: undefined, writable: true, configurable: true });
     Object.defineProperty(navigator, 'locks', { value: undefined, writable: true, configurable: true });
     fakeIDB.clear();
+  });
+
+  describe('T-2293 — استرداد الحفظ المتعطّل قبل الإرسال', () => {
+    const input = { id: 'one', projectId: PROJECT, sessionId: SESSION, text: 'مرة واحدة' };
+    const disk = () => [...fakeIDB.getStoreMap('nassaj-outbox-v2', 'entries').values()];
+
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+    it('يلغي انتظار القفل ويعيد الحفظ مرة واحدة ويتجاهل المنح المتأخر', async () => {
+      let grant!: () => Promise<unknown>;
+      const locks = vi.spyOn(navigator.locks, 'request').mockImplementationOnce((_name, _options, callback) => {
+        grant = async () => callback(null);
+        return new Promise(() => {});
+      });
+      const result = recordOutboxEntryInTime(input);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await result).entry?.id).toBe(input.id);
+      expect(locks).toHaveBeenCalledTimes(2);
+      expect(locks.mock.calls[0][1].signal?.aborted).toBe(true);
+      const stored = disk();
+      const late = grant();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(await late).toBeNull();
+      expect(disk()).toEqual(stored);
+      expect(getOutboxSnapshot()).toEqual([(await result).entry]);
+    });
+
+    it('يحرّر انتظاري القفل بعد عشر ثوانٍ إجمالاً ولا يكتب لاحقاً', async () => {
+      const locks = vi.spyOn(navigator.locks, 'request').mockImplementation(() => new Promise(() => {}));
+      const result = recordOutboxEntryInTime(input);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await result).toEqual({ entry: null, failure: 'outbox.saveTimedOut' });
+      expect(locks).toHaveBeenCalledTimes(2);
+      expect(locks.mock.calls.every(([, options]) => options.signal?.aborted)).toBe(true);
+      expect(disk()).toEqual([]);
+    });
+
+    it('يعيد فتح قاعدة البيانات عند عطل عابر', async () => {
+      const open = vi.spyOn(fakeIDB.factory, 'open').mockImplementationOnce(() => {
+        throw new DOMException('temporary', 'UnknownError');
+      });
+      const result = recordOutboxEntryInTime(input);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await result).entry?.id).toBe(input.id);
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(disk()).toHaveLength(1);
+    });
+
+    it('يحرر القفل أثناء فتح معلّق ويغلق الاتصال المتأخر دون كتابة', async () => {
+      const delayed = {} as IDBOpenDBRequest;
+      vi.spyOn(fakeIDB.factory, 'open').mockReturnValueOnce(delayed);
+      let queue: Promise<unknown> = Promise.resolve();
+      vi.spyOn(navigator.locks, 'request').mockImplementation((_name, _options, callback) => {
+        queue = queue.then(() => callback(null));
+        return queue;
+      });
+      const result = recordOutboxEntryInTime(input);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await result).entry?.id).toBe(input.id);
+      const close = vi.fn();
+      const transaction = vi.fn();
+      Object.assign(delayed, { result: { close, transaction } });
+      delayed.onsuccess?.(new Event('success'));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(close).toHaveBeenCalledOnce();
+      expect(transaction).not.toHaveBeenCalled();
+      expect(disk()).toHaveLength(1);
+    });
+
+    it('يلغي المعاملة العالقة فلا تستبدل الرسالة وصورتها عند عودتها', async () => {
+      let complete!: () => void;
+      vi.spyOn(fakeIDB.finish, 'transaction').mockImplementationOnce(callback => { complete = callback; });
+      const result = recordOutboxEntryInTime({ ...input, images: [makeFile()] });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await result).entry?.id).toBe(input.id);
+      const stored = disk();
+      complete();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(disk()).toEqual(stored);
+      expect(fakeIDB.getStoreMap('nassaj-outbox-v2', 'images').size).toBe(1);
+      expect(getOutboxSnapshot()).toEqual([(await result).entry]);
+    });
+
+    it('لا يحذف حفظاً ناجحاً عند وصول نتيجة المحاولة الأولى بعده', async () => {
+      let release!: () => void;
+      let cleanup!: () => void;
+      const finish = fakeIDB.finish.transaction;
+      vi.spyOn(fakeIDB.finish, 'transaction')
+        .mockImplementationOnce(finish)
+        .mockImplementationOnce(callback => { cleanup = callback; });
+      vi.spyOn(navigator.locks, 'request').mockImplementationOnce(async (_name, _options, callback) => {
+        const saved = await callback(null);
+        await new Promise<void>(resolve => { release = resolve; });
+        return saved;
+      });
+      const result = recordOutboxEntryInTime(input);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await result).entry?.id).toBe(input.id);
+      const stored = disk();
+      cleanup();
+      release();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(disk()).toEqual(stored);
+      expect(getOutboxSnapshot()).toEqual([(await result).entry]);
+    });
+
+    it('يتراجع عن نسخة التزم حفظها ثم انقطع التأكيد في المحاولتين', async () => {
+      vi.spyOn(navigator.locks, 'request').mockImplementation(async (_name, _options, callback) => {
+        await callback(null);
+        return new Promise(() => {});
+      });
+      const result = recordOutboxEntryInTime({ ...input, images: [makeFile()] });
+      await vi.advanceTimersByTimeAsync(10_010);
+      expect(await result).toEqual({ entry: null, failure: 'outbox.saveTimedOut' });
+      expect(disk()).toEqual([]);
+      expect(getOutboxSnapshot()).toEqual([]);
+      expect(fakeIDB.getStoreMap('nassaj-outbox-v2', 'images').size).toBe(0);
+    });
+
+    it('لا يكرر الحفظ عند تجاوز سعة الصندوق', async () => {
+      const locks = vi.spyOn(navigator.locks, 'request');
+      const result = recordOutboxEntryInTime({ ...input, text: 'x'.repeat(MAX_OUTBOX_BYTES) });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await result).toEqual({ entry: null, failure: 'outbox.storageFull' });
+      expect(locks).toHaveBeenCalledOnce();
+      expect(disk()).toEqual([]);
+    });
+
+    it('لا يعيد الحفظ بعد تبديل الحساب والعودة إليه', async () => {
+      const locks = vi.spyOn(navigator.locks, 'request').mockImplementationOnce(() => new Promise(() => {}));
+      const result = recordOutboxEntryInTime(input);
+      setOutboxUser(100);
+      setOutboxUser(99);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await result).entry).toBeNull();
+      expect(locks).toHaveBeenCalledTimes(3); // first save and two hydrations
+      expect(disk()).toEqual([]);
+      expect(getOutboxSnapshot()).toEqual([]);
+    });
   });
 
   it('انحدار B-1034: 20 مسلَّماً بـsessionId:null ثم الحادي والعشرون ينجح ويُخلي الأقدم', async () => {

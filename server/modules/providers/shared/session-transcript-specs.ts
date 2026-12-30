@@ -143,13 +143,8 @@ async function verifyVendor(sessionId: string, realpath: string): Promise<Header
   }
 }
 
-/** Native Kimi agent transcript name (kimi-agent-session-synchronizer). */
+/** Legacy transcript name, still needed when explicitly deleting old projects. */
 const KIMI_WIRE_FILE = 'wire.jsonl';
-/**
- * `<home>/.kimi/sessions`, the Kimi agent CLI's per-home session root. Mirrors
- * KIMI_HOME_SUBDIR (provision-user-dirs.js); adr201-kimi-agent-spec.test.ts
- * pins the two together.
- */
 const KIMI_AGENT_UNDER_HOME = path.join('.kimi', 'sessions');
 
 /**

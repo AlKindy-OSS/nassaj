@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isReservedSteerCommand, parseSteerText, stripSteerPrefix, withSteerPrefix } from './steerCommand';
+import { isReservedSteerCommand, parseSteerText, stripSteerPrefix, withoutSentText, withSentText, withSteerPrefix } from './steerCommand';
 
 describe('isReservedSteerCommand', () => {
   it('is true for "/steer" alone and "/steer <text>"', () => {
@@ -65,5 +65,49 @@ describe('stripSteerPrefix', () => {
   it('leaves non-steer input untouched', () => {
     expect(stripSteerPrefix('/steering wheel')).toBe('/steering wheel');
     expect(stripSteerPrefix('hello /steer')).toBe('hello /steer');
+  });
+});
+
+describe('withoutSentText (B-2290)', () => {
+  it.each([
+    ['ok', 'ok', ''],
+    ['ok  ', '  ok', ''],
+    ['', '', ''],
+    ['ok and more', 'ok', 'and more'],
+    ['ok\n\n  more ', 'ok\n', 'more '],
+    ['okay then', 'ok', 'okay then'],
+    ['A، تكملة', 'A', '، تكملة'],
+    ['A،تكملة', 'A', '،تكملة'],
+    ['A؛ x', 'A', '؛ x'],
+    ['A. x', 'A', '. x'],
+    ['A...', 'A', '...'],
+    ['ok.pdf', 'ok', 'ok.pdf'],
+    ['okay', 'ok', 'okay'],
+    ['v2.1', 'v2', 'v2.1'],
+    ['10:30', '10', '10:30'],
+    ['1،5', '1', '1،5'],
+    ['١،٥', '١', '١،٥'],
+    ['C++', 'C', 'C++'],
+    ['src/app', 'src', 'src/app'],
+    ['example.com', 'example', 'example.com'],
+    ['كتابٌ', 'كتاب', 'كتابٌ'],
+    ['not ok', 'ok', 'not ok'],
+    ['typed below an image', '', 'typed below an image'],
+    ['/steer ok and more', '/steer ok', '/steer and more'],
+    ['ok and more', '/steer ok', 'and more'],
+    ['/steer ok', 'ok', ''],
+  ])('%j without the sent %j is %j', (current, sent, left) => {
+    expect(withoutSentText(current, sent)).toBe(left);
+  });
+});
+
+describe('withSentText (B-2290)', () => {
+  it.each([
+    ['', 'ok', 'ok'],
+    ['more', 'ok', 'ok\n\nmore'],
+    ['more', '', 'more'],
+    ['/steer more', 'ok', '/steer ok\n\nmore'],
+  ])('%j with the unsent %j above it is %j', (current, sent, whole) => {
+    expect(withSentText(current, sent)).toBe(whole);
   });
 });

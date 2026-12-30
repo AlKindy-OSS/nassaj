@@ -5,6 +5,9 @@ export type DeletionDependency = Readonly<{ table: string; column: string; dispo
 
 /** Exhaustive fixed inventory. A new dependency is rejected until explicitly classified/reviewed. */
 export const DELETION_DEPENDENCIES: readonly DeletionDependency[] = Object.freeze([
+  // T-2294: keep the idempotency trail (ids and opaque request fingerprints, never task content).
+  { table: 'session_creation_ledger', column: 'source_session_id', disposition: 'retained_ledger' },
+  { table: 'session_creation_ledger', column: 'session_id', disposition: 'retained_ledger' },
   { table: 'closed_sessions', column: 'session_id', disposition: 'transactional_delete' },
   // ADR-241 D5/D6: agent-review evidence is append-only by trigger and RESTRICT-linked; it holds ids,
   // enums, timestamps and hashes of agent result payloads (not of user-typed text). Retained.

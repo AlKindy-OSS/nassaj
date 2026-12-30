@@ -30,8 +30,6 @@ export const REDACTION_COVERAGE: Readonly<Record<string, RedactionCoverage>> = O
   claude: 'enforced',
   opencode: 'enforced',
   glm: 'enforced',
-  kimi: 'enforced',
-  qwen: 'enforced',
   dsh: 'enforced',
   codex: 'best_effort',
   antigravity: 'best_effort',

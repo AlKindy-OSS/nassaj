@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/permission-launch-inventory.mjs",
   "siteDigest": "sha256:c38f45e19902c3ed5092ab3293e5797db401f13bd386a9268a7222ec63ebe512",
-  "digest": "sha256:18e45d302a433650f6b9b73bc8e4324906eb962bd61c30ff99978f74adc6273c",
+  "digest": "sha256:c4857d8a51551d3483b8454edb9d6a951e13a4e417294d6f853eb01479ecaef8",
   "entries": [
     {
       "id": "runtime#claude.managed-launcher",
@@ -192,7 +192,7 @@
     {
       "id": "runtime#provider.quota",
       "file": "server/modules/providers/services/usage/provider-quota.service.ts",
-      "anchor": "const liveRead = () => reader(userId, deps);",
+      "anchor": "const liveRead = (): Promise<ProviderQuotaWindows | null> => reader(userId, deps.codexAuthorized ? {",
       "primitive": "injected_http",
       "expression": "provider quota HTTP client",
       "classification": "provider_effect_enclosed",

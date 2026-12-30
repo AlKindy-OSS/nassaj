@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Modified by Nassaj (Apache-2.0 §4(b)): replaces upstream's launcher, which could download an
 // engine. Runs ONLY the engine pinned in Nassaj's node_modules, offline, with a minimal env and
-// an empty per-run HOME; refuses verbs that install, update or rewrite harness or skill files.
+// an empty per-run HOME; refuses verbs that sign in, install, update or rewrite harness or skill files.
 // Format-neutral on purpose (no import/require statements): it runs as CJS or ESM alike.
 const fs = process.getBuiltinModule('node:fs');
 const os = process.getBuiltinModule('node:os');
@@ -9,13 +9,14 @@ const path = process.getBuiltinModule('node:path');
 const { spawnSync } = process.getBuiltinModule('node:child_process');
 const { createRequire } = process.getBuiltinModule('node:module');
 const ENGINES = { x64: '@impeccable/cli-linux-x64', arm64: '@impeccable/cli-linux-arm64' };
-const REFUSED = new Set(['install', 'update', 'link', 'pin', 'unpin', 'uninstall']);
+const REFUSED = new Set(['install', 'update', 'link', 'pin', 'unpin', 'uninstall',
+  'login', 'loop']);
 const fail = (why) => { process.stderr.write(`impeccable: detector unavailable (${why})\n`); process.exit(127); };
 const args = process.argv.slice(2);
 // Which word the engine takes as the verb depends on its own flag parsing (a flag value such
 // as `--target x` is a word too), so a refused verb is refused wherever it appears in argv.
 const refused = args.find((arg) => REFUSED.has(arg));
-if (refused) fail(`"${refused}" is managed by Nassaj releases`);
+if (refused) fail(`"${refused}" is not available in this Nassaj copy; for a path, write ./${refused}`);
 // Only `hooks ignore-value` (it writes the project's own .impeccable config); every other
 // hooks verb installs into harness settings.
 const hooksAt = args.indexOf('hooks');

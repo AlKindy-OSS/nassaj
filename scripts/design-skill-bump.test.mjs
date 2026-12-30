@@ -12,12 +12,13 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 
-import { bumpDesignSkill, deferDesignSkillReview, renderNotice } from './lib/design-skill-bump.mjs';
+import { bumpDesignSkill, deferDesignSkillReview, MD_EDITS, renderNotice } from './lib/design-skill-bump.mjs';
 
 const repo = path.resolve(import.meta.dirname, '..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'design-bump-'));
 after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 const NOW = Date.parse('2026-12-20T12:00:00Z');
+const PIN = JSON.parse(fs.readFileSync(path.join(repo, 'server/assets/design-tools/pin.json'), 'utf8'));
 const LICENSE = fs.readFileSync(path.join(repo, 'server/assets/design-tools/impeccable/LICENSE'), 'utf8');
 let seq = 0;
 
@@ -45,7 +46,7 @@ function fakeRepo() {
 }
 
 /** A fake engine and an upstream tree for skill 4.14.0 / engine 0.1.42. */
-function fakeUpstream({ hookEvent = false } = {}) {
+function fakeUpstream({ hookEvent = false, engineLicense = LICENSE, reworded = null } = {}) {
   const engines = {};
   for (const arch of ['x64', 'arm64']) {
     engines[arch] = path.join(scratch, `e-${arch}-${seq += 1}`, 'bin', 'impeccable');
@@ -60,6 +61,10 @@ function fakeUpstream({ hookEvent = false } = {}) {
   put(path.join(newTree, 'scripts/impeccable'), '#!/bin/sh\necho upstream launcher\n');
   put(path.join(newTree, 'reference/new.md'), hookEvent ? 'Runs on SessionStart.\n' : 'A new playbook.\n');
   put(path.join(newTree, 'scripts/VERSION'), '0.1.42\n');
+  for (const [rel, from] of MD_EDITS) {
+    put(path.join(oldTree, rel), `${from}\n`);
+    put(path.join(newTree, rel), rel === reworded ? 'Other words.\n' : `${from}\n`);
+  }
   put(path.join(newTree, 'scripts/engine-checksums.txt'),
     `0.1.42 impeccable-linux-x64 ${sha(engines.x64)}\n0.1.42 impeccable-linux-arm64 ${sha(engines.arm64)}\n`);
   const pinnedEngine = path.join(scratch, `pinned-${seq += 1}`, 'bin', 'impeccable');
@@ -67,7 +72,7 @@ function fakeUpstream({ hookEvent = false } = {}) {
   return {
     releases: async () => [
       { tag_name: 'skill-v4.14.0', prerelease: false, draft: false, published_at: '2026-12-15T00:00:00Z', body: 'x' },
-      { tag_name: 'skill-v4.13.7', prerelease: false, draft: false, published_at: '2026-12-10T00:00:00Z', body: 'y' },
+      { tag_name: PIN.skillTag, prerelease: false, draft: false, published_at: '2026-12-10T00:00:00Z', body: 'y' },
     ],
     skillTree: async tag => ({ dir: tag === 'skill-v4.14.0' ? newTree : oldTree, hookTexts: [], zipSha256: 'a'.repeat(64) }),
     license: async () => LICENSE,
@@ -75,7 +80,7 @@ function fakeUpstream({ hookEvent = false } = {}) {
     tagCommit: async () => 'b'.repeat(40),
     engine: async (arch, version) => ({
       binary: version === '0.1.42' ? engines[arch] : pinnedEngine,
-      licenseText: LICENSE,
+      licenseText: version === '0.1.42' ? engineLicense : LICENSE,
       manifest: { name: `@impeccable/cli-linux-${arch}`, version, license: 'SEE LICENSE IN LICENSE', scripts: {} },
     }),
   };
@@ -89,8 +94,8 @@ test('the NOTICE renderer reproduces the committed NOTICE.md byte for byte', () 
   const file = fs.readFileSync(path.join(repo, 'server/assets/design-tools/impeccable/NOTICE.md'), 'utf8');
   const upstream = file.split('## Upstream NOTICE.md (verbatim, from the tag)\n\n')[1];
   assert.equal(renderNotice({
-    tag: 'skill-v4.13.7', commit: '95457464444ec627ded315fb29e146216c1cf348',
-    zipSha256: '8fb51bbe1402ef39fa710707e00b43d4c6a1875e1829d7e993026ec0f6d03982', engineVersion: '0.1.41',
+    tag: PIN.skillTag, commit: file.match(/\(commit ([0-9a-f]{40})\)/)[1],
+    zipSha256: file.match(/\(sha256 ([0-9a-f]{64})\)/)[1], engineVersion: PIN.engineVersion,
   }, upstream), file);
 });
 
@@ -144,6 +149,29 @@ test('H1: the new overrides carry fresh evidence naming the tag, version and tar
     assert.notEqual(entry.evidence, oldEvidence);
     for (const fact of ['skill-v4.14.0', '0.1.42', licenseSha]) assert.ok(entry.evidence.includes(fact), `${entry.package}: ${fact}`);
   }
+});
+
+test('B-2294: an engine LICENSE with other line endings is adopted and the evidence says so', async () => {
+  const root = fakeRepo();
+  const engineLicense = LICENSE.replaceAll('\n', '\r\n');
+  await bump(root, { source: fakeUpstream({ engineLicense }) });
+  const { overrides } = JSON.parse(fs.readFileSync(path.join(root, 'scripts/release-license-allowlist.json'), 'utf8'));
+  const { evidence } = overrides.find(entry => entry.package.startsWith('@impeccable/'));
+  assert.match(evidence, /same text except line endings as the reviewed/);
+  assert.ok(evidence.includes(createHash('sha256').update(engineLicense).digest('hex')));
+});
+
+test('B-2294: every upstream passage is reworded, and a passage upstream changed refuses the bump', async () => {
+  const root = fakeRepo();
+  await bump(root);
+  for (const [rel, from, to] of MD_EDITS) {
+    const text = fs.readFileSync(path.join(root, 'server/assets/design-tools/impeccable', rel), 'utf8');
+    assert.ok(text.includes(to) && !text.includes(from), rel);
+  }
+  const untouched = fakeRepo();
+  await assert.rejects(() => bump(untouched, { source: fakeUpstream({ reworded: 'reference/new-work-world.md' }) }),
+    /upstream reworded the passage Nassaj edits in reference\/new-work-world\.md/);
+  assert.equal(git(untouched, 'status', '--porcelain'), '');
 });
 
 for (const [label, dirty] of [
@@ -204,6 +232,6 @@ test('a deferral only moves reviewedAt and commits that one file', async () => {
   await deferDesignSkillReview({ root, now: NOW });
   const pin = JSON.parse(fs.readFileSync(path.join(root, 'server/assets/design-tools/pin.json'), 'utf8'));
   assert.equal(pin.reviewedAt, '2026-12-20');
-  assert.equal(pin.skillTag, 'skill-v4.13.7');
+  assert.equal(pin.skillTag, PIN.skillTag);
   assert.equal(git(root, 'show', '--name-only', '--format=', 'HEAD'), 'server/assets/design-tools/pin.json');
 });

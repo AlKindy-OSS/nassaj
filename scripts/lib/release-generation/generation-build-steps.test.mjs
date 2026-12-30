@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import {
     SERVED_CLIENT_GENERATIONS, assertRipgrepPin, buildEnvironment, copyNativeArtifacts, gitEnvironment, installPinnedRipgrep,
     prepareBuildTree, removeExcludedPackages, seedServedClientGeneration,
+    onSupportedGlibc,
 } from './generation-build-steps.mjs';
 import { createClientAssetManifest, verifyAssetClosure } from '../client-publication-artifacts.mjs';
 import { readArchivedClientAsset } from '../../../server/services/client-publication-static.js';
@@ -193,4 +194,15 @@ test('the served client archive is seeded from the sealed dist and readable by t
     fs.writeFileSync(path.join(dist, 'assets', 'app.js'), 'tampered');
     fs.rmSync(path.join(root, SERVED_CLIENT_GENERATIONS), { recursive: true });
     assert.throws(() => seedServedClientGeneration(root, identity));
+});
+
+test('T-2295: a host newer than Debian 13 compiles in the pinned older one, without network', () => {
+    const at = hostGlibc => onSupportedGlibc(['/n/bin/node', 'gyp.js', 'rebuild'], { packageDir: '/w/sqlite', nodeDir: '/n', hostGlibc });
+    assert.deepEqual(at('2.41'), ['/n/bin/node', 'gyp.js', 'rebuild'], 'Debian 13 needs no podman');
+    const command = at('2.44');
+    assert.equal(command[0], 'podman');
+    assert.ok(command.includes('--network=none') && command.includes('--cap-drop=all'));
+    assert.deepEqual(command.filter((_, index) => command[index - 1] === '-v'), ['/n:/n:ro', '/w/sqlite:/w/sqlite'], 'nothing else of the host');
+    assert.match(command.at(-4), /^docker\.io\/library\/buildpack-deps@sha256:[0-9a-f]{64}$/);
+    assert.deepEqual(command.slice(-3), ['/n/bin/node', 'gyp.js', 'rebuild']);
 });

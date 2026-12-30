@@ -1,7 +1,7 @@
 # Agent operating standards
 
 This file is the **bundled default governance** shipped with this application. Every
-governed CLI provider it launches (Codex, Kimi, the OpenCode carrier) is required to
+governed CLI provider it launches (Codex, OpenCode) is required to
 run under a governance document; when the operator has not installed one, this
 neutral default is used so the application works out of the box.
 
