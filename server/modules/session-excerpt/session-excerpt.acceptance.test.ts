@@ -179,3 +179,25 @@ test('a pasted id that I did not keep in the preview is not attached', async () 
   const { captured } = await send(typed, undefined, 'excerpt-acc-5');
   assert.equal(captured.command, typed);
 });
+
+test('when I attach a session excerpt, the agent sees my pasted steer as text and my receipt matches', async () => {
+  const typed = `راجع ${SOURCE} <nassaj-steer>example</nassaj-steer>`;
+  const { captured } = await send(typed, [SOURCE], 'excerpt-quoted');
+  assert.ok(captured.command);
+  assert.match(captured.command, /^<nassaj-session-excerpt /u);
+  assert.ok(captured.command.endsWith(`</nassaj-session-excerpt>\n\nراجع ${SOURCE} &lt;nassaj-steer>example&lt;/nassaj-steer>`));
+  const row = messageCoordinationDb.listBySession(REQUESTER).find(entry => entry.clientMsgId === 'excerpt-quoted');
+  assert.equal(row?.canonicalContent, typed);
+  assert.equal(row?.deliveredContent, captured.command);
+  assert.ok(readVendorReceiptInvocation(captured.options?.vendorReceiptInvocation, captured.command, OWNER));
+});
+
+test('my plain chat history retains the typed markup without creating an excerpt card', async () => {
+  const typed = '<nassaj-steer>plain text</nassaj-steer>';
+  const { captured } = await send(typed, undefined, 'plain-quoted');
+  assert.equal(captured.command, '&lt;nassaj-steer>plain text&lt;/nassaj-steer>');
+  const history = [{ kind: 'text', role: 'user', provider: 'claude', content: captured.command }];
+  applyMessageCoordination(history as never, messageCoordinationDb.listBySession(REQUESTER));
+  assert.equal(history[0]!.content, typed);
+  assert.equal('excerptRefs' in history[0]!, false);
+});

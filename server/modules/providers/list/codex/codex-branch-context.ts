@@ -1,5 +1,7 @@
 import type { NormalizedMessage } from '@/shared/types.js';
 
+// eslint-disable-next-line boundaries/dependencies -- ADR-280: the pure wire-text leaf keeps the relay runtime out of history parsing.
+import { escapePeerWrapperTags } from '../../../peer-relay/peer-wire.js';
 import { HistoryBudgetError, HISTORY_TRANSFER_LIMITS, stringJsonBytes, type HistoryReadLease } from '../../services/history-budget.service.js';
 
 const BRANCH_MARKER = 'NASSAJ_CODEX_BRANCH_V1\n';
@@ -32,6 +34,8 @@ export function buildCodexBranchInput(
   if (lease && (typeof currentCommand !== 'string' || currentCommand.length > HISTORY_TRANSFER_LIMITS.promptBytes)) {
     throw new HistoryBudgetError('HISTORY_BUDGET_EXCEEDED');
   }
+  // Cross-home branches only carry human requests. Display history may have restored literal tags.
+  currentCommand = escapePeerWrapperTags(currentCommand);
   const candidates: BranchHistoryMessage[] = messages.flatMap((message) => {
     if (
       message.kind !== 'text'
@@ -45,9 +49,12 @@ export function buildCodexBranchInput(
 
   const selected: BranchHistoryMessage[] = [];
   for (let index = candidates.length - 1; index >= 0; index -= 1) {
-    const next = [candidates[index], ...selected];
+    const candidate = candidates[index];
+    if (candidate.content.length > CODEX_BRANCH_CONTEXT_MAX_BYTES) break;
+    const quoted = { role: candidate.role, content: escapePeerWrapperTags(candidate.content) };
+    const next = [quoted, ...selected];
     if (byteLength(next, lease) > CODEX_BRANCH_CONTEXT_MAX_BYTES) break;
-    selected.unshift(candidates[index]);
+    selected.unshift(quoted);
   }
   while (selected.length > 0 && selected[0].role !== 'user') selected.shift();
 

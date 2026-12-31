@@ -34,6 +34,37 @@ const VALID_STATES: ReadonlySet<string> = new Set(['running', 'frozen', 'idle'])
 const states = new Map<string, SessionProcessState>();
 /** Epoch that supplied an authoritative direct session verdict. */
 const authorityEpochs = new Map<string, number>();
+// B-2301: use the server event time, never the receipt time of a late frame.
+const runningSince = new Map<string, number>();
+const liveAgents = new Map<string, Set<symbol>>();
+
+/** The open card owns this evidence only for the lifetime of its running rows. */
+export function registerLiveSessionAgents(sessionId: string): () => void {
+  const sources = liveAgents.get(sessionId) ?? new Set<symbol>();
+  const token = Symbol();
+  sources.add(token);
+  liveAgents.set(sessionId, sources);
+  if (sources.size === 1) emitChange();
+  return () => {
+    sources.delete(token);
+    if (sources.size || liveAgents.get(sessionId) !== sources) return;
+    liveAgents.delete(sessionId);
+    emitChange();
+  };
+}
+
+/** A live agent can outlast its coordinator's reply. */
+export function hasLiveSessionAgents(sessionId: string): boolean {
+  return liveAgents.has(sessionId);
+}
+
+/** Untimed hints and previous connection attempts cannot displace a terminal result. */
+export function hasRunningSessionAfter(sessionId: string, outcomeAt: number): boolean {
+  return isSessionProcessStateAuthoritative(sessionId)
+    && states.get(sessionId) === 'running'
+    && (runningSince.get(sessionId) ?? 0) > outcomeAt;
+}
+
 /** Current WebSocket attempt. A new attempt invalidates every old verdict. */
 let connectionEpoch = 0;
 let epochSequence = 0;
@@ -82,7 +113,7 @@ export { subscribe as subscribeSessionProcessState };
 export function setSessionProcessState(
   sessionId: string,
   state: string,
-  options: { epoch?: number; authoritative?: boolean } = {},
+  options: { epoch?: number; authoritative?: boolean; timestamp?: unknown } = {},
 ): void {
   if (!sessionId || !VALID_STATES.has(state)) {
     return;
@@ -101,6 +132,13 @@ export function setSessionProcessState(
     authorityEpochs.set(sessionId, connectionEpoch);
     changed = true;
   }
+  const stamp = typeof options.timestamp === 'string' ? Date.parse(options.timestamp) : NaN;
+  if (state !== 'running') {
+    runningSince.delete(sessionId);
+  } else if (authoritative && stamp > (runningSince.get(sessionId) ?? 0)) {
+    runningSince.set(sessionId, stamp);
+    changed = true;
+  }
   if (state === 'idle') {
     changed = states.delete(sessionId) || changed;
     // A presence-known projectId must not survive the run it described.
@@ -117,7 +155,9 @@ export function setSessionProcessState(
 /** Starts a socket attempt: keep the last live hint, invalidate all old authority. */
 export function beginSessionProcessConnectionEpoch(): number {
   connectionEpoch = ++epochSequence;
-  if (authorityEpochs.size === 0) return connectionEpoch;
+  runningSince.clear();
+  if (authorityEpochs.size === 0 && !liveAgents.size) return connectionEpoch;
+  liveAgents.clear();
   authorityEpochs.clear();
   emitChange();
   return connectionEpoch;
@@ -125,7 +165,9 @@ export function beginSessionProcessConnectionEpoch(): number {
 
 /** A close makes this attempt's direct verdicts stale before backoff reconnects. */
 export function invalidateSessionProcessAuthority(epoch: number): void {
-  if (epoch !== connectionEpoch || authorityEpochs.size === 0) return;
+  if (epoch !== connectionEpoch || (authorityEpochs.size === 0 && !liveAgents.size)) return;
+  runningSince.clear();
+  liveAgents.clear();
   authorityEpochs.clear();
   emitChange();
 }
@@ -137,11 +179,14 @@ export function resetSessionProcessStates(): void {
     states.size === 0
     && presenceOwned.size === 0
     && authorityEpochs.size === 0
+    && liveAgents.size === 0
     && projectIdBySession.size === 0
   ) {
     return;
   }
   states.clear();
+  runningSince.clear();
+  liveAgents.clear();
   presenceOwned.clear();
   authorityEpochs.clear();
   projectIdBySession.clear();
@@ -172,6 +217,7 @@ export function reconcilePresenceProcessStates(
     if (!sessionId || state === 'idle') {
       continue;
     }
+    if (state !== 'running') runningSince.delete(sessionId);
     seen.add(sessionId);
     presenceOwned.add(sessionId);
     if (authorityEpochs.get(sessionId) !== connectionEpoch) {
@@ -196,6 +242,7 @@ export function reconcilePresenceProcessStates(
     }
     presenceOwned.delete(sessionId);
     authorityEpochs.delete(sessionId);
+    runningSince.delete(sessionId);
     projectIdBySession.delete(sessionId);
     if (states.delete(sessionId)) {
       changed = true;
@@ -245,6 +292,15 @@ export function useSessionProcessState(sessionId?: string | null): SessionProces
   return useSyncExternalStore(subscribe, () =>
     sessionId ? (states.get(sessionId) ?? null) : null,
   );
+}
+
+/**
+ * The epoch itself changes even if disconnect and renewed authority are
+ * batched into one render. A boolean alone loses that transition.
+ */
+export function useSessionProcessAuthorityEpoch(sessionId?: string | null): number | null {
+  return useSyncExternalStore(subscribe, () =>
+    isSessionProcessStateAuthoritative(sessionId) ? connectionEpoch : null);
 }
 
 /** Reactive authority bit paired with `useSessionProcessState`. */

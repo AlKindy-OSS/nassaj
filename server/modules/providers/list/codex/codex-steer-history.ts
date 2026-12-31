@@ -35,6 +35,8 @@ type WindowedRow = { row: CodexSteerHistoryRow; from: number; until: number };
 
 /** The rollout-canonical hash of a history user message, or null when it cannot be computed. */
 function messageHash(message: NormalizedMessage): string | null {
+  // An ordinary ingress match has already restored the typed text, not the rollout bytes.
+  if (message.coordinationLevel !== undefined) return null;
   if (message.kind !== 'text' || message.role !== 'user' || typeof message.content !== 'string' || message.imagesOmitted) return null;
   return codexReceiptPayloadHash(message.content, Array.isArray(message.images) ? message.images : []);
 }

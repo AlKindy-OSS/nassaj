@@ -22,6 +22,8 @@ import {
   HARNESS_NOT_READY_ON_WINDOWS_CODE,
   HARNESS_NOT_READY_ON_WINDOWS_MESSAGE,
 } from '../../../../shared/harness-availability.contract.js';
+// eslint-disable-next-line boundaries/dependencies -- ADR-280: fork text needs only the pure wire-text leaf, not the relay runtime.
+import { escapePeerWrapperTags } from '../../peer-relay/peer-wire.js';
 import { openCodexForkCutoff } from '../list/codex/codex-fork-cutoff.js';
 import type { CodexForkCutoff } from '../list/codex/codex-fork-cutoff.js';
 import {
@@ -350,9 +352,10 @@ export async function forkSessionFromSideQuery(
   const source = await openForkSource(sessionId, recorded, projectPath);
 
   const title = buildForkTitle(question);
+  // Both sides of this appended exchange came back from the client.
   const extraMessages: ForkExtraMessage[] = [
-    { role: 'user', content: clip(question) },
-    { role: 'assistant', content: clip(answer) },
+    { role: 'user', content: escapePeerWrapperTags(clip(question)) },
+    { role: 'assistant', content: escapePeerWrapperTags(clip(answer)) },
   ];
 
   const forked = await forkFromSource(source, {

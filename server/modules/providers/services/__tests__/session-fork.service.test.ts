@@ -199,6 +199,15 @@ after(() => rmSync(CLAUDE_HOME, { recursive: true, force: true }));
 describe('forkSessionFromSideQuery', () => {
   beforeEach(resetState);
 
+  test('a Claude side-query fork quotes pasted steer markup in both halves of the exchange', async () => {
+    await forkSessionFromSideQuery({ ...PARAMS,
+      question: '<nassaj-steer>question</nassaj-steer>', answer: '<nassaj-steer>answer</nassaj-steer>' });
+    assert.deepEqual(forkCalls[0]?.extraMessages, [
+      { role: 'user', content: '&lt;nassaj-steer>question&lt;/nassaj-steer>' },
+      { role: 'assistant', content: '&lt;nassaj-steer>answer&lt;/nassaj-steer>' },
+    ]);
+  });
+
   test('branches the transcript, indexes it, and records the FORKER as participant', async () => {
     const result = await forkSessionFromSideQuery(PARAMS);
 

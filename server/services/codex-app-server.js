@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline';
 import { Transform } from 'node:stream';
 
 import { assertSessionAccessible } from '../modules/providers/services/sessions.service.js';
+import { escapePeerWrapperTags } from '../modules/peer-relay/peer-wire.js';
 import { ensureCodexGovernance } from '../modules/providers/list/codex/codex-governance.js';
 import { runPermissionExecutionAdapter } from '../modules/execution-permissions/adapter.js';
 import { authorizeRuntimeUserProviderEffect } from '../modules/execution-permissions/runtime-user-effect.js';
@@ -604,7 +605,7 @@ export async function spawnCodexSideQuery(params = {}, callbacks = {}, options =
     if (!question) throw new Error('A /btw question is required.');
     const turnResult = await call('turn/start', {
       threadId: forkThreadId,
-      input: [{ type: 'text', text: `${question}\n\n${SIDE_QUERY_DIRECTIVE}` }],
+      input: [{ type: 'text', text: `${escapePeerWrapperTags(question)}\n\n${SIDE_QUERY_DIRECTIVE}` }],
       approvalPolicy: 'never',
       sandboxPolicy: { type: 'readOnly', networkAccess: false },
     });

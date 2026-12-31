@@ -36,6 +36,11 @@ import { subagentTypeLabel } from '../../tools/subagentTitle';
 import { resolveOverallPercent } from '../../hooks/declaredProgress';
 import type { RunAgent, RunProgress } from '../../hooks/useRunProgress';
 import { mergeSessionAgents, nextRegistryExpiry } from '../../hooks/mergeSessionAgents';
+import {
+  registerLiveSessionAgents,
+  useSessionProcessState,
+  useSessionProcessAuthorityEpoch,
+} from '../../../../stores/sessionProcessStateStore';
 import type { SessionAgentRow } from '../../hooks/useSessionAgents';
 import type { WorkflowUiDescriptor } from '../../../../stores/workflowStatus';
 
@@ -425,6 +430,7 @@ function AgentRow({ agent, frozen }: { agent: RunAgent; frozen: boolean }) {
 // ── نوع الخصائص المشتركة ───────────────────────────────────────────────────────
 
 type AgentStatusCardProps = {
+  sessionId?: string | null;
   agents: RunAgent[];
   /**
    * Rows for agents of a background WORKFLOW (server-sourced, disk-backed).
@@ -1059,6 +1065,30 @@ export default function AgentStatusCard(props: AgentStatusCardProps) {
     () => mergeSessionAgents(props.agents, workflowAgents, sessionAgents, now),
     [props.agents, workflowAgents, sessionAgents, now],
   );
+  // Use the same merged verdict as the card. An estimated row, inactive
+  // transcript or uncertain workflow is not proof that the session is busy.
+  const processState = useSessionProcessState(props.sessionId);
+  const epoch = useSessionProcessAuthorityEpoch(props.sessionId);
+  const currentReply = props.isLoading && (epoch !== null ? processState === 'running' : !processState);
+  const replyEvidence = currentReply && allAgents.some((agent) =>
+    agent.status === 'running' && !agent.estimated && !workflowAgents.includes(agent))
+    ? epoch ?? 'local' : null;
+  // Retain the snapshot reference: a new live snapshot after a disconnect
+  // is new evidence even when the number of agents has not changed.
+  const registryEvidence = sessionAgents.some((row) =>
+    row.sessionId === props.sessionId && row.state === 'running' && row.accuracy === 'live')
+    ? sessionAgents : null;
+  // Separate lifetimes: losing reply authority must not re-register an old
+  // registry snapshot, and refreshing either source must not clear the other.
+  useEffect(() => {
+    if (!props.sessionId || props.frozen || replyEvidence === null) return;
+    return registerLiveSessionAgents(props.sessionId);
+  }, [props.sessionId, props.frozen, replyEvidence]);
+  useEffect(() => {
+    if (!props.sessionId || props.frozen || !registryEvidence) return;
+    return registerLiveSessionAgents(props.sessionId);
+  }, [props.sessionId, props.frozen, registryEvidence]);
+
   const hasWorkflowRows = workflowAgents.length > 0
     || allAgents.some((a) => sessionAgents.some((row) => row.key === a.id && row.source === 'workflow'));
 

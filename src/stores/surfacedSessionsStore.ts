@@ -23,24 +23,18 @@ import { SESSION_CONTEXT_ID_PATTERN } from '../../shared/sessionContextIds';
 import { api } from '../utils/api';
 import type { LLMProvider, Project } from '../types/app';
 import type { SessionWithProvider } from '../components/sidebar/types/types';
-import {
-  deriveSessionRowIndicatorState,
-  type SessionRowIndicatorState,
-} from '../components/sidebar/view/subcomponents/sessionRowIndicatorState';
+import type { SessionRowIndicatorState } from '../components/sidebar/view/subcomponents/sessionRowIndicatorState';
 
 import {
   getOutcomeSessionIdsForProject,
-  getSessionOutcome,
+  getSessionIndicatorState as rowState,
   subscribeSessionCompletion,
 } from './sessionCompletionStore';
 import {
   getProcessStateSessionIdsForProject,
-  getSessionProcessState,
-  isSessionProcessStateAuthoritative,
   subscribeSessionProcessState,
 } from './sessionProcessStateStore';
 import {
-  getSessionWorkflows,
   getWorkflowSessionIdsForProject,
   subscribeWorkflowStatus,
 } from './workflowStatusStore';
@@ -265,17 +259,6 @@ export function __isSurfacedContextStaleForTests(sessionId: string): boolean {
 // ---------------------------------------------------------------------------
 // Selection (render path)
 // ---------------------------------------------------------------------------
-
-function rowState(sessionId: string): SessionRowIndicatorState | null {
-  const processState = isSessionProcessStateAuthoritative(sessionId)
-    ? getSessionProcessState(sessionId)
-    : null;
-  const outcome = getSessionOutcome(sessionId);
-  const workflows = getSessionWorkflows(sessionId);
-  const hasRunningWorkflow = workflows.some((workflow) => workflow.status === 'running');
-  const hasOrphanWorkflow = workflows.some((workflow) => workflow.status === 'orphan');
-  return deriveSessionRowIndicatorState(processState, outcome, hasRunningWorkflow, hasOrphanWorkflow);
-}
 
 export type SurfacedSessionsSelection = {
   /** Sessions to fold into the rendered list, capped and indicator-gated. */

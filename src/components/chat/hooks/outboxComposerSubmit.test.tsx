@@ -15,7 +15,7 @@
  * RUNNER: vitest (`npm run test:client`) — jsdom، ويلزم `NODE_ENV=test`.
  */
 
-import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Partial mock: OutboxCard (B-1076) reaches the auth barrel, whose UI imports use `Trans`.
@@ -122,6 +122,7 @@ import {
 
 import { noteSessionBorn, resetCredentialTurns, setPickedCredential, turnCredentialId } from '../../credential-switch/credentialTurns';
 
+import { resetDraftMemoryForTests } from '../drafts/draftStore';
 import { useChatComposerState } from './useChatComposerState';
 import { __resetUiPreferencesStoreForTests, useUiPreferences } from '../../../hooks/useUiPreferences';
 import { readServerErrorCode, readServerErrorDetail } from './useChatRealtimeHandlers';
@@ -221,8 +222,12 @@ const fakeEvent = { preventDefault: () => {} } as any;
 let blobs: ReturnType<typeof memoryBlobStore>;
 let testProcessEpoch = 0;
 
+afterEach(cleanup);
+
 beforeEach(() => {
   localStorage.clear();
+  // The harness reuses the same conversation, whose draft files also live in memory.
+  resetDraftMemoryForTests();
   uploadCalls.length = 0;
   uploadGate = null;
   uploadShouldFail = false;

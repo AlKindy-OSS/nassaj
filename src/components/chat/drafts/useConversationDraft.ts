@@ -53,7 +53,7 @@ const mergeLoaded = (loaded: File[]) => (current: File[]) =>
 type DraftRefs = {
   activeKeyRef: MutableRefObject<string | null>;
   /** The conversation whose stored attachments are being read back; it is not saved meanwhile. */
-  loadingKeyRef: MutableRefObject<string | null>;
+  loadingRef: MutableRefObject<{ key: string } | null>;
   contentRef: MutableRefObject<DraftContent>;
 };
 
@@ -65,11 +65,13 @@ type DraftRefs = {
 function useApplyDraft(args: UseConversationDraftArgs, refs: DraftRefs) {
   const { setInput, setImages, setFiles } = args;
   const restoreStoredAttachments = useCallback((key: string) => {
-    refs.loadingKeyRef.current = key;
+    // A second visit to the same conversation starts a different read (B-2291).
+    const request = { key };
+    refs.loadingRef.current = request;
     void loadDraftAttachments(key).then((loaded) => {
       // A draft applied since then replaced this one.
-      if (refs.loadingKeyRef.current !== key) return;
-      refs.loadingKeyRef.current = null;
+      if (refs.loadingRef.current !== request) return;
+      refs.loadingRef.current = null;
       if (refs.activeKeyRef.current !== key) return;
       if (loaded.images.length + loaded.files.length === 0) saveDraft(key, refs.contentRef.current);
       if (loaded.images.length > 0) setImages(mergeLoaded(loaded.images));
@@ -82,7 +84,7 @@ function useApplyDraft(args: UseConversationDraftArgs, refs: DraftRefs) {
     setInput(draft.text);
     setImages(draft.images);
     setFiles(draft.files);
-    refs.loadingKeyRef.current = null;
+    refs.loadingRef.current = null;
     if (key && !draft.complete) restoreStoredAttachments(key);
   }, [refs, restoreStoredAttachments, setFiles, setImages, setInput]);
 
@@ -93,10 +95,11 @@ function useApplyDraft(args: UseConversationDraftArgs, refs: DraftRefs) {
   }), [applyDraft, refs]);
 
   useEffect(() => {
-    // Mount: the text came from the initial state; stored attachments are read back.
+    // State already holds the text and any in-memory files. Only disk reads are pending.
     const key = refs.activeKeyRef.current;
     if (key) consumePlacedDraft(key);
     if (key && !readDraft(key).complete) restoreStoredAttachments(key);
+    return () => { refs.loadingRef.current = null; };
   }, [refs, restoreStoredAttachments]);
 
   return applyDraft;
@@ -150,10 +153,10 @@ export function useConversationDraft(args: UseConversationDraftArgs) {
   const carryPendingRef = useRef(false);
   const sentFromNewRef = useRef<string | null>(null);
   const skipSaveRef = useRef(false);
-  const loadingKeyRef = useRef<string | null>(null);
+  const loadingRef = useRef<{ key: string } | null>(null);
   const contentRef = useRef<DraftContent>({ text: input, images, files });
   contentRef.current = { text: isShellMode() ? '' : input, images, files };
-  const refs = useMemo(() => ({ activeKeyRef, loadingKeyRef, contentRef }), []);
+  const refs = useMemo(() => ({ activeKeyRef, loadingRef, contentRef }), []);
   const applyDraft = useApplyDraft(args, refs);
 
   useEffect(() => {
@@ -176,7 +179,7 @@ export function useConversationDraft(args: UseConversationDraftArgs) {
 
   useEffect(() => {
     if (skipSaveRef.current) { skipSaveRef.current = false; return; }
-    if (draftKey && activeKeyRef.current === draftKey && loadingKeyRef.current !== draftKey) {
+    if (draftKey && activeKeyRef.current === draftKey && loadingRef.current?.key !== draftKey) {
       saveDraft(draftKey, contentRef.current);
     }
   }, [draftKey, input, images, files]);

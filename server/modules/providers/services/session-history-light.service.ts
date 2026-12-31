@@ -96,7 +96,7 @@ const SAFE_SCALAR_FIELDS = [
   'summary', 'sequence', 'rowid', 'isTaskNotification', 'taskStatus', 'model',
   'transcriptMessageId', 'commandName', 'commandMessage', 'commandArgs',
   'isLocalCommand', 'isLocalCommandStdout', 'isCompactSummary', 'isSkillLoad', 'skillName',
-  'imagesOmitted',
+  'imagesOmitted', 'isSynthetic', 'peerDeliveryId',
   'code', 'staleSessionId', 'command', 'exitCode', 'actualSessionId',
   'parentToolUseId', 'isFinal', 'forked',
 ] as const;

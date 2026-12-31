@@ -72,3 +72,18 @@ describe('B-2038 Codex steer history', () => {
     assert.equal(out[0].injected, undefined);
   });
 });
+
+it('a pasted steer restored on a separate Codex page keeps its actual author and is not stamped as the steer', async () => {
+  const { applyMessageCoordination } = await import('../../../services/sessions.service.js');
+  const deliveredContent = wrapped.replaceAll('<', '&lt;');
+  const page = [user(deliveredContent)];
+  applyMessageCoordination(page, [{
+    sessionId: 's', userId: 1, provider: 'codex', clientMsgId: 'typed', coordinationLevel: 'direct',
+    canonicalContent: wrapped, deliveredContent, contentHash: '', createdAt: page[0]!.timestamp,
+  }]);
+  assert.equal(page[0]!.content, wrapped);
+  const [ordinary] = applyCodexSteerInjections(page, [row()]);
+  assert.deepEqual([ordinary!.injected, ordinary!.userId, ordinary!.content], [undefined, 1, wrapped]);
+  const [genuine] = applyCodexSteerInjections([user(wrapped)], [row()]);
+  assert.deepEqual([genuine!.injected, genuine!.userId, genuine!.content], [true, 2, 'also this']);
+});

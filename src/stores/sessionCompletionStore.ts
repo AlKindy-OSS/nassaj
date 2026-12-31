@@ -24,6 +24,19 @@
 
 import { useSyncExternalStore } from 'react';
 
+import {
+  deriveSessionRowIndicatorState,
+  type SessionRowIndicatorState,
+} from '../components/sidebar/view/subcomponents/sessionRowIndicatorState';
+import {
+  getSessionProcessState,
+  hasLiveSessionAgents,
+  hasRunningSessionAfter,
+  isSessionProcessStateAuthoritative,
+  subscribeSessionProcessState,
+} from './sessionProcessStateStore';
+import { getSessionWorkflows, subscribeWorkflowStatus } from './workflowStatusStore';
+import { parseServerTime } from '../components/internal-session-chat/serverTime';
 import { authenticatedFetch } from '../utils/api';
 import {
   strongerOutcome,
@@ -427,6 +440,38 @@ export function releaseManualUnread(exceptSessionId?: string | null): void {
 // الواجهة التي يستهلكها العرض (لم تتغيّر)
 // ---------------------------------------------------------------------------
 
+/** All indicator surfaces observe the same three sources, including timestamp-only updates. */
+export function subscribeSessionIndicators(listener: () => void): () => void {
+  const unsubscribers = [subscribe(listener), subscribeSessionProcessState(listener), subscribeWorkflowStatus(listener)];
+  return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
+}
+
+/** B-2301: supersede Done for display only. Keep the durable result and read intent intact. */
+export function getSessionIndicatorState(id?: string | null): SessionRowIndicatorState | null {
+  if (!id) return null;
+  const process = isSessionProcessStateAuthoritative(id) ? getSessionProcessState(id) : null;
+  const result = outcomeById.get(id);
+  const workflows = getSessionWorkflows(id);
+  const outcomeAt = parseServerTime(result?.outcomeAt ?? '');
+  const active = hasLiveSessionAgents(id) || hasRunningSessionAfter(id, outcomeAt)
+    || workflows.some((workflow) => workflow.status === 'running' && (
+      Date.parse(workflow.updatedAt ?? '') > outcomeAt
+      || workflow.agents.some((agent) => agent.status === 'running')
+    ));
+  return deriveSessionRowIndicatorState(
+    process,
+    result?.outcome ?? null,
+    workflows.some((workflow) => workflow.status === 'running'),
+    workflows.some((workflow) => workflow.status === 'orphan'),
+    active,
+  );
+}
+
+/** The same session verdict for the sidebar row and conversation header. */
+export function useSessionIndicatorState(id?: string | null): SessionRowIndicatorState | null {
+  return useSyncExternalStore(subscribeSessionIndicators, () => getSessionIndicatorState(id));
+}
+
 /** Reactive: حالة هذه الجلسة، أو `null`. */
 export function useSessionOutcome(sessionId?: string | null): SessionOutcome | null {
   return useSyncExternalStore(subscribe, () =>
@@ -496,9 +541,10 @@ export function useProjectOutcome(
  * أعلى حالة تنتظر المستخدمَ في التطبيق كلّه — تقودها علامة عنوان التبويب.
  */
 export function useTopOutcome(): SessionOutcome | null {
-  return useSyncExternalStore(subscribe, () => {
+  return useSyncExternalStore(subscribeSessionIndicators, () => {
     let best: SessionOutcome | null = null;
-    for (const stored of outcomeById.values()) {
+    for (const [id, stored] of outcomeById) {
+      if (stored.outcome === 'done' && getSessionIndicatorState(id) !== 'done') continue;
       best = strongerOutcome(best, stored.outcome);
     }
     return best;

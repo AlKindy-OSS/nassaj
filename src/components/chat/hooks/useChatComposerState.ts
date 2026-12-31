@@ -612,10 +612,10 @@ export function useChatComposerState({
   // T-2206: the draft (text, images, files) belongs to the conversation on screen.
   const draftKey = draftKeyFor(selectedProject?.projectId, currentSessionId ?? selectedSession?.id);
   const [input, setInput] = useState(() => (draftKey ? readDraft(draftKey).text : ''));
-  const [attachedImages, setAttachedImages] = useState<File[]>([]);
+  const [attachedImages, setAttachedImages] = useState<File[]>(() => draftKey ? readDraft(draftKey).images : []);
   const [uploadingImages, setUploadingImages] = useState<Map<string, number>>(new Map());
   const [imageErrors, setImageErrors] = useState<Map<string, string>>(new Map());
-  const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
+  const [attachedFiles, setAttachedFiles] = useState<File[]>(() => draftKey ? readDraft(draftKey).files : []);
   const [uploadingFiles, setUploadingFiles] = useState<Map<string, number>>(new Map());
   const [fileErrors, setFileErrors] = useState<Map<string, string>>(new Map());
   // Per-file attachment cap from the owner's storage policy (50 MB until it loads).

@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 type CropperProps = {
   aspect?: number;
+  crop?: { x: number; y: number };
   cropSize?: { width: number; height: number };
   setMediaSize?: (size: { width: number; height: number; naturalWidth: number; naturalHeight: number }) => void;
   onCropSizeChange?: (size: { width: number; height: number }) => void;
@@ -94,10 +95,11 @@ describe('ImageCropModal free aspect', () => {
   it('resizes one dimension from an edge handle', () => {
     renderFree();
     dragHandle('e', -20, 30);
-    // The area stays centred, so an edge moves by dx and its opposite by -dx.
-    expect(cropper.props.cropSize).toEqual({ width: 200, height: 100 });
+    expect(cropper.props.cropSize).toEqual({ width: 220, height: 100 });
+    expect(cropper.props.crop).toEqual({ x: 10, y: 0 });
     dragHandle('n', 0, 15);
-    expect(cropper.props.cropSize).toEqual({ width: 200, height: 70 });
+    expect(cropper.props.crop).toEqual({ x: 10, y: -7.5 });
+    expect(cropper.props.cropSize).toEqual({ width: 220, height: 85 });
   });
 
   it('never grows past the displayed image', () => {

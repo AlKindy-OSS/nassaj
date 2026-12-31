@@ -68,20 +68,21 @@ type ProviderLoginTerminalProps = {
 
 type DeviceCode = { value: string; expiresAt: number };
 
-// Codex's documented 15-minute window is an upper bound. A socket replay
-// during this run must not grant another fifteen minutes to the same prompt.
+// Reconnects can replay older prompts before a fresh one. Remember each
+// first deadline only for this login run, even while the socket is down.
 function useDeviceCode() {
   const [code, setCode] = useState<DeviceCode | null>(null);
-  const deadline = useRef<number | null>(null);
+  const deadlines = useRef(new Map<string, number>());
   const clear = useCallback(() => setCode(null), []);
   const reset = useCallback(() => {
-    deadline.current = null;
+    deadlines.current.clear();
     clear();
   }, [clear]);
   const receive = useCallback((value: string | null) => {
     if (!value) return clear();
     const now = Date.now();
-    const expiresAt = deadline.current ??= now + 15 * 60 * 1000;
+    const expiresAt = deadlines.current.get(value) ?? now + 15 * 60 * 1000;
+    deadlines.current.set(value, expiresAt);
     setCode(now < expiresAt ? { value, expiresAt } : null);
   }, [clear]);
 
@@ -222,12 +223,12 @@ export default function ProviderLoginTerminal({
 
   const handleComplete = useCallback(
     (code: number) => {
-      clear();
+      reset();
       setExitCode(code);
       setPhase('exited');
       onComplete?.(code);
     },
-    [clear, onComplete],
+    [reset, onComplete],
   );
 
   // The one copy of the refusal state. The shell hook both sets it (error

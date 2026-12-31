@@ -1929,6 +1929,7 @@ export default function ChatComposer({
           وملخّص الوكلاء وchevron الطيّ، مع صفوف الوكلاء في جزء قابل للطيّ.
           — يبقى ظاهراً أثناء طلب الصلاحية كي لا ينقطع مؤقّت التشغيل الجاري. */}
       <AgentStatusCard
+          sessionId={sessionId}
           agents={runProgress?.agents ?? []}
           workflowAgents={workflowAgents}
           sessionAgents={sessionAgents}

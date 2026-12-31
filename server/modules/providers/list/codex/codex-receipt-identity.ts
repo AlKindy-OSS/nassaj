@@ -1,13 +1,17 @@
 import type { FetchHistoryResult, NormalizedMessage } from '@/shared/types.js';
-import type { messageCoordinationDb } from '@/modules/database/index.js';
+import type { messageCoordinationDb, MessageCoordinationRow } from '@/modules/database/index.js';
 
 import { codexNativePayloadHash, codexReceiptPayloadHash, type CodexUserProof } from './codex-receipt-proof.js';
 
 type Row = Record<string, any>;
-type NativeIdentity = CodexUserProof & { displayId: string };
+type NativeIdentity = CodexUserProof & {
+  displayId: string;
+  restored?: { clientMsgId: string; userId: number; payloadSha256: string };
+};
 const boundedId = (value: unknown): value is string => typeof value === 'string'
   && value.length > 0 && Buffer.byteLength(value) <= 256 && !/[\x00-\x20\x7f]/u.test(value);
 const rawIdentities = new WeakMap<object, CodexUserProof>();
+const displayIdentities = new WeakMap<NormalizedMessage, NativeIdentity>();
 const histories = new WeakMap<FetchHistoryResult, readonly NativeIdentity[]>();
 
 /** Count all native IDs before pagination/filtering; ambiguity disables reconciliation. */
@@ -46,7 +50,19 @@ function completeDisplay(message: NormalizedMessage, proof: Pick<CodexUserProof,
 /** Preserve stable display IDs; carry native evidence only in a non-serializable sidecar. */
 export function codexHistoryIdentity(raw: object, message: NormalizedMessage): NativeIdentity | null {
   const proof = rawIdentities.get(raw);
-  return proof && completeDisplay(message, proof) ? { ...proof, displayId: message.id } : null;
+  if (!proof || !completeDisplay(message, proof)) return null;
+  const identity = { ...proof, displayId: message.id };
+  displayIdentities.set(message, identity);
+  return identity;
+}
+
+/** Bind restored display bytes only while the original, verified rollout row still holds the delivered text. */
+export function bindRestoredCodexReceipt(message: NormalizedMessage, row: MessageCoordinationRow): void {
+  const identity = displayIdentities.get(message);
+  if (!identity || message.content !== row.deliveredContent || message.sessionId !== row.sessionId
+    || message.userId !== row.userId || !completeDisplay(message, identity)) return;
+  const payloadSha256 = codexReceiptPayloadHash(row.canonicalContent, message.images ?? []);
+  if (payloadSha256) identity.restored = { clientMsgId: row.clientMsgId, userId: row.userId, payloadSha256 };
 }
 
 /** Attach only rows surviving provider pagination. */
@@ -120,7 +136,10 @@ export function projectCodexHistoryIdentities(result: FetchHistoryResult, sessio
     const { proof, clientMsgId } = binding[0];
     if (clientCounts.get(clientMsgId) !== 1 || proof.turnId !== native.turnId || proof.payloadSha256 !== native.payloadSha256) continue;
     const messages = displayRows.get(native.displayId) ?? [];
-    if (messages.length !== 1 || messages[0].sessionId !== sessionId || !completeDisplay(messages[0], proof)) continue;
+    if (messages.length !== 1 || messages[0].sessionId !== sessionId) continue;
+    const restored = native.restored;
+    if (restored && (restored.clientMsgId !== clientMsgId || restored.userId !== userId || messages[0].userId !== userId)) continue;
+    if (!completeDisplay(messages[0], restored ?? proof)) continue;
     if (binding[0].delivered) messages[0].clientMsgId = clientMsgId;
     else messages[0].displayClientMsgId = clientMsgId;
   }

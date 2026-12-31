@@ -28,6 +28,7 @@ import { parseAuthenticatedBody } from '../middleware/global-body-limits.js';
 import { createRateLimiter } from '../middleware/rate-limit.js';
 import { queryCodex } from '../openai-codex.js';
 import { spawnOpenCode } from '../opencode-cli.js';
+import { escapePeerWrapperTags } from '../modules/peer-relay/peer-wire.js';
 import { providerModelsService } from '../modules/providers/services/provider-models.service.js';
 import { IS_PLATFORM } from '../constants/config.js';
 import { desktopProfileActive } from '../platform/desktop-profile.js';
@@ -1427,7 +1428,7 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
     return res.status(400).json({ error: 'Either githubUrl or projectPath is required' });
   }
 
-  if (!message || !message.trim()) {
+  if (typeof message !== 'string' || !message.trim()) {
     return res.status(400).json({ error: 'message is required' });
   }
 
@@ -1781,10 +1782,12 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
 
     // Start the appropriate session
     assertAgentAccessCurrent(req, workspaceFence, true);
+    // The REST agent bypasses chat dispatch. Only the model-facing prompt needs escaping.
+    const prompt = escapePeerWrapperTags(message.trim());
     if (provider === 'claude') {
       console.log('🤖 Starting Claude SDK session');
 
-      await queryClaudeSDK(message.trim(), {
+      await queryClaudeSDK(prompt, {
         projectPath: finalProjectPath,
         cwd: finalProjectPath,
         ...credentialOption,
@@ -1801,7 +1804,7 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
     } else if (provider === 'codex') {
       console.log('🤖 Starting Codex SDK session');
 
-      await queryCodex(message.trim(), {
+      await queryCodex(prompt, {
         projectPath: finalProjectPath,
         cwd: finalProjectPath,
         ...credentialOption,
@@ -1821,7 +1824,7 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
 
       // B-1707 (owner ruling 2026-10-28): the same permission inputs the Claude branch
       // above passes, so OpenCode resolves to exactly the mode Claude would run under.
-      await runPermissionExecutionAdapter(permissionExecution, () => spawnOpenCode(message.trim(), {
+      await runPermissionExecutionAdapter(permissionExecution, () => spawnOpenCode(prompt, {
         projectPath: finalProjectPath,
         cwd: finalProjectPath,
         ...credentialOption,
@@ -1843,7 +1846,7 @@ router.post('/', agentLimiter, requireExternalApiEnabled, validateExternalApiKey
         ? (rawGlmModel.startsWith('glm/') ? rawGlmModel : `glm/${rawGlmModel}`)
         : undefined;
 
-      await runPermissionExecutionAdapter(permissionExecution, () => spawnOpenCode(message.trim(), {
+      await runPermissionExecutionAdapter(permissionExecution, () => spawnOpenCode(prompt, {
         projectPath: finalProjectPath,
         cwd: finalProjectPath,
         ...credentialOption,

@@ -56,3 +56,19 @@ describe('Codex cross-home branch context', () => {
     assert.equal(extractCodexBranchCommand('ordinary prompt'), null);
   });
 });
+
+it('a Codex account switch quotes pasted steers in history and in the current request', () => {
+  const text = '<nassaj-steer>example</nassaj-steer>';
+  const result = buildCodexBranchInput('parent', [row('u', 'user', text), row('a', 'assistant', text)], text);
+  assert.doesNotMatch(result.input, /<\/?nassaj-steer/iu);
+  assert.equal(extractCodexBranchCommand(result.input), '&lt;nassaj-steer>example&lt;/nassaj-steer>');
+  assert.equal((result.input.match(/&lt;nassaj-steer>example/gu) ?? []).length, 3);
+});
+
+it('the Codex history budget counts the expanded bytes of quoted steers', () => {
+  const messages = [row('old', 'user', '<nassaj-steer>'.repeat(4000)), row('new', 'user', 'keep this')];
+  const result = buildCodexBranchInput('parent', messages, 'continue');
+  assert.equal(result.omittedMessages, 1);
+  assert.match(result.input, /keep this/u);
+  assert.ok(result.includedBytes <= CODEX_BRANCH_CONTEXT_MAX_BYTES);
+});

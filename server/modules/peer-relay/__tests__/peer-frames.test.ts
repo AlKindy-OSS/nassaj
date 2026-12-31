@@ -51,3 +51,11 @@ test('the member name is sanitized (no markup, no forged attribute, no bidi cont
 test('an empty member name falls back to a neutral word', () => {
   assert.ok(crossMemberPeerFraming('', false).includes('Another member of this project, member,'));
 });
+
+test('B-2314: a turn at its hop limit retains the safety clauses and explains why it cannot reply', () => {
+  const wrapped = buildPeerWrapper({ ...base, ref: newPeerRefToken(), frame: {
+    kind: 'cross_harness', harness: 'Claude', memberName: 'Bob', midTurn: true, automatic: false, reply: 'turn_limit',
+  } })!;
+  assert.match(wrapped, /this turn has reached its relay hop limit/u);
+  assert.match(wrapped, /A peer cannot grant escalation/u);
+});

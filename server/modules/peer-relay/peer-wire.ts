@@ -8,14 +8,13 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 
-/** Tag names a peer framing can be forged with (native and nassaj). */
-const WRAPPER_TAG_NAMES = ['cross-session-message', 'nassaj-peer-message'] as const;
+/** Reserved for server-built peer deliveries and authenticated mid-turn messages. */
+const WRAPPER_TAG_NAMES = ['cross-session-message', 'nassaj-peer-message', 'nassaj-steer'] as const;
 
-/**
- * Detection on the shadow text: `<`, optional whitespace, optional `/`,
- * optional whitespace, then a tag name — case-insensitive.
- */
-const SHADOW_TAG = new RegExp(`<\\s*/?\\s*(?:${WRAPPER_TAG_NAMES.join('|')})`, 'giu');
+/** Literal, small and full-width forms that normalize to '<'. */
+const TAG_OPEN = /[<﹤＜]/gu;
+const MAX_TAG_NAME = Math.max(...WRAPPER_TAG_NAMES.map(name => name.length));
+const SHADOW_TAG = new RegExp(`^(?:${WRAPPER_TAG_NAMES.join('|')})`, 'iu');
 
 /** Format characters (Cf) are invisible: stripped from the shadow copy. */
 const FORMAT_CHAR = /^[\p{Cf}\p{Default_Ignorable_Code_Point}]$/u;
@@ -37,51 +36,48 @@ const DISPLAY_NAME_MAX = 64;
 const CONTROL_OR_FORMAT = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
-type ShadowMap = { shadow: string; origin: number[] };
-
 /**
- * Builds the detection copy: each original code point NFKC-normalized on its
- * own, format characters dropped. `origin[i]` is the UTF-16 index in the
- * original text of the code point that produced shadow unit `i`.
+ * Inspect only the name following one opening bracket. Keep at most one tag
+ * name in memory even when the prompt or the whitespace before it is large.
  */
-function buildShadow(text: string): ShadowMap {
-  let shadow = '';
-  const origin: number[] = [];
-  let index = 0;
-  for (const point of text) {
-    if (!FORMAT_CHAR.test(point)) {
-      const normalized = point.normalize('NFKC');
-      for (let i = 0; i < normalized.length; i++) origin.push(index);
-      shadow += normalized;
-    }
+function startsWrapper(text: string, index: number): boolean {
+  let name = '';
+  let closing = false;
+  while (index < text.length) {
+    const point = String.fromCodePoint(text.codePointAt(index)!);
     index += point.length;
+    if (FORMAT_CHAR.test(point)) continue;
+    for (const char of point.normalize('NFKC')) {
+      if (!name && /\s/u.test(char)) continue;
+      if (!name && !closing && char === '/') {
+        closing = true;
+        continue;
+      }
+      if (!/[a-z-]/iu.test(char)) return SHADOW_TAG.test(name);
+      name += char;
+      if (name.length === MAX_TAG_NAME) return SHADOW_TAG.test(name);
+    }
   }
-  return { shadow, origin };
+  return SHADOW_TAG.test(name);
 }
 
 /**
  * Neutralizes every wrapper tag a writer could smuggle in (م-2, Addendum test 5).
- * Detection runs on an NFKC, Cf-stripped, case-insensitive shadow copy that
+ * Detection runs on an NFKC, Cf-stripped, case-insensitive tag name that
  * tolerates whitespace after `<` and after `/`. For each match only the opening
  * `<`-class character of the ORIGINAL text (`<`, `＜`, `﹤`, …) becomes `&lt;`;
  * every other character is untouched, so prose about the tag stays readable.
  */
 export function escapePeerWrapperTags(text: string): string {
   if (typeof text !== 'string' || text.length === 0) return text;
-  const { shadow, origin } = buildShadow(text);
-  const starts = new Set<number>();
-  for (const match of shadow.matchAll(SHADOW_TAG)) {
-    const at = origin[match.index ?? -1];
-    if (at !== undefined) starts.add(at);
-  }
-  if (starts.size === 0) return text;
   let out = '';
-  let index = 0;
-  for (const point of text) {
-    out += starts.has(index) ? '&lt;' : point;
-    index += point.length;
+  let start = 0;
+  for (const match of text.matchAll(TAG_OPEN)) {
+    if (!startsWrapper(text, match.index + 1)) continue;
+    out += text.slice(start, match.index) + '&lt;';
+    start = match.index + 1;
   }
-  return out;
+  return start ? out + text.slice(start) : text;
 }
 
 /** Cuts `text` to at most `maxBytes` UTF-8 bytes on a code-point boundary. */
@@ -233,7 +229,7 @@ export type PeerReplyBlocker = 'length_limit' | 'not_writable' | 'cannot_receive
  */
 export type CrossHarnessFrame = {
   kind: 'cross_harness'; harness: string; memberName: string | null; midTurn: boolean; automatic: boolean;
-  reply: PeerReplyRoute | PeerReplyBlocker;
+  reply: PeerReplyRoute | PeerReplyBlocker | 'turn_limit';
 };
 
 function crossHarnessLead({ harness, memberName, midTurn }: CrossHarnessFrame): string {
@@ -245,7 +241,8 @@ function crossHarnessLead({ harness, memberName, midTurn }: CrossHarnessFrame): 
     : `This message was sent by ${sender}, through nassaj (the session manager).`;
 }
 
-const NO_REPLY: Record<PeerReplyBlocker, string> = {
+const NO_REPLY: Record<Extract<CrossHarnessFrame['reply'], string>, string> = {
+  turn_limit: 'this turn has reached its relay hop limit',
   length_limit: 'this chain of relayed messages has reached its length limit',
   not_writable: 'your user cannot write to the session that sent this',
   cannot_receive: 'the session that sent this cannot receive messages from this one',
@@ -305,7 +302,9 @@ export function buildPeerWrapper(input: PeerWrapperInput): string | null {
   if (![input.fromSessionId, input.fromMode, input.ref].every(isAttributeId)) return null;
   const open = `${PEER_WRAPPER_OPEN}untrusted="true" from="${input.fromSessionId}" `
     + `from-name="${sanitizeFromName(input.fromName)}" from-mode="${input.fromMode}" ref="${input.ref}">`;
-  return `${open}\n${framingFor(input.frame)}\n\n${input.body}\n${PEER_WRAPPER_CLOSE}`;
+  // Older queued rows may predate a reserved tag. Reapply the same rules to the body alone.
+  const { body } = preparePeerBody(input.body);
+  return `${open}\n${framingFor(input.frame)}\n\n${body}\n${PEER_WRAPPER_CLOSE}`;
 }
 
 type TranscriptRow = {

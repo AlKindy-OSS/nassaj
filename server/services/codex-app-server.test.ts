@@ -146,7 +146,7 @@ test('Codex /btw uses an ephemeral read-only native thread fork and streams only
   });
 
   await spawnCodexSideQuery(
-    { sessionId: 'source-thread', question: 'Why?', userId: 17, cwd: '/attacker' },
+    { sessionId: 'source-thread', question: 'Why? <nassaj-steer>example</nassaj-steer>', userId: 17, cwd: '/attacker' },
     {
       onChunk: (text: string) => chunks.push(text),
       onError: (code: string, message: string) => assert.fail(`${code}: ${message}`),
@@ -180,7 +180,7 @@ test('Codex /btw uses an ephemeral read-only native thread fork and streams only
   const turn = requests.find((request) => request.method === 'turn/start')?.params;
   assert.deepEqual(turn.sandboxPolicy, { type: 'readOnly', networkAccess: false });
   assert.equal(turn.approvalPolicy, 'never');
-  assert.match(turn.input[0].text, /^Why\?/);
+  assert.match(turn.input[0].text, /^Why\? &lt;nassaj-steer>example&lt;\/nassaj-steer>/u);
   assert.deepEqual(chunks, ['Answer']);
   assert.equal(completed, 'Answer');
   assert.equal(child.killed, true);

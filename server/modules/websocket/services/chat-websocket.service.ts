@@ -81,6 +81,7 @@ import {
   readCodexCompletionProof,
 } from '@/shared/utils.js';
 import { recordAdmittedProjectPath } from '@/shared/user-revocation-epoch.js';
+import { PEER_DELIVERY_TURN } from '@/shared/peer-delivery-key.js';
 import { unwrapWriter } from '@/shared/writer-target.js';
 import {
   bindSessionWorkspace,
@@ -112,6 +113,7 @@ import {
   describeSteerTurnForViewer, handleSessionSteerWithImages, resolveSteerFiles,
 } from '@/modules/session-steer/index.js';
 
+import { escapePeerWrapperTags } from '../../peer-relay/peer-wire.js';
 // eslint-disable-next-line boundaries/no-unknown -- steer files obey the upload endpoint's size limit.
 import { readAttachmentLimit } from '../../../services/attachment-limits.js';
 import { CREDENTIAL_HANDLE, STORED_CREDENTIAL_REQUEST, credentialTurnRefusalOf } from '../../../services/isolation/credential-handle-key.js';
@@ -2467,7 +2469,7 @@ async function dispatchFencedProviderCommand(
   fenceSlot: { fence: RunFence | null },
 ): Promise<void> {
   // ADR-249 §8: the typed text stays the ingress key; `command` becomes the delivered
-  // text at the single replacement point below (excerpts), together with data.command.
+  // text at the single replacement point below, together with data.command.
   const typedCommand = typeof data.command === 'string' ? data.command : '';
   let command = typedCommand;
   const invalidCommand = data.command !== undefined && typeof data.command !== 'string';
@@ -2776,12 +2778,12 @@ async function dispatchFencedProviderCommand(
     return;
   }
   const excerptRefs = excerpt.kind === 'delivered' ? excerpt.refs : null;
-  if (excerpt.kind === 'delivered') {
-    // The single replacement point (ADR-249 §8): providers receive `command`, the
-    // receipt capability captures `data.command`; both must hold the same bytes.
-    command = excerpt.delivered;
-    data.command = excerpt.delivered;
-  }
+  // Only the relay can supply this symbol. Genuine mid-turn steers have a separate path.
+  // All chat harnesses, including supervised runs, share this boundary before receipts.
+  if (excerpt.kind === 'delivered') command = excerpt.delivered;
+  if (!Object.hasOwn(ingressOptions, PEER_DELIVERY_TURN)) command = escapePeerWrapperTags(command);
+  // ADR-249 §8: the receipt capability and the provider must see the same bytes.
+  if (command !== typedCommand) data.command = command;
   if (targetProvider === 'codex' && attachmentIdentity.kind === 'images'
     && !(await import('@/modules/providers/index.js')).codexReceiptPayloadHash(command, attachmentIdentity.dataUrls)) {
     writer.send(createNormalizedMessage({
@@ -2817,7 +2819,7 @@ async function dispatchFencedProviderCommand(
         userId: ingressUserId,
         provider: targetProvider,
         canonicalContent: typedCommand,
-        ...(excerptRefs ? { deliveredContent: command, excerptRefs } : {}),
+        ...(excerptRefs || command !== typedCommand ? { deliveredContent: command, excerptRefs: excerptRefs ?? [] } : {}),
         coordinationLevel: immutableCoordinationLevel,
         // ADR-239 C1: 'interactive' only for an allow-listed human authentication kind.
         ...(mentionOriginForPrincipal(authenticatedPrincipal) ? { mentionOrigin: 'interactive' as const } : {}),

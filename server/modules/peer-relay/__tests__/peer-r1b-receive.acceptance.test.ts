@@ -214,6 +214,27 @@ test('B-2259: a late Codex reply to A after B joins answers only A and keeps the
   assert.match(toB[0]!.body, /without replying/u);
 });
 
+test('B-2314: a shorter chain cannot reopen replies in an already capped Codex turn', async () => {
+  const { items, peerRun, relay, end } = activeCodex();
+  try {
+    for (const hop of [2, 4, 2]) {
+      const id = queued(world.a, CODEX, `question ${items.length}`, { hop });
+      await relay.tick();
+      assert.equal(items.at(-1)!.parent, id);
+      items.at(-1)!.settle('delivered');
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(row(id).hop, hop, 'each relay row retains its actual hop');
+    }
+    assert.match(items[0]!.wrapped, /To answer that session/u);
+    assert.match(items[1]!.wrapped, /length limit/u);
+    const reply = sendMessage({ run: peerRun, cwd: null }, { to: `nassaj:${world.a}`, message: 'answer' });
+    assert.equal(reply.isError, true);
+    assert.match(reply.text, /hop limit reached/u);
+    assert.doesNotMatch(items[2]!.wrapped, /To answer that session/u);
+    assert.match(items[2]!.wrapped, /this turn has reached its relay hop limit/u);
+  } finally { end(); }
+});
+
 test('B-2259: uncertain live push survives a restart without a retry and recovers from a late rollout', async () => {
   const { items, relay, end } = activeCodex();
   const id = queued(world.a, CODEX);

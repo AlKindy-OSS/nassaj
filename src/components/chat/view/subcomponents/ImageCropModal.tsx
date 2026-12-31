@@ -51,7 +51,6 @@ const ImageCropModal = ({
 }: ImageCropModalProps) => {
   const { t } = useTranslation('chat');
 
-  const [crop, setCrop] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
   const [aspectIndex, setAspectIndex] = useState(0);
@@ -61,7 +60,7 @@ const ImageCropModal = ({
 
   const currentAspect = ASPECT_OPTIONS[aspectIndex]?.value;
   const free = currentAspect === undefined;
-  const freeCrop = useFreeCrop(free, rotation);
+  const freeCrop = useFreeCrop(free, rotation, zoom);
   const { freeAspect, ...freeCropperProps } = freeCrop.cropperProps;
   const resetFreeCrop = freeCrop.reset;
   const cropperRef = useRef<Cropper>(null);
@@ -136,12 +135,10 @@ const ImageCropModal = ({
             <Cropper
               ref={cropperRef}
               image={objectUrl}
-              crop={crop}
               zoom={zoom}
               rotation={rotation}
               aspect={free ? freeAspect : currentAspect}
               {...freeCropperProps}
-              onCropChange={setCrop}
               onZoomChange={setZoom}
               onCropComplete={handleCropComplete}
               keyboardStep={10}

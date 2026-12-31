@@ -64,7 +64,7 @@ import { PEER_TURN_DEFAULT_MINUTES } from '../../../shared/peer-relay-settings.c
 
 import { UNCONFIRMED_WAIT_MS, type PeerTurnEnd } from './peer-auto-reply.js';
 import { deliveryAccount } from './peer-payer.js';
-import { chargeFromTotals, PEER_NOT_IN_PROJECT } from './peer-policy.js';
+import { chargeFromTotals, nextHop, PEER_NOT_IN_PROJECT } from './peer-policy.js';
 import { createPeerDeliveryTurn, type PeerDeliveryTurn, type PeerTurnResult } from './peer-run.js';
 import { createPeerSlots } from './peer-slots.js';
 import {
@@ -473,7 +473,7 @@ function steerRow(deps: PeerDispatcherDependencies, steering: Set<string>, input
   const baselineUsd = steerBaseline(target, costs.baseline);
   if (baselineUsd === null) { wait(deps, row); return; }
   // qa I1: the frame speaks to the turn's starter, so "same owner" only when the sender started it.
-  const wrapped = wrapperFor(deps, row, 'steer', target.steer.starterUserId);
+  const wrapped = wrapperFor(deps, row, 'steer', target.steer.starterUserId, target.peerRun.peerHop);
   if (!wrapped) { end(deps, row, 'failed', 'invalid_attributes'); return; }
   if (!deps.claim(row.id, deps.now(), deps.transcriptSize(jsonlPath, row.to_session_id), 'steer')) return;
   const claimed = deps.getRow(row.id) as PeerMessageRow;
@@ -524,8 +524,12 @@ function frameFor(deps: PeerDispatcherDependencies, row: PeerMessageRow, path: P
 
 /** The exact wrapper of a row (frame per frameFor). */
 function wrapperFor(deps: PeerDispatcherDependencies, row: PeerMessageRow, path: PeerDeliveryPath,
-  receiverUserId: number | null): string | null {
+  receiverUserId: number | null, hostHop = 0): string | null {
   const frame = frameFor(deps, row, path, receiverUserId);
+  // A lower-hop steer cannot reopen a capped turn. Preserve any blocker of the row itself.
+  if (frame.kind === 'cross_harness' && typeof frame.reply !== 'string' && nextHop(hostHop) === null) {
+    frame.reply = 'turn_limit';
+  }
   return buildPeerWrapper({ fromSessionId: row.from_session_id, fromName: deps.senderName(row.from_session_id),
     fromMode: row.from_mode, ref: row.ref_token, body: row.body, frame });
 }

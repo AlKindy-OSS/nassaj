@@ -103,6 +103,21 @@ function openComposer(initial: View) {
 
 const image = (name = 'shot.png', size = 10) => new File([new Uint8Array(size)], name, { type: 'image/png' });
 
+/** Start with a stored image and delay the first read until the composer has changed. */
+function deferFirstImageRead(at: View) {
+  const store = memoryDraftBlobs();
+  setDraftBlobStore(store);
+  const first = openComposer(at);
+  act(() => first.result.current.setAttachedImages([image()]));
+  first.unmount();
+  resetDraftMemoryForTests();
+  let finish!: () => void;
+  vi.spyOn(store, 'getMany').mockImplementationOnce(() => new Promise((resolve) => {
+    finish = () => resolve(new Map());
+  }));
+  return () => finish();
+}
+
 beforeEach(() => {
   localStorage.clear();
   resetDraftMemoryForTests();
@@ -157,6 +172,61 @@ describe('the draft belongs to its conversation (T-2206)', () => {
     view.go({ project: projectB, sessionId: null, trigger: 0 });
     expect(view.result.current.input).toBe('');
     expect(hasDraft('s-1')).toBe(true);
+  });
+
+  it.each(['s-1', null])('B-2291: remounting keeps unsent images and files in their own conversation (%s)', async (sessionId) => {
+    const at = { project: projectA, sessionId, trigger: 0 };
+    const shot = image();
+    const file = new File(['مسودة'], 'ملاحظات.txt');
+    const first = openComposer(at);
+    act(() => {
+      first.result.current.setAttachedImages([shot]);
+      first.result.current.setAttachedFiles([file]);
+    });
+    first.unmount();
+
+    const second = openComposer(at);
+    expect(second.result.current.attachedImages[0]).toBe(shot);
+    expect(second.result.current.attachedFiles[0]).toBe(file);
+    second.go({ ...at, sessionId: 's-2' });
+    expect(second.result.current.attachedImages).toEqual([]);
+    expect(second.result.current.attachedFiles).toEqual([]);
+    second.unmount();
+
+    resetDraftMemoryForTests();
+    const reloaded = openComposer(at);
+    const extra = image('extra.png');
+    act(() => {
+      reloaded.result.current.setInput('تعليق جديد');
+      reloaded.result.current.setAttachedImages([extra]);
+    });
+    await waitFor(() => expect(reloaded.result.current.attachedImages.map(f => f.name)).toEqual(['shot.png', 'extra.png']));
+    expect(reloaded.result.current.attachedFiles[0]).toBe(file);
+    expect(reloaded.result.current.input).toBe('تعليق جديد');
+  });
+
+  it('B-2291: a late empty read after unmount cannot erase edits from the reopened composer', async () => {
+    const at = { project: projectA, sessionId: 's-1', trigger: 0 };
+    const finish = deferFirstImageRead(at);
+    openComposer(at).unmount();
+    const reopened = openComposer(at);
+    await waitFor(() => expect(reopened.result.current.attachedImages).toHaveLength(1));
+    act(() => reopened.result.current.setInput('تعليق جديد'));
+    await act(async () => finish());
+    reopened.unmount();
+    const next = openComposer(at);
+    expect(next.result.current.input).toBe('تعليق جديد');
+    expect(next.result.current.attachedImages).toHaveLength(1);
+  });
+
+  it('B-2291: leaving and reopening a chat before its images load ignores the stale read', async () => {
+    const at = { project: projectA, sessionId: 's-1', trigger: 0 };
+    const finish = deferFirstImageRead(at);
+    const view = openComposer(at);
+    view.go({ ...at, sessionId: 's-2' });
+    view.go(at);
+    await act(async () => finish());
+    await waitFor(() => expect(view.result.current.attachedImages).toHaveLength(1));
   });
 
   it('after a reload the text and the attached image come back', async () => {

@@ -10,9 +10,12 @@ import {
   isSessionProcessStateAuthoritative,
   resetSessionProcessStates,
 } from '../stores/sessionProcessStateStore';
-import { applyOutcomeSnapshot, useSessionOutcome } from '../stores/sessionCompletionStore';
+import SessionProcessBadge from '../shared/view/SessionProcessBadge';
+import { applyOutcomeSnapshot, useSessionOutcome, useTopOutcome } from '../stores/sessionCompletionStore';
 
 import { useWebSocket, WebSocketProvider } from './WebSocketContext';
+
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 let authToken = 'test-token';
 vi.mock('../components/auth/context/AuthContext', () => ({
@@ -75,6 +78,37 @@ beforeEach(() => {
 });
 
 describe('synchronous process-state WebSocket delivery', () => {
+  it('only a newer authoritative running frame supersedes Done, including in the tab (B-2301)', () => {
+    const { socket } = mountProvider();
+    function Indicators() {
+      return <div data-tab={useTopOutcome() ?? ''}><SessionProcessBadge sessionId="A" /></div>;
+    }
+    const { container } = render(<Indicators />);
+    const badge = () => container.querySelector('[data-session-status-pill]')?.getAttribute('data-session-status-pill');
+    const tab = () => container.firstElementChild?.getAttribute('data-tab');
+    const done = (outcomeAt: string) => act(() => deliver(socket, {
+      type: 'session_outcome', sessionId: 'A', outcome: 'done', outcomeState: 'visible', outcomeAt,
+    }));
+    const running = (timestamp?: string) => act(() => deliver(socket, {
+      kind: 'status', text: 'process_state', sessionId: 'A', processState: 'running', timestamp,
+    }));
+    done('2026-12-30 10:00:00.000');
+    for (const stamp of [undefined, 'bad', '2026-12-30T09:00:00Z', '2026-12-30T10:00:00Z']) {
+      running(stamp);
+      assert.equal(badge(), 'done');
+    }
+    running('2026-12-30T10:00:01Z');
+    assert.equal(badge(), 'running');
+    assert.equal(tab(), '');
+    done('2026-12-30T10:00:02Z');
+    assert.equal(badge(), 'done');
+    assert.equal(tab(), 'done');
+    running('2026-12-30T10:00:03Z');
+    act(() => deliver(socket, { kind: 'complete', sessionId: 'A' }));
+    running();
+    assert.equal(badge(), 'done');
+  });
+
   it('applies process_state before a same-batch stream_delta can replace latestMessage', () => {
     const { socket } = mountProvider();
 

@@ -31,7 +31,7 @@ export type SessionRowIndicatorState =
  *               واعٍ لا يحتاج تذكيراً.
  *
  * `processState` يجب أن يكون null حين لا تكون لقطة المقبس موثوقة؛ المستهلكان
- * يطبّقان ذلك عبر `useSessionProcessStateAuthority`. والوسيط الأخير يمنع طيّ
+ * يطبّقان ذلك عبر `useSessionProcessStateAuthority`. والوسيط الرابع يمنع طيّ
  * الورشة اليتيمة في «لا شيء»: أي شكل orphan يظهر كحالة مستقلة في الصف.
  */
 export function deriveSessionRowIndicatorState(
@@ -39,16 +39,15 @@ export function deriveSessionRowIndicatorState(
   outcome: SessionOutcome | null,
   hasRunningWorkflow: boolean,
   hasOrphanWorkflow = false,
+  hasLiveActivity = false,
 ): SessionRowIndicatorState | null {
   if (outcome === 'question') return 'question';
-  // A terminal outcome is the durable result the owner has not opened yet.
-  // Polling/process hints may arrive late, so they must not cover that result.
-  // A genuinely new run clears the previous outcome server-side before it
-  // publishes its running state (session-outcome.service.markRunStarted).
   if (outcome === 'error') return 'error';
-  if (outcome === 'done') return 'done';
+  // A late polling/process hint cannot hide an unread result. Only confirmed
+  // ongoing agents or activity newer than this result supersede Done (B-2301).
+  if (outcome === 'done' && !hasLiveActivity) return 'done';
   if (processState === 'frozen') return 'frozen';
-  if (processState === 'running' || hasRunningWorkflow) return 'running';
+  if (processState === 'running' || hasRunningWorkflow || hasLiveActivity) return 'running';
   if (hasOrphanWorkflow) return 'orphan';
   return null;
 }

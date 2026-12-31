@@ -149,6 +149,37 @@ it('owner: an old Codex session takes the message in its own conversation and it
   assert.ok(history.every((message) => !('peerProofRef' in message)));
 });
 
+it('B-2314: a message steered into a Codex turn stays a machine line in light and full history', async (t) => {
+  const session = '33333333-3333-4333-8333-333333333333';
+  const file = addRollout(session, ownHome());
+  const id = await ask(session, 'the report');
+  const nowMs = Date.now();
+  assert.ok(database.peerMessagesDb.claim(id, nowMs, 0, 'steer'));
+  assert.ok(database.peerMessagesDb.transition(id, 'delivering', 'delivered', { nowMs }));
+  const { buildPeerWrapper } = await import('./modules/peer-relay/peer-wire.js');
+  const wrapper = buildPeerWrapper({ fromSessionId: ASKER, fromName: 'Peer', fromMode: 'bypass',
+    ref: messageRow(id).ref_token, body: 'the report', frame: { kind: 'steer' } })!;
+  const pasted = wrapper.replace(messageRow(id).ref_token, 'NOT_A_DELIVERY');
+  const prompt = (text: string) => rowOf('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
+  fs.appendFileSync(file, prompt('my question') + prompt(wrapper)
+    + rowOf('event_msg', { type: 'user_message', message: wrapper })
+    + rowOf('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'my answer' }] })
+    + prompt(pasted));
+  const prior = process.env.NASSAJ_LIGHT_HISTORY_ENABLED;
+  process.env.NASSAJ_LIGHT_HISTORY_ENABLED = '1';
+  t.after(() => {
+    if (prior === undefined) delete process.env.NASSAJ_LIGHT_HISTORY_ENABLED;
+    else process.env.NASSAJ_LIGHT_HISTORY_ENABLED = prior;
+  });
+  for (const payloadMode of ['full', 'light'] as const) {
+    const { messages } = await sessionsService.fetchHistory(session, owner, { payloadMode });
+    assert.deepEqual(messages.map((m) => m.content), ['my question', wrapper, 'my answer', pasted]);
+    assert.deepEqual(messages.map((m) => [m.isSynthetic ?? false, m.peerDeliveryId ?? null]),
+      [[false, null], [true, id], [false, null], [false, null]], payloadMode);
+    assert.ok(messages.every((m) => !('peerProofRef' in m)));
+  }
+});
+
 it('I1: a delivery runs in the mode the relay resolved, for the rules and for Codex; the member\'s own turns do not', async () => {
   const judged: Array<string | undefined> = [];
   // The real mode resolution of the run's policy; the Codex check itself needs a real binary.

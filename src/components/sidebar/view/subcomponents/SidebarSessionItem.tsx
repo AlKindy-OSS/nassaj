@@ -36,13 +36,8 @@ import { consumeSessionReveal } from '../../utils/sessionReveal';
 import {
   markOutcomeUnread,
   useCanMarkOutcomeUnread,
-  useSessionOutcome,
+  useSessionIndicatorState,
 } from '../../../../stores/sessionCompletionStore';
-import {
-  useSessionProcessState,
-  useSessionProcessStateAuthority,
-} from '../../../../stores/sessionProcessStateStore';
-import { useSessionWorkflows } from '../../../../stores/workflowStatusStore';
 import SessionProviderLogo from '../../../llm-logo-provider/SessionProviderLogo';
 import { useConversationClosed } from '../../../chat/hooks/useConversationClosed';
 import { announceContextMenuOpen, useDismissableContextMenu } from '../../hooks/useDismissableContextMenu';
@@ -53,7 +48,6 @@ import type { SessionParticipant } from '../../../participants';
 
 import SessionRowStatusIndicator from './SessionRowStatusIndicator';
 import SessionDraftMarker from './SessionDraftMarker';
-import { deriveSessionRowIndicatorState } from './sessionRowIndicatorState';
 
 /**
  * Builds the absolute, openable session URL on the current origin, honoring any
@@ -173,22 +167,7 @@ export default function SidebarSessionItem({
   const hasSelectedSurface = isSelected || (isBulkSessionSelection && isBulkSelected);
   const compactSessionAge = formatCompactAge(sessionView.sessionTime, currentTime.getTime(), t);
   const absoluteSessionTime = formatAbsoluteSessionTime(sessionView.sessionTime, i18n.language);
-  const visibleProcessState = useSessionProcessState(session.id);
-  const processStateAuthoritative = useSessionProcessStateAuthority(session.id);
-  const visibleOutcome = useSessionOutcome(session.id);
-  const sessionWorkflows = useSessionWorkflows(session.id);
-  const hasRunningWorkflow = sessionWorkflows.some(
-    (workflow) => workflow.status === 'running',
-  );
-  const hasOrphanWorkflow = sessionWorkflows.some(
-    (workflow) => workflow.status === 'orphan',
-  );
-  const rowIndicatorState = deriveSessionRowIndicatorState(
-    processStateAuthoritative ? visibleProcessState : null,
-    visibleOutcome,
-    hasRunningWorkflow,
-    hasOrphanWorkflow,
-  );
+  const rowIndicatorState = useSessionIndicatorState(session.id);
   const editingContainerRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const endRailRef = useRef<HTMLDivElement>(null);

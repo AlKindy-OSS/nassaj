@@ -68,6 +68,14 @@ test('light projector preserves display-critical scalar and local-command fields
   });
 });
 
+test('B-2314: relay attribution is available immediately without deferring to full history', () => {
+  const row: NormalizedMessage = {
+    id: 'peer', sessionId: 's1', timestamp: '2026-12-31T00:00:00Z', provider: 'codex',
+    kind: 'text', role: 'user', content: 'report', isSynthetic: true, peerDeliveryId: 'pm_1',
+  };
+  assert.deepEqual(projectLightHistory(baseResult([row])).messages, [row]);
+});
+
 test('light projector keeps the B-1078 displayClientMsgId render pairing next to clientMsgId', () => {
   const row = (extra: Partial<NormalizedMessage>): NormalizedMessage => ({
     id: 'u1', sessionId: 's1', timestamp: '2026-09-11T00:00:00Z', provider: 'claude',

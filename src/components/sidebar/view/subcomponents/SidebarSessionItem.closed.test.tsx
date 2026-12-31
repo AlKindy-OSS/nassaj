@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 import type { SessionWithProvider } from '../../types/types';
-import { applyOutcomeSnapshot } from '../../../../stores/sessionCompletionStore';
+import AgentStatusCard from '../../../chat/view/subcomponents/AgentStatusCard';
+import SessionProcessBadge from '../../../../shared/view/SessionProcessBadge';
+import ProjectBusyDot from '../../../../shared/view/ProjectBusyDot';
+import { applyOutcomeDelta, applyOutcomeSnapshot, getSessionOutcome, useTopOutcome } from '../../../../stores/sessionCompletionStore';
 import {
   beginSessionProcessConnectionEpoch,
   invalidateSessionProcessAuthority,
@@ -16,6 +19,7 @@ import {
 } from '../../../../stores/workflowStatusStore';
 
 const toggleClosed = vi.fn();
+vi.mock('../../../../contexts/ThemeContext', () => ({ useTheme: () => ({ isDarkMode: false }) }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'ar' } }),
@@ -200,6 +204,88 @@ describe('bulk card selection', () => {
     fireEvent.click(checkbox, { detail: 0 });
 
     expect(onToggleBulkSelectedId).toHaveBeenCalledTimes(1);
+  });
+});
+
+function TabOutcome() {
+  return <output data-tab-outcome={useTopOutcome() ?? ''} />;
+}
+
+describe('B-2301 — the running agent card and the session indicators agree', () => {
+  const id = 'session-1';
+  const at = '2026-12-30T10:00:00.000Z';
+  const card = (sessionId: string, running: boolean) => <AgentStatusCard
+    sessionId={sessionId}
+    provider="codex"
+    status={{ text: 'Working' }}
+    isLoading
+    agents={[{
+      id: 'agent-a', type: 'frontend-dev', description: 'مراجعة الواجهة', callCount: 2,
+      startedAt: Date.parse(at) - 1000, status: running ? 'running' : 'done',
+    }]}
+  />;
+
+  it.each([false, true])('requires fresh evidence after disconnect with a live registry (loading: %s)', (loading) => {
+    if (loading) setSessionProcessState(id, 'running');
+    applyOutcomeDelta(id, 'done', at);
+    renderRow(false);
+    const registry = (state: 'running' | 'done') => <AgentStatusCard
+      sessionId={id} provider="codex" status={null} isLoading={loading} agents={[]}
+      sessionAgents={[{
+        key: 'a', sessionId: id, source: 'claude-subagent', toolUseIds: [], label: 'مراجعة',
+        background: true, state, startedAt: 1, lastEventAt: 2, accuracy: 'live',
+      }]}
+    />;
+    const view = render(registry('running'));
+    const row = () => document.querySelector('[data-session-row-status]')?.getAttribute('data-session-row-status');
+    expect(row()).toBe('running');
+    act(() => { beginSessionProcessConnectionEpoch(); });
+    expect(row()).toBe('done');
+    view.rerender(registry('running'));
+    expect(row()).toBe('running');
+    view.rerender(registry('done'));
+    expect(row()).toBe('done');
+  });
+
+  it('shows live work only on its own session and restores the unread result when agents settle', () => {
+    applyOutcomeDelta(id, 'done', at);
+    setSessionProcessState(id, 'running');
+    renderRow(false, { __provider: 'codex' });
+    render(<><SessionProcessBadge sessionId={id} /><ProjectBusyDot projectId={null} loadedIds={[id]} /><TabOutcome /></>);
+    const row = () => document.querySelector('[data-session-row-status]')?.getAttribute('data-session-row-status');
+    const tab = () => document.querySelector('output[data-tab-outcome]')?.getAttribute('data-tab-outcome');
+    const view = render(card('other', true));
+    expect(row()).toBe('done');
+    view.rerender(card(id, true));
+    expect(row()).toBe('running');
+    expect(document.querySelector('[data-session-status-pill]')?.getAttribute('data-session-status-pill')).toBe('running');
+    expect(Boolean(screen.queryByTitle('sessionProcessState.projectBusyHint'))).toBe(true);
+    expect(tab()).toBe('');
+    expect(getSessionOutcome(id)).toBe('done');
+    act(() => { beginSessionProcessConnectionEpoch(); });
+    expect(row()).toBe('done');
+    act(() => setSessionProcessState(id, 'running'));
+    expect(row()).toBe('running');
+    act(() => {
+      beginSessionProcessConnectionEpoch();
+      setSessionProcessState(id, 'running');
+    });
+    expect(row()).toBe('running');
+    view.rerender(card('other', true));
+    expect(row()).toBe('done');
+    view.rerender(card(id, true));
+    expect(row()).toBe('running');
+    act(() => applyOutcomeDelta('other', 'done', at));
+    expect(tab()).toBe('done');
+    for (const state of ['question', 'error'] as const) {
+      act(() => applyOutcomeDelta(id, state, at));
+      expect(row()).toBe(state);
+      expect(tab()).toBe(state);
+    }
+    act(() => applyOutcomeDelta(id, 'done', at));
+    view.rerender(card(id, false));
+    expect(row()).toBe('done');
+    expect(Boolean(screen.queryByTitle('sessionProcessState.projectDoneHint'))).toBe(true);
   });
 });
 

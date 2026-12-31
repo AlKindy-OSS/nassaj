@@ -3,16 +3,8 @@ import type { LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '../../lib/utils';
-import {
-  useSessionProcessState,
-  useSessionProcessStateAuthority,
-} from '../../stores/sessionProcessStateStore';
-import { useSessionOutcome } from '../../stores/sessionCompletionStore';
-import { useSessionWorkflows } from '../../stores/workflowStatusStore';
-import {
-  deriveSessionRowIndicatorState,
-  type SessionRowIndicatorState,
-} from '../../components/sidebar/view/subcomponents/sessionRowIndicatorState';
+import { useSessionIndicatorState } from '../../stores/sessionCompletionStore';
+import type { SessionRowIndicatorState } from '../../components/sidebar/view/subcomponents/sessionRowIndicatorState';
 
 type SessionProcessBadgeProps = {
   sessionId?: string | null;
@@ -56,20 +48,7 @@ const STATE_STYLE: Record<SessionRowIndicatorState, string> = {
  */
 export default function SessionProcessBadge({ sessionId, className }: SessionProcessBadgeProps) {
   const { t } = useTranslation('common');
-  const processState = useSessionProcessState(sessionId);
-  const processStateAuthoritative = useSessionProcessStateAuthority(sessionId);
-  const outcome = useSessionOutcome(sessionId);
-  const workflows = useSessionWorkflows(sessionId);
-  const hasRunningWorkflow = workflows.some(
-    (workflow) => workflow.status === 'running',
-  );
-  const hasOrphanWorkflow = workflows.some((workflow) => workflow.status === 'orphan');
-  const state = deriveSessionRowIndicatorState(
-    processStateAuthoritative ? processState : null,
-    outcome,
-    hasRunningWorkflow,
-    hasOrphanWorkflow,
-  );
+  const state = useSessionIndicatorState(sessionId);
 
   if (!state) return null;
 

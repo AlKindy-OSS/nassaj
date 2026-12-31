@@ -101,6 +101,7 @@ vi.mock('../utils/messageOutbox', async (importOriginal) => {
 
 import { clearOutbox, setOutboxUser, setOutboxBlobStore } from '../utils/messageOutbox';
 
+import { resetDraftMemoryForTests } from '../drafts/draftStore';
 import { useChatComposerState } from './useChatComposerState';
 
 const fakeSubmitEvent = { preventDefault: () => {} } as any;
@@ -149,6 +150,7 @@ beforeEach(() => {
     clearAll: async () => { images.clear(); },
   });
   localStorage.clear();
+  resetDraftMemoryForTests();
   setOutboxUser(1);
   apiCalls.length = 0;
 });

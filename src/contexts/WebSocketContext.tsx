@@ -677,6 +677,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
             && data.sessionId.length > 0;
           if (isProcessState) {
             setSessionProcessState(data.sessionId, data.processState, {
+              timestamp: data.timestamp,
               epoch: processStateEpoch,
               authoritative: true,
             });

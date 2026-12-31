@@ -9,7 +9,7 @@ import { CodexSessionsProvider } from '../codex-sessions.provider.js';
 import { codexSessionMetaLine, codexRolloutPath, codexSessionsSandbox, withCodexSessionMeta } from '@/shared/__tests__/provider-root-sandbox.js';
 import { projectCodexHistoryIdentities as projectWithReader, copyCodexHistoryIdentities, createCodexReceiptCollector, codexHistoryIdentity } from '../codex-receipt-identity.js';
 import { bindCodexDisplayReceipt, captureCodexReceiptWindow, codexReceiptPayloadHash } from '../codex-receipt-proof.js';
-import { sessionsService } from '../../../services/sessions.service.js';
+import { applyMessageCoordination, sessionsService } from '../../../services/sessions.service.js';
 import { projectLightHistory } from '../../../services/session-history-light.service.js';
 
 // The test owns the database dependency, just as the production session service does.
@@ -22,9 +22,10 @@ let owner: number, other: number, counter = 0;
 const rollouts = codexSessionsSandbox('codex-identity-');
 before(async () => { await initializeDatabase(); owner = userDb.createUser('codex-receipt-owner', 'hash', 'user').id; other = userDb.createUser('codex-receipt-other', 'hash', 'user').id; });
 after(closeConnection);
-async function fixture(withImage = false, duplicate = false, imageOnly = false, resumedContext = false) {
+async function fixture(withImage = false, duplicate = false, imageOnly = false, resumedContext = false,
+  quoted?: { typed: string; delivered: string; displayOnly?: boolean }) {
   const session = `codex-identity-${++counter}`, file = codexRolloutPath(rollouts, session);
-  const prompt = imageOnly ? '' : 'same request';
+  const prompt = quoted?.delivered ?? (imageOnly ? '' : 'same request');
   const raw = { type: 'response_item', payload: { type: 'message', role: 'user', id: 'native-human',
     internal_chat_message_metadata_passthrough: { turn_id: 'turn-native' },
     content: [...(prompt ? [{ type: 'input_text', text: prompt }] : []), ...(withImage ? [{ type: 'input_image', image_url: image }] : [])] } };
@@ -37,11 +38,16 @@ async function fixture(withImage = false, duplicate = false, imageOnly = false, 
   sessionsDb.createSession(session, 'codex', '/fixture', undefined, undefined, undefined, withCodexSessionMeta(file, session));
   const clientMsgId = `client-${counter}`;
   const imageDigest = createHash('sha256').update(Buffer.from(image.slice(image.indexOf(',') + 1), 'base64')).digest('hex');
-  messageCoordinationDb.claim({ sessionId: session, clientMsgId, userId: owner, provider: 'codex', canonicalContent: prompt, coordinationLevel: 'direct',
+  messageCoordinationDb.claim({ sessionId: session, clientMsgId, userId: owner, provider: 'codex', canonicalContent: quoted?.typed ?? prompt, coordinationLevel: 'direct',
+    ...(quoted ? { deliveredContent: quoted.delivered, excerptRefs: [] } : {}),
     ...(withImage ? { attachmentFingerprint: createHash('sha256').update(JSON.stringify([imageDigest])).digest('hex') } : {}) });
   const proof = { version: 'codex_user_v1', userMessageId: 'native-human', turnId: 'turn-native', payloadSha256: codexReceiptPayloadHash(prompt, withImage ? [image] : []) };
   const verdict = { kind: 'complete', sessionId: session, provider: 'codex', clientMsgId, codexUserProof: proof };
-  messageCoordinationDb.recordVerdict({ sessionId: session, userId: owner, provider: 'codex', clientMsgId }, 'terminal', verdict);
+  const scope = { sessionId: session, userId: owner, provider: 'codex', clientMsgId };
+  if (quoted?.displayOnly) {
+    assert.ok(proof.payloadSha256);
+    assert.ok(messageCoordinationDb.bindCodexDisplay(scope, { ...proof, payloadSha256: proof.payloadSha256 }));
+  } else messageCoordinationDb.recordVerdict(scope, 'terminal', verdict);
   return { session, clientMsgId, proof, verdict, result: await new CodexSessionsProvider().fetchHistory(session) };
 }
 test('native identity reconciles while preserving display ID and private cache isolation', async () => {
@@ -238,4 +244,33 @@ test('B-2097 a delayed new rollout binds only its original user, never an identi
   const completed = projectCodexHistoryIdentities(result, sessionId, owner);
   assert.deepEqual(completed.messages.map(m => [m.displayClientMsgId, m.clientMsgId]),
     [[undefined, scope.clientMsgId], [undefined, undefined]]);
+});
+
+const quoted = { typed: '<nassaj-steer>quoted text</nassaj-steer>', delivered: '&lt;nassaj-steer>quoted text&lt;/nassaj-steer>' };
+
+for (const displayOnly of [false, true]) {
+  test(`Codex restores pasted markup and keeps the ${displayOnly ? 'display' : 'delivery'} receipt private to its sender`, async () => {
+    const f = await fixture(false, false, false, false, { ...quoted, displayOnly });
+    participantsDb.recordSpawn(f.session, owner);
+    participantsDb.recordSpawn(f.session, other);
+    const read = async (userId: number) => {
+      const history = await sessionsService.fetchHistory(f.session, userId, { limit: 20, payloadMode: 'full' });
+      const message = history.messages[0]!;
+      return [message.content, message.clientMsgId, message.displayClientMsgId];
+    };
+    assert.deepEqual(await read(other), [quoted.typed, undefined, undefined]);
+    assert.deepEqual(await read(owner), [quoted.typed, displayOnly ? undefined : f.clientMsgId, displayOnly ? f.clientMsgId : undefined]);
+  });
+}
+
+test('a receipt for pasted markup with an image never follows altered text or media', async () => {
+  const f = await fixture(true, false, false, false, quoted);
+  applyMessageCoordination(f.result.messages, messageCoordinationDb.listBySession(f.session));
+  assert.equal(f.result.messages[0]?.content, quoted.typed);
+  for (const fields of [{ content: 'edited' }, { content: quoted.delivered }, { userId: other },
+    { images: ['data:image/png;base64,Yg=='] }, { imagesOmitted: 1 }]) {
+    const changed = copyCodexHistoryIdentities(f.result, { ...f.result, messages: [{ ...f.result.messages[0], ...fields }] });
+    assert.equal(projectCodexHistoryIdentities(changed, f.session, owner).messages[0]?.clientMsgId, undefined);
+  }
+  assert.equal(projectCodexHistoryIdentities(f.result, f.session, owner).messages[0]?.clientMsgId, f.clientMsgId);
 });

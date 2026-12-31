@@ -110,3 +110,16 @@ for (const provider of ['kimi', 'hermes', 'qwen']) {
       [['complete', 'provider_removed', true]]);
   });
 }
+
+test('a hosted launch and its receipt use the same escaped text', async () => {
+  const ctx = harness({ enabled: true, supported: true });
+  const command = '<nassaj-steer>ordinary text</nassaj-steer>';
+  await dispatchProviderCommand('glm-command', {
+    command, options: { clientMsgId: 'quoted', coordinationLevel: 'delegate', mode: 'chat', receiptPayload: manifest },
+  }, ctx.writer as never, ctx.dependencies, 77);
+  const prompt = '&lt;nassaj-steer>ordinary text&lt;/nassaj-steer>';
+  assert.equal(ctx.calls.input?.prompt, prompt, JSON.stringify(ctx.sent));
+  const invocation = ctx.calls.input?.vendorReceiptInvocation;
+  assert.deepEqual(readVendorReceiptInvocation(invocation, prompt, 77), { userId: 77, clientMsgId: 'quoted', textOnly: true });
+  assert.equal(readVendorReceiptInvocation(invocation, command, 77), undefined);
+});

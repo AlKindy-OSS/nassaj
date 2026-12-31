@@ -49,7 +49,7 @@ import { applyClaudeSteerInjections, projectClaudeHistoryReceipts } from '../lis
 // eslint-disable-next-line boundaries/dependencies -- ADR-219: the peer history-marker leaf (relay repository only).
 import { projectPeerDeliveryMarkers } from '../../peer-relay/peer-history.js';
 import { recoverCodexTranscriptPath } from '../list/codex/codex-transcript-recovery.js';
-import { projectCodexHistoryIdentities, copyCodexHistoryIdentities } from '../list/codex/codex-receipt-identity.js';
+import { bindRestoredCodexReceipt, projectCodexHistoryIdentities, copyCodexHistoryIdentities } from '../list/codex/codex-receipt-identity.js';
 import { applyCodexSteerInjections } from '../list/codex/codex-steer-history.js';
 import { withCoordinationDirective } from '../../../../shared/coordinationDirectives.js';
 import { runtimeInstructionsPrefix, stripRuntimeInstructionsPrefix } from '../../../../shared/documentSharingInstructions.js';
@@ -371,6 +371,7 @@ export function applyMessageCoordination(
     message.coordinationLevel = candidate.coordinationLevel;
     // Exact equality against the stored canonical message, never pattern stripping.
     if (message.content !== candidate.canonicalContent) {
+      if (candidate.deliveredContent) bindRestoredCodexReceipt(message, candidate);
       message.content = candidate.canonicalContent;
     }
     // ADR-249 §11: only an ingress-proven row carries its excerpt cards.

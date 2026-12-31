@@ -65,6 +65,7 @@ vi.mock('../../../utils/api', () => ({
 
 import { publishStoragePolicy, resetStoragePolicyForTests } from '../../../utils/storagePolicy';
 
+import { resetDraftMemoryForTests } from '../drafts/draftStore';
 import { useChatComposerState } from './useChatComposerState';
 
 function renderComposer() {
@@ -108,6 +109,7 @@ beforeEach(() => {
   policyMaxMb = 50;
   dropzoneOptions.length = 0;
   localStorage.clear();
+  resetDraftMemoryForTests();
 });
 
 describe('composer attachment size limit follows the storage policy', () => {

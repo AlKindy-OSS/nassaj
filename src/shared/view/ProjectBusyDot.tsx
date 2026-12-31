@@ -2,17 +2,10 @@ import { useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '../../lib/utils';
-import {
-  getSessionProcessState,
-  isSessionProcessStateAuthoritative,
-  subscribeSessionProcessState,
-} from '../../stores/sessionProcessStateStore';
-import { getSessionOutcome, subscribeSessionCompletion } from '../../stores/sessionCompletionStore';
-import { getSessionWorkflows, subscribeWorkflowStatus } from '../../stores/workflowStatusStore';
+import { getSessionIndicatorState, subscribeSessionIndicators } from '../../stores/sessionCompletionStore';
 import { useProjectIndicatorSessionIds } from '../../stores/projectIndicatorSessionIds';
 import {
   deriveProjectIndicatorState,
-  deriveSessionRowIndicatorState,
   type SessionRowIndicatorState,
 } from '../../components/sidebar/view/subcomponents/sessionRowIndicatorState';
 
@@ -32,26 +25,7 @@ type ProjectBusyDotProps = {
  * parity, extended to the project rollup in B-1431).
  */
 function computeProjectIndicatorState(ids: ReadonlyArray<string>): SessionRowIndicatorState | null {
-  const rowStates = ids.map((id) => {
-    const processState = isSessionProcessStateAuthoritative(id) ? getSessionProcessState(id) : null;
-    const outcome = getSessionOutcome(id);
-    const workflows = getSessionWorkflows(id);
-    const hasRunningWorkflow = workflows.some((workflow) => workflow.status === 'running');
-    const hasOrphanWorkflow = workflows.some((workflow) => workflow.status === 'orphan');
-    return deriveSessionRowIndicatorState(processState, outcome, hasRunningWorkflow, hasOrphanWorkflow);
-  });
-  return deriveProjectIndicatorState(rowStates);
-}
-
-function subscribeAllIndicatorStores(listener: () => void): () => void {
-  const unsubProcess = subscribeSessionProcessState(listener);
-  const unsubOutcome = subscribeSessionCompletion(listener);
-  const unsubWorkflow = subscribeWorkflowStatus(listener);
-  return () => {
-    unsubProcess();
-    unsubOutcome();
-    unsubWorkflow();
-  };
+  return deriveProjectIndicatorState(ids.map(getSessionIndicatorState));
 }
 
 /** 10px — the same step the row's status plate uses, so the two read as one system. */
@@ -87,7 +61,7 @@ const DOT = 'relative inline-flex h-2.5 w-2.5 flex-shrink-0';
 export default function ProjectBusyDot({ projectId, loadedIds, className }: ProjectBusyDotProps) {
   const { t } = useTranslation('common');
   const ids = useProjectIndicatorSessionIds(projectId, loadedIds);
-  const state = useSyncExternalStore(subscribeAllIndicatorStores, () => computeProjectIndicatorState(ids));
+  const state = useSyncExternalStore(subscribeSessionIndicators, () => computeProjectIndicatorState(ids));
 
   if (state === 'question') {
     return <PulsingDot hint={t('sessionProcessState.projectQuestionHint')} tone="bg-primary" className={className} />;
