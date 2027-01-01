@@ -18,7 +18,10 @@ import { appConfigDb, getConnection, peerMessagesDb } from '@/modules/database/i
 import { createSteerRun } from '@/modules/session-steer/index.js';
 
 import { createPeerDispatcher, type PeerTurnOutcome } from '../peer-dispatcher.js';
-import { parkPeerRowsAfterHumanStop, releaseParkedPeerRowsForTurn, resetPeerParkForTests } from '../peer-park.js';
+import {
+  holdPeerRowsAfterSpendLimit, parkPeerRowsAfterHumanStop, peerStopHold, releaseParkedPeerRowsForTurn, resetPeerParkForTests,
+} from '../peer-park.js';
+import { PEER_SPEND_LIMIT_HOLD_MS } from '../peer-policy.js';
 import { enqueuePeerMessage, resetPeerRelayForTests } from '../peer-relay.service.js';
 import { buildPeerDispatcherDependencies } from '../peer-relay.runtime.js';
 import { createPeerRunState, markPeerRunEnded, type PeerDeliveryTurn } from '../peer-run.js';
@@ -222,4 +225,78 @@ test('M1: a Stop landing during the async gate wins: the claim of a parked row f
   assert.equal(resumeTurns, 0);
   assert.equal(row(id).state, 'queued');
   assert.equal(peerMessagesDb.claim(id, Date.now(), 0, 'resume'), false, 'a row not yet due is never claimed');
+});
+
+/** A world whose relay clock the test moves; `tick` runs one dispatcher pass at that time. */
+function clockedWorld() {
+  const clock = { ms: Date.now() };
+  const now = () => clock.ms;
+  resetPeerRelayForTests({ canReadSession: () => true, now });
+  peerMessagesDb.setSessionParked(world.b, null); // a Stop an earlier test left
+  const tick = () => createPeerDispatcher({ ...buildPeerDispatcherDependencies({
+    env: world.env, isSessionRunLive: () => runLive, harnessReachable: async () => true, ledgerCostUsd: async () => null,
+    runTurn: async (_row, turn) => resumeTurn(turn), findSteerTarget: () => (runLive ? target : null),
+  }), now }).tick();
+  return { clock, tick };
+}
+
+test('B-2322: after a joined reply ended at its spend limit, waiting rows are held ten minutes and then delivered', async () => {
+  const { clock, tick } = clockedWorld();
+  const before = queue();
+  holdPeerRowsAfterSpendLimit(world.b);
+  await tick();
+  clock.ms += PEER_SPEND_LIMIT_HOLD_MS / 2;
+  const during = queue('sent while it is held');
+  await tick();
+  clock.ms += PEER_SPEND_LIMIT_HOLD_MS / 2 - 1;
+  await tick();
+  assert.equal(resumeTurns, 0);
+  for (const id of [before, during]) assert.deepEqual([row(id).state, row(id).cause, row(id).attempts], ['queued', null, 0]);
+  clock.ms += 1;
+  await tick();
+  await tick();
+  for (const id of [before, during]) assert.deepEqual([row(id).state, row(id).attempts], ['delivered', 1]);
+  assert.equal(peerStopHold(row(before)), null, 'nothing is held any more');
+});
+
+test('B-2322: only a member\'s turn ends that hold early, and it holds only that session', async () => {
+  const { tick } = clockedWorld();
+  const id = queue();
+  holdPeerRowsAfterSpendLimit(world.b);
+  await tick();
+  assert.deepEqual(peerStopHold({ ...row(id), to_session_id: world.c }), null, 'another session is untouched');
+  for (const principal of [{ authenticationKind: 'agent_api' }, { authenticationKind: 'scheduled' }, null]) releaseParkedPeerRowsForTurn(world.b, principal);
+  await tick();
+  assert.equal(resumeTurns, 0);
+  releaseParkedPeerRowsForTurn(world.b, HUMAN);
+  await tick();
+  assert.deepEqual([row(id).state, row(id).attempts, resumeTurns], ['delivered', 1, 1]);
+});
+
+test('B-2322: a restart forgets the hold; a row already deferred still goes out when it would have', async () => {
+  const { clock, tick } = clockedWorld();
+  const deferred = queue();
+  holdPeerRowsAfterSpendLimit(world.b);
+  await tick();
+  resetPeerParkForTests();
+  await tick();
+  assert.equal(row(deferred).state, 'queued');
+  clock.ms += PEER_SPEND_LIMIT_HOLD_MS;
+  await tick();
+  assert.equal(row(deferred).state, 'delivered');
+});
+
+test('B-2322: a Stop during that hold still parks as ever, and one turn of a member releases both', async () => {
+  const { clock, tick } = clockedWorld();
+  const id = queue();
+  holdPeerRowsAfterSpendLimit(world.b);
+  await tick();
+  parkPeerRowsAfterHumanStop(world.b);
+  assert.deepEqual([row(id).state, row(id).cause], ['queued', 'parked_after_stop']);
+  clock.ms += PEER_SPEND_LIMIT_HOLD_MS;
+  await tick();
+  assert.equal(resumeTurns, 0, 'the end of the hold does not undo the Stop');
+  assert.equal(releaseParkedPeerRowsForTurn(world.b, HUMAN), 1);
+  await tick();
+  assert.equal(row(id).state, 'delivered');
 });

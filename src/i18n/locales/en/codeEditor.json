@@ -24,7 +24,9 @@
     "close": "Close",
     "previewMarkdown": "Preview markdown",
     "editMarkdown": "Edit markdown",
-    "previewHtml": "Open HTML preview in new tab"
+    "previewHtml": "Preview page",
+    "editHtml": "Show page source",
+    "openHtmlInNewTab": "Open page in new tab"
   },
   "projectCopy": {
     "sessionUnavailable": "Could not read this file in the current session.",
@@ -34,6 +36,20 @@
     "denied": "Your current permissions don’t allow this preview.",
     "empty": "The project copy is empty.",
     "failed": "Could not preview the project copy."
+  },
+  "htmlPreview": {
+    "frameTitle": "Preview of {{fileName}}",
+    "reload": "Show the page again",
+    "showSource": "Show source",
+    "tooLarge": "This page is too large to preview.",
+    "failed": "Could not preview this page.",
+    "empty": "This page is empty.",
+    "leftPage": "The page moved away from its preview.",
+    "incomplete": "Some of the page's files are missing because they are too many or too large.",
+    "linkPrompt": "The page wants to open this address:",
+    "unsupportedLink": "Links to other project files do not open in the preview.",
+    "openLink": "Open",
+    "dismiss": "Dismiss"
   },
   "filePreview": {
     "loading": "Loading preview...",

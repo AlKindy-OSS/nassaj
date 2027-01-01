@@ -75,6 +75,56 @@ describe('T-1801 M6 marker write guard', () => {
   });
 });
 
+describe('B-2332 basename cleanup globs', () => {
+  const command = 'rm *.png';
+  const scratch = () => fs.mkdtempSync(path.join(repo, 'export-'));
+
+  it('checks the real working directory for a simple extension glob', () => {
+    const cwd = scratch();
+    fs.writeFileSync(path.join(cwd, 'report.png'), '');
+    fs.writeFileSync(path.join(cwd, 'page 2.png'), '');
+    assert.equal(bash(command, cwd), null);
+    assert.equal(bash('rm -f -- *.png', cwd), null);
+    assert.equal(bash('rm *.txt', cwd), null);
+    assert.equal(bash('rm *.txt', scratch()), null);
+  });
+
+  it('retains denials for absent, ambiguous, protected and linked directories', () => {
+    const link = path.join(repo, 'linked');
+    fs.symlinkSync(redaction, link);
+    for (const cwd of [undefined, null, 42, 'relative', path.join(repo, 'missing'), link, link + '/..', redaction, bundle, home, root]) {
+      const call = { tool_name: 'Bash', tool_input: { command }, cwd };
+      assert.equal(code(judgeModelWrite(call, { homes: [home] })), 'self_protect', String(cwd));
+    }
+  });
+
+  it('retains denial if a directory exceeds the bounded scan', () => {
+    const cwd = scratch();
+    for (let n = 0; n < 257; n += 1) fs.writeFileSync(path.join(cwd, String(n)), '');
+    assert.equal(code(bash(command, cwd)), 'self_protect');
+  });
+
+  it('denies unsafe matches including hidden and case-insensitive names, options and settings', () => {
+    for (const name of ['.hidden.png', 'alias.PNG', 'broken.png', '-option.png', 'nested.png', 'managed-settings.json']) {
+      const cwd = scratch();
+      fs.writeFileSync(path.join(cwd, 'report.png'), '');
+      const file = path.join(cwd, name);
+      if (name === 'nested.png') fs.mkdirSync(file);
+      else if (name.startsWith('-') || name.endsWith('.json')) fs.writeFileSync(file, '');
+      else fs.symlinkSync(name === 'broken.png' ? 'missing' : settings, file);
+      assert.equal(code(bash('rm *' + path.extname(name).toLowerCase(), cwd)), 'self_protect', name);
+    }
+  });
+
+  it('keeps compound commands, other verbs, recursion and uncertain expansions denied', () => {
+    for (const cmd of ['cd . && rm *.png', 'rm *.png; true', 'rm *.png *.jpg', 'mv *.png dest', 'rm -rf *.png',
+      'rm */*.png', 'rm *', 'rm ?.png', 'rm [ab].png', 'rm *.png > out', 'rm "*.png"']) {
+      assert.equal(code(bash(cmd, repo)), 'self_protect', cmd);
+    }
+    assert.ok(bash(`rm *.png; echo ${MARK} > out`, repo));
+  });
+});
+
 describe('T-1801 M6 self-protection of deployed copies (R3)', () => {
   it('Bash rm, mv, chmod, redirect, sed -i and cp onto the host set, bundle or codex hooks are denied', () => {
     for (const command of [

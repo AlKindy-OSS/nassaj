@@ -340,9 +340,21 @@ describe('T-1801 M6 PreToolUse write guard entry (install, uninstall, K5 wrapper
     fs.mkdirSync(path.join(path.dirname(core), '.config', 'nassaj', 'redaction'), { recursive: true });
     return path.dirname(core);
   }
-  const call = (homeDir: string, tool_name: string, tool_input: Row, env: Row = {}) => spawnSync('bash', ['-c', guardEntry.hook.command], {
-    input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's', cwd: homeDir, tool_name, tool_input }),
+  const call = (homeDir: string, tool_name: string, tool_input: Row, env: Row = {}, cwd = homeDir) => spawnSync('bash', ['-c', guardEntry.hook.command], {
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's', cwd, tool_name, tool_input }),
     encoding: 'utf8', env: { PATH: process.env.PATH, HOME: homeDir, ...env }, timeout: 15000 });
+
+  it('B-2332: the installed pre-hook permits PNG cleanup in a fresh directory and still protects its deployment', () => {
+    const homeDir = guardHome();
+    const cwd = fs.mkdtempSync(path.join(homeDir, 'exports-'));
+    fs.writeFileSync(path.join(cwd, 'report.png'), '');
+    const input = { command: 'rm *.png' };
+    const cleanup = call(homeDir, 'Bash', input, {}, cwd);
+    assert.equal(cleanup.status, 0, cleanup.stderr);
+    assert.equal(call(homeDir, 'Bash', input, {}, path.join(homeDir, '.config/nassaj/redaction')).status, 2);
+    fs.symlinkSync(path.join(homeDir, 'nassaj-core/settings.json'), path.join(cwd, '.hidden.png'));
+    assert.equal(call(homeDir, 'Bash', input, {}, cwd).status, 2);
+  });
 
   it('healthy guard: a marker write exits 2 with the reason and logs an event; a normal write exits 0', () => {
     const homeDir = guardHome();

@@ -15,7 +15,7 @@ import { ledgerHasDelivery, readLedger, writeDeliveryLedgerEntries } from '@/mod
 import { sendAutoReply, sendFailureNotice, sendReadNotice, sendUnconfirmedNotice } from './peer-auto-reply.js';
 import { createHarnessReachabilityProbe } from './peer-harness-probe.js';
 import {
-  createPeerDispatcher, isPeerDeliveryEnabled, type PeerDispatcher, type PeerDispatcherDependencies,
+  createPeerDispatcher, isPeerDeliveryEnabled, provenJoinedWake, type PeerDispatcher, type PeerDispatcherDependencies,
 } from './peer-dispatcher.js';
 import { PEER_PARKED_TTL_MS } from './peer-policy.js';
 import {
@@ -41,7 +41,7 @@ export type PeerRelayRuntimeInput<W extends TurnWriter> = Omit<PeerTurnRunnerDep
   /** True when a claude chat turn would take a path that ignores the descriptor. */
   isUnsupportedPath: () => boolean;
   /** Hard stop of a Claude session's running turn. */
-  abortSession: (sessionId: string) => Promise<unknown> | unknown;
+  abortSession: (sessionId: string, turnKey?: string) => Promise<unknown> | unknown;
   isSessionRunLive: (sessionId: string) => boolean;
   /** P2 live steer: the target's live steerable Claude run, or null. */
   findSteerTarget?: (sessionId: string) => PeerSteerTarget | null;
@@ -98,9 +98,10 @@ function expireParkedRows(adapters: RelayAdapters, nowMs: number): void {
 export function buildPeerDispatcherDependencies(seams: PeerDispatcherSeams): PeerDispatcherDependencies {
   const adapters = seams.adapters ?? createRelayAdapters({ codex: seams.codex, claude: { isLive: seams.isSessionRunLive,
     steer: seams.findSteerTarget, reachable: seams.harnessReachable, abort: () => undefined, isUnsupportedPath: () => false } });
+  const harness = adapterDependencies(adapters, seams.env);
   return {
-    ...adapterDependencies(adapters, seams.env),
-    autoReply: (row, end) => sendAutoReply(adapters, row, end),
+    ...harness,
+    autoReply: (row, end, joined) => sendAutoReply(adapters, row, end, joined),
     tellRead: (row) => sendReadNotice(adapters, row),
     tellFailed: (row) => sendFailureNotice(adapters, row),
     tellUnconfirmed: (row) => sendUnconfirmedNotice(adapters, row),
@@ -108,15 +109,16 @@ export function buildPeerDispatcherDependencies(seams: PeerDispatcherSeams): Pee
     now: Date.now,
     enabled: () => isPeerDeliveryEnabled(seams.env),
     listDeliverable: (nowMs, limit) => peerMessagesDb.listDeliverable(nowMs, limit),
-    listSteerable: (nowMs, limit, free) => peerMessagesDb.listSteerable(nowMs, limit, (id, sessionId, provider) => {
-      if (!free(id, sessionId) || !Object.hasOwn(adapters, provider)) return false;
+    listSteerable: (nowMs, limit, free) => peerMessagesDb.listSteerable(nowMs, limit, (id, sessionId, provider, wakeId) => {
+      if (!free(id, sessionId, wakeId) || !Object.hasOwn(adapters, provider)) return false;
       const adapter = adapters[provider]!;
-      return !!adapter.steer && adapter.isLive(sessionId) && !!adapter.steer(sessionId);
+      const target = adapter.isLive(sessionId) && adapter.steer?.(sessionId);
+      return !!target && (wakeId === null || provenJoinedWake(harness, target, sessionId, peerMessagesDb.get(wakeId)));
     }),
     listDelivering: () => peerMessagesDb.listDelivering(),
-    claim: (id, nowMs, offset, path, deadline) => peerMessagesDb.claim(id, nowMs, offset, path, deadline),
+    claim: (id, nowMs, offset, path, deadline, wakeId) => peerMessagesDb.claim(id, nowMs, offset, path, deadline, wakeId),
     transition: (id, from, to, change) => peerMessagesDb.transition(id, from, to, change),
-    defer: (id, nextAttemptAt, nowMs) => peerMessagesDb.defer(id, nextAttemptAt, nowMs),
+    defer: (id, nextAttemptAt, nowMs, cause) => peerMessagesDb.defer(id, nextAttemptAt, nowMs, cause),
     sendersInProject,
     oldestDuePaidBy: (toSessionId, runUserId, nowMs) => peerMessagesDb.oldestDuePaidBy(toSessionId, runUserId, nowMs),
     isSessionClosed: (sessionId) => closedSessionsDb.isClosed(sessionId),

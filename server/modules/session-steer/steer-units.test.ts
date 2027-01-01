@@ -79,6 +79,17 @@ test('run queue: no queue or per-turn cap (left to the harness), take order', as
   assert.equal(events[0].text, 't0');
 });
 
+test('B-2319: people go before waiting peer rows, each kind in its own order; items already taken stay put', async () => {
+  const { run } = makeRun();
+  const peer = (n: number): SteerItem => ({ ...item(n), clientMsgId: `peer:${n}`, peer: { onSettled: () => {} } });
+  run.enqueue(peer(0));
+  assert.equal((await run.take())?.clientMsgId, 'peer:0', 'handed over before the person wrote');
+  for (const next of [peer(1), item(2), peer(3), item(4)]) run.enqueue(next);
+  const order: Array<string | undefined> = [];
+  for (let i = 0; i < 4; i++) order.push((await run.take())?.clientMsgId);
+  assert.deepEqual(order, ['c2', 'c4', 'peer:1', 'peer:3']);
+});
+
 test('B-1989: steer-queued carries the send time (queuedAt), so a late viewer shows it at its real minute', (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-14T10:03:00.000Z') });
   const { run, events } = makeRun();

@@ -5,7 +5,7 @@
  */
 
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 
 import { getConnection, type PeerMessageRow } from '@/modules/database/index.js';
 
@@ -236,4 +236,80 @@ test('ADR-280: viewers of a busy session see no error frame from a message that 
     dispatchProviderCommand: async (_t, _d, writer) => { writer.send({ kind: 'error', code: 'session_busy' }); } });
   assert.equal((await createPeerTurnRunner(base)(row, newTurn(), 'default', 7)).code, 'session_busy');
   assert.deepEqual(seen, []);
+});
+
+/** A turn at its time cap whose stop answers `answers` in order (the last one repeats); it runs until `end()`. */
+function stubbornTurn(t: TestContext, answers: Array<() => unknown>) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const logged: Array<Record<string, unknown>> = [];
+  for (const level of ['warn', 'error'] as const) t.mock.method(console, level, (line: string) => { logged.push({ level, ...JSON.parse(line) }); });
+  const stops: unknown[][] = [];
+  let end!: () => void;
+  const { base } = deps({ maxTurnMs: 1000,
+    adapters: claude({ abort: (...args: unknown[]) => { stops.push(args); return answers[Math.min(stops.length, answers.length) - 1]!(); } }),
+    dispatchProviderCommand: async (_t, data) => {
+      readPeerDeliveryTurn(data.options)!.consumed = true;
+      await new Promise<void>((resolve) => { end = resolve; });
+    } });
+  const done = createPeerTurnRunner(base)(row, newTurn(), 'default', 7);
+  const tick = async (ms: number) => { t.mock.timers.tick(ms); await new Promise((resolve) => setImmediate(resolve)); };
+  return { logged, stops, done, tick, end: () => end() };
+}
+
+const rejects = async () => { throw new Error('interrupt failed'); };
+const notAborted = async () => ({ aborted: false, reason: 'interrupt() failed' });
+
+test('B-2322: a stop that fails at the time cap is logged and tried again until it works', async (t) => {
+  const { logged, stops, done, tick, end } = stubbornTurn(t, [rejects, notAborted, () => false, async () => ({ aborted: true })]);
+  await tick(1000);
+  assert.equal(stops.length, 1);
+  for (let i = 0; i < 6; i++) await tick(5000);
+  assert.equal(stops.length, 4, 'tried again until it was stopped, then no more');
+  assert.ok(stops.every(([id, key]) => id === 'sess-b' && key === 'peer:pm_x:123'), 'only ever this turn, never a later one there');
+  assert.deepEqual(logged.map((l) => [l.level, l.msg, l.id, l.attempt]),
+    [1, 2, 3].map((n) => ['warn', 'peer relay turn stop failed', 'pm_x', n]));
+  end();
+  assert.equal((await done).code, 'wall_clock_cap');
+});
+
+test('B-2322: a stop that keeps failing is given up after a few tries, with an error in the log', async (t) => {
+  const { logged, stops, done, tick, end } = stubbornTurn(t, [notAborted]);
+  await tick(1000);
+  for (let i = 0; i < 20; i++) await tick(5000);
+  assert.equal(stops.length, 4);
+  assert.deepEqual(logged.map((l) => l.level), ['warn', 'warn', 'warn', 'error']);
+  end();
+  await done;
+});
+
+test('B-2322: nothing is stopped again once the turn ended, or when another turn runs there by now', async (t) => {
+  const ended = stubbornTurn(t, [notAborted]);
+  await ended.tick(1000);
+  ended.end();
+  await ended.done;
+  await ended.tick(60_000);
+  assert.equal(ended.stops.length, 1);
+  t.mock.timers.reset();
+  t.mock.restoreAll();
+  const replaced = stubbornTurn(t, [async () => ({ aborted: false, staleTarget: true })]);
+  await replaced.tick(1000);
+  await replaced.tick(60_000);
+  assert.deepEqual([replaced.stops.length, replaced.logged.length], [1, 0]);
+  replaced.end();
+  await replaced.done;
+});
+
+test('B-2321: viewers see one reason when the time limit stops a reply, none before it starts', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const consumed of [false, true]) {
+    const seen: any[] = [];
+    const { base } = deps({ maxTurnMs: 10, createWriter: () => ({ send: (p) => { seen.push(p); } }),
+      dispatchProviderCommand: async (_type, data) => {
+        readPeerDeliveryTurn(data.options)!.consumed = consumed;
+        t.mock.timers.tick(20);
+      } });
+    await createPeerTurnRunner(base)(row, newTurn(), 'default', 7);
+    assert.deepEqual(seen.map(p => [p.kind, p.noticeCode, p.noticeReason, p.sessionId, p.provider, p.peerDeliveryId]),
+      consumed ? [['notice', 'peer_time_limit', 'wall_clock_cap', 'sess-b', 'claude', 'pm_x']] : []);
+  }
 });

@@ -17,10 +17,12 @@
 
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 
 import { activeNpmLockSource } from './npm-lock-source.js';
 import {
-  currentVersion, isReviewedVersion, keptVersions, loadReviewedPin, versionDir, versionOfEntry, versionsDir, type NpmLockInstallSource,
+  currentVersion, DSH_NPM_LOCK_SOURCE, isReviewedVersion, keptVersions, loadReviewedPin, versionDir, versionOfEntry, versionsDir,
+  type NpmLockInstallSource, type PinManifest,
 } from './pins.js';
 import { hashSmallFileSync, treeStatSignatureSync, verifyTreeManifest } from './tree-manifest.js';
 
@@ -64,6 +66,26 @@ export function recordTreeVerdict(dir: string, verdict: Verdict): void {
   setVerdict(dir, verdict, verdict === 'verified' ? statSignature(dir) : null);
 }
 
+/** Select the old digest only for an installed copy of the exact previous repo pin.
+ * Package buckets report differences; the full digest covers all paths including the lock. */
+function installedManifest(source: NpmLockInstallSource, dir: string, manifest: PinManifest): PinManifest {
+  const prior = source.previousTree;
+  if (!prior || source.harness !== DSH_NPM_LOCK_SOURCE.harness || source.pkg !== DSH_NPM_LOCK_SOURCE.pkg
+    || !source.reviewedPins.includes(manifest.version) || manifest.version !== prior.version
+    || manifest.platform !== prior.platform || manifest.entry.sha256 !== prior.entrySha256) return manifest;
+  const lock = path.join(dir, 'package-lock.json');
+  if (fs.lstatSync(lock).size !== prior.lockBytes || hashSmallFileSync(lock) !== prior.lockfileSha256) return manifest;
+  return { ...manifest, lockfileSha256: prior.lockfileSha256, treeSha256: prior.treeSha256 };
+}
+
+/** Reuse by the installer requires the current pin, independent of any boot or rollback check. */
+export async function matchesInstallPin(dir: string, manifest: PinManifest): Promise<boolean> {
+  const before = statSignature(dir);
+  if (before === null || !(await verifyTreeManifest(dir, manifest)).ok || before !== statSignature(dir)) return false;
+  setVerdict(dir, 'verified', before);
+  return true;
+}
+
 /** Full check of `version`'s tree; records and returns the verdict. Never throws. */
 export async function verifyVersionTree(source: NpmLockInstallSource, home: string, version: string): Promise<Verdict> {
   const dir = versionDir(source, home, version);
@@ -74,7 +96,7 @@ export async function verifyVersionTree(source: NpmLockInstallSource, home: stri
     try {
       const before = statSignature(dir);
       const { manifest } = loadReviewedPin(source, home, version);
-      const result = await verifyTreeManifest(dir, manifest);
+      const result = await verifyTreeManifest(dir, installedManifest(source, dir, manifest));
       if (!result.ok) {
         console.warn('[dsh-tree-tampered]', { version, changed: result.changedPackages, error: result.error ?? null });
       }

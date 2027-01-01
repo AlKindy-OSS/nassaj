@@ -68,10 +68,10 @@ async function routeCall(query: string, service: Record<string, unknown>, allowL
   server.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
-    return await new Promise<{ status: number; body: any }>((resolve, reject) => {
+    return await new Promise<{ status: number; body: any; cache?: string }>((resolve, reject) => {
       const request = http.get({ host: '127.0.0.1', port: (server.address() as AddressInfo).port, path: `/sessions/${sessionId}/messages${query}`, agent: false }, response => {
         const chunks: Buffer[] = []; response.on('data', chunk => chunks.push(chunk));
-        response.once('end', () => resolve({ status: response.statusCode!, body: JSON.parse(Buffer.concat(chunks).toString()) })); response.once('error', reject);
+        response.once('end', () => resolve({ status: response.statusCode!, cache: response.headers['cache-control'], body: JSON.parse(Buffer.concat(chunks).toString()) })); response.once('error', reject);
       });
       request.once('error', reject); request.setTimeout(2000, () => request.destroy(new Error('route test timeout')));
     });
@@ -103,11 +103,13 @@ test('memory actual history route transfers query and requester to a concrete ow
       calls++; assert.equal(sessionId, 'synthetic-session'); assert.equal(userId, 7);
       assert.equal(options.limit, 1); assert.equal(options.offset, 2); assert.equal(options.payloadMode, 'full');
       assert.equal(options.displayMask, true, 'ADR-210: the viewer history is masked');
+      assert.equal(options.includeOwnSteers, true);
       assert.ok(HistoryHttpSink.isConcrete(sink));
       await sink.write(Buffer.from(JSON.stringify(expected)), new AbortController().signal); await sink.complete();
     },
   });
   assert.equal(calls, 1); assert.equal(result.status, 200); assert.deepEqual(result.body, expected);
+  assert.equal(result.cache, 'private, no-store', 'B-2321: private history must not be cached across sign-ins');
 });
 
 
@@ -116,8 +118,12 @@ test('memory actual history route preserves the existing response path for other
   const expected = { messages: [{ id: 'synthetic-other-provider', content: 'compatible' }], total: 1 };
   const result = await routeCall('?limit=1', {
     usesBoundedHistory: () => false,
-    async fetchHistory() { legacyCalls++; return expected; },
+    async fetchHistory(_sid: string, userId: number, options: any) {
+      assert.equal(userId, 7); assert.equal(options.includeOwnSteers, true);
+      legacyCalls++; return expected;
+    },
     async withHistoryLease() { throw new Error('unrelated provider entered native containment'); },
   }, true);
   assert.equal(legacyCalls, 1); assert.equal(result.status, 200); assert.deepEqual(result.body, expected);
+  assert.equal(result.cache, 'private, no-store', 'B-2321: private history must not be cached across sign-ins');
 });

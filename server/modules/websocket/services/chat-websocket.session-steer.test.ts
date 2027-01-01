@@ -30,6 +30,8 @@ await mockProjectFolders(() => ({ project_id: 'p1' }));
 mock.module('@/modules/database/index.js', {
   namedExports: {
     ...reviewEnvelopeDatabaseLinkStubs(),
+    // Names the relay's run state links against; nothing here calls them.
+    getConnection: () => { throw new Error('no database in this test'); }, recordStrictAuditOnConnection: () => {},
     sessionsDb: { getSessionById: (id: string) => (id === SID || id === 'sess-codex'
       ? { session_id: id, provider: id === SID ? 'claude' : 'codex', project_path: PATH } : null) },
     projectsDb: {
@@ -47,8 +49,13 @@ mock.module('@/modules/database/index.js', {
     },
     auditLogDb: { recordStrict: (_a: string, o: Record<string, unknown>) => { audits.push(o); }, record: () => {} },
     messageCoordinationDb: {
-      readDelivery: ({ clientMsgId }: { clientMsgId: string }) => inserts.find(row => row.clientMsgId === clientMsgId),
-      insertSteer: (row: Record<string, unknown>) => { inserts.push(row); return 'inserted'; },
+      // Only the removed B-2270 hold read this; kept so that hold would answer as it did in production.
+      readDelivery: () => null,
+      insertSteer: (row: Record<string, unknown>) => {
+        if (inserts.some(prior => prior.clientMsgId === row.clientMsgId && prior.userId === row.userId)) return 'duplicate';
+        inserts.push(row);
+        return 'inserted';
+      },
       updateSteerStatus: () => true,
     },
   },
@@ -88,6 +95,8 @@ mock.module('@/modules/websocket/services/websocket-writer.service.js', {
 
 const { handleChatConnection } = await import('./chat-websocket.service.js');
 const steer = await import('@/modules/session-steer/index.js');
+// eslint-disable-next-line boundaries/dependencies -- the state the peer dispatcher's own spawn creates.
+const { createPeerDeliveryTurn, createPeerRunState } = await import('@/modules/peer-relay/peer-run.js');
 
 function makeFakeWs() {
   const sent: Array<Record<string, any>> = [];
@@ -186,19 +195,19 @@ const flush = async () => { for (let i = 0; i < 5; i++) await new Promise(r => s
 let findRunCalls = 0;
 let armedRun = true;
 let run: ReturnType<typeof steer.createSteerRun>;
-let boundary: 'peer_woken' | 'hop_limit' | null;
 const events: Array<Record<string, unknown>> = [];
+
+/** `peerRun`: the relay state of a run another session woke; the removed B-2270 hold read it from here. */
+const armRun = (peerRun?: object) => steer.createSteerRun({
+  sessionId: () => SID, turnId: TURN, starterUserId: STARTER, permissionMode: () => 'bypassPermissions',
+  injectionArmed: () => true, broadcast: (e) => { events.push(e as never); }, persistStatus: () => {},
+  confirmDelivery: async () => true, ...(peerRun ? { peerRun } : {}),
+});
 
 beforeEach(() => {
   inserts.length = 0; audits.length = 0; events.length = 0; findRunCalls = 0;
   policyValue = null; starterConsents = true; armedRun = true;
-  boundary = null;
-  run = steer.createSteerRun({
-    peerRun: { get autoSteerBoundary() { return boundary; } },
-    sessionId: () => SID, turnId: TURN, starterUserId: STARTER, permissionMode: () => 'bypassPermissions',
-    injectionArmed: () => true, broadcast: (e) => { events.push(e as never); }, persistStatus: () => {},
-    confirmDelivery: async () => true,
-  });
+  run = armRun();
   steer.registerMidTurnInjection('claude', {
     findRun: () => { findRunCalls++; return armedRun ? run : null; },
     payloadHash: () => 'f'.repeat(64),
@@ -210,26 +219,25 @@ const steerMsg = (extra: Record<string, unknown> = {}) => JSON.stringify({
   text: 'please use tabs', ...extra,
 });
 
-test('B-2270: ordinary sends by the chat owner wait for a peer-woken turn without reaching its model', async () => {
-  boundary = 'peer_woken';
+test('B-2319: an ordinary send by the chat owner joins a peer-woken reply another member pays for, like an explicit steer', async () => {
+  run = armRun(createPeerRunState({ activeMemberCount: 2, userId: STARTER, sessionId: SID, permissionMode: 'bypassPermissions',
+    delivery: createPeerDeliveryTurn({ peerMessageId: 'pm_wake', chainId: 'pc_wake', hop: 1, ref: 'WAKE', fromMode: 'bypass',
+      wrapped: 'wakeup', onResult() {} }) }));
   const ws = connect(WRITER, {}, 'device_session');
   ws.emit('message', steerMsg({ autoSteer: true, clientMsgId: 'owner-msg' }));
   await flush();
   assert.deepEqual(ws.sent.find(frame => frame.type === 'session-steer-result'), {
     type: 'session-steer-result', sessionId: SID, turnId: TURN, clientMsgId: 'owner-msg',
-    ok: false, status: 409, code: 'peer_turn_active', deliveryStatus: 'rejected',
+    ok: true, status: 202, deliveryStatus: 'queued',
   });
-  assert.equal(inserts.length + events.length, 0);
-  assert.equal(run.hasPendingWork(), false);
-  assert.equal((audits[0].metadata as Record<string, unknown>).result, 'peer_turn_active');
-  const payer = connect(STARTER);
-  payer.emit('message', steerMsg({ autoSteer: true, senderUserId: WRITER }));
+  assert.equal(run.hasPendingWork(), true);
+  assert.equal((audits[0].metadata as Record<string, unknown>).result, 'queued');
   ws.emit('message', steerMsg());
   await flush();
-  assert.deepEqual(inserts.map(row => row.userId), [STARTER, WRITER], 'payer and explicit /steer keep their current path');
+  assert.deepEqual(inserts.map(row => row.userId), [WRITER, WRITER]);
 });
 
-test('B-2270: only an interactive starter at the live hop limit gets a new turn, never a duplicate', async () => {
+test('B-2319: an ordinary send passes the same checks as an explicit steer, and never twice', async () => {
   const ws = connect(STARTER);
   const send = async (fields: Record<string, unknown> = {}) => {
     ws.emit('message', steerMsg({ autoSteer: true, ...fields }));
@@ -237,24 +245,14 @@ test('B-2270: only an interactive starter at the live hop limit gets a new turn,
     return ws.sent.filter(frame => frame.type === 'session-steer-result').at(-1);
   };
   assert.equal((await send({ clientMsgId: 'prior', peerWoken: true, peerHop: 4 }))?.ok, true);
-  boundary = 'hop_limit';
   assert.equal((await send({ clientMsgId: 'prior' }))?.code, 'duplicate');
   assert.equal((await send({ autoSteer: 'true' }))?.code, 'invalid_request');
   assert.equal((await send({ text: '   ' }))?.code, 'text_empty');
   assert.equal((await send({ turnId: TURN.replace('a', 'b') }))?.code, 'turn_not_active');
-  assert.equal((await send())?.code, 'peer_turn_active');
-  const other = connect(WRITER);
-  const service = connect(STARTER, {}, 'internal_service');
-  for (const socket of [other, service]) {
-    socket.emit('message', steerMsg({ autoSteer: true, interactive: true, authenticationKind: 'session', userId: STARTER }));
-    await flush();
-    assert.equal(socket.sent.find(frame => frame.type === 'session-steer-result')?.ok, true);
-  }
-  assert.equal(inserts.length, 3);
+  assert.equal(inserts.length, 1);
 });
 
-test('B-2270: consent and write checks still take precedence over the peer boundary', async () => {
-  boundary = 'peer_woken';
+test('B-2319: write access and consent still refuse an ordinary send', async () => {
   starterConsents = false;
   for (const [user, code] of [[READER, 'not_writable'], [WRITER, 'steer_not_consented']] as const) {
     const ws = connect(user);

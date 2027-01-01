@@ -18,18 +18,25 @@
  * The mark is the time of the Stop, persisted on the session's mode records
  * (`peer_parked_at`), so a restart keeps the session stopped even when nothing was
  * waiting; the in-memory mark covers a session with no single owner. Never throws.
+ *
+ * B-2322: the end of a reply a person had joined, at its spend limit, holds the session's rows too,
+ * for PEER_SPEND_LIMIT_HOLD_MS or until such a turn starts. Nothing is parked: each row tried in that
+ * time is deferred to its end, attempts unchanged. The hold itself is in memory: after a restart, rows
+ * already deferred keep that time (a person's turn no longer brings them forward) and new ones are not held.
  */
 
 // eslint-disable-next-line boundaries/dependencies -- ADR-219: the relay's own table as a leaf (see peer-relay.service.ts).
 import { peerMessagesDb, type PeerMessageRow } from '@/modules/database/repositories/peer-messages.db.js';
 import { isVerifiedActorKind } from '@/shared/verified-actor-kinds.js';
 
-import { PEER_REPLY_WAKE_DELAY_MS, PEER_REPLY_WINDOW_MS } from './peer-policy.js';
+import { PEER_REPLY_WAKE_DELAY_MS, PEER_REPLY_WINDOW_MS, PEER_SPEND_LIMIT_HOLD_MS } from './peer-policy.js';
 import type { PeerStopHold } from './peer-dispatcher.js';
 import { peerRelayDeps, publishPeerMessage } from './peer-relay.service.js';
 
 /** Session id → time of its Stop. */
 const stoppedSessions = new Map<string, number>();
+/** Session id → until when its rows stay behind a person, its reply having ended at the spend limit (B-2322). */
+const spendLimitHolds = new Map<string, number>();
 const VIEW_LIMIT = 200;
 
 /** Republishes the session's waiting rows so both sides see the new cause. */
@@ -47,6 +54,19 @@ function logFailure(msg: string, sessionId: string, error: unknown): void {
 /** When `sessionId` was stopped, or null. Throws on a database fault. */
 function stoppedAtOf(sessionId: string): number | null {
   return stoppedSessions.get(sessionId) ?? peerMessagesDb.sessionParkedAt(sessionId);
+}
+
+/** When the spend-limit hold on `sessionId` ends, or null when there is none (any more). */
+function spendLimitHoldEnd(sessionId: string): number | null {
+  const until = spendLimitHolds.get(sessionId);
+  if (until === undefined || until > peerRelayDeps().now()) return until ?? null;
+  spendLimitHolds.delete(sessionId);
+  return null;
+}
+
+/** A reply a person had joined in `sessionId` is ending at its spend limit: the session's rows let him go first (B-2322). */
+export function holdPeerRowsAfterSpendLimit(sessionId: string): void {
+  spendLimitHolds.set(sessionId, peerRelayDeps().now() + PEER_SPEND_LIMIT_HOLD_MS);
 }
 
 /** Undoes one park (the Stop stopped nothing): clears the mark and frees exactly the rows it parked. */
@@ -110,7 +130,7 @@ export function carryPeerStop(fromSessionId: string, toSessionId: string): void 
   }
 }
 
-/** Releases what the Stop held (parked rows, and replies still waiting to wake the session); the count of parked ones. */
+/** Releases what the Stop or the spend limit held (parked rows, and rows timed to wake the session); the count of parked ones. */
 function releaseParkedPeerRows(sessionId: string, turnStartedAtMs: number): number {
   if (!sessionId) return 0;
   try {
@@ -120,7 +140,10 @@ function releaseParkedPeerRows(sessionId: string, turnStartedAtMs: number): numb
     peerMessagesDb.setSessionParked(sessionId, null);
     const now = peerRelayDeps().now();
     const released = peerMessagesDb.releaseParked(sessionId, now);
-    const waiting = stoppedAt === null ? 0 : peerMessagesDb.releaseWaiting(sessionId, stoppedAt + PEER_REPLY_WAKE_DELAY_MS, now);
+    const wakeTimes = [stoppedAt === null ? null : stoppedAt + PEER_REPLY_WAKE_DELAY_MS, spendLimitHoldEnd(sessionId)];
+    spendLimitHolds.delete(sessionId);
+    const waiting = wakeTimes.reduce<number>((count, wakeAt) =>
+      (wakeAt === null ? count : count + peerMessagesDb.releaseWaiting(sessionId, wakeAt, now)), 0);
     if (released + waiting > 0) {
       publishWaiting(sessionId);
       peerRelayDeps().kickDispatcher();
@@ -154,16 +177,21 @@ export function isPeerSessionParked(sessionId: string): boolean {
 }
 
 /**
- * What the target's Stop means for `row`, or null when no Stop holds it: the time of the
- * Stop (null when only parked rows remain), and when the row may wake the session (a
- * reply) or null when it waits for a member. Never throws.
+ * What the target's Stop, or its reply's end at the spend limit, means for `row`; null when
+ * neither holds it: the time of the Stop (null without one, or when only parked rows remain),
+ * and when the row may wake the session or null when it waits for a member. Never throws.
  */
 export function peerStopHold(row: PeerMessageRow): PeerStopHold | null {
   const sessionId = row.to_session_id;
   try {
     const stoppedAt = stoppedAtOf(sessionId);
-    if (stoppedAt === null) return peerMessagesDb.hasParked(sessionId) ? { stoppedAt: null, wakeAt: null } : null;
-    return { stoppedAt, wakeAt: peerMessagesDb.isWakeReply(row, PEER_REPLY_WINDOW_MS) ? stoppedAt + PEER_REPLY_WAKE_DELAY_MS : null };
+    const heldUntil = spendLimitHoldEnd(sessionId);
+    if (stoppedAt === null) {
+      if (peerMessagesDb.hasParked(sessionId)) return { stoppedAt: null, wakeAt: null };
+      return heldUntil === null ? null : { stoppedAt: null, wakeAt: heldUntil };
+    }
+    return { stoppedAt, wakeAt: peerMessagesDb.isWakeReply(row, PEER_REPLY_WINDOW_MS)
+      ? Math.max(stoppedAt + PEER_REPLY_WAKE_DELAY_MS, heldUntil ?? 0) : null };
   } catch (error) {
     logFailure('peer stop check failed', sessionId, error);
     return { stoppedAt: null, wakeAt: null };
@@ -173,4 +201,5 @@ export function peerStopHold(row: PeerMessageRow): PeerStopHold | null {
 /** Test seam: forgets the in-memory marks (as a restart does; the persisted marker stays). */
 export function resetPeerParkForTests(): void {
   stoppedSessions.clear();
+  spendLimitHolds.clear();
 }

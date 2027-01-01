@@ -112,6 +112,35 @@ test('a symlink is refused at publish time and at read time', async (t) => {
     unavailable(() => readPublicSiteAsset(fx.root, SITE, 'sitedemo/brand/logo.png'));
 });
 
+test('publisher identifies the document sharing folder and suggests a working public page path', async (t) => {
+    const fx = fixture(t);
+    const first = await publish(fx);
+    const page = path.join(fx.source, 'sitedemo');
+    renameSync(path.join(page, 'brand'), path.join(page, 'index.assets'));
+    await assert.rejects(publish(fx), (error) => {
+        assert.match(error.message, /folder "index\.assets"/);
+        assert.match(error.message, /document sharing/i);
+        assert.match(error.message, /public pages.*assets\/.*update.*references/i);
+        return true;
+    });
+    assert.equal(readPublicSiteAsset(fx.root, SITE, 'sitedemo/brand/logo.png').revision, first.revision);
+
+    renameSync(path.join(page, 'index.assets'), path.join(page, 'assets'));
+    writeFileSync(path.join(page, 'index.html'), '<img src="assets/logo.png">');
+    await publish(fx);
+    assert.equal(readPublicSiteAsset(fx.root, SITE, 'sitedemo/assets/logo.png').mime, 'image/png');
+});
+
+test('publisher distinguishes invalid parent folders from invalid files', async (t) => {
+    const fx = fixture(t);
+    const page = path.join(fx.source, 'sitedemo');
+    renameSync(path.join(page, 'brand'), path.join(page, 'bad_name'));
+    await assert.rejects(publish(fx), /folder "bad_name".*lowercase/);
+    renameSync(path.join(page, 'bad_name'), path.join(page, 'assets'));
+    writeFileSync(path.join(page, 'assets', 'bad.php'), 'x');
+    await assert.rejects(publish(fx), /unpublishable path or type: sitedemo\/assets\/bad\.php$/);
+});
+
 test('size and type ceilings are enforced by the publisher', async (t) => {
     const fx = fixture(t);
     const oversize = path.join(fx.base, 'big');

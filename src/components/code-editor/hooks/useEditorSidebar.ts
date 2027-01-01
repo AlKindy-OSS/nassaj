@@ -53,7 +53,7 @@ export const useEditorSidebar = ({
     (
       filePath: string,
       diffInfo: CodeEditorDiffInfo | null = null,
-      options: { openMarkdownPreview?: boolean; sessionId?: string | null } = {},
+      options: { openPreview?: boolean; sessionId?: string | null } = {},
     ) => {
       const normalizedPath = filePath.replace(/\\/g, '/');
       const fileName = normalizedPath.split('/').pop() || filePath;
@@ -66,7 +66,7 @@ export const useEditorSidebar = ({
         projectId: selectedProject?.projectId,
         sessionId: options.sessionId ?? null,
         diffInfo,
-        openMarkdownPreview: Boolean(options.openMarkdownPreview),
+        openPreview: Boolean(options.openPreview),
       };
 
       const openedInNewSession = !sessionIdRef.current && newSessionScopeRef.current;
@@ -211,14 +211,17 @@ export const useEditorSidebar = ({
     if (isResizing) {
       document.addEventListener('mousemove', handleMouseMove);
       document.addEventListener('mouseup', handleMouseUp);
-      document.body.style.cursor = 'col-resize';
+      // A preview frame would swallow the drag, so nothing below the root takes the pointer.
+      document.body.style.pointerEvents = 'none';
+      document.documentElement.style.cursor = 'col-resize';
       document.body.style.userSelect = 'none';
     }
 
     return () => {
       document.removeEventListener('mousemove', handleMouseMove);
       document.removeEventListener('mouseup', handleMouseUp);
-      document.body.style.cursor = '';
+      document.body.style.pointerEvents = '';
+      document.documentElement.style.cursor = '';
       document.body.style.userSelect = '';
     };
   }, [isResizing]);

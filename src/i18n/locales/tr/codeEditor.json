@@ -23,7 +23,23 @@
     "close": "Kapat",
     "previewMarkdown": "Markdown önizle",
     "editMarkdown": "Markdown düzenle",
-    "previewHtml": "HTML önizlemesini yeni sekmede aç"
+    "previewHtml": "Sayfayı önizle",
+    "editHtml": "Sayfa kaynağını göster",
+    "openHtmlInNewTab": "Sayfayı yeni sekmede aç"
+  },
+  "htmlPreview": {
+    "frameTitle": "{{fileName}} önizlemesi",
+    "reload": "Sayfayı yeniden göster",
+    "showSource": "Kaynağı göster",
+    "tooLarge": "Bu sayfa önizleme için çok büyük.",
+    "failed": "Bu sayfa önizlenemedi.",
+    "empty": "Bu sayfa boş.",
+    "leftPage": "Sayfa önizlemesinden ayrıldı.",
+    "incomplete": "Çok sayıda veya çok büyük oldukları için sayfanın bazı dosyaları gösterilmiyor.",
+    "linkPrompt": "Sayfa şu adresi açmak istiyor:",
+    "unsupportedLink": "Diğer proje dosyalarına giden bağlantılar önizlemede açılmaz.",
+    "openLink": "Aç",
+    "dismiss": "Gizle"
   },
   "filePreview": {
     "loading": "Önizleme yükleniyor...",

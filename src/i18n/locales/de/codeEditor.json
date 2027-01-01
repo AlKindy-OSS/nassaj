@@ -23,7 +23,23 @@
     "close": "Schließen",
     "previewMarkdown": "Markdown-Vorschau",
     "editMarkdown": "Markdown bearbeiten",
-    "previewHtml": "HTML-Vorschau in neuem Tab öffnen"
+    "previewHtml": "Seitenvorschau",
+    "editHtml": "Seitenquelltext anzeigen",
+    "openHtmlInNewTab": "Seite in neuem Tab öffnen"
+  },
+  "htmlPreview": {
+    "frameTitle": "Vorschau von {{fileName}}",
+    "reload": "Seite erneut anzeigen",
+    "showSource": "Quelltext anzeigen",
+    "tooLarge": "Diese Seite ist zu groß für die Vorschau.",
+    "failed": "Die Vorschau dieser Seite konnte nicht angezeigt werden.",
+    "empty": "Diese Seite ist leer.",
+    "leftPage": "Die Seite hat ihre Vorschau verlassen.",
+    "incomplete": "Einige Dateien der Seite fehlen, weil sie zu viele oder zu groß sind.",
+    "linkPrompt": "Die Seite möchte diese Adresse öffnen:",
+    "unsupportedLink": "Links zu anderen Projektdateien werden in der Vorschau nicht geöffnet.",
+    "openLink": "Öffnen",
+    "dismiss": "Ausblenden"
   },
   "filePreview": {
     "loading": "Vorschau wird geladen...",

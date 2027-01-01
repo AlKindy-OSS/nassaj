@@ -32,7 +32,7 @@ function workspace(t, { offers = [VERSION], server = {}, installer = async () =>
       if (next instanceof Error) throw next;
       if (!next) return null;
       fs.writeFileSync(file, DOWNLOAD);
-      return { version: next, file, sha512: sha512(DOWNLOAD) };
+      return { version: next, tag: `v${next}`, file, sha512: sha512(DOWNLOAD) };
     },
   };
   let ended = false;
@@ -46,7 +46,7 @@ function workspace(t, { offers = [VERSION], server = {}, installer = async () =>
     notify: (kind, version) => log.push(`notify ${kind} ${version}`),
     ask: async ({ version, terminals }) => { log.push(`ask ${version} ${terminals}`); return answer; },
     tell: async (kind) => { log.push(`tell ${kind}`); },
-    openDownloads: () => log.push('downloads'),
+    openDownloads: (tag) => log.push(`downloads ${tag}`),
     onOffer: () => log.push('offer'),
   };
   const places = {
@@ -258,7 +258,7 @@ test('A11: an installer that does not start runs the current version again; afte
   await later.installOnClose();
   assert.deepEqual(seen(), []);
   await later.open();
-  assert.deepEqual(seen(), ['downloads']);
+  assert.deepEqual(seen(), [`downloads v${VERSION}`]);
 });
 
 test('failed attempts of one version do not hold the next one back', async (t) => {

@@ -15,8 +15,6 @@
  * no retry path: a lost reply is `unknown`, and a resend could deliver twice.
  */
 
-import type { PeerRunState } from '@/modules/peer-relay/index.js';
-
 import type {
   SteerDeliveryStatus, SteerEvent, SteerFileRef, SteerImageRef, SteerRejectCode,
 } from '../../../shared/session-steer.contract.js';
@@ -52,8 +50,6 @@ export type SteerRunDeps = {
   sessionId: () => string | null;
   turnId: string;
   starterUserId: number | null;
-  /** Live run state, never a value copied from a client or a snapshot of the initial hop. */
-  peerRun?: Pick<PeerRunState, 'autoSteerBoundary'> | null;
   permissionMode: () => string | null;
   /** The run can take an injection at all (controller armed, streaming input). Gates every sender. */
   injectionArmed: () => boolean;
@@ -72,6 +68,9 @@ type Usage = { input_tokens: number; output_tokens: number; cache_read_input_tok
 
 export type RunUsageAggregate = { results: number; totalCostUsd: number | null; usage: Usage };
 
+/** A person's part in the run: `pending` while a push transport has not said whether it took the message. */
+export type PersonJoin = 'none' | 'pending' | 'joined';
+
 export type EnqueueResult = { ok: true } | { ok: false; code: SteerRejectCode };
 
 /** Creates the steer controller for one Claude run. */
@@ -84,11 +83,25 @@ export function createSteerRun(deps: SteerRunDeps) {
   let waiter: ((item: SteerItem | null) => void) | null = null;
   let closedReason: SteerRejectCode | null = null;
   let accepted = 0;
-  let deferredAutoSteer = false;
   // ADR-254: steers accepted from anyone but the starter (session control is then denied).
   let foreignAccepted = 0;
   // ADR-219 qa H2/C1: every such sender, latest last (a relay send needs all their write rights).
   const foreignSenders: number[] = [];
+  // B-2322: people's messages in this run (never peer rows), and whether it still takes new messages.
+  let personJoined = false;
+  let confirmedPerson = false;
+  let personsPending = 0;
+  let admitting = true;
+  // B-2322: the run is at its spend cap and answers nothing more. `answered`: people's messages the model
+  // went on after; `pickedUp`: those the harness took, with nothing of the model since.
+  let atSpendCap = false;
+  const pickedUp = new Set<string>();
+  const answered = new Set<unknown>();
+  /** The messages a frame of the harness names: those its turn has consumed so far. */
+  const noteAnswered = (frame: Record<string, any>) => {
+    const uuids = Array.isArray(frame.user_message_uuids) ? frame.user_message_uuids : [];
+    for (const uuid of [frame.user_message_uuid, ...uuids]) answered.add(uuid);
+  };
   const aggregate: RunUsageAggregate = { results: 0, totalCostUsd: null,
     usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } };
 
@@ -99,15 +112,23 @@ export function createSteerRun(deps: SteerRunDeps) {
     starterUserId: deps.starterUserId, deliveryStatus, ...extra,
   });
 
-  const settle = (item: SteerItem, status: SteerDeliveryStatus, type: SteerEvent['type'], reason?: SteerRejectCode) => {
+  const settle = (item: SteerItem, status: SteerDeliveryStatus, type: SteerEvent['type'], reason?: SteerRejectCode,
+    unanswered = false) => {
     if (item.peer) { item.peer.onSettled(status); return; }
     try { deps.persistStatus(item, status); } catch { /* the event still reaches the members */ }
-    deps.broadcast(event(type, item, status, reason ? { reason } : {}));
+    deps.broadcast(event(type, item, status, { ...(reason ? { reason } : {}), ...(unanswered ? { unanswered: true } : {}) }));
   };
 
+  /** A person's message the run took but, stopped at its spend cap, never went on after (never a peer row). */
+  const isUnanswered = (item: SteerItem) => atSpendCap && !item.peer && !answered.has(item.uuid);
+
   const confirm = (item: SteerItem) => {
+    // Its transcript line would prove only that the harness read it, not that anyone answers it.
+    const settleUnanswered = () => settle(item, 'unconfirmed', 'steer-delivered', undefined, true);
+    if (isUnanswered(item)) { settleUnanswered(); return; }
     deps.confirmDelivery(item).then(found => found, () => false).then((found) => {
-      settle(item, found ? 'delivered' : 'unconfirmed', 'steer-delivered');
+      if (isUnanswered(item)) settleUnanswered(); // the cap was reached while we looked
+      else settle(item, found ? 'delivered' : 'unconfirmed', 'steer-delivered');
     });
   };
 
@@ -122,12 +143,26 @@ export function createSteerRun(deps: SteerRunDeps) {
   /** Push path: one write; only a refusal settles here (accepted or unknown wait for a witness). */
   const push = (item: SteerItem, dispatch: NonNullable<SteerRunDeps['dispatch']>) => {
     inFlight.push(item);
+    if (!item.peer) personsPending += 1;
     let written: Promise<SteerDispatchOutcome>;
     try { written = dispatch(item); } catch { written = Promise.resolve('unknown'); }
     written.then(outcome => outcome, () => 'unknown' as const).then((outcome) => {
       // A definite refusal (turn ended, expectedTurnId mismatch) delivered nothing for certain: rejected, as on Claude.
-      if (outcome === 'rejected' && takeInFlight(item)) settle(item, 'rejected', 'steer-rejected', 'turn_not_active');
+      const refused = outcome === 'rejected' && takeInFlight(item);
+      if (!item.peer) {
+        personsPending -= 1;
+        personJoined ||= !refused;
+        confirmedPerson ||= outcome === 'sent';
+      }
+      if (refused) settle(item, 'rejected', 'steer-rejected', 'turn_not_active');
     });
+  };
+
+  /** Pull path: a person's message goes before every peer row still waiting (B-2319); each kind keeps its order. */
+  const park = (item: SteerItem) => {
+    const firstPeer = item.peer ? -1 : queue.findIndex(waiting => waiting.peer);
+    if (firstPeer < 0) queue.push(item);
+    else queue.splice(firstPeer, 0, item);
   };
 
   /** B-1372: the runner's hook must never break an admission that already happened. */
@@ -138,14 +173,35 @@ export function createSteerRun(deps: SteerRunDeps) {
   return {
     turnId: deps.turnId,
     starterUserId: deps.starterUserId,
-    autoSteerBoundary: () => deps.peerRun?.autoSteerBoundary ?? null,
-    /** Nothing is queued here. The client holds the send until a proven successful end. */
-    markAutoSteerDeferred: () => { deferredAutoSteer = true; },
-    hasDeferredAutoSteer: () => deferredAutoSteer,
     everInjected: () => accepted > 0,
     everForeignInjected: () => foreignAccepted > 0,
     /** Every accepted sender other than the starter (peer rows included), each once, the latest last. */
     foreignSenderUserIds: (): number[] => [...foreignSenders],
+    /** Whether a person's message joined the run; one the harness refused does not count (B-2322). */
+    personJoin: (): PersonJoin => (personJoined ? 'joined' : personsPending > 0 ? 'pending' : 'none'),
+    /** B-2323: a lost acknowledgement lifts the time cap, but cannot authorize a peer until witnessed. */
+    confirmedPerson: () => confirmedPerson,
+    /** The run is about to be stopped: every new message is refused from now on; `close` still settles the rest. */
+    stopAdmitting: (): void => { admitting = false; },
+    /** The run reached its spend cap (B-2322): it takes nothing more, and what it did not answer is not delivered. */
+    reachSpendCap: (): void => { admitting = false; atSpendCap = true; },
+    /** The harness picked this item up; its live echo's status: past the spend cap nobody will answer it. */
+    noteEcho(item: SteerItem): SteerDeliveryStatus {
+      if (atSpendCap) return 'unconfirmed';
+      pickedUp.add(item.uuid);
+      return 'delivered';
+    },
+    /** The harness reports that it took this message (Claude's `command_lifecycle`, sent with or without echoes). */
+    notePickedUp(uuid: unknown): void {
+      if (typeof uuid === 'string' && byUuid.has(uuid)) pickedUp.add(uuid);
+    },
+    /** A top-level frame of the model: it went on after everything picked up so far, and after what the frame names. */
+    noteModelActivity(frame: Record<string, any>): void {
+      if (atSpendCap) return;
+      noteAnswered(frame);
+      for (const uuid of pickedUp) answered.add(uuid);
+      pickedUp.clear();
+    },
     isClosed: () => closedReason !== null,
     hasPendingWork: () => queue.length > 0 || inFlight.length > 0,
     injectionArmed: () => deps.injectionArmed(),
@@ -159,7 +215,7 @@ export function createSteerRun(deps: SteerRunDeps) {
     /** Turn liveness, without side effects. */
     precheck(): SteerRejectCode | null {
       if (closedReason !== null) return closedReason;
-      return null;
+      return admitting ? null : 'turn_not_active';
     },
 
     /** Queues one authorized item; re-checks turn liveness itself. */
@@ -180,6 +236,7 @@ export function createSteerRun(deps: SteerRunDeps) {
           { text: item.text, queuedAt: new Date().toISOString(), ...(item.images?.length ? { images: item.images } : {}),
             ...(item.files?.length ? { files: item.files } : {}) }));
       }
+      if (!deps.dispatch && !item.peer) { personJoined = true; confirmedPerson = true; }
       if (deps.dispatch) {
         push(item, deps.dispatch);
       } else if (waiter) {
@@ -187,21 +244,22 @@ export function createSteerRun(deps: SteerRunDeps) {
         inFlight.push(item);
         wake(item);
       } else {
-        queue.push(item);
+        park(item);
       }
       notifyQueued(item);
       return { ok: true };
     },
 
     /**
-     * Push path: the transport saw this uuid reach the model (Codex: the
-     * `userMessage` item carrying our clientId). True when it settled an item.
+     * A matching Codex userMessage or the relay's transcript proof of a yielded peer item.
+     * True when it settled an item.
      */
     witness(uuid: unknown): boolean {
       if (typeof uuid !== 'string') return false;
       // A peer can have a push receipt but must never appear in the member attribution index.
-      const item = byUuid.get(uuid) ?? (deps.dispatch && inFlight.find(entry => entry.peer && entry.uuid === uuid));
+      const item = byUuid.get(uuid) ?? inFlight.find(entry => entry.peer && entry.uuid === uuid);
       if (!item || !takeInFlight(item)) return false;
+      if (!item.peer) { personJoined = true; confirmedPerson = true; }
       settle(item, 'delivered', 'steer-delivered');
       return true;
     },
@@ -226,6 +284,8 @@ export function createSteerRun(deps: SteerRunDeps) {
       if (Number.isFinite(message?.total_cost_usd)) {
         aggregate.totalCostUsd = Math.max(aggregate.totalCostUsd ?? 0, message.total_cost_usd);
       }
+      // An error result names what its turn consumed too, answered or not.
+      if (message?.subtype === 'success') noteAnswered(message);
       for (const item of inFlight.splice(0)) confirm(item);
     },
 

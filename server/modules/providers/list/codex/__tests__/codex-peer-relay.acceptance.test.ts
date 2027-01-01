@@ -51,7 +51,7 @@ const { isSessionVisibleToUser } = await import('@/modules/websocket/services/ch
 const relay = await import('@/modules/peer-relay/index.js');
 const { armCrossHarnessRelay } = relay;
 // eslint-disable-next-line boundaries/no-unknown -- the real run path under test.
-const { queryCodex, isCodexSessionActive, abortCodexSession } = await import('@/openai-codex.js');
+const { queryCodex, abortCodexSession } = await import('@/openai-codex.js');
 const { codexAppServerRuntime } = await import('../codex-app-server-run.js');
 const { setCodexRunPolicyForTests } = await import('../codex-run-policy.js');
 
@@ -91,7 +91,7 @@ before(async () => {
 
 afterEach(() => {
   setCodexRunPolicyForTests(async () => null);
-  for (const key of ['FAKE_SESSION_HOOK', 'FAKE_MEMBER_MCP', 'FAKE_REFUSE_THREAD_CONFIG', 'FAKE_RC_STATUS']) delete process.env[key];
+  for (const key of ['FAKE_SESSION_HOOK', 'FAKE_MEMBER_MCP', 'FAKE_REFUSE_THREAD_CONFIG', 'FAKE_RC_STATUS', 'FAKE_STEER_REFUSE']) delete process.env[key];
   armCrossHarnessRelay({});
 });
 
@@ -115,15 +115,13 @@ const send = (message: string, extra: object = {}) => ({ relayCall: { tool: 'sen
   arguments: { to: 'nassaj:claude-target', message, ...extra } } });
 
 /** One Codex turn; its trace and what the member saw. */
-async function turn(steps: unknown[], options: Row = {}, userId = owner, onFrame?: (frame: Row) => void) {
+async function turn(steps: unknown[], options: Row = {}, userId = owner) {
   process.env.FAKE_CODEX_SCRIPT = fake.writeScript(steps);
   const seen = fake.trace().length;
   const frames: Row[] = [];
   const ws = { userId, isRunOutputRevoked: () => false, sendViewerFrames: () => {},
     send(m: unknown) {
-      const frame = typeof m === 'string' ? JSON.parse(m) : structuredClone(m);
-      frames.push(frame);
-      onFrame?.(frame);
+      frames.push(typeof m === 'string' ? JSON.parse(m) : structuredClone(m));
     } };
   await queryCodex('go', { cwd, projectPath: cwd, permissionMode: 'bypassPermissions', ...options }, ws);
   const trace = fake.trace().slice(seen) as Row[];
@@ -271,7 +269,7 @@ it('a late relay startup failure revokes only the attached server and reports it
 });
 
 for (const scenario of ['exhausted', 'peer-woken', 'stopped'] as const) {
-  it(`B-2270: Codex releases a human send only on the matching natural end (${scenario})`, async () => {
+  it(`B-2319: an ordinary owner message joins a Codex reply another session touched at once (${scenario})`, async () => {
     const { findCodexPeerSteerTarget } = await import('../codex-steer-adapter.js');
     const { getMidTurnInjection, handleSessionSteer } = await import('@/modules/session-steer/index.js');
     // eslint-disable-next-line boundaries/dependencies -- server-only descriptor created by the peer dispatcher.
@@ -279,40 +277,96 @@ for (const scenario of ['exhausted', 'peer-woken', 'stopped'] as const) {
     const delivery = scenario === 'peer-woken' ? createPeerDeliveryTurn({ peerMessageId: 'pm_wake', chainId: 'pc_wake',
       hop: 1, ref: 'WAKE', fromMode: 'bypass', wrapped: 'wakeup', onResult() {} }) : null;
     const sessionId = (await turn([])).sessionId!;
-    const atCompletion: boolean[] = [];
     const seen = fake.trace().length;
     const ready = { notify: { method: 'mcpServer/startupStatus/updated',
       params: { name: 'nassaj_relay', threadId: sessionId, status: 'ready' } } };
-    const next: ReturnType<typeof turn>[] = [];
-    const body = `new request after ${scenario}`;
-    let turnId: string | undefined;
-    const done = turn([ready, LIST, { hold: true }], { sessionId, [relay.PEER_DELIVERY_TURN]: delivery }, owner, frame => {
-      if (frame.kind !== 'complete') return;
-      atCompletion.push(isCodexSessionActive(sessionId));
-      if (turnId && frame.steerTurnId === turnId && frame.sessionId === sessionId) next.push(turn([send(body)], { sessionId }));
-    });
+    const body = `owner request during ${scenario}`;
+    const clientMsgId = `owner-${scenario}`;
+    // The run's own relay call after the message joined: its hop must be what it was before.
+    const done = turn([ready, LIST, { hold: true }, send(`relayed after ${scenario}`)],
+      { sessionId, [relay.PEER_DELIVERY_TURN]: delivery });
     try {
       await waitUntil(() => fake.trace().slice(seen).some(row => row.event === 'held'), 'live App Server');
-      const target = findCodexPeerSteerTarget(sessionId)!;
-      if (!delivery) target.peerRun.peerHop = 4;
-      turnId = getMidTurnInjection('codex')!.findRun(sessionId)!.turnId;
-      const result = handleSessionSteer({ sessionId, turnId, clientMsgId: `next-${scenario}`, text: body, autoSteer: true }, {
-        interactive: true, sessionOwner: () => owner, senderUserId: owner, isWritable: () => true, getSessionProvider: () => 'codex',
-        getDisplayName: () => 'owner',
+      const { peerRun } = findCodexPeerSteerTarget(sessionId)!;
+      if (!delivery) peerRun.peerHop = 4;
+      const guards = () => ({ peerHop: peerRun.peerHop, peerWoken: peerRun.peerWoken, chainId: peerRun.chainId,
+        parentId: peerRun.parentId, modeCategory: peerRun.modeCategory, permissionMode: peerRun.permissionMode });
+      const before = guards();
+      const { turnId } = getMidTurnInjection('codex')!.findRun(sessionId)!;
+      const result = handleSessionSteer({ sessionId, turnId, clientMsgId, text: body, autoSteer: true }, {
+        senderUserId: owner, isWritable: () => true, getSessionProvider: () => 'codex', getDisplayName: () => 'owner',
+        // What the removed B-2270 hold keyed on: without them it would never fire here.
+        ...({ interactive: true, sessionOwner: () => owner } as object),
       });
-      assert.equal(result.code, 'peer_turn_active');
-      assert.equal(target.peerRun.peerHop, delivery?.hop ?? 4);
+      assert.deepEqual([result.ok, result.status, result.code], [true, 202, undefined]);
+      await waitUntil(() => fake.trace().slice(seen).some(row => row.event === 'steer'), 'the message in the running turn');
+      assert.deepEqual(guards(), before, 'the loop guards did not move');
       if (scenario === 'stopped') abortCodexSession(sessionId);
     } finally {
       fake.release();
       await done;
-      await Promise.all(next);
       fs.rmSync(path.join(fake.dir, 'release'), { force: true });
     }
-    assert.equal(fake.trace().slice(seen).some(row => row.event === 'steer'), false);
-    assert.equal(next.length, scenario === 'stopped' ? 0 : 1);
-    assert.equal(rowOf(body)?.hop, scenario === 'stopped' ? undefined : 1, 'new turn starts a fresh relay chain');
-    if (scenario !== 'stopped') assert.deepEqual(atCompletion, [false]);
+    const { frames } = await done;
+    const steers = fake.trace().slice(seen).filter(row => row.event === 'steer');
+    assert.deepEqual(steers.map(row => row.sameTurn), [true], 'written once, into the same turn');
+    const settled = frames.filter(frame => frame.clientMsgId === clientMsgId && frame.type !== 'steer-queued');
+    assert.deepEqual(settled.map(frame => [frame.type, frame.deliveryStatus]),
+      [scenario === 'stopped' ? ['steer-rejected', 'unconfirmed'] : ['steer-delivered', 'delivered']]);
+    const relayed = rowOf(`relayed after ${scenario}`);
+    assert.equal(relayed?.hop, scenario === 'peer-woken' ? 2 : undefined, 'an exhausted reply still cannot message a session');
+  });
+}
+
+for (const scenario of ['person joins', 'nobody joins', 'message refused'] as const) {
+  it(`B-2322: a Codex reply another session woke, at its time cap: ${scenario}`, async () => {
+    const { getMidTurnInjection, handleSessionSteer } = await import('@/modules/session-steer/index.js');
+    // eslint-disable-next-line boundaries/dependencies -- the relay's real turn runner, whose time cap is under test.
+    const { createPeerTurnRunner } = await import('@/modules/peer-relay/peer-turn-runner.js');
+    // eslint-disable-next-line boundaries/dependencies -- server-only descriptor created by the peer dispatcher.
+    const { createPeerDeliveryTurn } = await import('@/modules/peer-relay/peer-run.js');
+    const sessionId = (await turn([])).sessionId!;
+    const seen = fake.trace().length;
+    const carriedOn = `carried on after the cap (${scenario})`;
+    process.env.FAKE_CODEX_SCRIPT = fake.writeScript([{ hold: true }, send(carriedOn)]);
+    const frames: Row[] = [];
+    const stops: string[] = [];
+    const refused = scenario === 'message refused';
+    if (refused) process.env.FAKE_STEER_REFUSE = '1'; // Codex refuses the message itself, after nassaj admitted it
+    const runTurn = createPeerTurnRunner({
+      getUser: (id) => ({ id, role: 'user', authorization_generation: 1, status: 'active' }),
+      getSession: () => ({ project_path: cwd, provider: 'codex' }),
+      createWriter: (userId) => ({ userId, isRunOutputRevoked: () => false, sendViewerFrames: () => {},
+        send(m: unknown) { frames.push(typeof m === 'string' ? JSON.parse(m) : structuredClone(m)); } }),
+      dispatchProviderCommand: (_type, data, writer) => queryCodex(data.command as string, data.options as object, writer),
+      acquireWriterLease: async () => ({ release() {} }),
+      runOutsideWriterContext: (fn) => fn(),
+      adapters: { codex: { commandType: 'codex-command', isUnsupportedPath: () => false,
+        abort: (id, turnKey) => { stops.push(id); return abortCodexSession(id, null, turnKey); } } },
+      maxTurnMs: 2500,
+    });
+    const delivery = createPeerDeliveryTurn({ peerMessageId: 'pm_cap', chainId: 'pc_cap', hop: 1, ref: 'CAP',
+      fromMode: 'bypass', wrapped: 'wakeup', onResult() {} });
+    const startedAt = Date.now();
+    const done = runTurn({ id: 'pm_cap', to_user_id: owner, to_session_id: sessionId, attempts: 1, updated_at: 1 } as never,
+      delivery, 'bypassPermissions', owner);
+    try {
+      await waitUntil(() => fake.trace().slice(seen).some(row => row.event === 'held'), 'live App Server');
+      if (scenario !== 'nobody joins') {
+        const run = getMidTurnInjection('codex')!.findRun(sessionId)!;
+        const verdict = handleSessionSteer({ sessionId, turnId: run.turnId, clientMsgId: `cap-${refused}`, text: 'join', autoSteer: true }, {
+          senderUserId: owner, isWritable: () => true, getSessionProvider: () => 'codex', getDisplayName: () => 'owner' });
+        assert.equal(verdict.ok, true);
+      }
+      await waitUntil(() => Date.now() - startedAt > 3200, 'the cap has passed');
+      assert.deepEqual(stops, scenario === 'person joins' ? [] : [sessionId]);
+    } finally {
+      fake.release();
+      await done;
+      fs.rmSync(path.join(fake.dir, 'release'), { force: true });
+    }
+    assert.deepEqual(await done, { started: true, permanent: false, code: scenario === 'person joins' ? null : 'wall_clock_cap' });
+    assert.equal(rowOf(carriedOn)?.hop, scenario === 'person joins' ? 2 : undefined, 'the reply went on, at the hop it had');
   });
 }
 

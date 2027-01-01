@@ -323,7 +323,7 @@
   },
   "peerRelayBudget": {
     "title": "Messages between sessions",
-    "description": "A run stops when it reaches the spending cap or the time limit.",
+    "description": "A run started by a message from another session stops when it reaches the spending cap or the time limit. Once someone writes in it, the time limit no longer stops it. If it then reaches the spending cap, it ends with a notice, and the next message continues without the cap.",
     "loading": "Loading…",
     "label": "Cost cap per turn for messages between sessions (USD)",
     "hint": "Default {{amount}} USD per run.",

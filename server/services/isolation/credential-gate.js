@@ -44,7 +44,9 @@ import { assertModelRunActor } from './credential-actor.js';
 import { linkedCredentialIds } from './credential-alternatives.js';
 import { extraHandleLinked, isExtraHandle } from './credential-extras.js';
 import { recordCredentialGrantUse } from './credential-grant-use.js';
-import { CREDENTIAL_HANDLE, ownCredentialHandle, resolveCredentialChoice } from './credential-choice.js';
+import {
+  CREDENTIAL_HANDLE, CREDENTIAL_PIN_MISMATCH, assertCredentialSession, ownCredentialHandle, resolveCredentialChoice,
+} from './credential-choice.js';
 import { credentialRefField } from './credential-ref.js';
 import { credentialUnit, registerGranteeOverrideProbe, registerGrantorPresenceProbe } from './credential-principal.js';
 import { KNOWN_PROVIDERS } from './known-providers.js';
@@ -357,7 +359,7 @@ export function credentialNotLinkedPayload(error) {
 
 const normalizeText = (value) => (typeof value === 'string' && value.trim() !== '' ? value.trim() : null);
 
-export const CREDENTIAL_PIN_MISMATCH = 'CREDENTIAL_PIN_MISMATCH';
+export { CREDENTIAL_PIN_MISMATCH };
 
 /** M-R2-2: a turn that names a credential other than its session's pin runs nothing; the client learns the pin. */
 function pinMismatchError(provider, { sessionId, actorId, unit }) {
@@ -382,7 +384,10 @@ function decideCredential(memberId, requirement, ownOnly, { sessionId, requested
   if (ownOnly && !requirement.ownExtras) return ownCredentialHandle(memberId, requirement.unit, sessionId);
   const mayCarry = carried && carried.actorId === memberId && carried.requirementUnit === requirement.unit
     && (!ownOnly || carried.grantedBy === null);
-  if (mayCarry) return carried;
+  if (mayCarry) {
+    assertCredentialSession(carried, sessionId);
+    return carried;
+  }
   return resolveCredentialChoice({ user: memberId, unit: requirement.unit, sessionId, requestedCredentialId, ownOnly });
 }
 
@@ -520,6 +525,7 @@ function pinMovedWhileQueued(requirement, admitted) {
 function reconfirmQueuedAdmission(admitted, input) {
   const { memberId, key, requirement } = turnRequirement({ ...input, honorGrants: true });
   if (admitted?.actorId !== memberId) throw new TypeError('a queued admission belongs to its own member');
+  assertCredentialSession(admitted, input.sessionId);
   if (pinMovedWhileQueued(requirement, admitted)) {
     const { requestedCredentialId: _entryRequest, ...turn } = input;
     return assertCredentialLinked({ ...turn, sessionId: admitted.sessionId });
@@ -631,7 +637,7 @@ export function admitCredentialTurn({
   storedRequest = false, admitted = null,
 }) {
   const engine = turnEngine(provider, clientEngine, sessionId);
-  if (admitted) return reconfirmQueuedAdmission(admitted, { actor, provider, mode, model, engine, requestedCredentialId, storedRequest });
+  if (admitted) return reconfirmQueuedAdmission(admitted, { actor, provider, mode, model, engine, sessionId, requestedCredentialId, storedRequest });
   const admission = assertCredentialLinked({ actor, provider, mode, model, engine, sessionId, requestedCredentialId, storedRequest });
   // T-2159: a turn on a grantor's credential is recorded once per session (ids only).
   if (admission.grantedBy !== null) {

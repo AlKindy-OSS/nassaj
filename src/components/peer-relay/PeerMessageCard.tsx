@@ -2,15 +2,13 @@ import {
   ArrowUpRight, Check, CircleAlert, CirclePause, Clock, CornerDownRight, Loader2, MessagesSquare, Send, XCircle,
   type LucideIcon,
 } from 'lucide-react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { resolveTextDirection } from '../../utils/textDirection';
 
-import { peerDisplayState, timeOf, type PeerDisplayState } from './peerDisplay';
+import { peerDisplayCause, peerDisplayState, timeOf, type PeerDisplayState } from './peerDisplay';
 import type { PeerMessageView } from './peerMessageStore';
-
-/** Causes on a delivered row that do not change its meaning (a repair confirmed delivery). */
-const NEUTRAL_DELIVERED_CAUSES = new Set(['repaired']);
 
 const STATE_ICON: Record<PeerDisplayState, LucideIcon> = {
   queued: Clock,
@@ -26,9 +24,6 @@ const STATE_ICON: Record<PeerDisplayState, LucideIcon> = {
 const PROBLEM_STATES = new Set<PeerDisplayState>(['refused', 'failed']);
 /** B-2002: rows still waiting for a delivery turn; the target model has not received them. */
 const PENDING_STATES = new Set<PeerDisplayState>(['queued', 'deferred', 'parked']);
-
-/** ADR-241 D3: the cause the purged-body line already says, so it is not repeated. */
-const PURGE_CAUSE = 'session_deleted';
 
 /** The neutral line shown in place of a body blanked with its session (B-1880). */
 function PurgedBody({ className = '' }: { className?: string }) {
@@ -54,12 +49,11 @@ function useStateLabel(message: PeerMessageView) {
   const { t } = useTranslation('chat');
   const state = peerDisplayState(message);
   const label = t(`peerRelay.state.${state}`);
-  const hidden = (state === 'delivered' && NEUTRAL_DELIVERED_CAUSES.has(message.cause ?? ''))
-    || (message.bodyPurged && message.cause === PURGE_CAUSE);
-  const cause = message.cause && !hidden
-    ? t(`peerRelay.cause.${message.cause}`, { defaultValue: t('peerRelay.cause.unknown', { code: message.cause }) })
+  const code = peerDisplayCause(message, state);
+  const cause = code
+    ? t(`peerRelay.cause.${code}`, { defaultValue: t('peerRelay.cause.unknown', { code }) })
     : null;
-  return { state, label, cause: state === 'queued' || state === 'joined' ? null : cause };
+  return { state, label, cause };
 }
 
 /** One state chip on the fixed --session-peer-* tokens. */
@@ -81,13 +75,32 @@ function StatusChip({ state, label }: { state: PeerDisplayState; label: string }
   );
 }
 
-/** B-2002: the plain «not delivered yet» line on a pending card, above its reason. */
-function UndeliveredNote() {
+const DELIVERY_DELAY_MS = 60_000;
+
+/** One deadline per pending sender card. History and later frames retain the original send time. */
+function useDeliveryDelay(sentAt: number | null): boolean {
+  const deadline = sentAt === null ? null : sentAt + DELIVERY_DELAY_MS;
+  const subscribe = useCallback((notify: () => void) => {
+    const remaining = deadline === null ? 0 : deadline - Date.now();
+    if (remaining <= 0) return () => {};
+    const timer = window.setTimeout(notify, remaining);
+    return () => window.clearTimeout(timer);
+  }, [deadline]);
+  const delayed = () => deadline !== null && Date.now() >= deadline;
+  return useSyncExternalStore(subscribe, delayed, delayed);
+}
+
+/** A delayed card announces this same text in its existing live status. */
+function UndeliveredNote({ delayNotice }: { delayNotice?: string }) {
   const { t } = useTranslation('chat');
   return (
-    <p className="mt-1 flex items-center gap-1 text-xs font-semibold text-[color:var(--session-peer-muted)]" data-peer-undelivered-note>
+    <p
+      className="mt-1 flex items-center gap-1 text-xs font-semibold text-[color:var(--session-peer-muted)]"
+      data-peer-undelivered-note
+      aria-hidden={delayNotice ? true : undefined}
+    >
       <Clock className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
-      {t('peerRelay.undelivered')}
+      {delayNotice ?? t('peerRelay.undelivered')}
     </p>
   );
 }
@@ -137,6 +150,7 @@ export default function PeerMessageCard({ message, currentSessionId, targetName,
   const time = timeOf(message.createdAt, i18n.language);
   const dir = resolveTextDirection(message.body) ?? undefined;
   const pending = PENDING_STATES.has(state);
+  const delayed = useDeliveryDelay(!inbound && pending ? message.createdAt : null);
   const bodyTone = pending ? 'text-[color:var(--session-peer-muted)]' : 'text-foreground';
   const ruleStyle = pending ? 'border-dashed' : '';
 
@@ -179,6 +193,8 @@ export default function PeerMessageCard({ message, currentSessionId, targetName,
     );
   }
 
+  const delayNotice = delayed ? t('peerRelay.delayed') : undefined;
+  const reason = cause ?? (delayed ? t('peerRelay.waitingInQueue') : null);
   const target = targetName || t('peerRelay.unknownSession');
   const preview = message.summary || message.body;
   const previewDir = resolveTextDirection(preview) ?? undefined;
@@ -207,6 +223,7 @@ export default function PeerMessageCard({ message, currentSessionId, targetName,
           <span role="status" aria-live="polite" className="ms-auto inline-flex">
             <span className="sr-only">{target}: </span>
             <StatusChip state={state} label={label} />
+            {delayNotice && <span className="sr-only">. {delayNotice}</span>}
           </span>
         </header>
         {message.bodyPurged ? <PurgedBody className="mt-1" /> : (
@@ -214,10 +231,10 @@ export default function PeerMessageCard({ message, currentSessionId, targetName,
             {preview}
           </p>
         )}
-        {pending && <UndeliveredNote />}
-        {cause && (
+        {pending && <UndeliveredNote delayNotice={delayNotice} />}
+        {reason && (
           <p className={`mt-1 text-xs ${PROBLEM_STATES.has(state) ? 'text-[color:var(--session-peer-problem)]' : 'text-[color:var(--session-peer-muted)]'}`} data-peer-cause>
-            {cause}
+            {reason}
           </p>
         )}
       </article>

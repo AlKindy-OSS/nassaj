@@ -44,15 +44,18 @@ export interface UseSteerQueuedInsertionArgs {
   addMessage: (message: ChatMessage) => void;
   /** Feeds isDuplicateSteerInjectionMatch for the live transcript echo. */
   trackedInjections: Map<string, TrackedSteerInjection>;
-  /** B-1989: sets the shown bubble's status once the steer is delivered or rejected. */
-  applyDeliveryStatus: (clientMsgId: string, status: SteerDeliveryStatus) => void;
+  /**
+   * B-1989: sets the shown bubble's status once the steer is delivered or rejected. `unanswered`
+   * (B-2322): the reply ended without answering it, whatever was shown before.
+   */
+  applyDeliveryStatus: (clientMsgId: string, status: SteerDeliveryStatus, unanswered?: true) => void;
 }
 
 /** Latest settled status of each steer in `events` (steer-delivered / steer-rejected), in log order. */
-function settledSteerStatuses(events: readonly SteerEvent[]): Map<string, SteerDeliveryStatus> {
-  const statuses = new Map<string, SteerDeliveryStatus>();
+function settledSteerStatuses(events: readonly SteerEvent[]): Map<string, Pick<SteerEvent, 'deliveryStatus' | 'unanswered'>> {
+  const statuses = new Map<string, Pick<SteerEvent, 'deliveryStatus' | 'unanswered'>>();
   for (const event of events) {
-    if (event.type !== 'steer-queued') statuses.set(event.clientMsgId, event.deliveryStatus);
+    if (event.type !== 'steer-queued') statuses.set(event.clientMsgId, event);
   }
   return statuses;
 }
@@ -110,8 +113,11 @@ export function useSteerQueuedInsertion({
         sessionId: sessionId ?? '',
         at: Date.now(),
       });
-      addMessage(steerBubble(event, sessionId, statuses.get(event.clientMsgId) ?? 'queued'));
+      addMessage(steerBubble(event, sessionId, statuses.get(event.clientMsgId)?.deliveryStatus ?? 'queued'));
     }
-    for (const [clientMsgId, status] of statuses) applyDeliveryStatus(clientMsgId, status);
+    for (const [clientMsgId, { deliveryStatus, unanswered }] of statuses) {
+      if (unanswered) applyDeliveryStatus(clientMsgId, deliveryStatus, unanswered);
+      else applyDeliveryStatus(clientMsgId, deliveryStatus);
+    }
   }, [events, addMessage, sessionId, trackedInjections, applyDeliveryStatus]);
 }

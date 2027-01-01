@@ -224,3 +224,12 @@ describe('B-1989: steers seen after switching back to the session', () => {
     expect(addMessage.mock.calls[0][0].timestamp).toBe(T0);
   });
 });
+
+it('B-2322: passes on that the reply ended without answering a message', () => {
+  const applyDeliveryStatus = vi.fn();
+  const events: SteerEvent[] = [queued,
+    { ...queued, type: 'steer-delivered', deliveryStatus: 'unconfirmed', unanswered: true, text: undefined },
+    { ...queued, clientMsgId: 'steer-b', type: 'steer-delivered', deliveryStatus: 'delivered', text: undefined }];
+  renderHook(() => useSteerQueuedInsertion({ events, sessionId: SESSION_ID, addMessage: vi.fn(), trackedInjections: new Map(), applyDeliveryStatus }));
+  expect(applyDeliveryStatus.mock.calls).toEqual([['steer-a', 'unconfirmed', true], ['steer-b', 'delivered']]);
+});

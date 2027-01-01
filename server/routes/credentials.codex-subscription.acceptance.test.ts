@@ -30,6 +30,7 @@ const api = await createCredentialsApi('codex-subscription');
 const { call, member, userConfigDir, database } = api;
 const { codexCredentialHome } = await import('@/services/isolation/credential-extras.js');
 const { admitCredentialTurn } = await import('@/services/isolation/credential-gate.js');
+const { CREDENTIAL_HANDLE, carriedCredentialHandle, turnCredentialHandle } = await import('@/services/isolation/credential-choice.js');
 const { pinTurnCredential } = await import('@/services/isolation/session-credential-pin.js');
 const { codexSessionCredential, resolveCodexHomes } = await import('@/modules/providers/list/codex/codex-home.js');
 const { CodexSessionSynchronizer } = await import('@/modules/providers/list/codex/codex-session-synchronizer.provider.js');
@@ -94,6 +95,47 @@ it('keeps two Codex logins separate and lists the second chat once, pinned acros
   assert.equal(fs.readFileSync(path.join(primary, 'auth.json'), 'utf8'), original);
 });
 
+it('keeps two concurrent chats of one writer on their own subscriptions through resume and dequeue', async () => {
+  const actor = member('parallel-chats');
+  const primary = userConfigDir(actor, '.codex');
+  login(primary, 'personal');
+  const workId = await createSubscription(actor);
+  const work = codexCredentialHome(actor, workId);
+  login(work, 'work');
+  const turn = { actor, provider: 'codex' };
+  const chats = [
+    { sessionId: '22222222-2222-4222-8222-222222222222', id: `p${actor}-codex`, home: primary },
+    { sessionId: '33333333-3333-4333-8333-333333333333', id: workId, home: work },
+  ];
+  const resumed = await Promise.all(chats.map(async ({ sessionId, id, home }) => {
+    const credential = admitCredentialTurn({ ...turn, sessionId: null, requestedCredentialId: id });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(api.runEnv(actor, 'codex', { credential, sessionId }).CODEX_HOME, home);
+    assert.equal(pinTurnCredential({ sessionId, credential }), id);
+    return admitCredentialTurn({ ...turn, sessionId });
+  }));
+  assert.equal((await call(actor, 'PUT', '/api/credential-defaults/codex', { credentialId: workId })).status, 200);
+  assert.equal(api.runEnv(actor, 'codex').CODEX_HOME, work);
+  const { queryCodex } = await import('@/openai-codex.js');
+  for (const [index, { sessionId, id, home }] of chats.entries()) {
+    const admitted = resumed[index];
+    const credential = admitCredentialTurn({ ...turn, sessionId, admitted });
+    assert.equal(credential, admitted);
+    assert.equal(credential.credentialId, id);
+    assert.equal(api.runEnv(actor, 'codex', { sessionId, credential }).CODEX_HOME, home);
+    const other = resumed[1 - index];
+    const options = { sessionId, [CREDENTIAL_HANDLE]: other };
+    const refusal = { code: 'CREDENTIAL_PIN_MISMATCH', statusCode: 409 };
+    assert.throws(() => api.runEnv(actor, 'codex', { sessionId, credential: other }), refusal);
+    assert.throws(() => admitCredentialTurn({ ...turn, sessionId, admitted: other }), refusal);
+    assert.throws(() => carriedCredentialHandle(options, actor), refusal);
+    assert.throws(() => turnCredentialHandle({ [CREDENTIAL_HANDLE]: other }, actor, 'codex', sessionId), refusal);
+    await assert.rejects(queryCodex('ping', options, { userId: actor, send: () => {} }), refusal);
+    assert.equal(api.runEnv(actor, 'codex', { sessionId }).CODEX_HOME, home);
+  }
+  assert.deepEqual(chargedHomes, []);
+});
+
 it('shares the subscription by name only, revokes it independently and never exposes tokens', async () => {
   const owner = member('grantor');
   const grantee = member('recipient');
@@ -145,7 +187,6 @@ it('reports a Codex usage limit without retrying on the linked primary subscript
   const extra = codexCredentialHome(owner, id);
   login(extra, 'exhausted');
   const credential = admitCredentialTurn({ actor: owner, provider: 'codex', requestedCredentialId: id });
-  const { CREDENTIAL_HANDLE } = await import('@/services/isolation/credential-choice.js');
   const { writeCodexTransport } = await import('@/modules/providers/list/codex/codex-transport.service.js');
   const { queryCodex } = await import('@/openai-codex.js');
   process.env.CODEX_PATH = createCodexMachineFixture(path.join(api.sandbox, 'machine')).launcher;

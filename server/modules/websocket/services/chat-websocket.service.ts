@@ -4166,8 +4166,6 @@ export function handleChatConnection(
         const senderUserId = toNumericUserId(presenceUserId);
         sendRawToThisSocket(await handleSessionSteerWithImages(data, {
           senderUserId,
-          interactive: mentionOriginForPrincipal(request.user) !== null,
-          sessionOwner: (sessionId) => databaseModule.participantsDb.resolveStrictSpawnOwnerUserId(sessionId),
           isWritable: (sessionId, userId) => Boolean(sessionId) && isSessionWritableByUser(sessionId, userId),
           getSessionProvider: (sessionId) => {
             const provider = databaseModule.sessionsDb.getSessionById(sessionId)?.provider;

@@ -111,7 +111,7 @@ function useReplyWait(latest: MutableRefObject<Args>, start: WaitStart, optOut: 
     // Its first copy may still arrive and run; a wait would send the same words under a new id.
     const mayWait = clientMsgId && !wasResent(clientMsgId) && frame && isWorthWaiting(frame, now.userId) && mayLeaveAlone(text, now, optOut.current);
     const isWaiting = mayWait && start({ input: text, images: content.images, files: content.files,
-      refusedId: clientMsgId, after: frame, provenOnly: (frame as BusyFrame).peerRelayTurn === true });
+      refusedId: clientMsgId, after: frame, isPeerReply: (frame as BusyFrame).peerRelayTurn === true });
     return isWaiting ? 'waiting' : true;
   }, [latest, optOut, start]);
   return { waitForReply, restoreRejectedSend };

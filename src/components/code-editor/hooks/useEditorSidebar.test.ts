@@ -54,6 +54,16 @@ describe('useEditorSidebar session binding', () => {
   });
 });
 
+describe('useEditorSidebar resizing', () => {
+  it('keeps the pointer away from preview frames only while dragging', () => {
+    const { result } = setup('s1');
+    act(() => result.current.handleResizeStart({ preventDefault: () => undefined } as never));
+    expect(document.body.style.pointerEvents).toBe('none');
+    act(() => { document.dispatchEvent(new MouseEvent('mouseup')); });
+    expect(document.body.style.pointerEvents).toBe('');
+  });
+});
+
 describe('useEditorSidebar file opened outside any session (Files view)', () => {
   const setupFiles = () =>
     renderHook(

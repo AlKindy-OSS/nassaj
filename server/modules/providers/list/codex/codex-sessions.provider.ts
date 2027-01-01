@@ -1468,7 +1468,8 @@ export class CodexSessionsProvider implements IProviderSessions {
     // Tool results are carried on their tool-use row. Keeping them as independent
     // pagination rows made `total`, `offset`, and the rendered page describe three
     // different lists. One display list now owns all three values.
-    const displayRows = normalized.filter((msg) => msg.kind !== 'tool_result');
+    const visible = normalized.filter((msg) => msg.kind !== 'tool_result');
+    const displayRows = options.recoverSteers?.(visible) ?? visible;
     const total = displayRows.length;
     const normalizedOffset = Math.max(0, offset);
     const normalizedLimit = limit === null ? null : Math.max(0, limit);

@@ -7,6 +7,7 @@
 
 // eslint-disable-next-line boundaries/dependencies -- ADR-280: the one reading of Codex's sandbox and approval values, a pure leaf.
 import { codexEffectivePermissionMode } from '@/modules/providers/list/codex/codex-launch-config.js';
+import { mayBeSteer } from '@/modules/session-steer/index.js';
 import { scanJsonlAfterProof, scanJsonlForProofFrom, transcriptByteSize } from '@/modules/workflow-supervisor/index.js';
 
 import { createHarnessReachabilityProbe } from '../peer-harness-probe.js';
@@ -18,7 +19,7 @@ import type { RelayAdapter, RelayFinalAnswer } from '../relay-adapters.js';
 export type CodexAdapterSeams = {
   steer?: (sessionId: string) => PeerSteerTarget | null;
   isLive: (sessionId: string) => boolean;
-  abort: (sessionId: string) => Promise<unknown> | unknown;
+  abort: (sessionId: string, turnKey?: string) => Promise<unknown> | unknown;
   isUnsupportedPath: () => boolean;
   /** The machine Codex release (probed with `--version`), or `reachable` itself in tests. */
   resolveBinary?: () => string;
@@ -63,13 +64,15 @@ function lastSettings(jsonlPath: string): CodexSettings | null {
   return settings;
 }
 
-/** The text of a recorded message of `role`, or null when the line is not one. */
-function messageText(line: unknown, role: 'user' | 'assistant'): string | null {
+/** The text parts of a recorded message of `role`, or null when the line is not one. */
+function messageParts(line: unknown, role: 'user' | 'assistant'): string[] | null {
   const payload = payloadOf(line, 'response_item');
   if (payload?.type !== 'message' || payload.role !== role || !Array.isArray(payload.content)) return null;
   const texts = (payload.content as Array<{ text?: unknown } | null>).map((part) => part?.text);
-  return texts.filter((text): text is string => typeof text === 'string').join('\n');
+  return texts.filter((text): text is string => typeof text === 'string');
 }
+
+const messageText = (line: unknown, role: 'user' | 'assistant'): string | null => messageParts(line, role)?.join('\n') ?? null;
 
 const isProof = (line: unknown, ref: string): boolean => isAttributeId(ref) && readPeerWrapperRef(messageText(line, 'user')) === ref;
 
@@ -80,6 +83,7 @@ const isProof = (line: unknown, ref: string): boolean => isAttributeId(ref) && r
 export function readCodexFinalAnswer(jsonlPath: string, fromOffset: number | null, ref: string): RelayFinalAnswer {
   let text: string | null = null;
   let finished = false;
+  let personJoined = false;
   scanJsonlAfterProof(jsonlPath, fromOffset, (line) => isProof(line, ref), (line) => {
     const event = payloadOf(line, 'event_msg');
     if (event?.type === 'task_started' || event?.type === 'turn_aborted') return true;
@@ -88,10 +92,15 @@ export function readCodexFinalAnswer(jsonlPath: string, fromOffset: number | nul
       if (typeof event.last_agent_message === 'string') text = event.last_agent_message;
       return true;
     }
+    // B-2323: a second relay input in this very turn also proves a person joined.
+    // After a restart the rollout may retain that input without the member's own frame.
+    const parts = messageParts(line, 'user');
+    const joinedRef = parts && readPeerWrapperRef(parts.join('\n'));
+    personJoined ||= !!parts?.some(mayBeSteer) || (joinedRef !== null && joinedRef !== ref);
     text = messageText(line, 'assistant') || text;
     return false;
   });
-  return { text, finished };
+  return { text, finished, personJoined };
 }
 
 /** Codex: woken when idle, its record is the rollout, and its final answer goes back when it did not reply. */

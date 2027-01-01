@@ -241,6 +241,16 @@ export class HistoryReadLease {
   stringify(value: unknown): string {
     this.reserveDto(value); this.check(true); return JSON.stringify(value);
   }
+  private comparisonsPerDbRow(): number {
+    return Math.max(1, 4 * (this.counts.normalizedRows ?? 0));
+  }
+  /** Reserve matching work before attribution, including DB rows already read to find missing steers. */
+  chargeNormalizedRows(count: number): void {
+    const previous = this.comparisonsPerDbRow();
+    this.charge('normalizedRows', count, this.limits.records);
+    const additional = this.comparisonsPerDbRow() - previous;
+    this.charge('comparisons', additional * (this.counts.dbRows ?? 0));
+  }
   /** Probe scalar sizes inside the same SQLite read snapshot before materializing rows. */
   queryRows<T>(db: Database.Database, sql: string, parameters: readonly unknown[]): T[] {
     this.check();
@@ -255,7 +265,7 @@ export class HistoryReadLease {
       const probe = db.prepare(`SELECT ${fields.join(',')} FROM (${sql.replace(/;\s*$/u, '')})`);
       for (const sizes of probe.iterate(...parameters)) {
         this.charge('dbRows', 1);
-        this.charge('comparisons', Math.max(1, 4 * (this.counts.normalizedRows ?? 0)));
+        this.charge('comparisons', this.comparisonsPerDbRow());
         let bytes = 0;
         for (const value of Object.values(sizes as Record<string, unknown>)) {
           const size = Number(value ?? 0);

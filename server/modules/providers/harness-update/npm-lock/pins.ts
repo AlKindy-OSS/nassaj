@@ -32,6 +32,15 @@ export interface NpmLockInstallSource {
   binRel: string;
   /** Reviewed pins, oldest first; the LAST is the install/update target. */
   reviewedPins: readonly string[];
+  /** B-2316: exact former installation, for launch and rollback only. */
+  previousTree?: Readonly<{
+    version: string;
+    platform: string;
+    entrySha256: string;
+    lockfileSha256: string;
+    lockBytes: number;
+    treeSha256: string;
+  }>;
   /** Directory holding one `<version>/` dir per reviewed pin. */
   lockRoot: () => string;
   /** Install root under the operator home. */
@@ -85,7 +94,15 @@ export const DSH_NPM_LOCK_SOURCE: NpmLockInstallSource = Object.freeze({
   harness: 'dsh',
   pkg: '@deepseek-ai/dsh',
   binRel: 'node_modules/@deepseek-ai/dsh/lib/bin.js',
-  // Reviewed 2026-11-07 (T-2086 S0/S4): 725 lock entries, 69 454 files.
+  // B-2316: 667 lock entries, 28 515 files. The executable is unchanged.
+  previousTree: Object.freeze({
+    version: '0.2.2-rc.1',
+    platform: 'linux-x64',
+    entrySha256: 'b6640801a5a65aae9f53ca21bcce3b2ea28bd9e9554c939c1ff7c4448d91fa18',
+    lockfileSha256: 'da31a9ca9a965bf6540dc4b526baff846487b4ebe2d42412d67ba03e648ab0d0',
+    lockBytes: 434269,
+    treeSha256: '950c7a195aeadbe2ac6d0be50432cc5d8a4569d2ec567abffab10a7dd9ba8c0b',
+  }),
   reviewedPins: Object.freeze(['0.2.2-rc.1']),
   lockRoot: () => path.join(findAppRoot(getModuleDir(import.meta.url)), 'server', 'harness-locks', 'dsh'),
   installRoot: (home: string) => path.join(home, '.local', 'share', 'dsh'),

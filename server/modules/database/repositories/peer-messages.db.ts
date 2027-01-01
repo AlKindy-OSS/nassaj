@@ -24,7 +24,7 @@ export const PEER_PARKED_CLOSED_CAUSE = 'parked_session_closed';
 export const PEER_UNCONFIRMED_CAUSE = 'delivery_unconfirmed';
 /** Every cause that means "parked until a human turn in the target releases it". */
 const PEER_PARKED_CAUSES = [PEER_PARKED_CAUSE, PEER_PARKED_CLOSED_CAUSE] as const;
-/** Cause of a row a human's turn released from a park: it never joins that turn (qa H1). */
+/** A human turn released this row from a park. It may join that turn if the live gates allow it. */
 export const PEER_RELEASED_CAUSE = 'released_by_human';
 /** `next_attempt_at` of a parked row: never due, so no pass claims it until it is released. */
 export const PEER_PARKED_UNTIL = Number.MAX_SAFE_INTEGER;
@@ -102,13 +102,23 @@ const INSERT_COLUMNS = `INSERT INTO peer_messages (id, ref_token, chain_id, from
   from_agent_id, from_mode, to_user_id, to_session_id, project_id, body, body_sha256, body_bytes, summary, hop,
   parent_id, notify_when_idle, state, cause, created_at, updated_at, run_user_id)`;
 
-// Both lanes see the same due head per target. A parked predecessor never hides a reply.
-const DUE_HEADS = `WHERE p.state IN ('queued', 'deferred_quota') AND COALESCE(p.next_attempt_at, 0) <= ?
-  AND NOT EXISTS (SELECT 1 FROM peer_messages d WHERE d.to_session_id = p.to_session_id AND d.state = 'delivering')
-  AND p.id = (SELECT q.id FROM peer_messages q WHERE q.to_session_id = p.to_session_id
-    AND q.state IN ('queued', 'deferred_quota') AND COALESCE(q.cause, '') NOT IN ${PARKED_IN}
-    ORDER BY q.created_at ASC, q.id ASC LIMIT 1)
-  ORDER BY p.created_at ASC, p.id ASC`;
+const DUE_ROW = `p.state IN ('queued', 'deferred_quota') AND COALESCE(p.next_attempt_at, 0) <= ?
+  AND COALESCE(p.cause, '') NOT IN ${PARKED_IN}`;
+
+// B-2333: a delay or park blocks only this chain in this target. The predecessor lookup
+// uses the session/state/created_at index. In-flight rows have a separate wake guard.
+const DUE_CHAIN_HEAD = `${DUE_ROW} AND NOT EXISTS (
+  SELECT 1 FROM peer_messages q WHERE q.to_session_id = p.to_session_id
+    AND q.state IN ('queued', 'deferred_quota') AND q.chain_id = p.chain_id
+    AND (q.created_at, q.id) < (p.created_at, p.id))`;
+
+// Rank only the eligible ids once per pass, keeping one reservation per target in either lane.
+const DUE_HEADS = `WHERE p.id IN (SELECT id FROM (
+  SELECT p.id, ROW_NUMBER() OVER (PARTITION BY p.to_session_id ORDER BY p.created_at, p.id) AS position
+  FROM peer_messages p WHERE ${DUE_CHAIN_HEAD}) WHERE position = 1)`;
+
+const ACTIVE_WAKE = `w.state = 'delivering' AND w.delivery_path = 'resume'
+  AND COALESCE(w.cause, '') <> '${PEER_UNCONFIRMED_CAUSE}'`;
 
 const insertValues = (row: NewPeerMessage): unknown[] => [
   row.id, row.ref_token, row.chain_id, row.from_user_id, row.from_session_id, row.from_agent_id, row.from_mode,
@@ -167,22 +177,31 @@ export const peerMessagesDb = {
 
   /**
    * Deliverable rows, oldest first, exactly one per target session (ties broken by id):
-   * the target's oldest row that is not held, so a held row never hides a later reply.
+   * the target's oldest due chain head, even when another chain is waiting.
    */
   listDeliverable(nowMs: number, limit: number): PeerMessageRow[] {
-    return getConnection().prepare(`SELECT ${COLUMNS} FROM peer_messages p ${DUE_HEADS} LIMIT ?`)
+    return getConnection().prepare(`SELECT ${COLUMNS} FROM peer_messages p ${DUE_HEADS}
+      AND NOT EXISTS (SELECT 1 FROM peer_messages d WHERE d.to_session_id = p.to_session_id AND d.state = 'delivering')
+      ORDER BY p.created_at, p.id LIMIT ?`)
       .all(nowMs, limit) as PeerMessageRow[];
   },
 
-  /** Only live, steerable targets count toward the limit. Read message bodies only for those selected. */
-  listSteerable(nowMs: number, limit: number, eligible: (id: string, sessionId: string, provider: string) => boolean): PeerMessageRow[] {
+  /** A live-only head may share one resume only when the caller proves that exact wake. */
+  listSteerable(nowMs: number, limit: number,
+    eligible: (id: string, sessionId: string, provider: string, wakeId: string | null) => boolean): PeerMessageRow[] {
     const db = getConnection();
-    const heads = db.prepare(`SELECT p.id, p.to_session_id, s.provider FROM peer_messages p
-      JOIN sessions s ON s.session_id = p.to_session_id ${DUE_HEADS}`);
+    const heads = db.prepare(`SELECT p.id, p.to_session_id, s.provider, w.id AS wakeId FROM peer_messages p
+      JOIN sessions s ON s.session_id = p.to_session_id
+      LEFT JOIN peer_messages w ON w.to_session_id = p.to_session_id AND ${ACTIVE_WAKE}
+      ${DUE_HEADS} AND NOT EXISTS (SELECT 1 FROM peer_messages d WHERE d.to_session_id = p.to_session_id
+        AND d.state = 'delivering' AND d.id IS NOT w.id)
+      ORDER BY p.created_at, p.id`);
     const ids: string[] = [];
     for (const item of heads.iterate(nowMs)) {
-      const { id, to_session_id: sessionId, provider } = item as { id: string; to_session_id: string; provider: string };
-      if (eligible(id, sessionId, provider)) ids.push(id);
+      const { id, to_session_id: sessionId, provider, wakeId } = item as {
+        id: string; to_session_id: string; provider: string; wakeId: string | null;
+      };
+      if (eligible(id, sessionId, provider, wakeId)) ids.push(id);
       if (ids.length >= limit) break;
     }
     if (!ids.length) return [];
@@ -190,21 +209,24 @@ export const peerMessagesDb = {
       ORDER BY created_at, id`).all(JSON.stringify(ids)) as PeerMessageRow[];
   },
 
-  /** The target's oldest due row that `runUserId` pays for, whatever waits before it; undefined when none. */
+  /** The target's oldest due chain head paid for by `runUserId`, preserving order even across payers. */
   oldestDuePaidBy(toSessionId: string, runUserId: number, nowMs: number): PeerMessageRow | undefined {
-    return getConnection().prepare(`SELECT ${COLUMNS} FROM peer_messages WHERE to_session_id = ? AND run_user_id = ?
-      AND state IN ('queued', 'deferred_quota') AND COALESCE(cause, '') NOT IN ${PARKED_IN} AND COALESCE(next_attempt_at, 0) <= ?
+    return getConnection().prepare(`SELECT ${COLUMNS} FROM peer_messages p WHERE p.to_session_id = ? AND p.run_user_id = ?
+      AND ${DUE_CHAIN_HEAD}
       ORDER BY created_at ASC, id ASC LIMIT 1`).get(toSessionId, runUserId, nowMs) as PeerMessageRow | undefined;
   },
 
   /**
    * A waiting row the gate left unclaimed (target busy, not steerable, harness not
    * reachable) is not due again before `nextAttemptAt`, so other targets are reached
-   * (qa M1). Its state, cause and attempts stay as they were; false when it moved on.
+   * (qa M1). Refresh a transient wait reason without displacing a special cause or
+   * an intervening delay. No attempt is spent. False when no longer due.
    */
-  defer(id: string, nextAttemptAt: number, nowMs: number): boolean {
-    return getConnection().prepare(`UPDATE peer_messages SET next_attempt_at = ?, updated_at = ?
-      WHERE id = ? AND state IN ('queued', 'deferred_quota')`).run(nextAttemptAt, nowMs, id).changes === 1;
+  defer(id: string, nextAttemptAt: number, nowMs: number, cause?: string): boolean {
+    return getConnection().prepare(`UPDATE peer_messages AS p SET next_attempt_at = ?, updated_at = ?,
+      cause = CASE WHEN cause IS NULL OR cause IN ('${PEER_RELEASED_CAUSE}', 'repaired_requeue') OR cause GLOB 'wait_*'
+        THEN COALESCE(?, cause) ELSE cause END
+      WHERE p.id = ? AND ${DUE_ROW}`).run(nextAttemptAt, nowMs, cause ?? null, id, nowMs).changes === 1;
   },
 
   /**
@@ -228,13 +250,18 @@ export const peerMessagesDb = {
    * reads only what follows); true only for the one caller whose CAS won.
    */
   claim(id: string, nowMs: number, proofScanOffset: number | null, path: PeerDeliveryPath = 'resume',
-    resumeDeadline: number | null = null): boolean {
-    // A row parked (or re-timed) after it was listed is not due: the claim fails (T-2208 qa M1).
-    return getConnection().prepare(`UPDATE peer_messages SET state = 'delivering', attempts = attempts + 1,
+    resumeDeadline: number | null = null, wakeId: string | null = null): boolean {
+    if (wakeId !== null && path !== 'steer') return false;
+    // Recheck order and timing atomically after the dispatcher's final await.
+    return getConnection().prepare(`UPDATE peer_messages AS p SET state = 'delivering', attempts = attempts + 1,
+      cause = CASE WHEN cause GLOB 'wait_*' THEN NULL ELSE cause END,
       updated_at = ?, delivery_path = ?, proof_scan_offset = ?, next_attempt_at = ?
-      WHERE id = ? AND state IN ('queued', 'deferred_quota') AND COALESCE(next_attempt_at, 0) <= ?
-        AND NOT EXISTS (SELECT 1 FROM peer_messages d WHERE d.to_session_id = peer_messages.to_session_id AND d.state = 'delivering')`)
-      .run(nowMs, path, proofScanOffset, resumeDeadline, id, nowMs).changes === 1;
+      WHERE p.id = ? AND ${DUE_CHAIN_HEAD}
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM peer_messages w WHERE w.id = ?
+          AND w.to_session_id = p.to_session_id AND ${ACTIVE_WAKE}))
+        AND NOT EXISTS (SELECT 1 FROM peer_messages d WHERE d.to_session_id = p.to_session_id
+          AND d.state = 'delivering' AND d.id IS NOT ?)`)
+      .run(nowMs, path, proofScanOffset, resumeDeadline, id, nowMs, wakeId, wakeId, wakeId).changes === 1;
   },
 
   /**
@@ -289,8 +316,8 @@ export const peerMessagesDb = {
 
   /**
    * A member wrote in a stopped session (ADR-280 D2): its waiting rows that were not parked
-   * (replies, some timed to wake it at `wakeAt`) follow that turn: due now, and never joined
-   * to it (`released_by_human`). A row on a retry timer of its own keeps it. The count.
+   * (replies, some timed to wake it at `wakeAt`) are due now and may join that turn
+   * (`released_by_human`). A row on a retry timer of its own keeps it. The count.
    */
   releaseWaiting(sessionId: string, wakeAt: number, nowMs: number): number {
     return getConnection().prepare(`UPDATE peer_messages SET cause = ?, next_attempt_at = NULL, updated_at = ?

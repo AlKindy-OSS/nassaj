@@ -4,7 +4,7 @@
  * Pressed while a reply is still starting, or refused `session_busy` by a reply this page
  * did not know of (a peer wake-up, another member's), the text stays in the composer with a visible line
  * and goes out by itself exactly once: as a steer when the reply can take it (the server
- * then applies B-2239 and B-2270 as for any steer), or as a normal message when the reply
+ * then applies B-2239 as for any steer), or as a normal message when the reply
  * ends naturally first. Editing it, Cancel, Stop, a failed or stopped reply, another
  * conversation or account, a lost connection, and a member's reply that he turns out not to
  * be allowed to steer (B-2292) all end the wait and leave the text.
@@ -35,8 +35,8 @@ export type WaitingStart = Draft & {
   refusedId?: string;
   /** The log entry to read on from; default: the newest. */
   after?: unknown;
-  /** B-2270: a peer reply's end counts only when the server names it. */
-  provenOnly?: boolean;
+  /** B-2319: another session woke the reply that refused it. */
+  isPeerReply?: boolean;
 };
 
 type Waiting = Draft & PeerSubmit & {
@@ -48,7 +48,7 @@ type Waiting = Draft & PeerSubmit & {
   cursor: number;
   liveAt: number;
   endedAt: number;
-  provenOnly: boolean;
+  isPeerReply: boolean;
   tries: number;
   notBefore: number;
   /** The restored text has reached the screen; a store update can render once before it does. */
@@ -77,7 +77,7 @@ type Args = {
 };
 
 type LogFrame = Parameters<typeof isTurnEndingEvent>[0] & {
-  newSessionId?: string; clientMsgId?: string; steerTurnId?: string;
+  newSessionId?: string; clientMsgId?: string;
   aborted?: boolean; success?: boolean; exitCode?: number;
 };
 
@@ -95,7 +95,7 @@ function observeEntry(waiting: Waiting, seq: number, frame: LogFrame | null): vo
   if (!isTurnEndingEvent(frame)) return;
   const natural = frame.kind === 'complete' && !frame.aborted && !frame.notStarted
     && frame.success !== false && !frame.exitCode;
-  if (natural && (!waiting.provenOnly || frame.steerTurnId)) waiting.endedAt = seq;
+  if (natural) waiting.endedAt = seq;
   else waiting.cancelled = true;
 }
 
@@ -110,7 +110,6 @@ function observe(waiting: Waiting, { controlEvents, controlFrames }: SteerContex
   if (!status || status.seq <= Math.max(waiting.liveAt, waiting.endedAt)) return;
   const { isProcessing } = status.frame as { isProcessing?: unknown };
   if (isProcessing === true) waiting.liveAt = status.seq;
-  else if (isProcessing === false && waiting.provenOnly) waiting.cancelled = true;
   else if (isProcessing === false) waiting.endedAt = status.seq;
 }
 
@@ -150,7 +149,7 @@ const newestSeq = (log: ControlEventLogLike) => log.events.at(-1)?.seq ?? log.dr
 /** The wait as it starts; null when this message must not go out by itself. */
 function newWaiting(from: WaitingStart, args: Args, tries: number): Waiting | null {
   const { context, draftKey, sessionId, userId } = args;
-  const { input, images, files, firstSendId = null, after, provenOnly = false } = from;
+  const { input, images, files, firstSendId = null, after, isPeerReply = false } = from;
   if (!context?.connected || !draftKey || userId == null || (!sessionId && !firstSendId)
     || tries >= RETRY_PAUSES_MS.length) return null;
   const { controlEvents: log, controlFrames } = context;
@@ -158,7 +157,7 @@ function newWaiting(from: WaitingStart, args: Args, tries: number): Waiting | nu
   const cursor = seenAt ?? newestSeq(log);
   const statusSeq = (sessionId && controlFrames?.get(sessionId)?.seq) || 0;
   return {
-    input, images, files, firstSendId, provenOnly, tries, draftKey, sessionId, userId, epoch: context.epoch, cursor,
+    input, images, files, firstSendId, isPeerReply, tries, draftKey, sessionId, userId, epoch: context.epoch, cursor,
     liveAt: Math.max(cursor, statusSeq), endedAt: 0, notBefore: Date.now() + RETRY_PAUSES_MS[tries],
     clientMsgId: '', cancelled: false, dispatched: false, submitting: false, landed: false,
   };
@@ -180,10 +179,11 @@ function isElsewhere(waiting: Waiting, { context, draftKey, sessionId, userId }:
 
 /**
  * Another member's reply runs and this user may not steer it. A send already under way is the
- * server's to answer, and a relayed reply (B-2270) is waited out to its proven end.
+ * server's to answer. A reply another session woke runs on that sender's consent, which the owner of
+ * this conversation never needs in order to write after it: he waits it out (B-2319).
  */
 const isRefusedByStarter = (waiting: Waiting, { context }: Args): boolean =>
-  !waiting.submitting && !waiting.provenOnly && context?.memberSteer === 'refused';
+  !waiting.submitting && !waiting.isPeerReply && context?.memberSteer === 'refused';
 
 /** The first message of a new chat gave it its id: the wait moves with the draft. */
 function followNewChat(waiting: Waiting, draftKey: string | null): boolean {

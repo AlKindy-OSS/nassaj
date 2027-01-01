@@ -9,9 +9,11 @@ import { api, authenticatedFetch, fileContentUrl } from '../../../../utils/api';
 import { useFileChangeRevision } from '../../hooks/useFileChangeRevision';
 import type { CodeEditorFile } from '../../types/types';
 import { PreviewTooLargeError } from '../../utils/office/readBounded';
+import type { PreparedPage } from '../../utils/prepareHtmlPreview';
 import { getPreviewMimeType, isMissingFileResponse, type PreviewKind } from '../../utils/previewableFile';
 
 import CodeEditorBinaryFile from './CodeEditorBinaryFile';
+import HtmlPreviewFrame from './HtmlPreviewFrame';
 
 type CodeEditorMediaPreviewProps = {
   file: CodeEditorFile;
@@ -75,9 +77,9 @@ async function fetchProjectHtml(projectId: string, path: string, signal: AbortSi
   if (typeof content !== 'string') throw new PreviewError('failed');
   if (!content.trim()) throw new PreviewError('empty');
   signal.throwIfAborted();
-  const { prepareProjectHtml } = await import('../../utils/prepareProjectHtml');
-  signal.throwIfAborted();
-  return prepareProjectHtml(projectId, path, content, signal);
+  const { prepareHtmlPreview } = await import('../../utils/prepareHtmlPreview');
+  // No session: the page's own files come from the project copy as well.
+  return prepareHtmlPreview(content, { projectId, filePath: path }, signal);
 }
 
 /**
@@ -135,7 +137,7 @@ export default function CodeEditorMediaPreview({
   // CodeEditor keys this view to the original project, session and path.
   // Opting in here never replaces the session's editor document or save target.
   const [projectCopy, setProjectCopy] = useState(false);
-  const [html, setHtml] = useState<string | null>(null);
+  const [html, setHtml] = useState<PreparedPage | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<PreviewFailure | null>(kind === 'html' ? 'unavailable' : null);
   const [loading, setLoading] = useState(kind !== 'html');
@@ -307,7 +309,7 @@ export default function CodeEditorMediaPreview({
 
       {!loading && currentUrl && renderMedia()}
       {!loading && html && (
-        <iframe title={file.name} sandbox="" referrerPolicy="no-referrer" srcDoc={html} className="h-full w-full border-0 bg-card" />
+        <HtmlPreviewFrame page={html} title={file.name} />
       )}
 
       {!loading && !currentUrl && !html && (

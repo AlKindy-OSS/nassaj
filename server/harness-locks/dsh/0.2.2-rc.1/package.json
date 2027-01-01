@@ -4,5 +4,14 @@
   "version": "0.0.0",
   "dependencies": {
     "@deepseek-ai/dsh": "0.2.2-rc.1"
+  },
+  "overrides": {
+    "@modelcontextprotocol/client": "2.3.1",
+    "cross-spawn": "7.1.2",
+    "fflate": "0.8.3",
+    "js-yaml": "4.3.3",
+    "undici": "8.12.2",
+    "ws": "8.23.4",
+    "zod": "4.6.7"
   }
 }

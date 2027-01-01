@@ -230,6 +230,8 @@ export interface ChatMessage {
   noticeReason?: string;
   /** T-2113: notice tone; absent = neutral muted line. */
   noticeLevel?: 'warning' | 'error';
+  /** B-2322: the limit in USD a `peer_spend_limit` notice speaks of. */
+  spendLimitUsd?: number;
   /** T-2113: what a `session_writes_lost` notice says was not saved. */
   lostWrites?: string[];
   /** T-2113: ISO end of the Claude sign-in on a `credential_expiring` notice. */

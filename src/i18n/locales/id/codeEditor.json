@@ -23,7 +23,23 @@
     "close": "Tutup",
     "previewMarkdown": "Pratinjau markdown",
     "editMarkdown": "Ubah markdown",
-    "previewHtml": "Buka pratinjau HTML di tab baru"
+    "previewHtml": "Pratinjau halaman",
+    "editHtml": "Tampilkan sumber halaman",
+    "openHtmlInNewTab": "Buka halaman di tab baru"
+  },
+  "htmlPreview": {
+    "frameTitle": "Pratinjau {{fileName}}",
+    "reload": "Tampilkan halaman lagi",
+    "showSource": "Tampilkan sumber",
+    "tooLarge": "Halaman ini terlalu besar untuk dipratinjau.",
+    "failed": "Tidak dapat menampilkan pratinjau halaman ini.",
+    "empty": "Halaman ini kosong.",
+    "leftPage": "Halaman beralih dari pratinjaunya.",
+    "incomplete": "Sebagian berkas halaman tidak ditampilkan karena terlalu banyak atau terlalu besar.",
+    "linkPrompt": "Halaman ingin membuka alamat ini:",
+    "unsupportedLink": "Tautan ke berkas proyek lain tidak terbuka di pratinjau.",
+    "openLink": "Buka",
+    "dismiss": "Sembunyikan"
   },
   "filePreview": {
     "loading": "Memuat pratinjau...",

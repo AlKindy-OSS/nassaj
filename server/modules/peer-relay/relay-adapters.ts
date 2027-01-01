@@ -24,8 +24,11 @@ import { replyBlocker } from './peer-relay.service.js';
 import type { PeerSteerTarget } from './peer-steer.js';
 import type { PeerFrame } from './peer-wire.js';
 
-/** What a turn left in the session's record: its last text, and whether it ended by itself. */
-export type RelayFinalAnswer = { text: string | null; finished: boolean };
+/**
+ * What a turn left in the session's record: its last text, and whether it ended by itself.
+ * `personJoined`: a member wrote into that turn, so its text may be the answer to him (B-2319).
+ */
+export type RelayFinalAnswer = { text: string | null; finished: boolean; personJoined?: boolean };
 
 /**
  * Whether a member's own turns can open a conversation, and the record they continue: a transcript,
@@ -50,8 +53,8 @@ export type RelayAdapter = {
   /** Message type of the provider dispatch. */
   commandType: string;
   isLive: (sessionId: string) => boolean;
-  /** Hard stop of the session's running turn. */
-  abort: (sessionId: string) => Promise<unknown> | unknown;
+  /** Hard stop of the session's running turn; with `turnKey` (its clientMsgId), of that turn only where the harness can tell. */
+  abort: (sessionId: string, turnKey?: string) => Promise<unknown> | unknown;
   steer: ((sessionId: string) => PeerSteerTarget | null) | null;
   /** How a live delivery is proven, including when the original run is gone at boot. */
   steerProof?: PeerSteerTarget['deliveryProof'];

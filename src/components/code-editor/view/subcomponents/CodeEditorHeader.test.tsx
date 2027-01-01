@@ -10,23 +10,31 @@ vi.mock('../../../document-sharing/DocumentShareButton', () => ({ default: () =>
 import CodeEditorHeader from './CodeEditorHeader';
 
 const labels = {
-  showingChanges: 'changes', editMarkdown: 'edit', previewMarkdown: 'preview',
-  previewHtml: 'html', settings: 'settings', download: 'Download', save: 'Save',
+  showingChanges: 'changes', showSource: 'source', showPreview: 'preview',
+  openInNewTab: 'tab', settings: 'settings', download: 'Download', save: 'Save',
   saving: 'Saving', saved: 'Saved', fullscreen: 'fs', exitFullscreen: 'xfs', close: 'close',
 };
 const noop = () => {};
-const renderHeader = (readOnly: boolean) =>
+const renderHeader = (readOnly: boolean, previewActive = false) =>
   render(
     <CodeEditorHeader
       file={{ name: 'a.ts', path: '/p/a.ts' } as never}
-      isSidebar={false} isFullscreen={false} isMarkdownFile={false} isHtmlPreviewFile={false}
-      markdownPreview={false} readOnly={readOnly} saving={false} saveSuccess={false}
-      onToggleMarkdownPreview={noop} onOpenHtmlPreview={noop} onOpenSettings={noop}
+      isSidebar={false} isFullscreen={false} hasPreview={previewActive}
+      previewActive={previewActive} readOnly={readOnly} saving={false} saveSuccess={false}
+      onTogglePreview={noop} onOpenSettings={noop}
       onDownload={noop} onSave={noop} onToggleFullscreen={noop} onClose={noop} labels={labels}
     />,
   );
 
 afterEach(cleanup);
+
+describe('CodeEditorHeader preview toggle', () => {
+  it('names the next view and carries no pressed state beside the changing name', () => {
+    renderHeader(false, true);
+    const toggle = screen.getByRole('button', { name: 'source' });
+    expect(toggle.hasAttribute('aria-pressed')).toBe(false);
+  });
+});
 
 describe('CodeEditorHeader read-only snapshot (B-2062)', () => {
   it('keeps Download and hides Save when readOnly', () => {

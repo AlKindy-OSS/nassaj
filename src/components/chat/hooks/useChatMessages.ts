@@ -663,6 +663,7 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
             ...(msg.noticeCode ? { noticeCode: msg.noticeCode } : {}),
             ...(msg.noticeReason ? { noticeReason: msg.noticeReason } : {}),
             ...(msg.noticeLevel ? { noticeLevel: msg.noticeLevel } : {}),
+            ...(typeof msg.spendLimitUsd === 'number' ? { spendLimitUsd: msg.spendLimitUsd } : {}),
             ...(Array.isArray(msg.lostWrites) ? { lostWrites: msg.lostWrites } : {}),
             ...(msg.credentialExpiresAt ? { credentialExpiresAt: msg.credentialExpiresAt } : {}),
             ...(msg.audienceUserId !== undefined ? { audienceUserId: msg.audienceUserId } : {}),

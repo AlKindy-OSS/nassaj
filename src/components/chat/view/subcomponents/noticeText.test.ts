@@ -92,3 +92,9 @@ describe('noticeText: a shared writer\'s turn saved to a private copy (ADR-269)'
     expect(ar.chatNotice.sharedWriteLinkReplaced).toMatch(/لم يُحذف/);
   });
 });
+
+it('translates a peer time limit only for the known reason (B-2321)', () => {
+  const notice = { noticeCode: 'peer_time_limit', content: 'server text' };
+  expect(noticeText({ ...notice, noticeReason: 'wall_clock_cap' }, t)).toBe('t:chatNotice.peerTimeLimit');
+  expect(noticeText({ ...notice, noticeReason: 'other' }, t)).toBe(notice.content);
+});

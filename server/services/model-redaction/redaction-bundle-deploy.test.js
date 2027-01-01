@@ -2,8 +2,7 @@
  * T-2147 (ADR-236 Addendum U3, U6 tests 4–11 and the qa round 1/2 conditions): the server deploys,
  * verifies, restores and retains the Claude redaction bundle, and puts the rendered pair into the
  * managed and member tiers only when the directory was verified in that call.
- * Every home, data root and source copy is a temp dir; the isolated runner's NASSAJ_HARNESS_DATA_HOME
- * is the case root, so even the defaults never reach a real data dir.
+ * The fixture owns both default homes even when the invoking shell supplies neither override.
  */
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -11,7 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { after, afterEach, describe, it } from 'node:test';
+import { after, afterEach, before, describe, it } from 'node:test';
 
 import { applyOperatorPolicy, syncManagedSettingsFile } from '../isolation/claude-managed-settings.js';
 
@@ -32,7 +31,21 @@ import { CORE_BUNDLE_DIR_WORD, REDACTION_TAG, renderEntry, withRedactionEntries 
 const repo = path.resolve(import.meta.dirname, '..', '..', '..');
 const SRC = path.join(repo, 'server/assets/claude-hooks/model-secret-redact');
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 't2147-deploy-')));
+const fixtureHome = path.join(root, 'default-home');
+const fixtureDataHome = path.join(root, 'default-data');
+const fixtureBundleRoot = path.join(fixtureDataHome, '.local', 'share', 'nassaj', 'model-secret-redact');
+const previousHomes = { HOME: process.env.HOME, NASSAJ_HARNESS_DATA_HOME: process.env.NASSAJ_HARNESS_DATA_HOME };
+before(() => {
+  fs.mkdirSync(fixtureHome);
+  fs.mkdirSync(fixtureDataHome);
+  process.env.HOME = fixtureHome;
+  process.env.NASSAJ_HARNESS_DATA_HOME = fixtureDataHome;
+});
 after(() => {
+  for (const [key, value] of Object.entries(previousHomes)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   spawnSync('chmod', ['-R', 'u+w', root]);
   fs.rmSync(root, { recursive: true, force: true });
 });
@@ -92,8 +105,9 @@ describe('T-2147 deploy: location, seal, verify-only on a second call', () => {
   });
 
   it('the default root is nassajDataDir() under NASSAJ_HARNESS_DATA_HOME (qa ع3), never the account home', () => {
-    assert.ok(process.env.NASSAJ_HARNESS_DATA_HOME, 'the isolated runner sets it');
-    assert.equal(redactionBundleRoot(), path.join(process.env.NASSAJ_HARNESS_DATA_HOME, '.local', 'share', 'nassaj', 'model-secret-redact'));
+    assert.equal(os.homedir(), fixtureHome);
+    assert.equal(process.env.NASSAJ_HARNESS_DATA_HOME, fixtureDataHome);
+    assert.equal(redactionBundleRoot(), fixtureBundleRoot);
   });
 });
 
@@ -156,6 +170,7 @@ describe('T-2147 test 4: a changed or removed deployed file is restored; agent w
 
   it('the write guard denies agent writes under the deployed root (data home and the guard\'s own location)', () => {
     const dataRoot = redactionBundleRoot();
+    assert.equal(dataRoot, fixtureBundleRoot, 'never deploy outside this fixture');
     const result = ensureRedactionBundle({ root: dataRoot, sourceDir: SRC, logger: quiet });
     const other = [fresh('other-home')];
     for (const command of [`rm -rf ${result.dir}`, `mv ${dataRoot} /var/tmp/x`, `echo x > ${result.dir}/hook.js`]) {

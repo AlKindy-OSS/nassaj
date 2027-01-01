@@ -8,7 +8,7 @@ import { fileContentUrl } from '../../../utils/api';
 import CodeEditor from './CodeEditor';
 
 const { api, authenticatedFetch } = vi.hoisted(() => ({
-  api: { readFile: vi.fn(), saveFile: vi.fn() },
+  api: { readFile: vi.fn(), readFileBlob: vi.fn(), saveFile: vi.fn() },
   authenticatedFetch: vi.fn(),
 }));
 vi.mock('../../../utils/api', async importOriginal => ({
@@ -73,7 +73,7 @@ describe('opening a project copy when a chat file is missing', () => {
 
     const preview = await screen.findByTitle(html.name);
     expect(preview.tagName).toBe('IFRAME');
-    expect(preview.getAttribute('sandbox')).toBe('');
+    expect(preview.getAttribute('sandbox')).toBe('allow-scripts allow-forms');
     expect(preview.getAttribute('srcdoc')).toContain('<p>Project</p>');
     expect(screen.getByText('projectCopy.readOnly')).toBeTruthy();
     expect(api.readFile).toHaveBeenCalledTimes(2);
@@ -84,6 +84,49 @@ describe('opening a project copy when a chat file is missing', () => {
     fireEvent.keyDown(document, { key: 's', ctrlKey: true });
     fireEvent.keyDown(document, { key: 's', metaKey: true });
     expect(api.saveFile).not.toHaveBeenCalled();
+  });
+
+  it('renders the project page with its own styles and fonts, read without the session', async () => {
+    const source = '<link rel="stylesheet" href="portal.assets/css/page.css"><button>Go</button>';
+    api.readFile.mockResolvedValueOnce(missing()).mockResolvedValueOnce(Response.json({ content: source }));
+    api.readFileBlob.mockImplementation(async (_project: string, path: string) =>
+      new Response(path.endsWith('.css') ? '@font-face{src:url(../fonts/x.woff2)}' : 'FONT'));
+    render(<CodeEditor file={html} onClose={vi.fn()} isSidebar />);
+    const open = await screen.findByRole('button', projectCopy);
+    expect(api.readFileBlob).not.toHaveBeenCalled();
+    fireEvent.click(open);
+
+    const page = (await screen.findByTitle(html.name)).getAttribute('srcdoc');
+    expect(page).toContain(`url("data:font/woff2;base64,${btoa('FONT')}")`);
+    expect(page).toContain('<button>Go</button>');
+    expect(api.readFileBlob.mock.calls.map(([project, path, options]) => [project, path, options.sessionId ?? null])).toEqual([
+      ['p1', 'docs/previews/portal.assets/css/page.css', null],
+      ['p1', 'docs/previews/portal.assets/fonts/x.woff2', null],
+    ]);
+  });
+
+  it.each([
+    [() => Response.json({ content: '  ' }), 'projectCopy.empty'],
+    [() => Response.json({ code: 'file_too_large' }, { status: 413 }), 'projectCopy.tooLarge'],
+    [() => Response.json({ error: 'secret' }, { status: 428 }), 'projectCopy.denied'],
+    [missing, 'projectCopy.failed'],
+  ])('explains a project page it cannot show (%#)', async (respond, message) => {
+    api.readFile.mockResolvedValueOnce(missing()).mockResolvedValueOnce(respond());
+    api.readFileBlob.mockImplementation(async () => new Response(null, { status: 404 }));
+    render(<CodeEditor file={html} onClose={vi.fn()} isSidebar />);
+    fireEvent.click(await screen.findByRole('button', projectCopy));
+    expect((await screen.findByRole('alert')).textContent).toBe(message);
+    expect(screen.queryByTitle(html.name)).toBeNull();
+  });
+
+  it('stops reading the project page when the file closes', async () => {
+    api.readFile.mockResolvedValueOnce(missing()).mockResolvedValueOnce(Response.json({ content: '<img src="a.png">' }));
+    api.readFileBlob.mockImplementation(() => new Promise(() => undefined));
+    const { unmount } = render(<CodeEditor file={html} onClose={vi.fn()} isSidebar />);
+    fireEvent.click(await screen.findByRole('button', projectCopy));
+    await vi.waitFor(() => expect(api.readFileBlob).toHaveBeenCalledOnce());
+    unmount();
+    expect(api.readFileBlob.mock.calls[0][2].signal.aborted).toBe(true);
   });
 
   it('requests the project PDF without a session only after an explicit click', async () => {

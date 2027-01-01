@@ -61,20 +61,30 @@ function replyText(answer: RelayFinalAnswer, end: PeerTurnEnd): string {
  * Queues the automatic reply `row` is still owed, if any. The caller has proven the delivery
  * and has not settled the row yet. A refusal (permission, caps) is the relay's ordinary one.
  */
-export function sendAutoReply(adapters: RelayAdapters, row: PeerMessageRow, end: PeerTurnEnd): void {
+export function sendAutoReply(adapters: RelayAdapters, row: PeerMessageRow, end: PeerTurnEnd, personJoined = false): void {
   const adapter = adapterOfSession(adapters, row.to_session_id);
   const recordPath = recordPathOf(adapters, row.to_session_id);
   if (!adapter.finalAnswer || !recordPath || row.delivery_path !== 'resume' || !isUnanswered(row, automaticId(row))) return;
+  // The live controller can know about a member before the rollout has flushed the steer.
+  if (personJoined) { queueReadNotice(adapters, row); return; }
   const answer = adapter.finalAnswer(recordPath, scanStartOf(adapter, recordPath, row.proof_scan_offset), row.ref_token, row.to_session_id);
+  // B-2319: a member wrote into that turn, so what it ended with may be his answer, not the asker's.
+  if (answer.personJoined) { queueReadNotice(adapters, row); return; }
   sendAsTarget(adapters, row, automaticId(row), replyText(answer, end));
 }
 
 /** A witnessed question gets only a receipt at turn end. Its host's answer belongs to the member. */
 export function sendReadNotice(adapters: RelayAdapters, row: PeerMessageRow): void {
   const adapter = adapterOfSession(adapters, row.to_session_id);
-  if (row.delivery_path !== 'steer' || adapter.steerProof !== 'witnessed' || !isUnanswered(row, deliveryNoticeId(row.id))) return;
+  if (row.delivery_path === 'steer' && adapter.steerProof === 'witnessed') queueReadNotice(adapters, row);
+}
+
+/** The receipt itself, once: the turn read the message and nothing it wrote goes along. */
+function queueReadNotice(adapters: RelayAdapters, row: PeerMessageRow): void {
+  if (!isUnanswered(row, deliveryNoticeId(row.id))) return;
+  const { label } = adapterOfSession(adapters, row.to_session_id);
   sendAsTarget(adapters, row, deliveryNoticeId(row.id),
-    `That ${adapter.label} session read your message during its running turn and ended the turn without replying.`);
+    `That ${label} session read your message during its running turn and ended the turn without replying.`);
 }
 
 /**

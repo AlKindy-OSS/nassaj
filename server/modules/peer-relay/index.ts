@@ -21,10 +21,12 @@ export {
 } from './peer-spawn-policy.js';
 export type { PeerDeliveryTurn, PeerRunState, RelayMode } from './peer-run.js';
 export type { PeerSteerTarget } from './peer-steer.js';
+export { peerSpendLimitNotice } from './peer-spend-limit.js';
+export { stopTurn } from './peer-turn-stop.js';
 export { escapePeerWrapperTags, readPeerProofRef } from './peer-wire.js';
 export { codexModeCategory } from './adapters/codex.adapter.js';
 export { projectPeerDeliveryMarkers } from './peer-history.js';
-export { carryPeerStop, parkPeerRowsAfterHumanStop, releaseParkedPeerRowsForTurn } from './peer-park.js';
+export { carryPeerStop, holdPeerRowsAfterSpendLimit, parkPeerRowsAfterHumanStop, releaseParkedPeerRowsForTurn } from './peer-park.js';
 export { armCrossHarnessRelay, attachRelayToRun, isRelayOffered, relayAddressFor, relayServerForNativeRun } from './relay-run-attach.js';
 export type { RelayRunAttachment, RelayRunInput } from './relay-run-attach.js';
 export { openRelayProcess } from './relay-run-token.js';

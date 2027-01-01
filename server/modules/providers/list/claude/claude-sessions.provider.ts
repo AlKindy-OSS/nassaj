@@ -948,9 +948,10 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     }
 
     options.historyLease?.check();
-    const totalNormalized = normalized.length;
+    const displayRows = options.recoverSteers?.(normalized) ?? normalized;
+    const totalNormalized = displayRows.length;
     let total = 0;
-    for (const msg of normalized) {
+    for (const msg of displayRows) {
       if (msg.kind !== 'tool_result') {
         total += 1;
       }
@@ -958,8 +959,8 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     const normalizedOffset = Math.max(0, offset);
     const normalizedLimit = limit === null ? null : Math.max(0, limit);
     const messages = normalizedLimit === null
-      ? normalized
-      : normalized.slice(
+      ? displayRows
+      : displayRows.slice(
           Math.max(0, totalNormalized - normalizedOffset - normalizedLimit),
           Math.max(0, totalNormalized - normalizedOffset),
         );

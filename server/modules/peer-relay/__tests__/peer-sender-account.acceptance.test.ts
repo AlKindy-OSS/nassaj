@@ -260,7 +260,8 @@ test('H1: another member\'s waiting message does not hold back the turn starter\
   const [mine, later] = [queued(world.alice, world.a, world.c, 'from Alice'), queued(world.alice, world.a, world.c, 'from Alice again')];
   await dispatcher().tick();
   assert.deepEqual([row(mine).state, row(mine).delivery_path, turn.run.parentId], ['delivering', 'steer', mine]);
-  assert.deepEqual([row(waiting).state, row(waiting).cause, row(waiting).attempts, row(later).state], ['queued', null, 0, 'queued']);
+  assert.deepEqual([row(waiting).state, row(waiting).cause, row(waiting).attempts, row(later).state],
+    ['queued', 'wait_account', 0, 'queued']);
   recordTurn(world.c, `${row(mine).ref_token}`);
   turn.end();
   await drain();

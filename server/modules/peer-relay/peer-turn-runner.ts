@@ -17,6 +17,8 @@
  * dispatch, because there the wrapper would arrive as ordinary text.
  */
 
+import type { LLMProvider } from '@/shared/types.js';
+import { createNormalizedMessage } from '@/shared/utils.js';
 import type { PeerMessageRow } from '@/modules/database/index.js';
 import { availabilityRefusal } from '@/modules/harness-availability/index.js';
 
@@ -25,6 +27,8 @@ import { HARNESS_DISABLED_CODE, HARNESS_NOT_READY_ON_WINDOWS_CODE } from '../../
 import type { PeerTurnOutcome } from './peer-dispatcher.js';
 import { PEER_DELIVERY_TURN, type PeerDeliveryTurn } from './peer-run.js';
 import { peerTurnLimits } from './peer-turn-budget.js';
+import { armTurnCap } from './peer-turn-cap.js';
+import { stopTurn } from './peer-turn-stop.js';
 import type { RelayAdapter } from './relay-adapters.js';
 
 type ActiveUser = { id: number; role: string; authorization_generation: number; status?: string; is_active?: unknown };
@@ -43,7 +47,7 @@ export type PeerTurnRunnerDependencies<W extends TurnWriter> = {
   runOutsideWriterContext: <T>(fn: () => Promise<T>) => Promise<T>;
   /** Per harness: its message type, its unsupported path, and the hard stop of the wall-clock cap (qa م-6). */
   adapters: Readonly<Record<string, Pick<RelayAdapter, 'commandType' | 'isUnsupportedPath' | 'abort'>>>;
-  /** Wall-clock cap of one delivery turn in ms (NASSAJ_PEER_RELAY_TURN_MAX_MS, default 60 min). */
+  /** Wall-clock cap of one delivery turn in ms (NASSAJ_PEER_RELAY_TURN_MAX_MS, default 60 min); a person who joins lifts it (B-2322). */
   maxTurnMs?: number;
   env?: NodeJS.ProcessEnv;
 };
@@ -150,12 +154,22 @@ export function createPeerTurnRunner<W extends TurnWriter>(deps: PeerTurnRunnerD
     };
     let capped = false;
     const maxTurnMs = deps.maxTurnMs ?? peerTurnMaxMs(deps.env);
-    const cap = Number.isFinite(maxTurnMs)
-      ? setTimeout(() => { capped = true; void adapter.abort(row.to_session_id); }, maxTurnMs) : undefined;
-    cap?.unref?.();
     const data = deliveryData(row, turn, session.project_path, permissionMode);
+    let cancelStop = () => {};
+    const cancelCap = armTurnCap(maxTurnMs, turn.personGates, () => {
+      capped = true;
+      if (turn.consumed) {
+        try {
+          writer.send(createNormalizedMessage({ kind: 'notice', noticeCode: 'peer_time_limit', noticeReason: 'wall_clock_cap',
+            sessionId: row.to_session_id, provider: session.provider as LLMProvider,
+            content: 'This reply was started by another session and reached its time limit.' }));
+        } catch { /* A disconnected viewer must never prevent the stop. */ }
+      }
+      cancelStop = stopTurn({ id: row.id, sessionId: row.to_session_id,
+        stop: () => adapter.abort(row.to_session_id, data.options.clientMsgId) });
+    }, turn.onCapLifted);
     const refused = await underLease(deps, () => deps.dispatchProviderCommand(adapter.commandType, data, writer,
-      runUserId, principal)).finally(() => clearTimeout(cap));
+      runUserId, principal)).finally(() => { cancelCap(); cancelStop(); });
     if (refused) return notStarted('update_maintenance_active');
     const code = capped ? 'wall_clock_cap' : readCode(terminal);
     if (!turn.consumed) return notStarted(code ?? 'not_started', code !== null && PERMANENT_CODES.has(code));

@@ -14,23 +14,25 @@
  * the per-turn cap (ح-1, "live steer" in the ADR budget), and a wall-clock cap from
  * admission backs it up. A trip interrupts only a run a peer delivery woke; a
  * human-started run is never aborted by a row that joined it (qa H1): the trip only
- * ends the row's own accounting. Claude is judged at exit by transcript proof.
- * Codex App Server can prove a push during its turn (ADR-280 R2). A row a human's turn
- * released from a park never joins that turn (qa H1): it waits for a resume turn.
+ * ends the row's own accounting. A person who joined a peer-woken run lifts its time
+ * cap (B-2322), not its USD watch. Claude is judged by transcript proof, including during a joined resume.
+ * Codex App Server can prove a push during its turn (ADR-280 R2). Once released by an
+ * interactive turn, a parked row may join it under the ordinary admission checks (B-2333).
  */
 
 import { randomUUID } from 'node:crypto';
 
-import { PEER_RELEASED_CAUSE, type PeerMessageRow } from '@/modules/database/index.js';
+import type { PeerMessageRow } from '@/modules/database/index.js';
 import { isSteeringAllowedFor, type SteerRun } from '@/modules/session-steer/index.js';
 import type { ProofState } from '@/modules/workflow-supervisor/index.js';
 
 import { getPeerTurnBudgetUsd } from './peer-turn-budget.js';
+import { armTurnCap, closeToMessages } from './peer-turn-cap.js';
 import type { PeerRunState, PeerTurnResult } from './peer-run.js';
 
 /** The part of a run's T-1903 steer controller the relay uses. */
 export type PeerSteerController = Pick<SteerRun,
-  'starterUserId' | 'isClosed' | 'injectionArmed' | 'enqueue' | 'usage'>;
+  'starterUserId' | 'precheck' | 'injectionArmed' | 'enqueue' | 'usage' | 'confirmedPerson'>;
 
 /** Why a steered row's guard stopped its host run. */
 export type PeerSteerStopCode = 'budget_stop' | 'wall_clock_cap';
@@ -41,10 +43,10 @@ export type PeerSteerStopCode = 'budget_stop' | 'wall_clock_cap';
  */
 export type PeerSteerTarget = {
   peerRun: PeerRunState;
-  steer: PeerSteerController;
-  /** Stops exactly this run like the user's STOP and tells its viewers why. */
-  interrupt: (code: PeerSteerStopCode) => void;
-} & ({ deliveryProof?: 'transcript'; turnId?: never } | { deliveryProof: 'witnessed'; turnId: string });
+  /** Stops exactly this run like the user's STOP and tells its viewers why; `capUsd` is the row's spend cap. */
+  interrupt: (code: PeerSteerStopCode, capUsd: number) => void;
+} & ({ deliveryProof?: 'transcript'; turnId?: never; steer: PeerSteerController & Pick<SteerRun, 'witness'> }
+  | { deliveryProof: 'witnessed'; turnId: string; steer: PeerSteerController });
 
 export type PeerSteerSettlement = {
   /** A push witness is authoritative before the rollout is flushed. A lost acknowledgement is never a refusal. */
@@ -64,9 +66,9 @@ export function isPeerSteerEnabled(env: NodeJS.ProcessEnv = process.env): boolea
   return env.NASSAJ_PEER_RELAY_STEER !== '0';
 }
 
-/** A row with a target owner may be steered, unless a human's turn released it from a park (read from the row only). */
+/** Live steering needs a target owner. The dispatcher checks Stop and closure before this gate. */
 export function rowMaySteer(row: PeerMessageRow): boolean {
-  return row.to_user_id !== null && row.cause !== PEER_RELEASED_CAUSE;
+  return row.to_user_id !== null;
 }
 
 /** The row's sender may steer this run: its starter, or another member the starter consented to (ADR-235). */
@@ -81,7 +83,7 @@ function senderMaySteer(starterUserId: number | null, senderUserId: number): boo
 
 /**
  * The run takes this row now, whatever mode either session runs in (ADR-280 D1): a
- * relay-mode run whose relay hook is registered, with an armed, open input, whose
+ * relay-mode run whose relay hook is registered, with an armed input that still admits, whose
  * starter is the row's sender or consented to other members' steers. `onlyStarter`: the
  * member the row runs as; joining anyone else's turn would spend that member's account
  * (T-2276). Null when the row runs as the session's owner whoever sent it.
@@ -92,7 +94,7 @@ export function runAcceptsRow(target: PeerSteerTarget, row: PeerMessageRow, only
   if (target.deliveryProof === 'witnessed' && (!target.turnId || peerRun.sessionId !== row.to_session_id
     || peerRun.userId === null || peerRun.userId !== steer.starterUserId || peerRun.userId !== (onlyStarter ?? row.to_user_id))) return false;
   return peerRun.relayMode === 'relay' && peerRun.hookArmed
-    && steer.injectionArmed() && !steer.isClosed() && senderMaySteer(steer.starterUserId, row.from_user_id);
+    && steer.injectionArmed() && steer.precheck() === null && senderMaySteer(steer.starterUserId, row.from_user_id);
 }
 
 /** The USD baseline at admission: the larger of the run's and the session's latest totals; null when neither. */
@@ -102,7 +104,7 @@ export function steerBaseline(target: PeerSteerTarget, recordedUsd: number | nul
   return values.length > 0 ? Math.max(...values) : null;
 }
 
-type Guards = { results: PeerTurnResult[]; stop: () => PeerSteerStopCode | null; baseline: () => number };
+type Guards = { results: PeerTurnResult[]; stop: () => PeerSteerStopCode | null; baseline: () => number; cancel: () => void };
 
 /**
  * Collects the run's results after admission until a guard trips (past the USD cap
@@ -111,7 +113,8 @@ type Guards = { results: PeerTurnResult[]; stop: () => PeerSteerStopCode | null;
  * session's earlier total: the baseline falls back to the run's own total at
  * admission (0 when it had none), so the error stays on the stopping side (qa M2).
  */
-function guardRun(target: PeerSteerTarget, admission: { baselineUsd: number; runTotalUsd: number | null; maxTurnMs: number }): Guards {
+function guardRun(target: PeerSteerTarget, admission: { baselineUsd: number; runTotalUsd: number | null; maxTurnMs: number },
+  onEnd: () => void): Guards {
   const results: PeerTurnResult[] = [];
   let stop: PeerSteerStopCode | null = null;
   let baselineUsd = admission.baselineUsd;
@@ -119,25 +122,51 @@ function guardRun(target: PeerSteerTarget, admission: { baselineUsd: number; run
   const trip = (code: PeerSteerStopCode) => {
     if (stop) return;
     stop = code;
-    if (target.peerRun.peerWoken) target.interrupt(code);
+    if (!target.peerRun.peerWoken) return;
+    closeToMessages(target.peerRun.personGates);
+    target.interrupt(code, capUsd);
   };
-  target.peerRun.steerWatches.push({ onResult: (result) => {
+  const watch = { onEnd, onResult: (result: PeerTurnResult) => {
     if (stop) return;
     results.push(result);
     const total = result.totalCostUsd;
     if (total === null) return;
     if (results.length === 1 && total < baselineUsd) baselineUsd = admission.runTotalUsd ?? 0;
     if (total - baselineUsd > capUsd) trip('budget_stop');
-  } });
-  if (Number.isFinite(admission.maxTurnMs)) {
-    const timer = setTimeout(() => trip('wall_clock_cap'), admission.maxTurnMs);
-    timer.unref?.();
-    void target.peerRun.ended.then(() => clearTimeout(timer));
-  }
-  return { results, stop: () => stop, baseline: () => baselineUsd };
+  } };
+  const watches = target.peerRun.steerWatches;
+  watches.push(watch);
+  const cancelCap = armTurnCap(admission.maxTurnMs, target.peerRun.personGates, () => trip('wall_clock_cap'));
+  const cancel = () => {
+    cancelCap();
+    const index = watches.indexOf(watch);
+    if (index >= 0) watches.splice(index, 1);
+  };
+  return { results, stop: () => stop, baseline: () => baselineUsd, cancel };
 }
 
-export type PeerSteerAdmission = { row: PeerMessageRow; onlyStarter: number | null; wrapped: string; baselineUsd: number; maxTurnMs: number };
+export type PeerSteerAdmission = {
+  row: PeerMessageRow; onlyStarter: number | null; wrapped: string; baselineUsd: number; maxTurnMs: number;
+  /** Registers one callback with the dispatcher's transcript proof scan for a joined reply. */
+  onProof?: (confirm: () => void) => void;
+};
+
+/** A Claude receipt alone never suffices. Only a relay proof can settle a taken row before exit. */
+function awaitPullProof(target: Extract<PeerSteerTarget, { deliveryProof?: 'transcript' }>, admission: PeerSteerAdmission, runTotalUsd: number | null,
+  status: Promise<string>, uuid: string): Promise<PeerSteerSettlement> {
+  let finish!: (event: 'proven' | 'ended' | 'rejected') => void;
+  const pending = new Promise<'proven' | 'ended' | 'rejected'>((resolve) => { finish = resolve; });
+  const guards = guardRun(target, { baselineUsd: admission.baselineUsd, maxTurnMs: admission.maxTurnMs, runTotalUsd },
+    () => finish('ended'));
+  void status.then(state => { if (state === 'rejected') finish('rejected'); });
+  admission.onProof?.(() => { target.steer.witness(uuid); finish('proven'); });
+  return pending.then(async event => {
+    guards.cancel();
+    const taken = event === 'proven' || await status !== 'rejected';
+    return { taken, proof: event === 'proven' ? 'proven' : undefined, stop: guards.stop(),
+      results: guards.results, baselineUsd: guards.baseline() };
+  });
+}
 
 /** A bounded wait for push evidence even on an unlimited human turn. Never interrupts the host. */
 function awaitPushProof(status: Promise<string>): Promise<PeerSteerSettlement> {
@@ -157,10 +186,10 @@ function awaitPushProof(status: Promise<string>): Promise<PeerSteerSettlement> {
  * Admits one row into the live run, synchronously; null when the run no longer
  * takes it (the row then waits for a resume turn). Admission raises the run's hop
  * (never lowers it) and makes the row the run's chain and parent. The promise
- * settles on a push witness, a refusal, or when the Claude run is over.
+ * settles on a push witness, a refusal, a proven joined steer or the end of the Claude run.
  */
 export function admitPeerSteer(target: PeerSteerTarget, admission: PeerSteerAdmission): Promise<PeerSteerSettlement> | null {
-  const { row, onlyStarter, wrapped, baselineUsd, maxTurnMs } = admission;
+  const { row, onlyStarter, wrapped } = admission;
   if (!runAcceptsRow(target, row, onlyStarter)) return null;
   const runTotalUsd = target.steer.usage().totalCostUsd;
   let onSettled: (status: string) => void = () => undefined;
@@ -168,30 +197,29 @@ export function admitPeerSteer(target: PeerSteerTarget, admission: PeerSteerAdmi
   const run = target.peerRun;
   // A push transport can write inside enqueue. Its tool restrictions and reply identity must already apply.
   const previous = { peerHop: run.peerHop, chainId: run.chainId, parentId: run.parentId };
+  const sender = row.from_session_id;
+  const prior = run.replyParents.get(sender);
+  const restoreParent = () => {
+    if (run.replyParents.get(sender)?.parentId !== row.id) return;
+    if (prior) run.replyParents.set(sender, prior);
+    else run.replyParents.delete(sender);
+    if (run.parentId === row.id) { run.parentId = previous.parentId; run.chainId = previous.chainId; }
+  };
   run.peerHop = Math.max(run.peerHop, row.hop);
   run.chainId = row.chain_id;
   run.parentId = row.id;
+  run.replyParents.set(sender, { parentId: row.id, chainId: row.chain_id });
+  const uuid = randomUUID();
   const queued = target.steer.enqueue({ clientMsgId: `peer:${row.id}`, senderUserId: row.from_user_id,
-    senderName: 'peer', text: '', wrapped, uuid: randomUUID(), peer: { onSettled } });
-  if (!queued.ok) { Object.assign(run, previous); return null; }
-  if (target.deliveryProof === 'witnessed') {
-    const sender = row.from_session_id;
-    const prior = run.replyParents.get(sender);
-    run.replyParents.set(sender, { parentId: row.id, chainId: row.chain_id });
-    return awaitPushProof(status).then((settled) => {
-      // A definite transport refusal restores reply routing. The run's maximum hop never decreases.
-      if (settled.taken || run.replyParents.get(sender)?.parentId !== row.id) return settled;
-      if (prior) run.replyParents.set(sender, prior);
-      else run.replyParents.delete(sender);
-      if (run.parentId === row.id) { run.parentId = previous.parentId; run.chainId = previous.chainId; }
-      return settled;
-    });
-  }
-  const guards = guardRun(target, { baselineUsd, runTotalUsd, maxTurnMs });
-  return status.then(async (settled) => {
-    const taken = settled !== 'rejected';
-    if (taken) await run.ended;
-    return { taken, stop: guards.stop(), results: [...guards.results], baselineUsd: guards.baseline() };
+    senderName: 'peer', text: '', wrapped, uuid, peer: { onSettled } });
+  if (!queued.ok) { restoreParent(); run.peerHop = previous.peerHop; return null; }
+  // Codex requires its native clientId, content and turn witness. A rollout ref cannot synthesize it.
+  const receipt = target.deliveryProof === 'witnessed' ? awaitPushProof(status)
+    : awaitPullProof(target, admission, runTotalUsd, status, uuid);
+  return receipt.then((settled) => {
+    // A definite refusal restores reply routing. A run's maximum admitted hop never decreases.
+    if (!settled.taken) restoreParent();
+    return settled;
   });
 }
 

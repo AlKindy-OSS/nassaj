@@ -187,7 +187,7 @@ import {
   markPeerRunEnded, observePeerRunMessage, readActiveMemberCount, readPeerDeliveryTurn, recordPeerPromptDecision, recordSessionMode,
   relayModeNow, relaySdkSettings, relayServerForNativeRun,
   settlePeerRunMode,
-  relaySdkSpawnOptions,
+  holdPeerRowsAfterSpendLimit, peerSpendLimitNotice, relaySdkSpawnOptions, stopTurn,
 } from './modules/peer-relay/index.js';
 
 // ADR-041 (B-80): per-session read-only replay registry for claude, isolated in
@@ -1178,9 +1178,12 @@ async function emitDelegationExit(foldReady, cause, sessionId, send) {
  * `endedToolUseIds`: tool_use ids whose task this message reported as ended.
  * `timeoutHoldUntil` (B-1942): the latest moment a pending task's declared background
  * timeout runs out (start + timeout), or 0 when no pending task declared one.
+ * `stoppedInBackground` (B-2322): a background task was stopped since the last successful
+ * `result`. At its spend cap the CLI does that itself, before the budget error when the
+ * task was the one spending.
  * @returns {{ observe: (message: object) => { quiet: boolean, pending: number,
  *   continuationExpected: boolean, backgrounded: boolean, holdAnchorAt: number,
- *   endedToolUseIds: string[], timeoutHoldUntil: number } }}
+ *   endedToolUseIds: string[], timeoutHoldUntil: number, stoppedInBackground: boolean } }}
  */
 function createBackgroundTaskTracker() {
   const pendingTasks = new Map();
@@ -1189,6 +1192,7 @@ function createBackgroundTaskTracker() {
   let quiet = false;
   let continuationExpected = false;
   let holdAnchorAt = Date.now();
+  let stoppedInBackground = false;
   const endsTask = (message) => message.subtype === 'task_notification'
     || (message.subtype === 'task_updated' && CLAUDE_TERMINAL_TASK_STATUSES.has(message.patch?.status));
   const settle = (taskId, endedToolUseIds) => {
@@ -1238,6 +1242,8 @@ function createBackgroundTaskTracker() {
       return message.is_backgrounded === true;
     }
     if (endsTask(message)) {
+      const status = message.status ?? message.patch?.status;
+      if ((status === 'killed' || status === 'stopped') && pendingTasks.get(taskId)?.backgrounded) stoppedInBackground = true;
       settleEnded(taskId, typeof message.tool_use_id === 'string' ? message.tool_use_id : null,
         endedToolUseIds);
       return false;
@@ -1301,12 +1307,13 @@ function createBackgroundTaskTracker() {
         quiet = true;
         continuationExpected = false;
         holdAnchorAt = Date.now();
+        if (message.subtype === 'success') stoppedInBackground = false;
       } else if (startsMainLoopActivity(message)) {
         quiet = false;
         continuationExpected = false;
       }
       return { quiet, pending: pendingTasks.size, continuationExpected, backgrounded, holdAnchorAt,
-        endedToolUseIds: [...new Set(endedToolUseIds)], timeoutHoldUntil: timeoutHoldUntil() };
+        endedToolUseIds: [...new Set(endedToolUseIds)], timeoutHoldUntil: timeoutHoldUntil(), stoppedInBackground };
     },
     /** B-1132: the pending tasks by id and type (null when the CLI gave none). */
     pendingTasks: () => [...pendingTasks].map(([id, task]) => ({ id, taskType: task.taskType ?? null })),
@@ -3727,7 +3734,7 @@ async function loadMcpConfig(cwd, configDir) {
  * another member's. Never in plan mode, never without a persisted session.
  * An admitted steer changes no tool permission (ADR-250).
  */
-function armSteerRun({ ws, sdkOptions, sessionIdRef, sendAndBuffer, injectionArmed, onQueued, peerRun }) {
+function armSteerRun({ ws, sdkOptions, sessionIdRef, sendAndBuffer, injectionArmed, onQueued }) {
   const starterUserId = ws?.userId;
   if (!Number.isInteger(starterUserId) || sdkOptions.permissionMode === 'plan'
     || sdkOptions.persistSession === false) return null;
@@ -3735,7 +3742,7 @@ function armSteerRun({ ws, sdkOptions, sessionIdRef, sendAndBuffer, injectionArm
   // the pinned reader, authorised as the starter (no project-derived fallback).
   const scanner = createTranscriptScanner(steerTranscriptOpener(() => sessionIdRef() || '', starterUserId));
   return createSteerRun({
-    sessionId: sessionIdRef, turnId: crypto.randomUUID(), starterUserId, peerRun,
+    sessionId: sessionIdRef, turnId: crypto.randomUUID(), starterUserId,
     permissionMode: () => sdkOptions.permissionMode || 'default',
     injectionArmed,
     onQueued: (item) => { void scanner.mark(item.uuid); onQueued?.(); },
@@ -3780,7 +3787,6 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
   let turnStartedAt = null;
   let sawSuccessfulResult = false;
   let lastTopLevelResultSucceeded = false;
-  let deferredCompletion = null;
   const permissionExecution = options.permissionExecution;
   let permissionConsumed = false;
   let permissionStarted = false;
@@ -4024,6 +4030,19 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
   // B-1694: set once the steerable turn was announced; re-announces it as no
   // longer steerable when input closes while the run is still working.
   let announceSteerClosed = null;
+  // B-2322: a reply another session woke, with a person in it, reached its spend limit: everyone is
+  // told once and it ends. `spendLimitEnd`: who saw it first, the CLI's own cap or the relay's watch.
+  let spendLimitEnd = null;
+  const endsAtSpendLimit = () => Boolean(peerDelivery) && steerRun?.personJoin() === 'joined';
+  const endAtSpendLimit = (seenBy, limitUsd, hasBackgroundWork) => {
+    steerRun.reachSpendCap();
+    if (spendLimitEnd) return;
+    spendLimitEnd = seenBy;
+    const sid = capturedSessionId || sessionId || null;
+    bufferThenSend(ws, sid, createNormalizedMessage({
+      ...peerSpendLimitNotice({ limitUsd, hasBackgroundWork }), sessionId: sid, provider: 'claude' }));
+    if (sid) holdPeerRowsAfterSpendLimit(sid); // the next turn there is a person's, not another capped reply
+  };
   // B-1694 (qa condition 2): when the first result that does NOT answer the turn
   // arrived. The turn-result wait counts from here, so CLI chatter that keeps the
   // loop quiet cannot re-arm a full wait forever (as holdAnchorAt does for B-1400).
@@ -4922,7 +4941,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     }
 
     steerRun = armSteerRun({
-      ws, sdkOptions, peerRun, sessionIdRef: () => capturedSessionId || sessionId || null,
+      ws, sdkOptions, sessionIdRef: () => capturedSessionId || sessionId || null,
       sendAndBuffer: (payload) => bufferThenSend(ws, capturedSessionId || sessionId || null, payload),
       injectionArmed: () => steerInjectionArmed,
       // M2: a steer landing while a close is ARMED (the run went quiet) must
@@ -4935,6 +4954,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       },
     });
     steerInjectionArmed = Boolean(steerRun);
+    if (steerRun) peerDelivery?.personGates.push(steerRun); // B-2322: a person who joins lifts the time cap
 
     // AskUserQuestion reaches this callback in every mode, 'auto' and
     // 'bypassPermissions' included (measured on CLI 2.1.355 with SDK 0.3.325,
@@ -5193,11 +5213,29 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
       // ADR-219 P2 (T-2208): live steer reads the run's relay state and stops THIS run,
       // telling its viewers why, when a steered row's budget or wall-clock guard trips.
       entry.peerRun = peerRun;
-      entry.stopForPeer = (code) => {
-        bufferThenSend(ws, sid, createNormalizedMessage({ kind: 'notice', noticeCode: 'peer_steer_stopped',
-          noticeReason: code, content: PEER_STEER_STOP_TEXT[code] ?? PEER_STEER_STOP_TEXT.budget_stop,
-          sessionId: sid, provider: 'claude' }));
-        void abortClaudeSDKSession(sid, null, entry.clientMsgId);
+      entry.stopForPeer = (code, capUsd) => {
+        if (spendLimitEnd) return; // the CLI stopped at its own cap in this very result: the run is ending
+        const joined = code === 'budget_stop' && endsAtSpendLimit();
+        if (joined) {
+          endAtSpendLimit('watch', capUsd, backgroundTasks.pendingTasks().length > 0);
+          announceSteerClosed?.();
+        } else {
+          bufferThenSend(ws, sid, createNormalizedMessage({ kind: 'notice', noticeCode: 'peer_steer_stopped',
+            noticeReason: code, content: PEER_STEER_STOP_TEXT[code] ?? PEER_STEER_STOP_TEXT.budget_stop,
+            sessionId: sid, provider: 'claude' }));
+        }
+        const stop = async () => {
+          const stopped = await abortClaudeSDKSession(sid, null, entry.clientMsgId);
+          // An aborted run sends no end of its own; the people watching this one must see it end.
+          if (joined && stopped.aborted) {
+            bufferThenSend(ws, sid, createNormalizedMessage({ kind: 'complete', exitCode: 0, success: true,
+              aborted: true, sessionId: sid, provider: 'claude' }));
+            claudeSessionRegistry.setActive(sid, false);
+            scheduleClaudeBufferDrop(sid);
+          }
+          return stopped;
+        };
+        void peerRun.ended.then(stopTurn({ id: null, sessionId: sid, stop }));
       };
 
       if (steerTurnAnnounced) return;
@@ -5653,9 +5691,20 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
         || message.type === 'user' || message.type === 'stream_event')) lastTopLevelResultSucceeded = false;
       if (message.type === 'result' && !message.parent_tool_use_id) {
         lastTopLevelResultSucceeded = message.subtype === 'success' && message.is_error === false;
+        // B-2322: past its spend cap the CLI answers nothing more, so a new message must stay with its sender.
+        if (message.subtype === 'error_max_budget_usd') {
+          if (endsAtSpendLimit()) endAtSpendLimit('cli', sdkOptions.maxBudgetUsd, taskState.pending > 0 || taskState.stoppedInBackground);
+          else steerRun?.reachSpendCap();
+        }
         steerRun?.onResult(message);
       }
+      if (!message.parent_tool_use_id && (message.type === 'assistant' || message.type === 'stream_event')) {
+        steerRun?.noteModelActivity(message);
+      }
+      // Nobody asks the CLI for echoes, but it reports each message it takes (B-2322).
+      if (message.type === 'command_lifecycle' && message.state === 'started') steerRun?.notePickedUp(message.command_uuid);
       const steerEcho = message.type === 'user' ? steerRun?.findByUuid(message.uuid) ?? null : null;
+      const steerEchoStatus = steerEcho ? steerRun.noteEcho(steerEcho) : null;
 
       // Transform and normalize message via adapter
       const transformedMessage = transformMessage(message);
@@ -5717,7 +5766,7 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
         if (steerEcho && msg.kind === 'text' && msg.role === 'user') {
           // T-1903: the CLI echoed an injection — it is the SENDER's, never the starter's.
           Object.assign(msg, { injected: true, userId: steerEcho.senderUserId, content: steerEcho.text,
-            steerClientMsgId: steerEcho.clientMsgId, deliveryStatus: 'delivered',
+            steerClientMsgId: steerEcho.clientMsgId, deliveryStatus: steerEchoStatus,
             ...(steerEcho.images?.length ? { images: steerEcho.images } : {}),
             ...(steerEcho.files?.length ? { steerFiles: steerEcho.files } : {}) });
         } else {
@@ -5838,8 +5887,15 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
             capturedSessionId || sessionId || 'NEW'));
         } catch { /* logging must never break the run */ }
       }
-      reconsiderInputClose(taskState, continuationPossible, turnAnswered, wakeState,
-        message.type === 'result' && !message.parent_tool_use_id);
+      if (spendLimitEnd === 'cli') {
+        // B-2322: nothing it waits for could be answered any more, so no hold applies. The CLI stops its
+        // background agents at the cap itself, and its background shells once the input is closed.
+        disarmInputClose();
+        if (inputReleasedAt === null) releaseInput('peer-spend-limit');
+      } else {
+        reconsiderInputClose(taskState, continuationPossible, turnAnswered, wakeState,
+          message.type === 'result' && !message.parent_tool_use_id);
+      }
       // B-1132: a level frame answering the proof's reinitialize(), judged after the re-plan.
       drainHold?.onMessage(message);
 
@@ -5981,20 +6037,11 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     // T-1903: a steered run may produce several `result`s; the aggregate rides the terminal frame.
     const steerUsage = steerRun?.everInjected() ? { runUsage: steerRun.usage() } : {};
     const pendingWorkflowIds = [...unresolvedWorkflows];
-    const complete = (released) => {
-      const completedSteer = released ? { steerTurnId: steerRun.turnId } : {};
-      sendAndBuffer(createNormalizedMessage({ kind: 'complete', exitCode: 0, isNewSession: !sessionId && !!command,
-        ...(options[CREATION_GUARD] ? { success: true } : {}),
-        sessionId: capturedSessionId, provider: 'claude', pendingWorkflows: pendingWorkflowIds.length, pendingWorkflowIds,
-        ...clientMsgIdField, ...durableTiming, ...steerUsage, ...completedSteer }));
-      announceUnresolvedWorkflows(capturedSessionId || sessionId, pendingWorkflowIds, sendAndBuffer);
-    };
-    // B-2270: only a proven final answer may release a new send, after the run lets go of its lock.
-    if (steerRun?.hasDeferredAutoSteer() && turnAnswered && lastTopLevelResultSucceeded && !accountRefused && !grantAuthRejected) {
-      deferredCompletion = complete;
-    } else {
-      complete(false);
-    }
+    sendAndBuffer(createNormalizedMessage({ kind: 'complete', exitCode: 0, isNewSession: !sessionId && !!command,
+      ...(options[CREATION_GUARD] ? { success: true } : {}),
+      sessionId: capturedSessionId, provider: 'claude', pendingWorkflows: pendingWorkflowIds.length, pendingWorkflowIds,
+      ...clientMsgIdField, ...durableTiming, ...steerUsage }));
+    announceUnresolvedWorkflows(capturedSessionId || sessionId, pendingWorkflowIds, sendAndBuffer);
     // ADR-041: terminal state — flip the single source of truth to inactive and
     // schedule a deferred buffer drop (post-close replay window, not an immediate
     // drop). No-op when SESSION_REGISTRY_claude is off.
@@ -6197,66 +6244,54 @@ async function runClaudeSDKQuery(command, options = {}, ws, internalOptions = {}
     return { ok: false };
   } finally {
     creationGate?.disable();
-    let clean = true;
-    let released = false;
-    try {
-      if (peerDelivery) for (const sid of [sessionId, capturedSessionId]) if (sid) peerDeliverySessions.delete(sid);
-      // ADR-269 G1: the CLI has exited; a replaced writer link is repaired and the writer told.
-      checkClaudeResumeBridgeAfterTurn(resumeBridge, {
-        userId: ws?.userId ?? null, sessionId: capturedSessionId || sessionId || '',
-        notify: (notice) => bufferThenSend(ws, notice.sessionId || null, createNormalizedMessage(notice)),
-      });
-      await agentSidecars.close().catch(() => { clean = false; });
-      if (permissionExecution && permissionConsumed) {
-        try {
-          permissionExecution.settle(permissionOutcome
-            || (permissionStarted ? 'reconciled_unknown' : 'spawn_failed'));
-        } catch (permissionError) {
-          clean = false;
-          console.error('[Claude] permission terminal reconciliation required', {
-            code: permissionError?.code || permissionError?.message || 'PERMISSION_SETTLE_FAILED',
-          });
-        }
-      } else if (permissionExecution) {
-        try {
-          permissionExecution.notStarted();
-        } catch (permissionError) {
-          clean = false;
-          console.error('[Claude] permission not-started reconciliation required', {
-            code: permissionError?.code || permissionError?.message || 'PERMISSION_NOT_STARTED_FAILED',
-          });
-        }
+    if (peerDelivery) for (const sid of [sessionId, capturedSessionId]) if (sid) peerDeliverySessions.delete(sid);
+    // ADR-269 G1: the CLI has exited; a replaced writer link is repaired and the writer told.
+    checkClaudeResumeBridgeAfterTurn(resumeBridge, {
+      userId: ws?.userId ?? null, sessionId: capturedSessionId || sessionId || '',
+      notify: (notice) => bufferThenSend(ws, notice.sessionId || null, createNormalizedMessage(notice)),
+    });
+    await agentSidecars.close().catch(() => undefined);
+    if (permissionExecution && permissionConsumed) {
+      try {
+        permissionExecution.settle(permissionOutcome
+          || (permissionStarted ? 'reconciled_unknown' : 'spawn_failed'));
+      } catch (permissionError) {
+        console.error('[Claude] permission terminal reconciliation required', {
+          code: permissionError?.code || permissionError?.message || 'PERMISSION_SETTLE_FAILED',
+        });
       }
-      // B-117: never let a streaming-input prompt outlive the run. On EVERY exit
-      // (normal end, error, abort, early return) drop the pending close timer and
-      // release the generator so the SDK ends stdin and the CLI can exit. Without
-      // this a thrown/aborted run would park on `inputStreamRelease` forever and
-      // leak a live CLI process — which is also what would keep safe-restart's
-      // drain waiting.
-      disarmInputClose();
-      releaseInput('run-ended');
-      markPeerRunEnded(runPeerState);
-      unregisterWarmProcess();
-      // T-822 (§ج-4): release the per-conversation chat-turn lock on EVERY exit
-      // (success, error, any return in the loop). No-op when the seam left it null
-      // (flag off / new session / fail-open) so it is inert on the default path.
-      if (chatTurnLock) {
-        chatTurnLock.release();
+    } else if (permissionExecution) {
+      try {
+        permissionExecution.notStarted();
+      } catch (permissionError) {
+        console.error('[Claude] permission not-started reconciliation required', {
+          code: permissionError?.code || permissionError?.message || 'PERMISSION_NOT_STARTED_FAILED',
+        });
       }
-      // B-524: the credential file dies with the run. Reaching here means the
-      // message loop is over and stdin has been released, so the CLI is on its way
-      // out and has long since read the file. dispose() is idempotent and swallows
-      // ENOENT, so a double exit or a sweep that got there first is a no-op.
-      if (mcpConfigFile) {
-        mcpConfigFile.dispose();
-        mcpConfigFile = null;
-      }
-      released = clean && permissionOutcome === 'succeeded';
-    } finally {
-      // Preserve the terminal frame on cleanup errors, without inviting a new send.
-      const sid = capturedSessionId || sessionId;
-      deferredCompletion?.(released && !ws?.runFenceRevoked && !isOwnerStop(runAbortController, queryInstance)
-        && !activeSessions.has(sid) && !launchReservations.holder(sid));
+    }
+    // B-117: never let a streaming-input prompt outlive the run. On EVERY exit
+    // (normal end, error, abort, early return) drop the pending close timer and
+    // release the generator so the SDK ends stdin and the CLI can exit. Without
+    // this a thrown/aborted run would park on `inputStreamRelease` forever and
+    // leak a live CLI process — which is also what would keep safe-restart's
+    // drain waiting.
+    disarmInputClose();
+    releaseInput('run-ended');
+    markPeerRunEnded(runPeerState);
+    unregisterWarmProcess();
+    // T-822 (§ج-4): release the per-conversation chat-turn lock on EVERY exit
+    // (success, error, any return in the loop). No-op when the seam left it null
+    // (flag off / new session / fail-open) so it is inert on the default path.
+    if (chatTurnLock) {
+      chatTurnLock.release();
+    }
+    // B-524: the credential file dies with the run. Reaching here means the
+    // message loop is over and stdin has been released, so the CLI is on its way
+    // out and has long since read the file. dispose() is idempotent and swallows
+    // ENOENT, so a double exit or a sweep that got there first is a no-op.
+    if (mcpConfigFile) {
+      mcpConfigFile.dispose();
+      mcpConfigFile = null;
     }
   }
 }

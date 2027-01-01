@@ -12,7 +12,7 @@ import { codexMemberTools } from '../codex-member-tools.js';
 const member = { userId: 1, sessionId: 'chat', permissionMode: 'default' };
 const delivery: PeerDeliveryTurn = {
   peerMessageId: 'message', chainId: 'chain', hop: 1, ref: 'ref', fromMode: 'default',
-  wrapped: 'peer', maxBudgetUsd: 1, disallowedTools: [], consumed: false, onResult() {},
+  wrapped: 'peer', maxBudgetUsd: 1, disallowedTools: [], consumed: false, personGates: [], onResult() {},
 };
 
 /** What Codex sends with a call of the member's own turn (codex-cli 0.179.0). */

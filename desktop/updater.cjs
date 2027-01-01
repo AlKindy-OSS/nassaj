@@ -194,7 +194,7 @@ class Updater {
     this.#stopWaiting();
     if (!this.#offer || this.#asking || this.#started) return;
     if (this.#attempts.exhausted(this.#offer.version)) {
-      this.#ui.openDownloads();
+      this.#ui.openDownloads(this.#offer.tag);
       return;
     }
     await this.#ask();
@@ -271,13 +271,13 @@ class Updater {
 
 /**
  * Updates of one launch, from the effects it needs:
- * - `feed.check()`: `{version, file, sha512}` of a newer version once `file` is on the disk, or null;
+ * - `feed.check()`: `{version, tag, file, sha512}` of a newer version once `file` is on the disk, or null;
  *   it rejects when it cannot tell. `sha512` is base64.
  * - `launcher`: `activity`, `stopForUpdate` and `resume` of launcher.cjs.
  * - `places`: the `programs` folder, the `database` file and the `attempts` file.
  * - `ui`: `notify(kind, version)`, `ask({version, busy, terminals})` for 'restart' or 'later' (with
  *   `busy` it only tells the reason),
- *   `tell(problem)`, `openDownloads()` and `onOffer()` when `offered()` changed.
+ *   `tell(problem)`, `openDownloads(tag)` and `onOffer()` when `offered()` changed.
  * - `mayInstall()` is asked last, just before the installer: false once Windows shuts down or the window is gone.
  * - `startInstaller(file, {reopen})` resolves once the installer runs; `quit()` ends the application.
  */

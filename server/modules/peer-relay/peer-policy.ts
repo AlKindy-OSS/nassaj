@@ -115,6 +115,8 @@ export const PEER_PARKED_TTL_MS = 72 * 60 * 60 * 1000;
 export const PEER_REPLY_WINDOW_MS = 72 * 60 * 60 * 1000;
 /** ADR-280 D2: a reply wakes a stopped session no sooner than this after the Stop. */
 export const PEER_REPLY_WAKE_DELAY_MS = 60 * 1000;
+/** B-2322: once a reply a person joined ended at its spend limit, the session's waiting rows let him go first for this long. */
+export const PEER_SPEND_LIMIT_HOLD_MS = 10 * 60 * 1000;
 
 /** P2d loop guard: more than `perOrderedPair` sends from one session to another within `windowMs` are refused. */
 export const PEER_LOOP_GUARD = { perOrderedPair: 6, windowMs: 10 * 60 * 1000 } as const;

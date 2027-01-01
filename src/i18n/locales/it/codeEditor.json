@@ -23,7 +23,23 @@
     "close": "Chiudi",
     "previewMarkdown": "Anteprima markdown",
     "editMarkdown": "Modifica markdown",
-    "previewHtml": "Apri anteprima HTML in una nuova scheda"
+    "previewHtml": "Anteprima della pagina",
+    "editHtml": "Mostra il sorgente della pagina",
+    "openHtmlInNewTab": "Apri la pagina in una nuova scheda"
+  },
+  "htmlPreview": {
+    "frameTitle": "Anteprima di {{fileName}}",
+    "reload": "Mostra di nuovo la pagina",
+    "showSource": "Mostra sorgente",
+    "tooLarge": "Questa pagina è troppo grande per l'anteprima.",
+    "failed": "Impossibile mostrare l'anteprima di questa pagina.",
+    "empty": "Questa pagina è vuota.",
+    "leftPage": "La pagina ha lasciato la sua anteprima.",
+    "incomplete": "Alcuni file della pagina non sono mostrati perché troppi o troppo grandi.",
+    "linkPrompt": "La pagina vuole aprire questo indirizzo:",
+    "unsupportedLink": "I link ad altri file del progetto non si aprono nell'anteprima.",
+    "openLink": "Apri",
+    "dismiss": "Nascondi"
   },
   "filePreview": {
     "loading": "Caricamento anteprima...",

@@ -3,4 +3,4 @@
  * The sha256 library digest of the Claude redaction hook bundle; the known-value service pins it
  * in host.fp, and a hook whose own digest differs logs `redaction_lib_drift`.
  */
-export const CLAUDE_HOOK_LIB_DIGEST = '1705cb477df8d9916998acab1f90c1860db9766667910bf592839bde37761e1a';
+export const CLAUDE_HOOK_LIB_DIGEST = '55da37bd55c087a294251eac13fd9e282bb0553eaf756285095c22766e311e30';

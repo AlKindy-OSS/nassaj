@@ -123,6 +123,19 @@ function nextEpoch(places, siteId) {
     return Math.max(pointer?.epoch ?? 0, tombstone?.epoch ?? 0) + 1;
 }
 
+/** Diagnose each folder with the manifest's own rules, independent of file type and nesting depth. */
+function refuseUnpublishablePath(relative) {
+    const folders = relative.split('/').slice(0, -1);
+    const invalid = folders.find((name) => !publicSiteComponents(`${name}/index.html`));
+    if (!invalid) fail(`refusing unpublishable path or type: ${relative}`);
+    const hint = invalid.endsWith('.assets')
+        ? ' The <basename>.assets/ convention is for document sharing.'
+        : '';
+    fail(`refusing unpublishable folder ${JSON.stringify(invalid)} in ${JSON.stringify(relative)}. `
+        + 'Folder names must start with a lowercase letter or digit and contain only a-z, 0-9 and hyphens.'
+        + hint + ' For public pages, use a folder such as assets/ and update the references.');
+}
+
 /** Collect a source tree into validated, digested publication entries. */
 function collect(sourceDirectory) {
     const files = new Map();
@@ -135,9 +148,7 @@ function collect(sourceDirectory) {
             if (stat.isSymbolicLink()) fail(`refusing symlink: ${relative}`);
             if (stat.isDirectory()) { walk(child, relative); continue; }
             if (!stat.isFile()) fail(`refusing non-regular file: ${relative}`);
-            if (!publicSiteComponents(relative)) {
-                fail(`refusing unpublishable path or type: ${relative}`);
-            }
+            if (!publicSiteComponents(relative)) refuseUnpublishablePath(relative);
             if (stat.size < 1 || stat.size > PUBLIC_SITE_ASSET_MAX_BYTES) fail(`file size out of bounds: ${relative}`);
             total += stat.size;
             if (total > TOTAL_MAX_BYTES) fail('bundle exceeds the total size ceiling');

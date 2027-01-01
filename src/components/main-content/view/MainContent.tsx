@@ -29,6 +29,7 @@ import type { SessionDeepLinkResolution } from '../../../hooks/useProjectsState'
 import { usePaletteOpsRegister } from '../../../contexts/PaletteOpsContext';
 import { useUiPreferences } from '../../../hooks/useUiPreferences';
 import { useEditorSidebar } from '../../code-editor/hooks/useEditorSidebar';
+import { isHtmlFile } from '../../code-editor/utils/previewableFile';
 import EditorSidebar from '../../code-editor/view/EditorSidebar';
 import { ProjectBoardPanel } from '../../project-board';
 import { WikiPanel } from '../../wiki';
@@ -139,22 +140,23 @@ function MainContent({
     isNewSessionScope: activeTab === 'chat',
   });
 
-  // Project-board links (e.g. decision documents) are read-first: markdown
-  // files open in the editor sidebar already rendered as a preview.
+  // Project-board links (e.g. decision documents) are read-first: Markdown
+  // and HTML files open in the editor sidebar already rendered as a preview.
   const handleBoardFileOpen = useCallback(
-    (filePath: string) => handleFileOpen(filePath, null, { openMarkdownPreview: true }),
+    (filePath: string) => handleFileOpen(filePath, null, { openPreview: true }),
     [handleFileOpen],
   );
 
   // B-1689: a file opened from the chat is the session's file — in an overlay
   // session it may exist only in the overlay, so the editor reads/saves there.
   // Project tools (files, git, board) keep reading the project root.
+  // An HTML page opens rendered; an edit snapshot stays on its source.
   const selectedSessionId = selectedSession?.id ?? null;
   const handleChatFileOpen = useCallback(
     (filePath: string, diffInfo?: unknown) => handleFileOpen(
       filePath,
       (diffInfo ?? null) as Parameters<typeof handleFileOpen>[1],
-      { sessionId: selectedSessionId },
+      { sessionId: selectedSessionId, openPreview: !diffInfo && isHtmlFile(filePath) },
     ),
     [handleFileOpen, selectedSessionId],
   );

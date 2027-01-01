@@ -162,26 +162,26 @@
       "reviewed": "2026-09-28 devops agent (ADR-174 P1 stage 3); legal confirmation pending"
     },
     {
-      "package": "@uiw/codemirror-extensions-basic-setup@4.24.1",
+      "package": "@uiw/codemirror-extensions-basic-setup@4.25.11",
       "suppliedText": "MIT",
       "excerpt": {
         "file": "README.md",
-        "fromLine": 218,
-        "toLine": 220
+        "fromLine": 241,
+        "toLine": 243
       },
-      "evidence": "package.json declares \"MIT\"; no LICENSE file in the tarball; README.md lines 218-220 state \"Licensed under the MIT License.\"",
-      "reviewed": "2026-09-28 devops agent (ADR-174 P1 stage 3); legal confirmation pending"
+      "evidence": "package.json declares \"MIT\"; no LICENSE file in the integrity-verified tarball; README.md lines 241-243 state \"Licensed under the MIT License.\" Upstream MIT license: Copyright (c) 2021 uiw (https://github.com/uiwjs/react-codemirror/blob/v4.25.11/LICENSE)",
+      "reviewed": "2027-01-01 backend-dev agent (B-2339); legal confirmation pending"
     },
     {
-      "package": "@uiw/react-codemirror@4.24.1",
+      "package": "@uiw/react-codemirror@4.25.11",
       "suppliedText": "MIT",
       "excerpt": {
         "file": "README.md",
-        "fromLine": 618,
-        "toLine": 620
+        "fromLine": 645,
+        "toLine": 647
       },
-      "evidence": "package.json declares \"MIT\"; no LICENSE file in the tarball; README.md lines 618-620 state \"Licensed under the MIT License.\"",
-      "reviewed": "2026-09-28 devops agent (ADR-174 P1 stage 3); legal confirmation pending"
+      "evidence": "package.json declares \"MIT\"; no LICENSE file in the integrity-verified tarball; README.md lines 645-647 state \"Licensed under the MIT License.\" Upstream MIT license: Copyright (c) 2021 uiw (https://github.com/uiwjs/react-codemirror/blob/v4.25.11/LICENSE)",
+      "reviewed": "2027-01-01 backend-dev agent (B-2339); legal confirmation pending"
     },
     {
       "package": "busboy@1.6.0",

@@ -12,7 +12,7 @@ import path from 'node:path';
 import test, { after, before, beforeEach, type TestContext } from 'node:test';
 
 import { getConnection, peerMessagesDb, sessionsDb, type PeerMessageRow } from '@/modules/database/index.js';
-import { createSteerRun } from '@/modules/session-steer/index.js';
+import { buildSteerWrapper, createSteerRun } from '@/modules/session-steer/index.js';
 
 import { createPeerDispatcher, type PeerTurnOutcome } from '../peer-dispatcher.js';
 import { toPeerMessageView } from '../peer-events.js';
@@ -299,6 +299,39 @@ test('1. owner: a Claude session messages an old Codex session, which answers, a
   assert.match(asked, /send_message.*nassaj:sess-a/u);
   assert.match(turns[1]!.wrapped, /a Codex session/u);
   assert.match(turns[1]!.wrapped, /SendMessage.*nassaj:codex-old/u);
+});
+
+for (const end of ['finished', 'wall_clock_cap'] as const) {
+  test(`B-2319: the answer to a person who joined a woken Codex turn never goes to the asking session (${end})`, async () => {
+    onTurn = (r, turn) => {
+      if (r.to_session_id !== CODEX) return harnessTurn(r, turn);
+      turn.consumed = true;
+      append(CODEX, [rolloutRow('event_msg', { type: 'task_started', turn_id: 't' }), userRow(turn.wrapped), answerRow('working'),
+        userRow(buildSteerWrapper('alice', 'what is my PRIVATE balance?', 'owner')!), answerRow('PRIVATE: 42'),
+        end === 'finished' ? completeRow('PRIVATE: 42') : rolloutRow('event_msg', { type: 'turn_aborted', turn_id: 't' })]);
+      return { ...DONE, code: end === 'finished' ? null : end };
+    };
+    const question = queued(world.a, CODEX, 'please review');
+    await drain();
+    await drain(restart());
+    const sent = between(CODEX, world.a);
+    assert.equal(sent.length, 1, 'one notice, also after a restart');
+    assert.doesNotMatch(sent[0]!.body, /PRIVATE/u);
+    assert.match(sent[0]!.body, /read your message .* without replying/u);
+    assert.deepEqual([sent[0]!.parent_id, sent[0]!.hop], [question, row(question).hop + 1], 'an ordinary relay row, same hop rule');
+  });
+}
+
+test('B-2319: a person\'s message that ran in a later turn leaves the asking session its own answer', async () => {
+  onTurn = (r, turn) => {
+    harnessTurn(r, turn, 'answer for the asker');
+    if (r.to_session_id === CODEX) append(CODEX, [rolloutRow('event_msg', { type: 'task_started', turn_id: 't2' }),
+      userRow(buildSteerWrapper('alice', 'and mine', 'owner')!), answerRow('PRIVATE'), completeRow('PRIVATE')]);
+    return DONE;
+  };
+  queued(world.a, CODEX, 'please review');
+  await drain();
+  assert.deepEqual(between(CODEX, world.a).map((r) => r.body), ['answer for the asker']);
 });
 
 test('1. owner: Codex to Codex, and to another member\'s Codex session; each runs in the target\'s own mode', async () => {
@@ -633,8 +666,9 @@ test('a member writes within the minute after a Stop: the wait ends at once and 
   codexLive.add(CODEX);
   releaseParkedPeerRowsForTurn(CODEX, HUMAN);
   await drain();
-  assert.equal(turns.length, 0, 'they do not join the member\'s turn');
-  assert.deepEqual([row(first).cause, row(second).cause], ['released_by_human', 'released_by_human']);
+  assert.equal(turns.length, 0, 'this live turn has no steer controller');
+  assert.deepEqual([row(first).cause, row(second).cause], ['wait_busy', 'released_by_human'],
+    'the second reply stays behind the first in their chain');
   codexLive.clear();
   now += 16_000; // the ordinary busy retry, well inside the minute
   await drain();

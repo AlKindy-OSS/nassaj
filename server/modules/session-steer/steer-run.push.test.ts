@@ -34,6 +34,34 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 const shown = (events: SteerEvent[]) => events.map(event => [event.type, event.deliveryStatus, event.reason ?? null]);
 
 describe('steer run, push dispatch (B-2038)', () => {
+  it('B-2323: an uncertain push lifts the time cap but only a confirmed person opens the reply to peers', async () => {
+    const h = harness(async () => 'unknown');
+    h.run.enqueue(item(1));
+    assert.equal(h.run.confirmedPerson(), false);
+    await flush();
+    assert.equal(h.run.personJoin(), 'joined');
+    assert.equal(h.run.confirmedPerson(), false);
+    h.run.witness('u1');
+    assert.equal(h.run.confirmedPerson(), true);
+  });
+
+  it('B-2323: a proven pull peer leaves the in-flight queue immediately and never settles twice', async () => {
+    const run = createSteerRun({
+      sessionId: () => 's1', turnId: 't1', starterUserId: 1, permissionMode: () => 'default', injectionArmed: () => true,
+      broadcast: () => assert.fail(), persistStatus: () => assert.fail(), confirmDelivery: async () => assert.fail(),
+    });
+    const statuses: string[] = [];
+    run.enqueue({ ...item(1), peer: { onSettled: status => statuses.push(status) } });
+    assert.equal(run.witness('u1'), false, 'unread');
+    await run.take();
+    assert.equal(run.witness('u1'), true);
+    assert.equal(run.witness('u1'), false);
+    assert.equal(run.hasPendingWork(), false);
+    assert.equal(run.confirmedPerson(), false);
+    run.close('input_closed');
+    assert.deepEqual(statuses, ['delivered']);
+  });
+
   it('B-2259: a witnessed peer item resolves only its relay receipt, never a member steer', async () => {
     const h = harness(async () => 'unknown');
     const statuses: string[] = [];

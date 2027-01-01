@@ -97,6 +97,7 @@ const SAFE_SCALAR_FIELDS = [
   'transcriptMessageId', 'commandName', 'commandMessage', 'commandArgs',
   'isLocalCommand', 'isLocalCommandStdout', 'isCompactSummary', 'isSkillLoad', 'skillName',
   'imagesOmitted', 'isSynthetic', 'peerDeliveryId',
+  'injected', 'steerClientMsgId', 'deliveryStatus', 'queuedAt',
   'code', 'staleSessionId', 'command', 'exitCode', 'actualSessionId',
   'parentToolUseId', 'isFinal', 'forked',
 ] as const;
@@ -322,15 +323,20 @@ export async function loadStableHistorySnapshot(input: {
   transcript?: PinnedTranscript;
   /** ADR-205: 'coalesce-only' joins in-flight reads but never writes the cache. */
   snapshotCache?: 'default' | 'coalesce-only';
+  /** A sender's private recovery never enters either shared map. */
+  privateRevision?: string;
   load: () => Promise<FetchHistoryResult>;
 }): Promise<{ result: FetchHistoryResult; revision: string }> {
-  if (input.historyLease) {
-    const before = await sourceFingerprint(input.sessionId, input.requesterUserId, input.source);
+  if (input.historyLease || input.privateRevision) {
+    const before = await sourceFingerprint(input.sessionId, input.requesterUserId, input.source, input.transcript);
     const result = await input.load();
-    input.historyLease.check();
-    const after = await sourceFingerprint(input.sessionId, input.requesterUserId, input.source);
-    if (before !== after) input.historyLease.fail('HISTORY_REVISION_CHANGED');
-    return { result, revision: historyRevision(before) };
+    input.historyLease?.check();
+    const after = await sourceFingerprint(input.sessionId, input.requesterUserId, input.source, input.transcript);
+    if (before !== after) {
+      input.historyLease?.fail('HISTORY_REVISION_CHANGED');
+      throw new AppError('Session history revision changed.', { code: 'HISTORY_REVISION_CHANGED', statusCode: 409 });
+    }
+    return { result, revision: historyRevision(input.privateRevision ? before + ':' + input.privateRevision : before) };
   }
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const before = await sourceFingerprint(input.sessionId, input.requesterUserId, input.source, input.transcript);

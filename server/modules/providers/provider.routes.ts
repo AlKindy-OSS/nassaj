@@ -2927,10 +2927,12 @@ async function serveSessionMessages(req: Request, res: Response, sessionId: stri
       offset = parsedOffset;
     }
 
+    // B-2321: the history can include failed messages visible only to this sender.
+    res.setHeader('Cache-Control', 'private, no-store');
     if (sessionsService.usesBoundedHistory(sessionId)) {
       await sessionsService.withHistoryLease(sessionId, readRequesterUserId(req), {
         limit, offset, cursor, payloadMode: (payloadRaw ?? 'full') as HistoryPayloadMode, revision,
-        assertCurrent, displayMask: true,
+        assertCurrent, displayMask: true, includeOwnSteers: true,
       }, new HistoryHttpSink(res));
       return;
     }
@@ -2941,6 +2943,7 @@ async function serveSessionMessages(req: Request, res: Response, sessionId: stri
       payloadMode: (payloadRaw ?? 'full') as HistoryPayloadMode,
       revision,
       assertCurrent,
+      includeOwnSteers: true,
       // ADR-210 (T-2036): a viewer's history is masked; the revision folds in the mask version.
       displayMask: true,
     });

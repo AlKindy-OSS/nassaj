@@ -606,9 +606,7 @@ export function queryCodex(command, options = {}, ws) {
     // A synchronous entry has no suspended formal-argument register retaining command's backing string.
     const running = queryCodexUnlocked(command, options, ws, run);
     command = undefined;
-    let failed = false;
     const turn = running.catch(error => {
-      failed = true;
       if (run.status === 'aborted' && !run.entered) { givePermissionBack(options.permissionExecution); return; }
       if (!(error instanceof HistoryBudgetError)) throw error;
       options.permissionExecution?.notStarted();
@@ -620,13 +618,6 @@ export function queryCodex(command, options = {}, ws) {
     }).finally(() => {
       codexRuns.end(run);
       if (lockKey) activeCodexTurnLocks.delete(lockKey);
-      // B-2270: only this completion can trigger a new send. Release the lock first,
-      // preserving the original proof-bearing frame even when cleanup rejected.
-      if (!run.deferredCompletion) return;
-      const { frame, steerTurnId } = run.deferredCompletion;
-      if (!failed && !run.abortController.signal.aborted && !ws?.runFenceRevoked) frame.steerTurnId = steerTurnId;
-      else if (options[CREATION_GUARD]) Object.assign(frame, { success: false, exitCode: 1 });
-      sendMessage(ws, frame);
     });
     if (lock) lock.done = turn.then(() => {}, () => {});
     return turn;
@@ -1317,7 +1308,6 @@ async function queryCodexOwned(invocation) {
       });
       codexSteer = armCodexSteerRun({
         thread, starterUserId: ws?.userId, permissionMode,
-        peerRun: relayRun?.peerRun() ?? (peerDelivery ? { autoSteerBoundary: 'peer_woken' } : null),
         sessionId: () => capturedSessionId || sessionId || null,
         send: (frame) => sendMessage(ws, frame),
         peer: {
@@ -1330,6 +1320,7 @@ async function queryCodexOwned(invocation) {
           interrupt: () => { if (peerDelivery) abortController.abort(); },
         },
       });
+      if (codexSteer) peerDelivery?.personGates.push(codexSteer.run); // B-2322: a person who joins lifts the time cap
     }
 
     relayUnavailable = turnTransport.transport === 'app-server' && !relayRun && offered;
@@ -1776,7 +1767,7 @@ async function queryCodexOwned(invocation) {
         sendRefusedEnd();
         return;
       }
-      const completion = attachCodexCompletionProof(createNormalizedMessage({
+      sendMessage(ws, attachCodexCompletionProof(createNormalizedMessage({
         kind: 'complete',
         ...(options[CREATION_GUARD] ? { success: true, exitCode: 0 } : {}),
         actualSessionId: capturedSessionId || thread.id || sessionId || null,
@@ -1784,12 +1775,7 @@ async function queryCodexOwned(invocation) {
         provider: 'codex',
         ...clientMsgIdField,
         ...durableTiming,
-      }), codexUserProof);
-      if (naturalCompletion && codexSteer?.run.hasDeferredAutoSteer()) {
-        run.deferredCompletion = { frame: completion, steerTurnId: codexSteer.run.turnId };
-      } else {
-        sendMessage(ws, completion);
-      }
+      }), codexUserProof));
       notifyRunStopped({
         userId: ws?.userId || null,
         provider: 'codex',

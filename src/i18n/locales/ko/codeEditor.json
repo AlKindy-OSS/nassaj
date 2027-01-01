@@ -23,7 +23,23 @@
     "close": "닫기",
     "previewMarkdown": "마크다운 미리보기",
     "editMarkdown": "마크다운 편집",
-    "previewHtml": "새 탭에서 HTML 미리보기 열기"
+    "previewHtml": "페이지 미리보기",
+    "editHtml": "페이지 소스 보기",
+    "openHtmlInNewTab": "새 탭에서 페이지 열기"
+  },
+  "htmlPreview": {
+    "frameTitle": "{{fileName}} 미리보기",
+    "reload": "페이지 다시 보기",
+    "showSource": "소스 보기",
+    "tooLarge": "이 페이지는 너무 커서 미리 볼 수 없습니다.",
+    "failed": "이 페이지를 미리 볼 수 없습니다.",
+    "empty": "이 페이지는 비어 있습니다.",
+    "leftPage": "페이지가 미리보기를 벗어났습니다.",
+    "incomplete": "파일이 너무 많거나 커서 페이지의 일부 파일이 표시되지 않습니다.",
+    "linkPrompt": "페이지가 다음 주소를 열려고 합니다:",
+    "unsupportedLink": "다른 프로젝트 파일로 가는 링크는 미리보기에서 열리지 않습니다.",
+    "openLink": "열기",
+    "dismiss": "숨기기"
   },
   "filePreview": {
     "loading": "미리보기 로딩 중...",

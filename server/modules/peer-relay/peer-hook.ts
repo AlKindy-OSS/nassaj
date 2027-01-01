@@ -51,7 +51,10 @@ export type PreToolUseDecision = Record<string, never> | {
 
 const ALLOW: PreToolUseDecision = {};
 
-const SESSION_CONTROL_HOP_DENIAL = 'hop_denied: session control is not available in a turn woken by another session';
+const SESSION_CONTROL_HOP_DENIAL = 'hop_denied: session control is not available if a message from another session'
+  + ' started the turn or arrived during it. This also applies to subagents created in such a turn.'
+  + ' Do not retry automatically. Ask the user to repeat the request after this turn ends'
+  + ' in a normal message in the same chat. No new chat is required. The user can also close sessions from the sidebar.';
 
 /** A PreToolUse deny carrying `reason` as the text the model reads. */
 export function denyWith(reason: string): PreToolUseDecision {

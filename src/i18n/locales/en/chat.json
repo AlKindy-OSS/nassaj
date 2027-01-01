@@ -269,6 +269,11 @@
     "backgroundHoldClosed": {
       "drain_proven_idle": "The wait for background tasks ended for a server restart: no task was still running."
     },
+    "peerTimeLimit": "The reply started by another session reached its time limit.",
+    "peerSpendLimit": {
+      "ended": "This reply was started by another session and reached its spend limit of {{limit}}, so it ended. Send a message, for example “continue”, to go on without that limit. If your last message went unanswered, send it again.",
+      "backgroundStopped": "Background work this reply had started was stopped too."
+    },
     "sharedWriteLinkReplaced": "This turn wasn't saved in the shared conversation: Claude wrote it to a private copy of yours. That copy was kept aside, nothing was deleted, and the conversation is linked again for the next turn.",
     "redactionHookDrift": "Hiding secrets from the model is incomplete on this server (the protection files changed or are missing). The session continues; tell the owner.",
     "redactionStart": {
@@ -1796,6 +1801,8 @@
     "automatic": "Automatic reply",
     "startedBy": "Started by a session message",
     "undelivered": "Not delivered yet",
+    "delayed": "Message delivery is delayed.",
+    "waitingInQueue": "The message is waiting for its turn in the delivery queue.",
     "state": {
       "queued": "Queued",
       "deferred": "Deferred",
@@ -1807,6 +1814,10 @@
       "failed": "Failed"
     },
     "cause": {
+      "wait_busy": "The running turn cannot accept the message right now.",
+      "wait_unavailable": "The connection to the target session is not ready yet.",
+      "wait_ready": "Delivery checks are still in progress.",
+      "wait_account": "Delivery requires a compatible account.",
       "unwritable": "This session cannot write to the target session.",
       "cross_user": "Messages to another member's session are not available on this server.",
       "mode_mismatch": "The two sessions run in different permission modes.",

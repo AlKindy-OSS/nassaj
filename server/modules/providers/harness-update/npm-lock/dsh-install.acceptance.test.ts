@@ -96,6 +96,7 @@ async function fakeNpm(_cmd: string, args: string[], opts: { env: NodeJS.Process
 }
 
 let pins: string[] = [];
+let previousTree: NpmLockInstallSource['previousTree'];
 let node = { execPath: process.execPath, version: '24.18.1' };
 let free = 10 * GB;
 const fenceSet = new Set<string>();
@@ -107,7 +108,7 @@ const fence: RecoveryFence = {
 const noLive = { hasLiveSession: () => false, hasUnregisteredLaunch: async () => null };
 
 function source(): NpmLockInstallSource {
-  return { ...DSH_NPM_LOCK_SOURCE, reviewedPins: Object.freeze([...pins]), lockRoot: () => lockRoot };
+  return { ...DSH_NPM_LOCK_SOURCE, previousTree, reviewedPins: Object.freeze([...pins]), lockRoot: () => lockRoot };
 }
 
 function wire(runCommand: typeof fakeNpm = fakeNpm): void {
@@ -334,5 +335,80 @@ describe('owner installs DeepSeek Harness from Settings', () => {
     assert.equal(job?.error?.code, 'insufficient_space');
     assert.equal(npmCalls.length, 0);
     assert.equal(fs.existsSync(LAUNCHER), false);
+  });
+});
+
+/** Simulate a repin of the same binary with a new lock, without changing the installed tree. */
+async function repinInstalledVersion(): Promise<void> {
+  const dir = path.join(lockRoot, '1.0.0');
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'tree-manifest.json'), 'utf8'));
+  const lockBytes = fs.readFileSync(path.join(dir, 'package-lock.json'));
+  previousTree = { version: manifest.version, platform: manifest.platform, entrySha256: manifest.entry.sha256,
+    lockfileSha256: manifest.lockfileSha256, lockBytes: lockBytes.length, treeSha256: manifest.treeSha256 };
+  const probe = fs.mkdtempSync(path.join(scratch, 'repin-'));
+  const lock = Buffer.concat([lockBytes, Buffer.from('\n')]);
+  fs.copyFileSync(path.join(dir, 'package.json'), path.join(probe, 'package.json'));
+  fs.writeFileSync(path.join(probe, 'package-lock.json'), lock);
+  materialize(probe, '1.0.0');
+  const next = await buildPinManifest({ harness: 'dsh', pkg: PKG, binRel: BIN_REL, installedDir: probe, lockBytes: lock });
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), lock);
+  fs.writeFileSync(path.join(dir, 'tree-manifest.json'), JSON.stringify(next));
+  _resetNpmLockTrust();
+  wire();
+}
+
+describe('B-2316 re-pinning the same dsh version', () => {
+  beforeEach(async () => {
+    assert.equal((await installFromSettings())?.status, 'succeeded');
+    await repinInstalledVersion();
+  });
+
+  afterEach(async () => {
+    previousTree = undefined;
+    await reviewPin('1.0.0');
+  });
+
+  test('boot and rollback accept the exact prior install and still reject an edited dependency', async () => {
+    await verifyNpmLockTreesAtBoot();
+    assert.doesNotThrow(() => assertDshTreeTrusted(LAUNCHER, { serverEnv: {} }));
+    pins = ['1.0.0', '1.1.0'];
+    wire();
+    assert.equal((await updateFromSettings())?.status, 'succeeded');
+    const [offer] = listHarnessSnapshots('dsh');
+    const job = await startManualRollback(
+      { harness: 'dsh', jobId: offer.jobId, scope: 'binary', acks: undefined, userId: 1 },
+      { ...noLive, fence, audit: () => {} },
+    );
+    await _awaitHarnessJob(job.jobId);
+    assert.equal(getHarnessUpdateJob(job.jobId)?.status, 'succeeded');
+    assert.equal(dshVersion(), '1.0.0');
+    fs.appendFileSync(path.join(VERSIONS, '1.0.0', 'node_modules', PKG, 'package.json'), ' ');
+    await verifyNpmLockTreesAtBoot();
+    assert.throws(() => assertDshTreeTrusted(LAUNCHER, { serverEnv: {} }), { code: DSH_LAUNCH_ERROR.TREE_TAMPERED });
+  });
+
+  test('the installer preserves the previous copy if its launcher appears during download', async () => {
+    const target = fs.readlinkSync(LAUNCHER);
+    fs.unlinkSync(LAUNCHER);
+    wire(async (...args) => {
+      fs.symlinkSync(target, LAUNCHER);
+      return fakeNpm(...args);
+    });
+    assert.equal((await installFromSettings())?.error?.code, 'HARNESS_ALREADY_INSTALLED');
+    await verifyNpmLockTreesAtBoot();
+    assert.equal(dshVersion(), '1.0.0');
+    assert.doesNotThrow(() => assertDshTreeTrusted(LAUNCHER, { serverEnv: {} }));
+    assert.equal(fs.statSync(path.join(VERSIONS, '1.0.0', 'package-lock.json')).size, previousTree?.lockBytes);
+  });
+
+  test('a fresh install over an orphan never reuses the previous tree, even during boot verification', async () => {
+    fs.unlinkSync(LAUNCHER);
+    const boot = verifyNpmLockTreesAtBoot();
+    assert.equal((await installFromSettings())?.status, 'succeeded');
+    await boot;
+    assert.equal(npmCalls.length, 2);
+    assert.deepEqual(fs.readFileSync(path.join(VERSIONS, '1.0.0', 'package-lock.json')),
+      fs.readFileSync(path.join(lockRoot, '1.0.0', 'package-lock.json')));
+    assert.doesNotThrow(() => assertDshTreeTrusted(LAUNCHER, { serverEnv: {} }));
   });
 });

@@ -14,9 +14,9 @@ export type CodeEditorFile = {
   // saves that session's overlay copy when it runs in one.
   sessionId?: string | null;
   diffInfo?: CodeEditorDiffInfo | null;
-  // Open .md files directly in the rendered markdown preview (read-first
-  // entry points such as project-board decision links).
-  openMarkdownPreview?: boolean;
+  // Open Markdown and HTML files directly in their rendered preview (read-first
+  // entry points such as project-board decision links and chat links).
+  openPreview?: boolean;
   [key: string]: unknown;
 };
 

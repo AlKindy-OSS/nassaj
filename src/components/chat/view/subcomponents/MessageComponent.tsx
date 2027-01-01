@@ -509,7 +509,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
         /* B-1624: a neutral server notice (a Codex user stop, a B-1699 scheduled wake-up): one muted line,
          * no error colour, no copy control, never grouped with a reply. T-2113 adds hook-health,
          * lost-writes and sign-in-ending lines with their own tone (ChatNoticeLine). */
-        <ChatNoticeLine message={message} contentDir={contentDir} viewerUserId={user?.id} />
+        <ChatNoticeLine message={message} viewerUserId={user?.id} />
       ) : message.isSkillLoad ? (
         /* Skill body injected by Claude after a Skill tool call: one compact,
          * expandable line instead of a bubble. Logical properties only. */

@@ -74,6 +74,14 @@ export function buildSteerWrapper(displayName: string, text: string, role: Steer
   return head + body + tail;
 }
 
+/**
+ * Whether a recorded user text may be a person's mid-turn message. Only for withholding: a look-alike
+ * counts too, so it must never grant anything or attribute a text to anyone.
+ */
+export function mayBeSteer(recorded: string): boolean {
+  return recorded.startsWith('<nassaj-steer ');
+}
+
 const WRAPPER = /^<nassaj-steer from="([^"<>]*)" role="(?:member|owner)">\n([^<>]*)\n<\/nassaj-steer>$/u;
 
 /**

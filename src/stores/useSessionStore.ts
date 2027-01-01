@@ -49,6 +49,8 @@ export interface NormalizedMessage {
   noticeReason?: string;
   /** T-2113: notice tone; absent = neutral muted line. */
   noticeLevel?: 'warning' | 'error';
+  /** B-2322: the limit in USD a `peer_spend_limit` notice speaks of. */
+  spendLimitUsd?: number;
   /** T-2113: what a `session_writes_lost` notice says was not saved. */
   lostWrites?: string[];
   /** T-2113: ISO end of the Claude sign-in on a `credential_expiring` notice. */
@@ -451,6 +453,8 @@ export interface SessionSlot {
   historyGeneration: number;
   historyRevision: string | null;
   historyPayloadMode: 'light' | 'full' | null;
+  /** B-2322: steer ids a reply ended without answering, as its viewers were told while this page is open. */
+  unansweredSteers?: ReadonlySet<string>;
 }
 
 const EMPTY: NormalizedMessage[] = [];
@@ -939,13 +943,23 @@ function mergeMessagesById(
  * Recompute slot.merged only when the input arrays have actually changed
  * (by reference). Returns true if merged was recomputed.
  */
+/**
+ * B-2322: a message the harness wrote to its transcript but no reply answered comes back from the
+ * history as delivered; it keeps the verdict its viewers were given. A page reload forgets it (B-2321).
+ */
+function withUnansweredSteers(rows: NormalizedMessage[], unanswered: ReadonlySet<string> | undefined): NormalizedMessage[] {
+  if (!unanswered) return rows;
+  return rows.map(row => (row.steerClientMsgId && unanswered.has(row.steerClientMsgId)
+    ? { ...row, deliveryStatus: 'unconfirmed' as const } : row));
+}
+
 function recomputeMergedIfNeeded(slot: SessionSlot): boolean {
   if (slot.serverMessages === slot._lastServerRef && slot.realtimeMessages === slot._lastRealtimeRef) {
     return false;
   }
   slot._lastServerRef = slot.serverMessages;
   slot._lastRealtimeRef = slot.realtimeMessages;
-  slot.merged = computeMerged(slot.serverMessages, slot.realtimeMessages);
+  slot.merged = withUnansweredSteers(computeMerged(slot.serverMessages, slot.realtimeMessages), slot.unansweredSteers);
   return true;
 }
 
@@ -1559,14 +1573,23 @@ export function useSessionStore() {
    * B-1989: sets the delivery status of the live steer bubble `steerClientMsgId`
    * (steer-delivered, steer-rejected, or the CLI's echo). No-op when the session
    * holds no such bubble or it already shows that status or a higher one
-   * (B-1990, STEER_STATUS_RANK).
+   * (B-1990, STEER_STATUS_RANK). `unanswered` (B-2322): its reply ended without answering
+   * it, which outweighs every earlier status and the row the history gives back.
    */
   const setSteerDeliveryStatus = useCallback((
-    sessionId: string, steerClientMsgId: string, status: SteerDeliveryStatus,
+    sessionId: string, steerClientMsgId: string, status: SteerDeliveryStatus, unanswered?: true,
   ) => {
     const resolvedSessionId = resolveSessionId(sessionId) ?? sessionId;
     const slot = storeRef.current.get(resolvedSessionId);
     if (!slot || !steerClientMsgId) return;
+    if (unanswered) {
+      if (slot.unansweredSteers?.has(steerClientMsgId)) return;
+      slot.unansweredSteers = new Set(slot.unansweredSteers).add(steerClientMsgId);
+      slot.realtimeMessages = [...slot.realtimeMessages]; // recomputeMergedIfNeeded caches by reference
+      recomputeMergedIfNeeded(slot);
+      notify(resolvedSessionId);
+      return;
+    }
     const stale = (row: NormalizedMessage) => row.steerClientMsgId === steerClientMsgId
       && STEER_STATUS_RANK[status] > STEER_STATUS_RANK[row.deliveryStatus ?? 'queued'];
     if (!slot.realtimeMessages.some(stale)) return;

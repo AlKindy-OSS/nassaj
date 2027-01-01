@@ -41,7 +41,7 @@ import {
   versionsDir,
   type NpmLockInstallSource,
 } from './pins.js';
-import { recordTreeVerdict, verifyVersionTree } from './trust.js';
+import { matchesInstallPin, recordTreeVerdict, verifyVersionTree } from './trust.js';
 import { verifyTreeManifest } from './tree-manifest.js';
 
 export { _setNpmLockTestDeps } from './npm-lock-source.js';
@@ -143,13 +143,12 @@ async function placePin(source: NpmLockInstallSource, ctx: NpmLockContext, versi
   const { node } = preflight(source, ctx);
   ensureOwnedDir(versionsDir(source, ctx.home));
   const final = versionDir(source, ctx.home, version);
-  if (fs.existsSync(final)) {
-    if ((await verifyVersionTree(source, ctx.home, version)) === 'verified') {
-      ctx.log(`${source.pkg} ${version} is already on disk and matches its manifest.`);
-      return;
-    }
-    removeTree(final);
+  const replacing = fs.existsSync(final);
+  if (replacing && await matchesInstallPin(final, pin.manifest)) {
+    ctx.log(`${source.pkg} ${version} is already on disk and matches its manifest.`);
+    return;
   }
+  if (currentVersion(source, ctx.home) === version) throw new NpmLockError('verify_failed', 'active_tree_mismatch');
   const staging = stagingDir(source, ctx.home, version);
   removeTree(staging);
   fs.mkdirSync(staging, { mode: 0o700 });
@@ -163,6 +162,11 @@ async function placePin(source: NpmLockInstallSource, ctx: NpmLockContext, versi
       throw new NpmLockError('verify_failed', 'tree_mismatch');
     }
     fs.chmodSync(staging, 0o755);
+    // Preserve the existing tree until its replacement has passed the full check.
+    if (replacing) {
+      if (currentVersion(source, ctx.home) === version) throw new NpmLockError('HARNESS_ALREADY_INSTALLED', 'place_taken');
+      removeTree(final);
+    }
     fs.renameSync(staging, final);
     recordTreeVerdict(final, 'verified');
     ctx.log(`Tree verified: ${pin.manifest.fileCount} files match the reviewed manifest.`);

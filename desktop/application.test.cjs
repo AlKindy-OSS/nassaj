@@ -68,7 +68,7 @@ async function createComputer(t, { offer = null, installed = true } = {}) {
         events.push(options.reopen ? 'installer reopen' : 'installer close');
         await install(file);
       },
-      showFile: (file) => events.push(`show ${path.basename(file)}`), openDownloads: () => events.push('downloads'),
+      showFile: (file) => events.push(`show ${path.basename(file)}`), openDownloads: (tag) => events.push(`downloads ${tag}`),
       limits: { checkDelayMs: 10, previousMs: 3000, installerMs: 100, answerTimeoutMs: 500, ...limits },
     });
     t.after(() => input.end());
@@ -145,6 +145,25 @@ test('a waiting version installs when Nassaj closes, after its server', async (t
   await seen('exit');
   assert.deepEqual(order(events), ['screen starting', 'open', 'quit', 'preparing', 'installer close', 'exit']);
   assert.ok(drained);
+});
+
+test('A11: Windows published after Linux installs from its own tag and opens that page after two failures', async (t) => {
+  const computer = await createComputer(t);
+  computer.releases.offer(NEXT, undefined, { tag: 'untrusted', url: 'https://example.invalid/' }, { windowsOnly: true });
+  const install = async () => { throw new Error('spawn EACCES'); };
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const launch = await openedOn(computer, { install });
+    await launch.seen('notify');
+    launch.tell('closing', { by: 'user' });
+    await launch.seen('exit');
+    assert.ok(launch.events.includes('installer close'));
+  }
+  const manual = await openedOn(computer);
+  await manual.answer('open');
+  await manual.seen(`downloads windows-v${NEXT}`);
+  manual.tell('closing', { by: 'user' });
+  await manual.seen('exit');
+  assert.ok(!manual.events.some((event) => event.startsWith('installer')));
 });
 
 test('a failure while closing leaves Nassaj closed and unchanged, and the next launch opens it', async (t) => {

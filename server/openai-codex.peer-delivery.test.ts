@@ -230,10 +230,13 @@ it('a Codex session busy with its member is not disturbed: viewers see no error,
   const id = await ask(OLD, 'while you work');
   const member = queryCodex('mine', { sessionId: OLD, cwd, projectPath: cwd, permissionMode: 'default' },
     { userId: owner, isRunOutputRevoked: () => false, sendViewerFrames: () => undefined, send: () => undefined });
-  await runtime.tick(); // the member's turn counts as running from the moment it is sent (B-2114)
-  assert.deepEqual([messageRow(id).state, messageRow(id).cause, messageRow(id).attempts], ['queued', null, 0]);
-  assert.deepEqual(frames.filter((frame) => frame.kind === 'error'), []);
-  await waitUntil(() => isCodexSessionActive(OLD), 'the member\'s turn', 20_000);
-  fake.release();
-  await member;
+  try {
+    await runtime.tick(); // the member's turn counts as running from the moment it is sent (B-2114)
+    assert.deepEqual([messageRow(id).state, messageRow(id).cause, messageRow(id).attempts], ['queued', 'wait_busy', 0]);
+    assert.deepEqual(frames.filter((frame) => frame.kind === 'error'), []);
+    await waitUntil(() => isCodexSessionActive(OLD), 'the member\'s turn', 20_000);
+  } finally {
+    fake.release();
+    await member;
+  }
 });

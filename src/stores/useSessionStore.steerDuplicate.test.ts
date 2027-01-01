@@ -10,9 +10,15 @@
  */
 
 import { act, renderHook } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { computeMerged, useSessionStore, type NormalizedMessage } from './useSessionStore';
+
+const authenticatedFetch = vi.fn();
+vi.mock('../utils/api', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  authenticatedFetch: (...args: unknown[]) => authenticatedFetch(...args),
+}));
 
 const SESSION = 's-steer';
 const CLIENT_MSG_ID = 'steer-25cbb402';
@@ -164,5 +170,25 @@ describe('B-1991: the steer card keeps its send time after a page reload', () =>
     const history = [assistantRow('reply', 30), { ...historySteerRow(), timestamp: PICKED_UP_AT }];
     const live = [liveSteerRow({ timestamp: SENT_AT }), liveSteerRow({ id: 'echo', timestamp: PICKED_UP_AT })];
     expect(computeMerged(history, live).find(m => m.steerClientMsgId === CLIENT_MSG_ID)?.timestamp).toBe(SENT_AT);
+  });
+});
+
+describe('B-2322: a message a reply never answered (it ended at its spend limit) never looks delivered', () => {
+  const statusAfter = async (unanswered?: true) => {
+    authenticatedFetch.mockResolvedValue({ ok: true, json: async () => ({ messages: [historySteerRow()], total: 1, hasMore: false }) });
+    const { result } = renderHook(() => useSessionStore());
+    act(() => { result.current.appendRealtime(SESSION, liveSteerRow()); });
+    act(() => { result.current.setSteerDeliveryStatus(SESSION, CLIENT_MSG_ID, 'delivered'); }); // the harness picked it up
+    if (unanswered) act(() => { result.current.setSteerDeliveryStatus(SESSION, CLIENT_MSG_ID, 'unconfirmed', unanswered); });
+    const shown = () => result.current.getMessages(SESSION).filter(m => m.steerClientMsgId === CLIENT_MSG_ID).map(m => [m.id, m.deliveryStatus]);
+    const live = shown();
+    // The end of the reply reads the history back; its row for the same message says delivered.
+    await act(async () => { await result.current.refreshFromServer(SESSION); });
+    return [live, shown()];
+  };
+
+  it('replaces the delivered of its pick-up and outlives the row read back from the history', async () => {
+    expect(await statusAfter(true)).toEqual([[['local_live_steer', 'unconfirmed']], [['msg-history-steer', 'unconfirmed']]]);
+    expect(await statusAfter()).toEqual([[['local_live_steer', 'delivered']], [['msg-history-steer', 'delivered']]]);
   });
 });

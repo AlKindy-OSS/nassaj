@@ -1114,8 +1114,8 @@ function ChatInterface({
   // طوال عمر الصفحة، لا لكل تركيب) في useSteerQueuedInsertion.
   const steerInjectionsRef = useRef<Map<string, { text: string; sessionId: string; at: number }>>(new Map());
   const steerSessionId = currentSessionId ?? selectedSession?.id ?? undefined;
-  const applySteerDeliveryStatus = useCallback((clientMsgId: string, status: SteerDeliveryStatus) => {
-    if (steerSessionId) sessionStore.setSteerDeliveryStatus(steerSessionId, clientMsgId, status);
+  const applySteerDeliveryStatus = useCallback((clientMsgId: string, status: SteerDeliveryStatus, unanswered?: true) => {
+    if (steerSessionId) sessionStore.setSteerDeliveryStatus(steerSessionId, clientMsgId, status, unanswered);
   }, [sessionStore, steerSessionId]);
   useSteerQueuedInsertion({
     events: steerEvents,

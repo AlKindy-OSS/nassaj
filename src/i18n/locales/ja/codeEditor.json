@@ -23,7 +23,23 @@
     "close": "閉じる",
     "previewMarkdown": "マークダウンをプレビュー",
     "editMarkdown": "マークダウンを編集",
-    "previewHtml": "新しいタブでHTMLプレビューを開く"
+    "previewHtml": "ページをプレビュー",
+    "editHtml": "ページのソースを表示",
+    "openHtmlInNewTab": "新しいタブでページを開く"
+  },
+  "htmlPreview": {
+    "frameTitle": "{{fileName}}のプレビュー",
+    "reload": "ページを再表示",
+    "showSource": "ソースを表示",
+    "tooLarge": "このページは大きすぎてプレビューできません。",
+    "failed": "このページをプレビューできませんでした。",
+    "empty": "このページは空です。",
+    "leftPage": "ページがプレビューから移動しました。",
+    "incomplete": "数が多いかサイズが大きいため、ページの一部のファイルは表示されていません。",
+    "linkPrompt": "ページが次のアドレスを開こうとしています：",
+    "unsupportedLink": "プロジェクト内の他のファイルへのリンクはプレビューでは開きません。",
+    "openLink": "開く",
+    "dismiss": "閉じる"
   },
   "filePreview": {
     "loading": "プレビューを読み込んでいます...",

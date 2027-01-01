@@ -520,7 +520,21 @@ describe('a message the running reply cannot take yet waits and goes out by itse
     expect(composer.peerSendStatus).not.toBe('queued');
   });
 
-  it('a Claude reply woken by a peer keeps the B-2270 rule: it goes out when that reply ends', async () => {
+  it.each(['claude', 'codex'])('B-2319: a message pressed as another session wakes a %s reply joins that reply', async (provider) => {
+    const page = openPage({ provider });
+    await page.type('check the last reply');
+    await page.press();
+    await page.busy({ peerRelayTurn: true });
+    await page.server(TURN);
+    expect(page.steers()).toMatchObject([{ text: 'check the last reply', turnId: 't1', autoSteer: true }]);
+    await page.result();
+    expect([composer.input, composer.peerSendStatus]).toEqual(['', null]);
+    await page.complete();
+    await page.after(60_000);
+    expect(outcome(page)).toEqual([1, 1]);
+  });
+
+  it('the B-2270 wait of a server older than B-2319: it goes out when that reply ends', async () => {
     const page = await refusedAtPeerStart('claude');
     await page.server({ type: 'session-status', sessionId: 's1', isProcessing: true }, TURN);
     await page.result({ ok: false, status: 409, deliveryStatus: 'rejected', code: 'peer_turn_active' });
@@ -630,7 +644,8 @@ describe("a message written during another member's reply", () => {
   const CLOSED = { ...OTHERS, steerable: false, starterSteerable: false };
   const NOT_ALLOWED = { ...OTHERS, steerable: false };
   const RUNNING = { type: 'session-status', sessionId: 's1', isProcessing: true };
-  const outcome = (page: ReturnType<typeof openPage>) => [page.steers().length, page.normals().length];
+  type Page = ReturnType<typeof openPage>;
+  const outcome = (page: Page) => [page.steers().length, page.normals().length];
 
   async function pressedAtTheirStart(props: Partial<PageProps> = {}) {
     const page = openPage({ busy: true, ...props });
@@ -800,13 +815,39 @@ describe("a message written during another member's reply", () => {
     expect(composer.input).toBe('');
   });
 
-  it('a relayed reply keeps its own rule: the wait lasts until its proven end', async () => {
+  it('B-2319: a relayed reply whose payer refuses steering is waited out: the message goes out once when it ends', async () => {
     const page = await refusedByTheirs({ peerRelayTurn: true });
     await page.server(RUNNING, NOT_ALLOWED);
     expect(composer.peerSendStatus).toBe('queued');
-    await page.complete({ steerTurnId: 't1' });
+    await page.server(CLOSED);
+    await page.complete();
+    await page.complete(); // a replayed end sends nothing again
+    await page.after(60_000);
+    expect(page.normals()[1].options.clientMsgId).not.toBe(page.normals()[0].options.clientMsgId);
+    expect([composer.input, ...outcome(page)]).toEqual(['', 0, 2]);
+  });
+
+  it('B-2319: a relayed reply known to have ended only from the status also releases the message once', async () => {
+    const page = await refusedByTheirs({ peerRelayTurn: true });
+    await page.server(RUNNING);
+    await page.server({ ...RUNNING, isProcessing: false });
     await page.after(60_000);
     expect([composer.input, ...outcome(page)]).toEqual(['', 0, 2]);
+  });
+
+  it.each([
+    ['a stop', (page: Page) => page.complete({ aborted: true })],
+    ['a failure', (page: Page) => page.complete({ success: false, exitCode: 1 })],
+    ['an edit', (page: Page) => page.type('something else')],
+    ['another conversation', (page: Page) => page.show({ sessionId: 's2' })],
+    ['a lost connection', () => act(async () => { FakeWebSocket.last.onclose?.({ code: 1006 }); })],
+  ] as const)('B-2319: %s ends the wait for a relayed reply and sends nothing', async (_what, happen) => {
+    const page = await refusedByTheirs({ peerRelayTurn: true });
+    await page.server(RUNNING, NOT_ALLOWED);
+    await happen(page);
+    await page.complete();
+    await page.after(10_000);
+    expect(outcome(page)).toEqual([0, 1]);
   });
 
   it('a steer the server refuses for consent stays in the box, and the next press gives the hint', async () => {

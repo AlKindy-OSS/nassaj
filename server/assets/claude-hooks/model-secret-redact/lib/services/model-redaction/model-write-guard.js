@@ -278,10 +278,45 @@ function segmentWrites(segment, words, at) {
   return list;
 }
 
+/** B-2332: only a standalone, non-recursive rm with one plain extension glob.
+ * Include dotfiles and case variants. On uncertainty retain the original root-level denial. */
+function safeCleanupGlob(command, cwd, homes) {
+  const suffix = /^rm[ \t]+(?:-f[ \t]+)?(?:--[ \t]+)?\*(\.[a-zA-Z0-9]{1,16})$/.exec(command)?.[1];
+  if (!suffix || typeof cwd !== 'string' || !path.isAbsolute(cwd)) return false;
+  try {
+    if (path.resolve(cwd) !== cwd || fs.realpathSync.native(cwd) !== cwd) return false;
+    if (classifyPath(cwd, homes) || isProtectedAncestor(cwd, homes)) return false;
+    return regularCleanupMatches(cwd, suffix.toLowerCase(), homes);
+  } catch {
+    return false;
+  }
+}
+
+/** Bound directory reads even when nothing matches. Never follow a matching link. */
+function regularCleanupMatches(cwd, suffix, homes) {
+  const dir = fs.opendirSync(cwd);
+  try {
+    for (let count = 0; count <= 256; count += 1) {
+      const entry = dir.readSync();
+      if (!entry) return true;
+      const name = entry.name;
+      if (name.includes('\uFFFD')) return false;
+      if (!name.toLowerCase().endsWith(suffix)) continue;
+      const file = path.join(cwd, name);
+      if (name.startsWith('-') || !fs.lstatSync(file).isFile()) return false;
+      if (classifyPath(file, homes) || isProtectedAncestor(file, homes)) return false;
+    }
+    return false;
+  } finally {
+    dir.closeSync();
+  }
+}
+
 /** Self-protection verdict for one written word of a Bash segment. */
-function judgeWrittenWord({ word, remove }, base, command, homes) {
+function judgeWrittenWord({ word, remove }, base, command, homes, cwd) {
   const expanded = expandHome(word, homes[0]);
   if (expanded.includes('$')) return null;
+  if (remove && expanded.startsWith('*') && safeCleanupGlob(command, cwd, homes)) return null;
   const literal = expanded.split(/[*?[{]/)[0] || '/';
   const abs = path.resolve(base, literal);
   const kind = classifyPath(abs, homes);
@@ -312,14 +347,15 @@ function readOnlyCommand(segments) {
 
 /** Decision for a Bash command. */
 function judgeBash(command, cwd, homes) {
+  if (cwd != null && typeof cwd !== 'string') return deny('self_protect', 'Bash supplied an invalid working directory');
   const segments = shellSegments(command);
-  let base = cwd;
+  let base = path.resolve(cwd ?? homes[0]);
   for (const segment of segments) {
     const words = shellWords(segment);
     const at = verbIndex(words);
     if (words[at] === 'cd') { base = path.resolve(base, expandHome(words[at + 1] ?? homes[0], homes[0])); continue; }
     for (const written of segmentWrites(segment, words, at)) {
-      const hit = judgeWrittenWord(written, base, command, homes);
+      const hit = judgeWrittenWord(written, base, command, homes, cwd);
       if (hit) return hit;
     }
   }
@@ -338,8 +374,9 @@ function judgeBash(command, cwd, homes) {
 export function judgeModelWrite(call, { homes = defaultHomes(), cwd } = {}) {
   const tool = String(call?.tool_name ?? '');
   const input = call?.tool_input && typeof call.tool_input === 'object' ? call.tool_input : {};
-  const base = path.resolve(cwd ?? call?.cwd ?? homes[0]);
-  if (COMMAND_TOOLS.has(tool)) return judgeBash(String(input.command ?? ''), base, homes);
+  const explicitCwd = cwd ?? call?.cwd;
+  if (COMMAND_TOOLS.has(tool)) return judgeBash(String(input.command ?? ''), explicitCwd, homes);
+  const base = path.resolve(explicitCwd ?? homes[0]);
   return WRITE_TOOLS.has(tool) ? judgeFileTool(tool, input, base, homes) : null;
 }
 

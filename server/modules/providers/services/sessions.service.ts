@@ -15,9 +15,11 @@ import {
   sessionsDb,
   type MessageAuthorRow,
   type MessageCoordinationRow,
+  type SteerIngressRow,
 } from '@/modules/database/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import {
+  historyRevision,
   isLightHistoryEnabled,
   LIGHT_HISTORY_SCHEMA,
   loadStableHistorySnapshot,
@@ -265,6 +267,7 @@ function stampMessageAuthors(sessionId: string, messages: NormalizedMessage[], l
   try {
     authorRows = messageAuthorsDb.listBySession(sessionId, lease);
   } catch (error) {
+    if (error instanceof HistoryBudgetError) throw error;
     const message = error instanceof Error ? error.message : String(error);
     console.error('Failed to load message authors for history stamping', { sessionId, error: message });
     return;
@@ -398,28 +401,73 @@ const STEER_HISTORY_MATCHERS: Readonly<Record<string, (messages: NormalizedMessa
 });
 
 /**
- * T-1903: marks verified mid-turn injections (sender userId, injected:true) —
- * AFTER author attribution so an injection never becomes the "coordinator" of
- * the assistant rows that follow it. Never throws.
+ * Load one set of steer rows for both delivery matching and private recovery.
+ * A read budget violation must propagate even when enrichment is optional.
  */
-function stampSteerInjections(provider: string, sessionId: string, messages: NormalizedMessage[], lease?: HistoryReadLease): NormalizedMessage[] {
-  const matcher = Object.hasOwn(STEER_HISTORY_MATCHERS, provider) ? STEER_HISTORY_MATCHERS[provider] : null;
-  if (!matcher) return messages;
+function readSteerRows(provider: LLMProvider, sessionId: string, lease?: HistoryReadLease): SteerIngressRow[] {
+  if (!Object.hasOwn(STEER_HISTORY_MATCHERS, provider)) return [];
   try {
-    return matcher(messages, messageCoordinationDb.listSteerBySession(sessionId, lease));
+    return messageCoordinationDb.listSteerBySession(sessionId, lease).filter(row => row.provider === provider);
   } catch (error) {
-    console.error('Failed to load steer injections for history stamping', {
-      sessionId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return messages;
+    if (error instanceof HistoryBudgetError) throw error;
+    console.error('Failed to load steer injections for history stamping', { sessionId });
+    return [];
   }
+}
+
+/** Author attribution precedes injection matching so a steer never becomes the reply's coordinator. */
+function stampHistoryMessages(provider: LLMProvider, sessionId: string, messages: NormalizedMessage[],
+  rows: SteerIngressRow[], lease?: HistoryReadLease) {
+  stampMessageAuthors(sessionId, messages, lease);
+  stampMessageCoordination(sessionId, messages, lease);
+  return Object.hasOwn(STEER_HISTORY_MATCHERS, provider) ? STEER_HISTORY_MATCHERS[provider](messages, rows) : messages;
+}
+
+/**
+ * B-2321: a reply can end before the harness reads a person's message. The ordinary
+ * matchers must see the whole transcript before deciding what is missing, even if
+ * the native proof lives on another page. Never add a fallback to a shared read.
+ */
+function ownSteerRecovery(provider: LLMProvider, sessionId: string, viewer: number | null,
+  rows: SteerIngressRow[], lease?: HistoryReadLease) {
+  const own = rows.filter(row => row.userId === viewer && Number.isFinite(Date.parse(row.createdAt))
+    && (row.deliveryStatus === 'rejected' || row.deliveryStatus === 'unconfirmed'));
+  if (!own.length) return;
+  const privateRevision = historyRevision(JSON.stringify([viewer, own.map(row => [row.clientMsgId, row.deliveryStatus])]));
+  const recoverSteers = (messages: NormalizedMessage[]) => {
+    // The matcher sees all rows before paging. Charge once, including the maximum possible insertions.
+    lease?.chargeNormalizedRows(messages.length + own.length);
+    const stamped = stampHistoryMessages(provider, sessionId, messages, rows, lease);
+    const matched = new Set(stamped.map(message => message.steerClientMsgId));
+    const missing = own.filter(row => !matched.has(row.clientMsgId))
+      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+    if (!missing.length) return stamped;
+    const merged: NormalizedMessage[] = [];
+    let index = 0;
+    const insertUntil = (time: number) => {
+      while (index < missing.length && Date.parse(missing[index].createdAt) < time) {
+        const row = missing[index++];
+        merged.push({ id: 'steer-recovery-' + row.clientMsgId, provider, sessionId, kind: 'text', role: 'user',
+          timestamp: row.createdAt, queuedAt: row.createdAt, userId: row.userId, content: row.text,
+          injected: true, steerClientMsgId: row.clientMsgId, deliveryStatus: row.deliveryStatus,
+          ...(row.images?.length ? { images: row.images } : {}), ...(row.files?.length ? { steerFiles: row.files } : {}) });
+      }
+    };
+    for (const message of stamped) {
+      insertUntil(Date.parse(message.timestamp));
+      merged.push(message);
+    }
+    insertUntil(Infinity);
+    return merged;
+  };
+  return { privateRevision, recoverSteers };
 }
 
 function stampMessageCoordination(sessionId: string, messages: NormalizedMessage[], lease?: HistoryReadLease): void {
   try {
     applyMessageCoordination(messages, messageCoordinationDb.listBySession(sessionId, lease), lease);
   } catch (error) {
+    if (error instanceof HistoryBudgetError) throw error;
     console.error('Failed to load message coordination for history stamping', {
       sessionId,
       error: error instanceof Error ? error.message : String(error),
@@ -800,7 +848,7 @@ export const sessionsService = {
   async withHistoryLeaseCallback(sessionId: string, requesterUserId: number | null,
     options: Pick<FetchHistoryOptions, 'limit' | 'offset' | 'cursor'> & {
       payloadMode?: HistoryPayloadMode; revision?: string; access?: 'read' | 'restamp';
-      assertCurrent?: (notStarted: boolean) => void; displayMask?: boolean;
+      assertCurrent?: (notStarted: boolean) => void; displayMask?: boolean; includeOwnSteers?: boolean;
     }, signal: AbortSignal, consume: (payload: HistoryResponse, lease: HistoryReadLease) => Promise<void> | void): Promise<void> {
     let release: (() => void) | undefined, lease: HistoryReadLease | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -855,7 +903,7 @@ export const sessionsService = {
   async withHistoryLease(sessionId: string, requesterUserId: number | null,
     options: Pick<FetchHistoryOptions, 'limit' | 'offset' | 'cursor'> & {
       payloadMode?: HistoryPayloadMode; revision?: string;
-      assertCurrent?: (notStarted: boolean) => void; displayMask?: boolean;
+      assertCurrent?: (notStarted: boolean) => void; displayMask?: boolean; includeOwnSteers?: boolean;
     }, sink: HistoryHttpSink): Promise<void> {
     if (!HistoryHttpSink.isConcrete(sink)) throw new HistoryBudgetError('HISTORY_SOURCE_INVALID');
     try {
@@ -879,6 +927,8 @@ export const sessionsService = {
       revision?: string;
       historyLease?: HistoryReadLease;
       assertCurrent?: (notStarted: boolean) => void;
+      /** Only the signed-in chat route opts in, never shares, exports, or provider reads. */
+      includeOwnSteers?: boolean;
       /** ADR-210: mask secrets for a viewer; the revision then folds in the mask version. */
       displayMask?: boolean;
     } = {},
@@ -921,6 +971,9 @@ export const sessionsService = {
     }
 
     const provider = session.provider as LLMProvider;
+    const chatRows = options.includeOwnSteers ? readSteerRows(provider, sessionId, options.historyLease) : undefined;
+    const recovery = chatRows
+      ? ownSteerRecovery(provider, sessionId, requesterUserId, chatRows, options.historyLease) : undefined;
     const limit = options.limit ?? null;
     const offset = options.offset ?? 0;
     // ADR-201 A1: the unleased path reads only a pinned, contained, id-bound transcript.
@@ -941,11 +994,13 @@ export const sessionsService = {
         historyLease: options.historyLease,
         transcript: transcript ?? undefined,
         snapshotCache: options.snapshotCache,
+        privateRevision: recovery?.privateRevision,
         load: async () => {
           const loaded = await providerRegistry.resolveHistorySessions(provider).fetchHistory(sessionId, {
             limit,
             offset,
             cursor: options.cursor,
+            recoverSteers: recovery?.recoverSteers,
             historyLease: options.historyLease,
             transcript,
             projectPath: session.project_path ?? '',
@@ -955,11 +1010,12 @@ export const sessionsService = {
           if (transcript === null) loaded.readFailed = true;
           // Cache only the final normalized/stamped snapshot. Permission was
           // checked above before either cache or inflight state was touched.
-          options.historyLease?.charge('normalizedRows', loaded.messages.length, HISTORY_LIMITS.records);
+          if (!recovery) options.historyLease?.chargeNormalizedRows(loaded.messages.length);
           options.historyLease?.reserveDto(loaded);
-          stampMessageAuthors(sessionId, loaded.messages, options.historyLease);
-          stampMessageCoordination(sessionId, loaded.messages, options.historyLease);
-          loaded.messages = stampSteerInjections(provider, sessionId, loaded.messages, options.historyLease);
+          if (!recovery) {
+            loaded.messages = stampHistoryMessages(provider, sessionId, loaded.messages,
+              chatRows ?? readSteerRows(provider, sessionId, options.historyLease), options.historyLease);
+          }
           stampResponseTurnMetrics(sessionId, loaded.messages, options.historyLease);
           loaded.responseTurnDurationTotalMs = responseTurnMetricsDb.sumSessionDuration(sessionId, options.historyLease);
           return loaded;

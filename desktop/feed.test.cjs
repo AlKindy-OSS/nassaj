@@ -10,7 +10,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const { createFeed, isTrusted } = require('./feed.cjs');
-const { sha512, startReleases } = require('./feed.fixture.cjs');
+const { REPOSITORY, sha512, startReleases } = require('./feed.fixture.cjs');
 const { FEED_FILE, INSTALLER_NAME, UPDATE_ADDRESS } = require('./product.cjs');
 
 const BYTES = Buffer.from('MZ the new version');
@@ -39,9 +39,68 @@ test('a higher version is downloaded, checked and named after itself', async (t)
   const { releases, folder, create, kept } = await workspace(t);
   releases.offer('2.4.0.9', BYTES);
   const found = await create().check();
-  assert.deepEqual(found, { version: '2.4.0.9', file: path.join(folder, KEPT), sha512: sha512(BYTES) });
+  assert.deepEqual(found, { version: '2.4.0.9', tag: 'v2.4.0.9', file: path.join(folder, KEPT), sha512: sha512(BYTES) });
   assert.deepEqual(fs.readFileSync(found.file), BYTES);
   assert.deepEqual(kept(), [KEPT]);
+});
+
+function downloads(releases) {
+  const prefix = `${REPOSITORY}/releases/download/`;
+  return releases.asked().filter((line) => line.includes(prefix)).map((line) => line.split(prefix)[1]);
+}
+
+test('only a missing description allows windows-v for exactly the latest version', async (t) => {
+  const { releases, create, lines } = await workspace(t);
+  const feed = create();
+  releases.offer(null);
+  assert.equal(await feed.check(), null);
+  assert.deepEqual(downloads(releases), [`v9.9.0.0/${FEED_FILE}`, `windows-v9.9.0.0/${FEED_FILE}`]);
+  assert.deepEqual(lines, ['release 9.9.0.0 has no version for Windows']);
+
+  const version = '9.9.0.0';
+  const tag = `windows-v${version}`;
+  releases.offer(version, BYTES, { tag: 'fake', url: 'https://example.invalid/' }, { windowsOnly: true });
+  const update = await feed.check();
+  assert.equal(update?.tag, tag);
+  assert.equal(update.version, version);
+  assert.deepEqual(fs.readFileSync(update.file), BYTES);
+  assert.deepEqual(downloads(releases), [`v${version}/${FEED_FILE}`, `${tag}/${FEED_FILE}`, `${tag}/${INSTALLER_NAME}`]);
+  assert.equal((await feed.check()).tag, tag);
+  assert.deepEqual(downloads(releases), [`v${version}/${FEED_FILE}`, `${tag}/${FEED_FILE}`]);
+});
+
+test('a bad description or failed request cannot select a different release', async (t) => {
+  const place = await workspace(t);
+  const { releases } = place;
+  releases.offer('2.4.0.9', BYTES, { fourPartVersion: '2.4.0.10' });
+  await assertNothing(place, /not valid/);
+  assert.deepEqual(downloads(releases), [`v2.4.0.9/${FEED_FILE}`]);
+  for (const code of [403, 429, 503]) {
+    releases.answers[FEED_FILE] = (_, response) => response.writeHead(code).end();
+    await assertNothing(place, new RegExp(String(code)));
+    assert.deepEqual(downloads(releases), [`v2.4.0.9/${FEED_FILE}`]);
+  }
+  delete releases.answers[FEED_FILE];
+  releases.offer('2.4.0.9', BYTES, { fourPartVersion: '2.4.0.10' }, { windowsOnly: true });
+  await assertNothing(place, /not valid/);
+  assert.deepEqual(downloads(releases), [`v2.4.0.9/${FEED_FILE}`, `windows-v2.4.0.9/${FEED_FILE}`]);
+});
+
+test('a missing or damaged installer never switches tags and leaves no files', async (t) => {
+  const place = await workspace(t);
+  const { releases } = place;
+  for (const windowsOnly of [false, true]) {
+    const tag = windowsOnly ? 'windows-v2.4.0.9' : 'v2.4.0.9';
+    releases.offer('2.4.0.9', BYTES, {}, { windowsOnly });
+    const requests = [`${tag}/${FEED_FILE}`, `${tag}/${INSTALLER_NAME}`];
+    if (windowsOnly) requests.unshift(`v2.4.0.9/${FEED_FILE}`);
+    releases.answers[INSTALLER_NAME] = (_, response) => response.writeHead(404).end();
+    await assertNothing(place, /has no/);
+    assert.deepEqual(downloads(releases), requests);
+    releases.answers[INSTALLER_NAME] = (_, response) => response.end(Buffer.alloc(BYTES.length));
+    await assertNothing(place, /not the published file/);
+    assert.deepEqual(downloads(releases), requests);
+  }
 });
 
 test('a checked file is used again; a changed one is downloaded again', async (t) => {

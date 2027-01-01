@@ -45,5 +45,5 @@ runApplication({
   runtime: () => packagedRuntime(resources),
   startInstaller: (file, { reopen }) => startDetached(file, ['--updated', ...(reopen ? ['--force-run'] : [])]),
   showFile: (file) => startWindowsProgram(['explorer.exe'], `/select,"${file}"`),
-  openDownloads: () => startWindowsProgram(['System32', 'rundll32.exe'], `url.dll,FileProtocolHandler ${UPDATE_ADDRESS}/releases/latest`),
+  openDownloads: (tag) => startWindowsProgram(['System32', 'rundll32.exe'], `url.dll,FileProtocolHandler ${UPDATE_ADDRESS}/releases/tag/${tag}`),
 });

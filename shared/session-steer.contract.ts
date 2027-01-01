@@ -144,7 +144,7 @@ export interface SteerConsentState extends SteerConsent {
 export interface SessionSteerRequest {
   type: 'session-steer';
   sessionId: string;
-  /** Ordinary composer send while busy. Explicit /steer leaves this absent. Confers no authority. */
+  /** Ordinary composer send while busy. Explicit /steer leaves this absent. Validated only: both are admitted alike (B-2319). */
   autoSteer?: true;
   /** The `turnId` announced by `steer-turn-state` for the running turn. */
   turnId: string;
@@ -171,7 +171,7 @@ export type SteerRejectCode =
   | 'not_writable'
   | 'steer_unsupported'
   | 'turn_not_active'
-  /** Nothing was queued. Only a successful complete for this session and steerTurnId can release a fresh send. */
+  /** No longer sent since B-2319 (a person's message always joins the running reply); kept for the client's B-2270 wait. */
   | 'peer_turn_active'
   | 'starter_unknown'
   | 'plan_mode'
@@ -266,4 +266,9 @@ export interface SteerEvent {
   /** Present on steer-queued when the steer carried non-image files. */
   files?: SteerFileRef[];
   reason?: SteerRejectCode;
+  /**
+   * B-2322: with `unconfirmed`: the reply reached its spend limit and never answered this message, so
+   * the status replaces any earlier one, an echo's `delivered` included.
+   */
+  unanswered?: true;
 }

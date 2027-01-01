@@ -1,11 +1,13 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 import i18n from '../../i18n/config.js';
 
 import PeerMessageCard from './PeerMessageCard';
 import { peerDisplayState } from './peerDisplay';
-import type { PeerMessageState, PeerMessageView } from './peerMessageStore';
+import {
+  ingestPeerMessageFrame, resetPeerMessages, usePeerMessagesForSession, type PeerMessageState, type PeerMessageView,
+} from './peerMessageStore';
 
 const SENDER = 'sess-sender';
 const TARGET = 'sess-target';
@@ -13,8 +15,8 @@ const TARGET = 'sess-target';
 const view = (over: Partial<PeerMessageView> = {}): PeerMessageView => ({
   id: 'pm-1', chainId: 'pm-1', hop: 0, state: 'delivered', cause: null,
   fromSessionId: SENDER, fromName: 'Build bot', fromMode: 'bypass', toSessionId: TARGET, toName: '',
-  summary: null, body: 'please rerun the tests', bodyPurged: false, createdAt: Date.UTC(2026, 9, 27, 10, 0),
-  updatedAt: Date.UTC(2026, 9, 27, 10, 1), deliveredAt: null, deliveryPath: null, ...over,
+  summary: null, body: 'please rerun the tests', bodyPurged: false, createdAt: Date.now(),
+  updatedAt: Date.now(), deliveredAt: null, deliveryPath: null, ...over,
 });
 
 beforeAll(async () => {
@@ -22,6 +24,8 @@ beforeAll(async () => {
 });
 afterEach(async () => {
   cleanup();
+  resetPeerMessages();
+  vi.useRealTimers();
   await i18n.changeLanguage('en');
 });
 
@@ -216,5 +220,91 @@ describe('B-2002: an undelivered card never reads as an arrived message', () => 
       <PeerMessageCard message={view({ state: 'deferred_quota', cause: 'deferred_quota' })} currentSessionId={TARGET} />,
     );
     expect(container.querySelector('[data-peer-undelivered-note]')?.textContent).toBe('لم تُسلَّم بعد');
+  });
+});
+
+describe('B-2333: sender sees a reason and one delay notice after a minute', () => {
+  function SenderTimeline() {
+    const [message] = usePeerMessagesForSession(SENDER);
+    return message ? <PeerMessageCard message={message} currentSessionId={SENDER} targetName="Docs" /> : null;
+  }
+
+  it('updates without a new frame, keeps the preview and clears the delay when the turn takes it', async () => {
+    await i18n.changeLanguage('en');
+    vi.useFakeTimers();
+    const pending = view({ state: 'queued', cause: 'wait_busy', summary: 'Please review' });
+    const update = (changes: Partial<PeerMessageView>) => act(() => {
+      ingestPeerMessageFrame({ type: 'peer-message', version: 1, message: { ...pending, updatedAt: Date.now(), ...changes } });
+    });
+    const { container } = render(<SenderTimeline />);
+    update({});
+    const status = screen.getByRole('status');
+    const note = () => container.querySelector('[data-peer-undelivered-note]')?.textContent;
+    expect(status.textContent).toBe('Docs: Queued');
+    expect(screen.getAllByText('The running turn cannot accept the message right now.')).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(59_999));
+    update({});
+    expect(note()).toBe('Not delivered yet');
+    act(() => vi.advanceTimersByTime(1));
+    expect(note()).toBe('Message delivery is delayed.');
+    expect(status.textContent).toContain('Message delivery is delayed.');
+    expect(container.querySelector('[data-peer-body]')?.textContent).toBe('Please review');
+    const changes = new MutationObserver(() => {});
+    changes.observe(status, { childList: true, characterData: true, subtree: true });
+    act(() => vi.advanceTimersByTime(120_000));
+    update({ cause: 'wait_ready' });
+    expect(changes.takeRecords()).toHaveLength(0);
+    changes.disconnect();
+    update({ state: 'delivering', deliveryPath: 'steer' });
+    expect(status.textContent).toBe('Docs: Joined the running turn');
+    expect(note()).toBeUndefined();
+    update({ state: 'delivered' });
+    expect(status.textContent).toBe('Docs: Delivered');
+    expect(container.querySelector('[data-peer-cause]')).toBeNull();
+  });
+
+  it.each(['en', 'ar'])('localizes all waiting reasons in %s, including old messages on reopen', async lang => {
+    await i18n.changeLanguage(lang);
+    const delayed = lang === 'ar' ? 'تأخّر تسليم الرسالة.' : 'Message delivery is delayed.';
+    for (const cause of ['wait_busy', 'wait_ready', 'wait_account', 'wait_unavailable', null]) {
+      const message = view({ state: 'queued', cause, createdAt: Date.now() - 60_001 });
+      const { container, unmount } = render(<PeerMessageCard message={message} currentSessionId={SENDER} />);
+      expect(container.querySelector('[data-peer-undelivered-note]')?.textContent).toBe(delayed);
+      expect(container.querySelector('[data-peer-state="queued"]')).toBeTruthy();
+      const reasons = container.querySelectorAll('[data-peer-cause]');
+      expect(reasons).toHaveLength(1);
+      expect(reasons[0].textContent).toMatch(lang === 'ar' ? /[ء-ي]/u : /[A-Za-z]/u);
+      expect(reasons[0].textContent).not.toMatch(/wait_|رمز السبب|Reason code|peerRelay/);
+      unmount();
+    }
+  });
+
+  it.each(['released_by_human', 'repaired_requeue'])('hides stale queue metadata %s on resume and delivery', cause => {
+    for (const state of ['delivering', 'delivered'] as const) {
+      const message = view({ state, deliveryPath: 'resume', cause });
+      const { container, unmount } = render(<PeerMessageCard message={message} currentSessionId={SENDER} />);
+      expect(container.querySelector('[data-peer-cause]')).toBeNull();
+      expect(container.querySelector('[data-peer-undelivered-note]')).toBeNull();
+      unmount();
+    }
+  });
+
+  it('cancels the deadline when delivered early, switched to inbound or unmounted', () => {
+    vi.useFakeTimers();
+    const message = view({ state: 'queued', cause: 'wait_unavailable' });
+    const card = (viewer: string, state: PeerMessageState = 'queued') =>
+      <PeerMessageCard message={{ ...message, state }} currentSessionId={viewer} />;
+    const { rerender, unmount } = render(card(SENDER));
+    expect(vi.getTimerCount()).toBe(1);
+    rerender(card(SENDER, 'delivered'));
+    expect(vi.getTimerCount()).toBe(0);
+    rerender(card(TARGET));
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(screen.getByText('Not delivered yet')).toBeTruthy();
+    rerender(<PeerMessageCard message={view({ id: 'next', state: 'deferred_quota' })} currentSessionId={SENDER} />);
+    expect(vi.getTimerCount()).toBe(1);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

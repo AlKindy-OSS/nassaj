@@ -61,6 +61,7 @@ export type SteerInsertOutcome = 'inserted' | 'duplicate' | 'provider_unsupporte
 /** The store keeps steer rows only for a harness the capability matrix says takes mid-turn input. */
 const keepsSteerRows = (provider: string): boolean => harnessCapabilitiesOf(provider)?.steer.midTurn === 'native';
 export type SteerIngressRow = {
+  provider: string;
   clientMsgId: string; userId: number; uuid: string; payloadSha256: string; text: string;
   turnId: string; deliveryStatus: SteerStatus; createdAt: string;
   /** B-1697: present only when the steer carried images. */
@@ -448,7 +449,7 @@ const messageCoordinationDbUnguarded = {
   /** Every injection of a session (all senders): the history stamp needs sender identity. */
   listSteerBySession(sessionId: string, lease?: HistoryReadLease): SteerIngressRow[] {
     if (!sessionId || Buffer.byteLength(sessionId) > 256) return [];
-    const sql = `SELECT client_msg_id AS clientMsgId, user_id AS userId, claude_user_uuid AS uuid,
+    const sql = `SELECT provider, client_msg_id AS clientMsgId, user_id AS userId, claude_user_uuid AS uuid,
         claude_payload_sha256 AS payloadSha256, canonical_content AS text, turn_id AS turnId,
         delivery_status AS deliveryStatus, created_at AS createdAt, verdict_json AS attachmentsJson
       FROM message_coordination_ingress INDEXED BY idx_coordination_steer_session
@@ -457,6 +458,8 @@ const messageCoordinationDbUnguarded = {
     const db = getConnection();
     const rows = lease ? lease.queryRows<Stored>(db, sql, [sessionId])
       : db.prepare(sql).all(sessionId) as Stored[];
+    // B-2321: recovery also stops above this existing 1,000-steer bound. A partial
+    // list loses run boundaries for repeated payloads and can restore a duplicate.
     if (rows.length > 1000) return [];
     return rows.map(({ attachmentsJson, ...row }) => {
       const { steerUuid, ...attachments } = readSteerAttachmentsJson(attachmentsJson);

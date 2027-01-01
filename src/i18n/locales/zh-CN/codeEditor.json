@@ -23,7 +23,23 @@
     "close": "关闭",
     "previewMarkdown": "预览 Markdown",
     "editMarkdown": "编辑 Markdown",
-    "previewHtml": "在新标签页中打开 HTML 预览"
+    "previewHtml": "预览页面",
+    "editHtml": "显示页面源代码",
+    "openHtmlInNewTab": "在新标签页中打开页面"
+  },
+  "htmlPreview": {
+    "frameTitle": "{{fileName}} 的预览",
+    "reload": "重新显示页面",
+    "showSource": "显示源代码",
+    "tooLarge": "此页面过大，无法预览。",
+    "failed": "无法预览此页面。",
+    "empty": "此页面为空。",
+    "leftPage": "页面已离开预览。",
+    "incomplete": "由于文件过多或过大，页面的部分文件未显示。",
+    "linkPrompt": "页面想要打开此地址：",
+    "unsupportedLink": "指向其他项目文件的链接无法在预览中打开。",
+    "openLink": "打开",
+    "dismiss": "关闭提示"
   },
   "filePreview": {
     "loading": "正在加载预览...",

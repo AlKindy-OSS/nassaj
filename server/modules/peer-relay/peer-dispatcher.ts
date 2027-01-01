@@ -2,7 +2,7 @@
  * ADR-219 S1 — the single relay dispatcher.
  *
  * Claims `queued` rows, one per target session, in three independent slots plus
- * three live-only admissions when full (peer-slots.ts, ADR-280), and delivers
+ * three independent live-only admissions (peer-slots.ts, ADR-280), and delivers
  * each by a RESUME TURN when the target has no live run, on its
  * payer's account (T-2276, peer-payer.ts; computed ONCE per delivery
  * and used for both cost reads and the turn) and the target's own mode, read
@@ -23,7 +23,8 @@
  * P2 LIVE STEER (T-2208): a row whose target is mid-turn on a steerable run is
  * claimed (`delivery_path = steer`) and admitted into that run in one synchronous
  * step after the last await (peer-steer.ts). A witnessed push settles immediately.
- * Claude stays `delivering` until the run's message loop is over; then the
+ * A steer into a joined resume may settle on transcript proof while it runs (B-2323).
+ * Otherwise Claude stays `delivering` until the run's message loop is over; then the
  * transcript proof alone decides: proven ⇒ ledger + delivered (charged 0: the
  * host run pays its own turn, qa L7); taken but unproven ⇒ back to `queued` (an
  * attempt spent); never read ⇒ back to `queued` with no attempt spent. A steer row
@@ -66,7 +67,7 @@ import { UNCONFIRMED_WAIT_MS, type PeerTurnEnd } from './peer-auto-reply.js';
 import { deliveryAccount } from './peer-payer.js';
 import { chargeFromTotals, nextHop, PEER_NOT_IN_PROJECT } from './peer-policy.js';
 import { createPeerDeliveryTurn, type PeerDeliveryTurn, type PeerTurnResult } from './peer-run.js';
-import { createPeerSlots } from './peer-slots.js';
+import { createPeerSlots, type SteerSlotAvailable } from './peer-slots.js';
 import {
   admitPeerSteer, rowMaySteer, runAcceptsRow, steerBaseline, type PeerSteerSettlement, type PeerSteerTarget,
 } from './peer-steer.js';
@@ -91,11 +92,13 @@ export function isPeerDeliveryEnabled(env: NodeJS.ProcessEnv = process.env): boo
 export type PeerTurnOutcome = { started: boolean; code: string | null; permanent: boolean };
 
 /**
- * A member's Stop on a row's target: when it was pressed (null when only its parked rows
- * remain), and from when the row may wake the session (a reply), or null: it waits for a member.
+ * What holds a row back from its target: when a member pressed Stop there (null when only its
+ * parked rows remain, or when a joined reply ended at its spend limit instead, B-2322), and from
+ * when the row may wake the session, or null: it waits for a member.
  */
 export type PeerStopHold = { stoppedAt: number | null; wakeAt: number | null };
 
+type WaitCause = 'wait_busy' | 'wait_unavailable' | 'wait_ready' | 'wait_account';
 type RowState = PeerMessageRow['state'];
 type Transition = (id: string, from: RowState, to: RowState, change: {
   cause?: string | null; nextAttemptAt?: number | null; costUsd?: number | null; nowMs: number; refundAttempt?: boolean;
@@ -105,12 +108,13 @@ export type PeerDispatcherDependencies = {
   now: () => number;
   enabled: () => boolean;
   listDeliverable: (nowMs: number, limit: number) => PeerMessageRow[];
-  listSteerable?: (nowMs: number, limit: number, free: (id: string, sessionId: string) => boolean) => PeerMessageRow[];
+  listSteerable?: (nowMs: number, limit: number, free: SteerSlotAvailable) => PeerMessageRow[];
   listDelivering: () => PeerMessageRow[];
-  claim: (id: string, nowMs: number, proofScanOffset: number | null, path: PeerDeliveryPath, resumeDeadline?: number) => boolean;
+  claim: (id: string, nowMs: number, proofScanOffset: number | null, path: PeerDeliveryPath,
+    resumeDeadline?: number, wakeId?: string | null) => boolean;
   transition: Transition;
-  /** Not due again before `nextAttemptAt`; state, cause and attempts unchanged (qa M1). */
-  defer: (id: string, nextAttemptAt: number, nowMs: number) => boolean;
+  /** Defer a due row without spending an attempt. Preserve Stop, proof and retry causes. */
+  defer: (id: string, nextAttemptAt: number, nowMs: number, cause?: WaitCause) => boolean;
   /** Everyone behind the row was added to the target's project (T-2276), whatever its path, harness or age. */
   sendersInProject: (row: PeerMessageRow) => boolean;
   /** The target's oldest due row this member pays for (T-2276). Absent ⇒ none. */
@@ -123,7 +127,7 @@ export type PeerDispatcherDependencies = {
   steerEnabled?: () => boolean;
   /** The target's live steerable run, or null. Absent ⇒ no steer (S1). */
   findSteerTarget?: (sessionId: string) => PeerSteerTarget | null;
-  /** What a member's Stop on the row's target means for it; null when none holds it. Absent ⇒ never. */
+  /** What a member's Stop, or a spend limit, on the row's target means for it; null when none holds it. Absent ⇒ never. */
   stopHold?: (row: PeerMessageRow) => PeerStopHold | null;
   /** Wall clock in ms, shared by the delivery turn, live guard and orphan recovery. */
   turnMaxMs?: () => number;
@@ -146,11 +150,13 @@ export type PeerDispatcherDependencies = {
   /** The frame of a row between two harnesses; null (or absent) for Claude to Claude. */
   crossHarnessFrame?: (row: PeerMessageRow, memberName: string | null, midTurn: boolean) => PeerFrame | null;
   /** Sends the asker the answer a proven, woken turn left unsent (peer-auto-reply.ts). Absent ⇒ never. */
-  autoReply?: (row: PeerMessageRow, end: PeerTurnEnd) => void;
+  autoReply?: (row: PeerMessageRow, end: PeerTurnEnd, personJoined?: boolean) => void;
   /** A read receipt for a joined question with no reply once the host turn ends. */
   tellRead?: (row: PeerMessageRow) => void;
   /** Original host of a push still waiting for late proof in this process. */
   pendingHosts?: Map<string, Promise<void>>;
+  /** B-2323: only active steers whose transcript can free the single shared slot. */
+  pollSteers?: Map<string, () => void>;
   /** The target's recorded effective mode for its owner, read once per delivery (null = unknown). */
   sessionMode: (sessionId: string, ownerUserId: number | null) => string | null;
   senderName: (sessionId: string) => string;
@@ -177,7 +183,9 @@ export type PeerDispatcherDependencies = {
 };
 
 /** Three answers (ADR-280 §5): a record that is gone or cannot be read never means "not delivered". */
-function proofOf(deps: PeerDispatcherDependencies, row: PeerMessageRow): ProofState {
+type ProofDependencies = Pick<PeerDispatcherDependencies, 'transcriptPath' | 'findProof'>;
+
+function proofOf(deps: ProofDependencies, row: PeerMessageRow): ProofState {
   try {
     const recordPath = deps.transcriptPath(row.to_session_id);
     return recordPath ? deps.findProof(row, recordPath) : 'unknown';
@@ -186,24 +194,53 @@ function proofOf(deps: PeerDispatcherDependencies, row: PeerMessageRow): ProofSt
   }
 }
 
+/** B-2323: the precise resume, proven in this session and continued by a person on this account. */
+export function provenJoinedWake(deps: ProofDependencies, target: PeerSteerTarget, sessionId: string,
+  wake: PeerMessageRow | undefined): boolean {
+  const { peerRun, steer } = target;
+  return !!wake && wake.id === peerRun.wakeId && wake.state === 'delivering' && wake.delivery_path === 'resume'
+    && wake.cause !== PEER_UNCONFIRMED_CAUSE && wake.to_session_id === sessionId && peerRun.sessionId === sessionId
+    && peerRun.userId !== null && peerRun.userId === steer.starterUserId && deliveryAccount(wake).userId === peerRun.userId
+    && steer.confirmedPerson() && proofOf(deps, wake) === 'proven';
+}
+
 /** A member pressed Stop on the target while `claimed` (its row since the claim) was in flight. */
 function stoppedInFlight(deps: PeerDispatcherDependencies, claimed: PeerMessageRow): boolean {
   const stoppedAt = deps.stopHold?.(claimed)?.stoppedAt ?? null;
   return stoppedAt !== null && stoppedAt >= claimed.updated_at;
 }
 
+// Keep one end listener and only receipt ids + claim times, not message bodies, on a long Codex reply.
+const hostReceipts = new WeakMap<Promise<void>, Map<string, number>>();
+
+function deferReadReceipt(deps: PeerDispatcherDependencies, host: Promise<void>, id: string, claimedAt: number): void {
+  const pending = hostReceipts.get(host);
+  if (pending) { pending.set(id, claimedAt); return; }
+  const receipts = new Map([[id, claimedAt]]);
+  hostReceipts.set(host, receipts);
+  void host.then(() => {
+    hostReceipts.delete(host);
+    for (const [rowId, since] of receipts) {
+      try {
+        const row = deps.getRow(rowId);
+        if (row?.delivery_path === 'steer') replyFor(deps, { ...row, updated_at: since });
+      } catch { deps.log('error', 'peer read receipt unavailable', { id: rowId }); }
+    }
+  });
+}
+
 /** The automatic answer of a proven row, before it settles. A fault never holds back the delivery itself. */
 function replyFor(deps: PeerDispatcherDependencies, row: PeerMessageRow, code: string | null = null,
-  hostEnded = deps.pendingHosts?.get(row.id)): void {
+  hostEnded = deps.pendingHosts?.get(row.id), personJoined = false): void {
   if (row.delivery_path === 'steer' && hostEnded) {
     deps.pendingHosts?.delete(row.id);
-    void hostEnded.then(() => replyFor(deps, row));
+    deferReadReceipt(deps, hostEnded, row.id, row.updated_at);
     return;
   }
   try {
     if (row.delivery_path === 'steer') { deps.tellRead?.(row); return; }
     const end = code === 'wall_clock_cap' ? code : stoppedInFlight(deps, row) ? 'stopped' : 'ended';
-    deps.autoReply?.(row, end);
+    deps.autoReply?.(row, end, personJoined);
   } catch (error) {
     deps.log('error', 'peer relay automatic reply failed', { id: row.id, error: error instanceof Error ? error.message : String(error) });
   }
@@ -276,9 +313,9 @@ function tookItBefore(deps: PeerDispatcherDependencies, row: PeerMessageRow): bo
   return true;
 }
 
-function publishById(deps: PeerDispatcherDependencies, id: string): void {
+function publishById(deps: PeerDispatcherDependencies, id: string, expectedCause?: WaitCause): void {
   const row = deps.getRow(id);
-  if (row) deps.publish(row);
+  if (row && (!expectedCause || row.cause === expectedCause)) deps.publish(row);
 }
 
 /** The row failed and its message is not in the target's record: its sender is told. Never throws. */
@@ -299,9 +336,12 @@ function end(deps: PeerDispatcherDependencies, row: PeerMessageRow, to: RowState
 }
 
 /** Leaves the row waiting, not due for BUSY_RETRY_MS (qa M1: a busy target never starves the others). */
-function wait(deps: PeerDispatcherDependencies, row: PeerMessageRow): { go: false } {
+function wait(deps: PeerDispatcherDependencies, row: PeerMessageRow, cause: WaitCause): { go: false } {
   const nowMs = deps.now();
-  deps.defer(row.id, nowMs + BUSY_RETRY_MS, nowMs);
+  // The repository may keep a more specific cause. Publish only a newly recorded reason.
+  if (deps.defer(row.id, nowMs + BUSY_RETRY_MS, nowMs, cause) && row.cause !== cause) {
+    publishById(deps, row.id, cause);
+  }
   return { go: false };
 }
 
@@ -330,14 +370,14 @@ function blockedByStop(deps: PeerDispatcherDependencies, row: PeerMessageRow): b
 
 /** The target's own state, before any path: its harness takes no messages ⇒ wait; closed ⇒ parked (qa M3); stopped ⇒ blockedByStop; else the path or null. */
 function targetPath(deps: PeerDispatcherDependencies, row: PeerMessageRow): 'resume' | PeerSteerTarget | null {
-  if (deps.receiveBlocked?.(row.to_session_id)) { wait(deps, row); return null; }
+  if (deps.receiveBlocked?.(row.to_session_id)) { wait(deps, row, 'wait_unavailable'); return null; }
   if (deps.isSessionClosed?.(row.to_session_id)) {
     end(deps, row, 'queued', PEER_PARKED_CLOSED_CAUSE, PEER_PARKED_UNTIL);
     return null;
   }
   if (blockedByStop(deps, row)) return null;
   const path = pathFor(deps, row);
-  if (!path) wait(deps, row);
+  if (!path) wait(deps, row, 'wait_busy');
   return path;
 }
 
@@ -354,17 +394,18 @@ async function gate(deps: PeerDispatcherDependencies, row: PeerMessageRow, steer
   const path = targetPath(deps, row);
   if (!path || (steerOnly && path === 'resume')) return { go: false };
   const hold = deps.ownerHold?.(row) ?? null;
-  if (hold === 'wait') return wait(deps, row);
+  if (hold === 'wait') return wait(deps, row, 'wait_ready');
   if (hold) { end(deps, row, 'refused', hold); return { go: false }; }
   const jsonlPath = deps.transcriptPath(row.to_session_id);
   // A live run may not have its transcript recorded yet: wait; an idle target never will.
-  if (!jsonlPath && path !== 'resume') return wait(deps, row);
+  if (!jsonlPath && path !== 'resume') return wait(deps, row, 'wait_ready');
   if (!jsonlPath) { end(deps, row, 'failed', 'no_transcript'); return { go: false }; }
-  if (path === 'resume' && !(await deps.harnessReachable(row.to_session_id).catch(() => false))) return wait(deps, row);
+  if (path === 'resume' && !(await deps.harnessReachable(row.to_session_id).catch(() => false))) return wait(deps, row, 'wait_unavailable');
   if (!deps.sendersInProject(row)) { end(deps, row, 'refused', PEER_NOT_IN_PROJECT); return { go: false }; }
   const mode = deps.sessionMode(row.to_session_id, row.to_user_id)
     ?? deps.modeFromRecord?.(row.to_session_id, jsonlPath) ?? UNRECORDED_MODE;
-  return { go: true, mode, jsonlPath, path };
+  // Snapshot the run identity. A provider can reuse its target object across the cost read.
+  return { go: true, mode, jsonlPath, path: path === 'resume' ? path : { ...path } };
 }
 
 /** The run user (peer-payer.ts, computed once per delivery) and both cost baselines taken before the turn. */
@@ -404,7 +445,7 @@ function requeue(deps: PeerDispatcherDependencies, claimed: PeerMessageRow, outc
 }
 
 async function settle(deps: PeerDispatcherDependencies, claimed: PeerMessageRow, outcome: PeerTurnOutcome,
-  results: PeerTurnResult[], costs: Costs, evidence?: { proof?: ProofState; hostEnded?: Promise<void> }): Promise<void> {
+  results: PeerTurnResult[], costs: Costs, evidence?: { proof?: ProofState; hostEnded?: Promise<void>; personJoined?: boolean }): Promise<void> {
   const nowMs = deps.now();
   const proof = evidence?.proof ?? proofOf(deps, claimed);
   if (proof === 'unknown' && outcome.started) {
@@ -417,7 +458,7 @@ async function settle(deps: PeerDispatcherDependencies, claimed: PeerMessageRow,
     holdOrFail(deps, claimed);
   } else if (proof === 'proven') {
     deps.ledgerCommit(claimed.to_session_id, claimed);
-    replyFor(deps, claimed, outcome.code, evidence?.hostEnded);
+    replyFor(deps, claimed, outcome.code, evidence?.hostEnded, evidence?.personJoined);
     // qa L7: a steered row started no turn of its own; the host run's spend is that run's.
     const costUsd = claimed.delivery_path === 'steer' ? 0 : await measureCharge(deps, claimed, results, costs);
     const budgetStop = results.some((r) => r.subtype === 'error_max_budget_usd');
@@ -432,10 +473,11 @@ async function settle(deps: PeerDispatcherDependencies, claimed: PeerMessageRow,
 }
 
 async function runClaimed(deps: PeerDispatcherDependencies, claimed: PeerMessageRow, wrapped: string, mode: string,
-  costs: Costs): Promise<void> {
+  costs: Costs, leaveSlot?: () => void): Promise<void> {
   const results: PeerTurnResult[] = [];
-  const turn = createPeerDeliveryTurn({ peerMessageId: claimed.id, chainId: claimed.chain_id, hop: claimed.hop,
-    ref: claimed.ref_token, fromMode: claimed.from_mode, wrapped, onResult: (result) => results.push(result) });
+  const turn = createPeerDeliveryTurn({ peerMessageId: claimed.id, fromSessionId: claimed.from_session_id, chainId: claimed.chain_id, hop: claimed.hop,
+    ref: claimed.ref_token, fromMode: claimed.from_mode, wrapped, onResult: (result) => results.push(result),
+    onCapLifted: leaveSlot });
   let outcome: PeerTurnOutcome;
   try {
     outcome = await deps.runTurn(claimed, turn, mode, costs.runUserId);
@@ -443,7 +485,7 @@ async function runClaimed(deps: PeerDispatcherDependencies, claimed: PeerMessage
     outcome = { started: turn.consumed, code: 'turn_threw', permanent: false };
     deps.log('error', 'peer relay turn threw', { id: claimed.id, error: error instanceof Error ? error.message : String(error) });
   }
-  await settle(deps, claimed, outcome, results, costs);
+  await settle(deps, claimed, outcome, results, costs, { personJoined: turn.personGates.some(gate => gate.personJoin() !== 'none') });
 }
 
 /** The outcome a steer settlement maps to (the same settle as a resume turn). */
@@ -459,26 +501,36 @@ function steerOutcome(settled: PeerSteerSettlement): PeerTurnOutcome {
  * the pass, through `steering` (the ids this process is settling).
  */
 function steerRow(deps: PeerDispatcherDependencies, steering: Set<string>, input: SteerInput): void {
-  const { jsonlPath, costs, onlyStarter, expected } = input;
+  const { jsonlPath, costs, onlyStarter, expected, wakeId } = input;
   if (!deps.enabled()) return;
   const row = deps.getRow(input.row.id);
   if (!row || row.state !== input.row.state || (row.next_attempt_at ?? 0) > deps.now()) return;
+  if (row.from_user_id !== input.row.from_user_id || row.from_session_id !== input.row.from_session_id
+    || row.to_session_id !== input.row.to_session_id || row.to_user_id !== input.row.to_user_id || row.run_user_id !== input.row.run_user_id) return;
   const target = targetPath(deps, row);
   if (!target || target === 'resume') return;
   if (target.peerRun !== expected.peerRun || target.deliveryProof !== expected.deliveryProof || target.turnId !== expected.turnId) return;
+  if (target.deliveryProof !== 'witnessed' && target.steer !== expected.steer) return;
+  if (wakeId !== null && (!steering.has(wakeId) || costs.runUserId !== target.peerRun.userId
+    || !provenJoinedWake(deps, target, row.to_session_id, deps.getRow(wakeId)))) return;
   if (!deps.sendersInProject(row)) { end(deps, row, 'refused', PEER_NOT_IN_PROJECT); return; }
   const account = deliveryAccount(row);
-  if (account.userId !== costs.runUserId || account.onlyStarter !== onlyStarter || deps.ownerHold?.(row)
-    || deps.transcriptPath(row.to_session_id) !== jsonlPath || !runAcceptsRow(target, row, onlyStarter)) { wait(deps, row); return; }
+  if (account.userId !== costs.runUserId || account.onlyStarter !== onlyStarter
+    || (onlyStarter !== null && target.steer.starterUserId !== onlyStarter)) { wait(deps, row, 'wait_account'); return; }
+  if (deps.ownerHold?.(row) || deps.transcriptPath(row.to_session_id) !== jsonlPath) { wait(deps, row, 'wait_ready'); return; }
+  if (!runAcceptsRow(target, row, onlyStarter)) { wait(deps, row, 'wait_busy'); return; }
   const baselineUsd = steerBaseline(target, costs.baseline);
-  if (baselineUsd === null) { wait(deps, row); return; }
+  if (baselineUsd === null) { wait(deps, row, 'wait_ready'); return; }
   // qa I1: the frame speaks to the turn's starter, so "same owner" only when the sender started it.
   const wrapped = wrapperFor(deps, row, 'steer', target.steer.starterUserId, target.peerRun.peerHop);
   if (!wrapped) { end(deps, row, 'failed', 'invalid_attributes'); return; }
-  if (!deps.claim(row.id, deps.now(), deps.transcriptSize(jsonlPath, row.to_session_id), 'steer')) return;
+  if (!deps.claim(row.id, deps.now(), deps.transcriptSize(jsonlPath, row.to_session_id), 'steer', undefined, wakeId)) return;
   const claimed = deps.getRow(row.id) as PeerMessageRow;
   const maxTurnMs = deps.turnMaxMs?.() ?? peerTurnMaxMs();
-  const settled = admitPeerSteer(target, { row: claimed, onlyStarter, wrapped, baselineUsd, maxTurnMs });
+  const onProof = wakeId === null || target.deliveryProof === 'witnessed' ? undefined : (confirm: () => void) => {
+    deps.pollSteers?.set(claimed.id, () => { if (proofOf(deps, claimed) === 'proven') confirm(); });
+  };
+  const settled = admitPeerSteer(target, { row: claimed, onlyStarter, wrapped, baselineUsd, maxTurnMs, onProof });
   if (!settled) {
     deps.transition(row.id, 'delivering', 'queued', { cause: STEER_NOT_TAKEN, nowMs: deps.now(), refundAttempt: true });
     return;
@@ -486,13 +538,14 @@ function steerRow(deps: PeerDispatcherDependencies, steering: Set<string>, input
   steering.add(row.id);
   deps.publish(claimed);
   void settled.then((s) => settle(deps, claimed, steerOutcome(s), s.results, { ...costs, baseline: s.baselineUsd },
-    { proof: s.proof, hostEnded: target.peerRun.ended }))
+    { proof: s.proof, hostEnded: target.deliveryProof === 'witnessed' ? target.peerRun.ended : undefined }))
     .catch((error: unknown) => {
       deps.log('error', 'peer relay steer settle failed', { id: row.id, error: error instanceof Error ? error.message : String(error) });
-    }).finally(() => { steering.delete(row.id); });
+    }).finally(() => { deps.pollSteers?.delete(row.id); steering.delete(row.id); });
 }
 
-type SteerInput = { row: PeerMessageRow; jsonlPath: string; costs: Costs; onlyStarter: number | null; expected: PeerSteerTarget };
+type SteerInput = { row: PeerMessageRow; jsonlPath: string; costs: Costs; onlyStarter: number | null; expected: PeerSteerTarget;
+  wakeId: string | null };
 
 /**
  * The member a frame names, or null for "same owner": that needs one member behind the message,
@@ -546,16 +599,17 @@ function rowForRunningTurn(deps: PeerDispatcherDependencies, row: PeerMessageRow
   if (starter === null || starter === onlyStarter) return row;
   const own = deps.oldestDuePaidBy?.(row.to_session_id, starter, deps.now());
   if (!own) return row;
-  wait(deps, row);
+  wait(deps, row, 'wait_account');
   return own;
 }
 
 /**
  * Delivers one row end to end; a failed turn returns the row to the queue (or fails it).
  * `settling` holds the ids of the rows this process is settling (a fresh set when absent).
+ * `leaveSlot` frees the row's delivery slot once a person lifted its turn's time cap (B-2322).
  */
 export async function deliverPeerRow(deps: PeerDispatcherDependencies, listed: PeerMessageRow,
-  settling: Set<string> = new Set(), steerOnly = false): Promise<void> {
+  settling: Set<string> = new Set(), steerOnly = false, leaveSlot?: () => void, wakeId: string | null = null): Promise<void> {
   const row = rowForRunningTurn(deps, listed);
   const verdict = await gate(deps, row, steerOnly);
   if (!verdict.go || tookItBefore(deps, row)) return;
@@ -565,7 +619,7 @@ export async function deliverPeerRow(deps: PeerDispatcherDependencies, listed: P
   const costs: Costs = { runUserId, baseline: push ? null : deps.costBaseline(row.to_session_id),
     ledgerBefore: push || runUserId === null ? null : await deps.ledgerCostUsd(row.to_session_id, runUserId).catch(() => null) };
   if (verdict.path !== 'resume') {
-    steerRow(deps, settling, { row, jsonlPath: verdict.jsonlPath, costs, onlyStarter, expected: verdict.path });
+    steerRow(deps, settling, { row, jsonlPath: verdict.jsonlPath, costs, onlyStarter, expected: verdict.path, wakeId });
     return;
   }
   const wrapped = wrapperFor(deps, row, 'resume', runUserId);
@@ -574,7 +628,7 @@ export async function deliverPeerRow(deps: PeerDispatcherDependencies, listed: P
   if (!deps.enabled()) return;
   // Human wins: re-checked after every await, immediately before the claim (a Stop too).
   if (blockedByStop(deps, row)) return;
-  if (deps.isSessionRunLive(row.to_session_id)) { wait(deps, row); return; }
+  if (deps.isSessionRunLive(row.to_session_id)) { wait(deps, row, 'wait_busy'); return; }
   const nowMs = deps.now();
   const deadline = Math.min(Number.MAX_SAFE_INTEGER, nowMs + (deps.turnMaxMs?.() ?? peerTurnMaxMs()));
   if (!deps.claim(row.id, nowMs, deps.transcriptSize(verdict.jsonlPath, row.to_session_id), 'resume', deadline)) return;
@@ -582,7 +636,7 @@ export async function deliverPeerRow(deps: PeerDispatcherDependencies, listed: P
   settling.add(row.id);
   try {
     deps.publish(claimed);
-    await runClaimed(deps, claimed, wrapped, verdict.mode, costs);
+    await runClaimed(deps, claimed, wrapped, verdict.mode, costs, leaveSlot);
   } finally { settling.delete(row.id); }
 }
 
@@ -622,7 +676,7 @@ function repairAll(deps: PeerDispatcherDependencies): number {
 function deliveryFailed(deps: PeerDispatcherDependencies, row: PeerMessageRow | null, error: unknown): void {
   deps.log('error', 'peer relay delivery failed', { id: row?.id ?? null, error: error instanceof Error ? error.message : String(error) });
   try {
-    if (row) wait(deps, row);
+    if (row) wait(deps, row, 'wait_ready');
   } catch { /* the database is down: the next tick tries again */ }
 }
 
@@ -632,15 +686,18 @@ export function createPeerDispatcher(deps: PeerDispatcherDependencies): PeerDisp
   let timer: ReturnType<typeof setInterval> | null = null;
   const settling = new Set<string>();
   // The steer admission re-reads the switch and drain after its last await (deps.enabled()).
-  const live: PeerDispatcherDependencies = { ...deps, pendingHosts: new Map(), enabled: () => !paused && deps.enabled() };
+  const pollSteers = new Map<string, () => void>();
+  const live: PeerDispatcherDependencies = { ...deps, pollSteers, pendingHosts: new Map(), enabled: () => !paused && deps.enabled() };
   const slots = createPeerSlots({
     limit: SLOTS, open: live.enabled, listDue: (limit) => deps.listDeliverable(deps.now(), limit),
     listSteerable: (limit, free) => live.steerEnabled?.() ? live.listSteerable?.(deps.now(), limit, free) ?? [] : [],
-    deliver: (row, steerOnly) => deliverPeerRow(live, row, settling, steerOnly), onError: (row, error) => deliveryFailed(deps, row, error),
+    deliver: (row, steerOnly, leaveSlot, wakeId) => deliverPeerRow(live, row, settling, steerOnly, leaveSlot, wakeId),
+    onError: (row, error) => deliveryFailed(deps, row, error),
   });
   const pass = async (): Promise<void> => {
     try {
       deps.sweep?.(deps.now());
+      for (const poll of pollSteers.values()) poll();
       repairOrphans(live, settling);
     } catch (error) {
       deps.log('error', 'peer relay sweep failed', { error: error instanceof Error ? error.message : String(error) });

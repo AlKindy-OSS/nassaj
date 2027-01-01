@@ -1,6 +1,9 @@
 /** C1 admission/parser contracts. All state and bytes are synthetic and local. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+
+import Database from 'better-sqlite3';
+
 import { HISTORY_LIMITS, HistoryBudgetError, HistoryReadLease, historyAdmission } from './history-budget.service.js';
 
 const descriptor = { user: 'memory-budget-user', session: 'memory-budget-session', provider: 'claude' };
@@ -86,4 +89,20 @@ test('memory failure codes preserve status metadata without source paths', () =>
   const error = new HistoryBudgetError('HISTORY_SOURCE_UNAVAILABLE');
   assert.equal(error.code, 'HISTORY_SOURCE_UNAVAILABLE'); assert.equal(error.statusCode, 409);
   assert.ok(!error.message.includes('/home/'));
+});
+
+test('B-2321: rows read before and after normalization pay the same comparison cost', async () => {
+  const lease = new HistoryReadLease(new AbortController().signal, { comparisons: 80 });
+  const db = new Database(':memory:');
+  try {
+    lease.queryRows(db, 'SELECT 1 AS steer', []);
+    lease.chargeNormalizedRows(10);
+    assert.equal(lease.counts.comparisons, 40);
+    lease.queryRows(db, 'SELECT 2 AS author', []);
+    assert.equal(lease.counts.comparisons, 80);
+    assert.throws(() => lease.queryRows(db, 'SELECT 3 AS coordination', []), { code: 'HISTORY_BUDGET_EXCEEDED' });
+  } finally {
+    db.close();
+    await lease.close();
+  }
 });

@@ -7,7 +7,7 @@ import type { RelayAdapter } from '../relay-adapters.js';
 
 export type ClaudeAdapterSeams = {
   isLive: (sessionId: string) => boolean;
-  abort: (sessionId: string) => Promise<unknown> | unknown;
+  abort: (sessionId: string, turnKey?: string) => Promise<unknown> | unknown;
   steer?: (sessionId: string) => PeerSteerTarget | null;
   reachable: () => Promise<boolean>;
   isUnsupportedPath: () => boolean;

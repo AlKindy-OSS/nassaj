@@ -349,9 +349,9 @@ export type NormalizedMessage = {
    */
   userId?: number;
   /**
-   * T-1903: a mid-turn injection by a member who did not start the turn. Set
-   * ONLY after an ingress uuid + payload-hash match (history) or by the run
-   * that queued it (live) — never inferred from text. `userId` is the sender.
+   * T-1903: a person's mid-turn message, proven by the queue or transcript.
+   * B-2321: the sender's private history also shows unmatched failed queue
+   * entries. Only deliveryStatus=delivered confirms delivery.
    */
   injected?: boolean;
   /** T-1903: delivery of an injected message ('delivered' once proven from the transcript). */
@@ -532,6 +532,8 @@ export type NormalizedMessage = {
  * when the selected provider requires them.
  */
 export type FetchHistoryOptions = {
+  /** B-2321: reconcile the sender's missing rows against the entire native history before paging. */
+  recoverSteers?: (messages: NormalizedMessage[]) => NormalizedMessage[];
   /** Explicit owner for bounded native history reads; never shared across requests. */
   historyLease?: import('../modules/providers/services/history-budget.service.js').HistoryReadLease;
   /**

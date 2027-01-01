@@ -17,7 +17,7 @@ export const REDACTION_BUNDLE_FILES = Object.freeze({
   "lib-digest.js": "5ee0fdebeb6c2211ac40aae06d9988d1e09648f5147b8c7e50573cb382b17197",
   "lib/services/model-redaction/bounded-read.js": "965050c2d2b6c6003c969031a52f3f3325767ff3b85a8b9a066acfb57473026b",
   "lib/services/model-redaction/host-fingerprint-set.js": "4656cf30b1e32937912edb061c5f18f6b892adc29b99a7e3a525aa364bc511b6",
-  "lib/services/model-redaction/model-write-guard.js": "b053b9269a333f519fe0525e6c243678eceeb665c99f1e8e4bda40587d1eaace",
+  "lib/services/model-redaction/model-write-guard.js": "5fd5aabe2bd3c514b0f672af299801f30bf12316a16a35aa2a0a8bbb637d2b2d",
   "lib/services/model-secret-redactor.js": "c7c70e68fd6c9f40a5ba58a98b65a10183edefb35fc190f3bca8cf19a99442be",
   "lib/services/permission-parity/tool-output-source-hint.js": "3f9288a36fd6464dade7996393ccbfa8d18f4f9760cc1d3d71114181002dfce7",
   "lib/services/secret-patterns.js": "17f221eb5b2607af41f085aad7ef419b76611a8e4de7d99736a5c7d879f32058",
@@ -32,7 +32,7 @@ export const REDACTION_BUNDLE_FILES = Object.freeze({
   "verify-manifest.js": "c461bb371902000520d098f6ddfb449edb0254177d5d8b4113ef27e90f64e712",
   "write-guard-entry.json": "582bbbf23d6253ae0e33f5681455f2ccfa096ff982fc610488f35f5ac9a1323f"
 });
-export const REDACTION_BUNDLE_ID = '3270a3f97a5dfd647b8880e3d5e4dc2bc0707291588f2d0eb33c29bda5180c9d';
+export const REDACTION_BUNDLE_ID = 'c5b9ac182773090974216ee0dd66effb5cc114cce88100cd519652cb669a2f29';
 export const CLAUDE_HOOK_ENTRIES = Object.freeze([
   {
     "name": "redact",

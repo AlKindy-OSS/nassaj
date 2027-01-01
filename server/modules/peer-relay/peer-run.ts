@@ -14,9 +14,10 @@
 import { SESSION_CONTROL_TOOL } from '@/modules/session-control/index.js';
 import { PEER_DELIVERY_TURN } from '@/shared/peer-delivery-key.js';
 
-import { PEER_SCHEDULING_TOOLS, modeCategory, nextHop, type PeerModeCategory } from './peer-policy.js';
+import { PEER_SCHEDULING_TOOLS, modeCategory, type PeerModeCategory } from './peer-policy.js';
 import { getPeerTurnBudgetUsd } from './peer-turn-budget.js';
 import { relayModeNow, type RelayMode } from './peer-spawn-policy.js';
+import type { PersonGate } from './peer-turn-cap.js';
 
 export { computeRelayMode, relaySdkSettings, type RelayMode } from './peer-spawn-policy.js';
 
@@ -36,8 +37,10 @@ export type PeerRunState = {
   peerHop: number;
   /** The run was spawned for a peer delivery (a resume turn); false for a human-started run (qa H1). */
   readonly peerWoken: boolean;
-  /** B-2270: read on each ordinary send, including after a peer row raised this run's hop. */
-  readonly autoSteerBoundary: 'peer_woken' | 'hop_limit' | null;
+  /** Identity of the original resume. Forwarding and steering may move parentId, never this id. */
+  readonly wakeId: string | null;
+  /** The delivery's `personGates` (B-2322); empty for a human-started run, whose rows' guards never stop it. */
+  readonly personGates: readonly PersonGate[];
   /**
    * Every member other than the starter whose steer this run accepted, the latest last
    * (qa H2/C1; claude-sdk.js wires it to the run's steer controller). Null when the run has no steer.
@@ -65,7 +68,7 @@ export function markPeerRunEnded(run: PeerRunState | null | undefined): void {
 }
 
 /** What a steered row watches on its host run: every top-level result after admission. */
-export type PeerSteerWatch = { onResult: (result: PeerTurnResult) => void };
+export type PeerSteerWatch = { onResult: (result: PeerTurnResult) => void; onEnd?: () => void };
 
 export type PeerRunInput = {
   /** An attached MCP relay serves even a one-member node (ADR-280). */
@@ -84,6 +87,7 @@ export type PeerRunInput = {
 /** Creates the run's relay state at spawn. */
 export function createPeerRunState(input: PeerRunInput): PeerRunState {
   const permissionMode = input.permissionMode || 'default';
+  const wakeId = input.delivery?.peerMessageId ?? null;
   let end: () => void = () => undefined;
   const ended = new Promise<void>((resolve) => { end = resolve; });
   const run: PeerRunState = {
@@ -95,19 +99,22 @@ export function createPeerRunState(input: PeerRunInput): PeerRunState {
     permissionMode,
     peerHop: input.delivery ? Math.max(1, input.delivery.hop) : 0,
     peerWoken: Boolean(input.delivery),
-    get autoSteerBoundary() {
-      if (this.peerWoken) return 'peer_woken';
-      return nextHop(this.peerHop) === null ? 'hop_limit' : null;
-    },
+    get wakeId() { return wakeId; },
+    personGates: input.delivery?.personGates ?? [],
     foreignSenders: null,
     chainId: input.delivery?.chainId ?? null,
-    parentId: input.delivery?.peerMessageId ?? null,
+    parentId: wakeId,
     replyParents: new Map(),
     sessionId: input.sessionId,
     steerWatches: [],
     hookArmed: false,
     ended,
   };
+  if (input.delivery?.fromSessionId) {
+    run.replyParents.set(input.delivery.fromSessionId, { parentId: input.delivery.peerMessageId, chainId: input.delivery.chainId });
+  }
+  // One end listener per run. Already proven steers can detach without retaining a promise per message.
+  void ended.then(() => { for (const watch of run.steerWatches.splice(0)) watch.onEnd?.(); });
   enders.set(run, end);
   return run;
 }
@@ -150,6 +157,7 @@ export type PeerTurnResult = { subtype: string | null; totalCostUsd: number | nu
 /** What a peer delivery turn asks of the Claude runner. */
 export type PeerDeliveryTurn = {
   peerMessageId: string;
+  fromSessionId?: string;
   chainId: string;
   hop: number;
   ref: string;
@@ -161,20 +169,25 @@ export type PeerDeliveryTurn = {
   disallowedTools: readonly string[];
   /** Set by the runner when it took this descriptor (an unsupported path never sets it). */
   consumed: boolean;
+  /** The steer controller of every run of this turn, added by the runner that armed it: who joined lifts the time cap (B-2322). */
+  personGates: PersonGate[];
+  /** The time cap passed and a person's message had lifted it: the turn runs on, outside the delivery slots (B-2322). */
+  onCapLifted?: () => void;
   /** Every top-level `result` of the turn (the last one carries the running total). */
   onResult: (result: PeerTurnResult) => void;
 };
 
 /** Builds a delivery descriptor: owner's budget (T-2214), scheduling ban, no session control (ADR-254). */
 export function createPeerDeliveryTurn(input: {
-  peerMessageId: string; chainId: string; hop: number; ref: string; fromMode: string; wrapped: string;
-  onResult: (result: PeerTurnResult) => void;
+  peerMessageId: string; fromSessionId?: string; chainId: string; hop: number; ref: string; fromMode: string; wrapped: string;
+  onResult: (result: PeerTurnResult) => void; onCapLifted?: () => void;
 }): PeerDeliveryTurn {
   return {
     ...input,
     maxBudgetUsd: getPeerTurnBudgetUsd(),
     disallowedTools: [...PEER_SCHEDULING_TOOLS, SESSION_CONTROL_TOOL],
     consumed: false,
+    personGates: [],
   };
 }
 

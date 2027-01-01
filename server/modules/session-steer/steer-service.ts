@@ -39,9 +39,6 @@ const STATUS: Record<SteerRejectCode, number> = {
 
 export type SteerContext = {
   senderUserId: number | null;
-  /** Server principal only. A peer-woken run's payer need not own this conversation. */
-  interactive?: boolean;
-  sessionOwner?: (sessionId: string) => number | null;
   isWritable: (sessionId: string, userId: number) => boolean;
   getSessionProvider: (sessionId: string) => string | null;
   getDisplayName: (userId: number) => string | null;
@@ -106,7 +103,7 @@ export function __resetSteerRateLimitForTests(): void {
   recent.clear();
 }
 
-type Request = { sessionId: string; turnId: string; clientMsgId: string; text: unknown; autoSteer: boolean };
+type Request = { sessionId: string; turnId: string; clientMsgId: string; text: unknown };
 
 function readRequest(data: unknown): Request | null {
   const d = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
@@ -114,7 +111,7 @@ function readRequest(data: unknown): Request | null {
     || (d.autoSteer !== undefined && d.autoSteer !== true)
     || typeof d.turnId !== 'string' || !TURN_ID.test(d.turnId)
     || typeof d.clientMsgId !== 'string' || !CLIENT_MSG_ID.test(d.clientMsgId)) return null;
-  return { sessionId: d.sessionId, turnId: d.turnId, clientMsgId: d.clientMsgId, text: d.text, autoSteer: d.autoSteer === true };
+  return { sessionId: d.sessionId, turnId: d.turnId, clientMsgId: d.clientMsgId, text: d.text };
 }
 
 function reply(req: Partial<Request>, code: SteerRejectCode | null): SessionSteerResult {
@@ -188,14 +185,6 @@ function gateRefusal(run: SteerRun, g: GateInput): SteerRejectCode | null {
   return run.precheck();
 }
 
-/** Only a human starter, or the proven conversation owner on a peer wake, may wait for their own turn. */
-function needsFreshTurn(req: Request, run: SteerRun, ctx: SteerContext, senderId: number): boolean {
-  if (!req.autoSteer || ctx.interactive !== true) return false;
-  const boundary = run.autoSteerBoundary();
-  if (boundary === 'peer_woken') return ctx.sessionOwner?.(req.sessionId) === senderId;
-  return boundary === 'hop_limit' && run.starterUserId === senderId;
-}
-
 /**
  * Admits one steer request. Order: shape → write access → provider capability
  * → live run → known starter → plan mode → consent (others only) →
@@ -207,6 +196,12 @@ function needsFreshTurn(req: Request, run: SteerRun, ctx: SteerContext, senderId
  * steer_not_consented). Both need only the run's armed injection path. Once
  * admitted, a member's steer changes nothing about tool permissions: the turn
  * runs exactly as the starter's own (ADR-250, superseding ADR-237 D3/D4/D7).
+ *
+ * An ordinary composer send (`autoSteer`) is admitted exactly like an explicit
+ * steer, also into a run another session woke or raised to the hop limit
+ * (B-2319). Admission never touches the relay's loop guards: the run keeps its
+ * hop, chain, tool denials and spend cap. Only the time cap of a reply another
+ * session woke no longer stops it (B-2322, peer-turn-cap.ts).
  */
 export function handleSessionSteer(data: unknown, ctx: SteerContext): SessionSteerResult {
   const req = readRequest(data);
@@ -253,16 +248,6 @@ export function handleSessionSteer(data: unknown, ctx: SteerContext): SessionSte
     const images = readSteerImageRefs(ctx.images);
     const payloadSha256 = adapter.payloadHash(wrapped, images);
     if (!payloadSha256) return refuse('text_too_long', clean.text);
-    if (needsFreshTurn(req, run, ctx, senderId)) {
-      // A retry of an already accepted note must never become a second, ordinary turn.
-      const receipt = databaseModule.messageCoordinationDb.readDelivery({
-        sessionId: req.sessionId, clientMsgId: req.clientMsgId, userId: senderId, provider: provider as string,
-      });
-      if (receipt) return refuse('duplicate', clean.text);
-      const result = refuse('peer_turn_active', clean.text);
-      run.markAutoSteerDeferred();
-      return result;
-    }
     return admit(req, run, { provider: provider as string, senderId, senderName, text: clean.text,
       images, files: readSteerFileRefs(files.files), wrapped, payloadSha256, record, refuse,
       receiptIdentity: adapter.receiptIdentity === true, onPersisted: () => recordRate(rateKey, now) });

@@ -1,4 +1,4 @@
-import { Code2, Download, Eye, Maximize2, Minimize2, Save, Settings as SettingsIcon, X } from 'lucide-react';
+import { Code2, Download, ExternalLink, Eye, Maximize2, Minimize2, Save, Settings as SettingsIcon, X } from 'lucide-react';
 
 import type { CodeEditorFile } from '../../types/types';
 import DocumentShareButton from '../../../document-sharing/DocumentShareButton';
@@ -8,14 +8,13 @@ type CodeEditorHeaderProps = {
   shareProjectId?: string;
   isSidebar: boolean;
   isFullscreen: boolean;
-  isMarkdownFile: boolean;
-  isHtmlPreviewFile: boolean;
-  markdownPreview: boolean;
+  hasPreview: boolean;
+  previewActive: boolean;
   readOnly?: boolean;
   saving: boolean;
   saveSuccess: boolean;
-  onToggleMarkdownPreview: () => void;
-  onOpenHtmlPreview: () => void;
+  onTogglePreview: () => void;
+  onOpenInNewTab?: () => void;
   onOpenSettings: () => void;
   onDownload: () => void;
   onSave: () => void;
@@ -23,9 +22,9 @@ type CodeEditorHeaderProps = {
   onClose: () => void;
   labels: {
     showingChanges: string;
-    editMarkdown: string;
-    previewMarkdown: string;
-    previewHtml: string;
+    showSource: string;
+    showPreview: string;
+    openInNewTab: string;
     settings: string;
     download: string;
     save: string;
@@ -42,14 +41,13 @@ export default function CodeEditorHeader({
   shareProjectId,
   isSidebar,
   isFullscreen,
-  isMarkdownFile,
-  isHtmlPreviewFile,
-  markdownPreview,
+  hasPreview,
+  previewActive,
   readOnly,
   saving,
   saveSuccess,
-  onToggleMarkdownPreview,
-  onOpenHtmlPreview,
+  onTogglePreview,
+  onOpenInNewTab,
   onOpenSettings,
   onDownload,
   onSave,
@@ -57,6 +55,7 @@ export default function CodeEditorHeader({
   onClose,
   labels,
 }: CodeEditorHeaderProps) {
+  const previewTitle = previewActive ? labels.showSource : labels.showPreview;
   const saveTitle = saveSuccess ? labels.saved : saving ? labels.saving : labels.save;
 
   return (
@@ -79,29 +78,31 @@ export default function CodeEditorHeader({
       {/* Buttons - don't shrink, always visible */}
       <div className="flex shrink-0 items-center gap-0.5">
         <DocumentShareButton projectId={shareProjectId} filePath={file.path} />
-        {isMarkdownFile && (
+        {hasPreview && (
           <button
             type="button"
-            onClick={onToggleMarkdownPreview}
+            onClick={onTogglePreview}
             className={`flex items-center justify-center rounded-md p-1.5 transition-colors ${
-              markdownPreview
+              previewActive
                 ? 'bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400'
                 : 'text-muted-foreground hover:bg-accent hover:text-foreground'
             }`}
-            title={markdownPreview ? labels.editMarkdown : labels.previewMarkdown}
+            aria-label={previewTitle}
+            title={previewTitle}
           >
-            {markdownPreview ? <Code2 className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            {previewActive ? <Code2 className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
           </button>
         )}
 
-        {isHtmlPreviewFile && (
+        {onOpenInNewTab && (
           <button
             type="button"
-            onClick={onOpenHtmlPreview}
+            onClick={onOpenInNewTab}
             className="flex items-center justify-center rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-            title={labels.previewHtml}
+            aria-label={labels.openInNewTab}
+            title={labels.openInNewTab}
           >
-            <Eye className="h-4 w-4" />
+            <ExternalLink aria-hidden="true" className="h-4 w-4" />
           </button>
         )}
 

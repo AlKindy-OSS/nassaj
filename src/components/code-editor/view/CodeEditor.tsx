@@ -14,10 +14,13 @@ import { createMinimapExtension, createScrollToFirstChunkExtension, getLanguageE
 import { getEditorStyles } from '../utils/editorStyles';
 import { getOfficeFormat, isLegacyOfficeFile } from '../utils/officeDocument';
 import { createEditorToolbarPanelExtension } from '../utils/editorToolbarPanel';
+import { openHtmlPreviewTab } from '../utils/openHtmlPreviewTab';
+import { isHtmlFile } from '../utils/previewableFile';
 import { sameEditorFile } from '../utils/sameEditorFile';
 
 import CodeEditorFooter from './subcomponents/CodeEditorFooter';
 import CodeEditorHeader from './subcomponents/CodeEditorHeader';
+import CodeEditorHtmlPreview from './subcomponents/CodeEditorHtmlPreview';
 import CodeEditorLoadingState from './subcomponents/CodeEditorLoadingState';
 import CodeEditorCloseConfirm from './subcomponents/CodeEditorCloseConfirm';
 import CodeEditorSurface from './subcomponents/CodeEditorSurface';
@@ -66,13 +69,13 @@ export default function CodeEditor({
     ? { ...requestedFile, diffInfo: null } : requestedFile, [openedFull, requestedFile]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showDiff, setShowDiff] = useState(Boolean(file.diffInfo));
-  const [markdownPreview, setMarkdownPreview] = useState(Boolean(file.openMarkdownPreview));
+  const [previewActive, setPreviewActive] = useState(Boolean(file.openPreview));
 
   // The editor instance is reused across opened files, so each newly opened
   // file re-applies its requested initial view mode (preview vs. source).
   useEffect(() => {
     if (openedFull && !sameEditorFile(openedFull, requestedFile)) setOpenedFull(null);
-    setMarkdownPreview(Boolean(file.openMarkdownPreview));
+    setPreviewActive(Boolean(file.openPreview));
     setShowDiff(Boolean(file.diffInfo));
   }, [file, openedFull, requestedFile]);
 
@@ -111,28 +114,27 @@ export default function CodeEditor({
     return extension === 'md' || extension === 'markdown';
   }, [file.name]);
 
-  const isHtmlPreviewFile = useMemo(() => {
-    const extension = file.name.split('.').pop()?.toLowerCase();
-    return extension === 'html' || extension === 'htm';
-  }, [file.name]);
+  const isHtmlPreviewFile = isHtmlFile(file.name);
 
-  const openHtmlPreview = useCallback(() => {
-    const previewWindow = window.open('', '_blank');
-    if (!previewWindow) return;
+  // Relative to the project root, so the page's own files cannot resolve outside it.
+  const htmlPage = useMemo(() => ({
+    projectId: fileProjectId ?? '',
+    filePath: projectPath && file.path.startsWith(`${projectPath}/`)
+      ? file.path.slice(projectPath.length + 1) : file.path,
+    sessionId: file.sessionId,
+  }), [file.path, file.sessionId, fileProjectId, projectPath]);
 
-    previewWindow.opener = null;
-    previewWindow.document.title = file.name;
-    previewWindow.document.body.style.margin = '0';
-
-    const iframe = previewWindow.document.createElement('iframe');
-    iframe.title = file.name;
-    iframe.sandbox.add('allow-forms', 'allow-modals', 'allow-popups', 'allow-scripts');
-    iframe.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;background:white';
-
-    iframe.srcdoc = content;
-
-    previewWindow.document.body.appendChild(iframe);
-  }, [content, file.name]);
+  const openHtmlInNewTab = () => openHtmlPreviewTab(content, htmlPage, {
+    title: file.name,
+    loading: t('filePreview.loading'),
+    tooLarge: t('htmlPreview.tooLarge'),
+    failed: t('htmlPreview.failed'),
+    incomplete: t('htmlPreview.incomplete'),
+    linkPrompt: t('htmlPreview.linkPrompt'),
+    unsupportedLink: t('htmlPreview.unsupportedLink'),
+    openLink: t('htmlPreview.openLink'),
+    dismiss: t('htmlPreview.dismiss'),
+  });
 
   const minimapExtension = useMemo(
     () => (
@@ -360,13 +362,12 @@ export default function CodeEditor({
             shareProjectId={fileProjectId}
             isSidebar={isSidebar}
             isFullscreen={isFullscreen}
-            isMarkdownFile={isMarkdownFile}
-            isHtmlPreviewFile={isHtmlPreviewFile}
-            markdownPreview={markdownPreview}
+            hasPreview={isMarkdownFile || isHtmlPreviewFile}
+            previewActive={previewActive}
             saving={saving}
             saveSuccess={saveSuccess}
-            onToggleMarkdownPreview={() => setMarkdownPreview((previous) => !previous)}
-            onOpenHtmlPreview={openHtmlPreview}
+            onTogglePreview={() => setPreviewActive((previous) => !previous)}
+            onOpenInNewTab={isHtmlPreviewFile && previewActive ? openHtmlInNewTab : undefined}
             onOpenSettings={() => paletteOps.openSettings('appearance')}
             readOnly={isSnapshot}
             onDownload={handleDownload}
@@ -375,9 +376,9 @@ export default function CodeEditor({
             onClose={onClose}
             labels={{
               showingChanges: t('header.showingChanges'),
-              editMarkdown: t('actions.editMarkdown'),
-              previewMarkdown: t('actions.previewMarkdown'),
-              previewHtml: t('actions.previewHtml', 'Open HTML preview in new tab'),
+              showSource: t(isHtmlPreviewFile ? 'actions.editHtml' : 'actions.editMarkdown'),
+              showPreview: t(isHtmlPreviewFile ? 'actions.previewHtml' : 'actions.previewMarkdown'),
+              openInNewTab: t('actions.openHtmlInNewTab'),
               settings: t('toolbar.settings'),
               download: t('actions.download'),
               save: t('actions.save'),
@@ -406,18 +407,27 @@ export default function CodeEditor({
           )}
 
           <div className="flex-1 overflow-hidden">
-            <CodeEditorSurface
-              key={isSnapshot ? 'comparison' : 'document'}
-              readOnly={isSnapshot}
-              content={content}
-              onChange={setContent}
-              markdownPreview={markdownPreview}
-              isMarkdownFile={isMarkdownFile}
-              isDarkMode={isDarkMode}
-              fontSize={fontSize}
-              showLineNumbers={showLineNumbers}
-              extensions={extensions}
-            />
+            {isHtmlPreviewFile && previewActive ? (
+              <CodeEditorHtmlPreview
+                content={content}
+                page={htmlPage}
+                fileName={file.name}
+                onShowSource={() => setPreviewActive(false)}
+              />
+            ) : (
+              <CodeEditorSurface
+                key={isSnapshot ? 'comparison' : 'document'}
+                readOnly={isSnapshot}
+                content={content}
+                onChange={setContent}
+                markdownPreview={previewActive}
+                isMarkdownFile={isMarkdownFile}
+                isDarkMode={isDarkMode}
+                fontSize={fontSize}
+                showLineNumbers={showLineNumbers}
+                extensions={extensions}
+              />
+            )}
           </div>
 
           <CodeEditorFooter

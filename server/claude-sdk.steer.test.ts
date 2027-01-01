@@ -14,7 +14,6 @@
 // T-1873: harness CLIs resolve to sandbox stubs, never the host's installs.
 import './shared/__tests__/stub-harness-binaries.js';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,6 +35,7 @@ let resolveScriptedDone = () => {};
 let releaseStream = () => {};
 let streamHeld: Promise<void> = Promise.resolve();
 let throwWhenHooks = false;
+let interruptAnswer: Promise<void> = Promise.resolve();
 
 mock.module('@anthropic-ai/claude-agent-sdk', {
   namedExports: {
@@ -53,7 +53,7 @@ mock.module('@anthropic-ai/claude-agent-sdk', {
           for (const [i, phase] of later.entries()) { await waits[i]; for (const m of phase) yield m; }
           await streamHeld;
         },
-        interrupt: async () => {},
+        interrupt: () => interruptAnswer,
         supportedCommands: async () => [],
         supportedModels: async () => [],
       };
@@ -76,6 +76,8 @@ const steer = await import('./modules/session-steer/index.js');
 const sdk = (await import('./claude-sdk.js')) as unknown as Record<string, any>;
 const { __resetSteerRateLimitForTests } = await import('./modules/session-steer/steer-service.js');
 const { createVendorReceiptInvocation } = await import('./modules/providers/shared/vendor/vendor-receipt-identity.js');
+const { createPeerDeliveryTurn, PEER_DELIVERY_TURN } = await import('./modules/peer-relay/peer-run.js');
+const { createPeerTurnRunner } = await import('./modules/peer-relay/peer-turn-runner.js');
 const { appConfigDb, messageCoordinationDb } = await import('./modules/database/index.js');
 
 const SID = 'steer-run-session-0001';
@@ -147,6 +149,7 @@ beforeEach(async () => {
   __resetSteerRateLimitForTests();
   scripted = [init, text('working')]; prepare([]);
   sent = []; rawSent = []; logs = []; throwWhenHooks = false; lastOptions = null;
+  interruptAnswer = Promise.resolve();
   queryStarted = new Promise<void>(r => { resolveQueryStarted = r; });
   scriptedDone = new Promise<void>(r => { resolveScriptedDone = r; });
   streamHeld = new Promise<void>(r => { releaseStream = r; });
@@ -163,80 +166,321 @@ afterEach(async () => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-for (const end of ['success', 'stop', 'error', 'unknown', 'truncated', 'unrelated'] as const) {
-  test(`B-2270: a fresh Claude turn waits for this exact exhausted run, end=${end}`, async () => {
-    const failed = { ...result(0.2, 11), subtype: 'error_during_execution', is_error: true };
-    const endings = { success: [result(0.1, 10)], error: [result(0.1, 10), failed], stop: [], unknown: [],
-      truncated: [result(0.1, 10), text('starting another invocation')],
-      unrelated: [{ ...result(0.1, 10), origin: { kind: 'task-notification' } }] };
-    prepare([endings[end]]);
-    const { run } = await startRun();
+/** What the relay's loop guards read; a person's message must never move any of it. */
+const guardsOf = (peerRun: Record<string, any>) => ({
+  peerHop: peerRun.peerHop, peerWoken: peerRun.peerWoken, chainId: peerRun.chainId, parentId: peerRun.parentId,
+  modeCategory: peerRun.modeCategory, permissionMode: peerRun.permissionMode, relayMode: peerRun.relayMode,
+  budget: lastOptions!.maxBudgetUsd, denied: [...(lastOptions!.disallowedTools ?? [])],
+});
+/** The relay hook's verdict on a scheduling tool, as the CLI would ask it. */
+async function schedulingVerdict(): Promise<string> {
+  const matchers = lastOptions!.hooks.PreToolUse as Array<{ hooks: Array<(input: object) => Promise<object>> }>;
+  const verdicts = await Promise.all(matchers.flatMap(m => m.hooks)
+    .map(hook => hook({ hook_event_name: 'PreToolUse', tool_name: 'ScheduleWakeup', tool_input: {}, session_id: SID })));
+  return JSON.stringify(verdicts);
+}
+const peerWake = () => createPeerDeliveryTurn({ peerMessageId: 'pm_wake', chainId: 'pc_wake', hop: 2, ref: 'WAKE',
+  fromMode: 'bypassPermissions', wrapped: 'wakeup', onResult() {} });
+const peerItem = (n: number) => ({ clientMsgId: `peer:pm_${n}`, senderUserId: 2, senderName: 'peer', text: '',
+  wrapped: `peer row ${n}`, uuid: `6111111${n}-2222-4333-8444-555555555555`, peer: { onSettled() {} } });
+
+for (const touched of ['peer_woken', 'hop_limit'] as const) {
+  /** A live reply another session touched, and the owner's ordinary (composer) send into it. */
+  const startTouched = async () => {
+    const { run } = await startRun(touched === 'peer_woken' ? { [PEER_DELIVERY_TURN]: peerWake() } : {});
+    const { peerRun, steer: live } = sdk.findClaudePeerSteerTarget(SID);
+    if (touched === 'hop_limit') peerRun.peerHop = 4;
     const { turnId } = turnState()!;
-    const { peerRun } = sdk.findClaudePeerSteerTarget(SID);
-    const submit = (clientMsgId: string) => steer.handleSessionSteer({
-      sessionId: SID, turnId, clientMsgId, text: 'send my next message', autoSteer: true,
-    }, { ...steerCtx(1), interactive: true });
-    try {
-      for (const hop of [0, 1, 2, 3]) {
-        peerRun.peerHop = hop;
-        assert.equal(submit(`hop-${hop}`).ok, true);
-        await promptIterator!.next();
-      }
-      peerRun.peerHop = 4;
-      assert.equal(submit('hop-4').code, 'peer_turn_active');
-      assert.equal(peerRun.peerHop, 4);
-      assert.equal(messageCoordinationDb.listSteerBySession(SID).length, 4);
-      assert.equal(sent.some(p => p.clientMsgId === 'hop-4'), false);
-      if (end === 'stop') await sdk.abortClaudeSDKSession(SID);
-    } finally {
-      gates[0]();
-      releaseStream();
-      await run;
-    }
-    const markers = sent.filter(p => p.steerTurnId).map(p => [p.kind, p.sessionId, p.steerTurnId]);
-    assert.deepEqual(markers, end === 'success' ? [['complete', SID, turnId]] : []);
+    const write = (clientMsgId: string, body: string) => steer.handleSessionSteer(
+      { sessionId: SID, turnId, clientMsgId, text: body, autoSteer: true },
+      // `interactive` and `sessionOwner` are what the removed B-2270 hold keyed on: without them it would never fire here.
+      { ...steerCtx(1), interactive: true, sessionOwner: () => 1 } as ReturnType<typeof steerCtx>);
+    return { run, peerRun, live, write };
+  };
+
+  test(`B-2319: an ordinary owner message joins a Claude reply another session touched at once (${touched})`, async () => {
+    prepare([[result(0.1, 10)], [text('done'), result(0.2, 11)]]);
+    const { run, peerRun, write } = await startTouched();
+    const before = structuredClone(guardsOf(peerRun));
+    assert.equal(peerRun.peerWoken, touched === 'peer_woken');
+    assert.match(await schedulingVerdict(), /"deny"/u);
+
+    const verdict = write('owner-now', 'stop and check the tests');
+    assert.deepEqual([verdict.ok, verdict.status, verdict.code], [true, 202, undefined]);
+    const { value } = await promptIterator!.next();
+    assert.match(JSON.stringify(value.message), /stop and check the tests/u, 'the running reply reads it, no second turn');
+    assert.equal(messageCoordinationDb.listSteerBySession(SID).length, 1);
+    assert.equal(write('owner-now', 'stop and check the tests').code, 'duplicate');
+
+    assert.deepEqual(guardsOf(peerRun), before, 'the loop guards did not move');
+    assert.match(await schedulingVerdict(), /"deny"/u, 'scheduling stays denied after a person joined');
+    for (const open of gates) open();
+    releaseStream();
+    await run;
+    assert.equal(sent.filter(p => p.kind === 'complete').length, 1);
+    assert.deepEqual(guardsOf(peerRun), before);
+  });
+
+  test(`B-2319: the owner's message is read before peer rows still waiting in the run (${touched})`, async () => {
+    const { run, live, write } = await startTouched();
+    for (const n of [1, 2]) assert.equal(live.enqueue(peerItem(n)).ok, true);
+    assert.equal(write('owner-1', 'first from me').ok, true);
+    assert.equal(write('owner-2', 'second from me').ok, true);
+    const read: string[] = [];
+    for (let i = 0; i < 4; i++) read.push(JSON.stringify((await promptIterator!.next()).value.message));
+    assert.deepEqual(read.map(r => /first from me|second from me|peer row \d/u.exec(r)?.[0]),
+      ['first from me', 'second from me', 'peer row 1', 'peer row 2']);
+    releaseStream();
+    await run;
+  });
+
+  test(`B-2319: a reply stopped after the owner joined reports his message, never drops it (${touched})`, async () => {
+    const { run, write } = await startTouched();
+    assert.equal(write('owner-read', 'already read').ok, true);
+    await promptIterator!.next();
+    assert.equal(write('owner-waiting', 'still waiting').ok, true);
+    await sdk.abortClaudeSDKSession(SID);
+    releaseStream();
+    await run;
+    assert.deepEqual(sent.filter(p => p.type === 'steer-rejected').map(p => [p.clientMsgId, p.deliveryStatus, p.reason]),
+      [['owner-waiting', 'rejected', 'turn_aborted'], ['owner-read', 'unconfirmed', 'turn_aborted']]);
   });
 }
 
-test('B-2270: an immediate Claude follow-up starts after settlement and the chat lock release',
-  { skip: process.platform !== 'linux' }, async (t) => {
-    const env = { WORKFLOW_SUPERVISOR: '1', WORKFLOW_SUPERVISOR_CHAT_LOCK: '1', WORKFLOW_SUPERVISOR_STATE_DIR: tmp };
-    for (const [key, value] of Object.entries(env)) {
-      const previous = process.env[key];
-      process.env[key] = value;
-      t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
-    }
-    const lock = path.join(tmp, 'chat-locks', `${SID}.lock`);
-    const lockProbe = () => spawnSync('flock', ['-n', lock, 'true']).status;
-    const trace: string[] = [];
-    prepare([[result(0.1, 10)]]);
-    const { run, ws } = await startRun({ permissionExecution: {
-      consume() {}, markStarted() {}, settle: (outcome: string) => trace.push(outcome), notStarted() {},
-    } });
-    assert.equal(lockProbe(), 1, 'the live turn holds the real advisory lock');
-    const { peerRun, steer: live } = sdk.findClaudePeerSteerTarget(SID);
-    peerRun.peerHop = 4;
-    const { turnId } = turnState()!;
-    const verdict = steer.handleSessionSteer({ sessionId: SID, turnId, clientMsgId: 'cmid_after_lock', text: 'next',
-      autoSteer: true }, { ...steerCtx(1), interactive: true });
-    assert.equal(verdict.code, 'peer_turn_active');
-    let followUp: Promise<void> | undefined;
-    ws.send = (frame) => {
-      sent.push(frame);
-      if (frame.steerTurnId !== turnId) return;
-      trace.push(`closed=${live.isClosed()},flock=${lockProbe()}`);
-      prepare([]);
-      scripted = [init, text('fresh'), result(0.1, 10)];
-      followUp = sdk.queryClaudeSDK('next', { cwd: tmp, sessionId: SID, clientMsgId: verdict.clientMsgId }, makeWs());
-    };
-    gates[0]();
-    releaseStream();
-    await run;
-    await followUp;
-    assert.deepEqual(trace, ['succeeded', 'closed=true,flock=0']);
-    assert.equal(sent.filter(p => p.kind === 'complete' && p.clientMsgId === verdict.clientMsgId).length, 1);
-    assert.equal(sent.some(p => p.code === 'session_busy'), false);
+const CAP_MS = 150;
+/**
+ * Another session wakes a reply as in production: the relay's turn runner with its time cap, over the real
+ * Claude runner. `run` settles as the dispatcher sees the delivery.
+ */
+async function wokenReply(capMs = CAP_MS) {
+  const stops: string[] = [];
+  const row = { id: 'pm_wake', to_user_id: 1, to_session_id: SID, attempts: 1, updated_at: 1 };
+  const runTurn = createPeerTurnRunner({
+    getUser: (id) => ({ id, role: 'user', authorization_generation: 1, status: 'active' }),
+    getSession: () => ({ project_path: tmp, provider: 'claude' }),
+    createWriter: (userId) => makeWs(userId),
+    dispatchProviderCommand: (_type, data, writer) =>
+      sdk.queryClaudeSDK(data.command, { ...(data.options as object), cwd: tmp }, writer),
+    acquireWriterLease: async () => ({ release() {} }),
+    runOutsideWriterContext: (fn) => fn(),
+    adapters: { claude: { commandType: 'claude-command', isUnsupportedPath: () => false,
+      abort: (sessionId, turnKey) => { stops.push(sessionId); return sdk.abortClaudeSDKSession(sessionId, null, turnKey); } } },
+    maxTurnMs: capMs,
   });
+  const run = runTurn(row as never, peerWake(), 'bypassPermissions', 1);
+  await queryStarted;
+  await scriptedDone;
+  const write = (clientMsgId: string, body: string, senderUserId = 1) => steer.handleSessionSteer(
+    { sessionId: SID, turnId: turnState()!.turnId, clientMsgId, text: body, autoSteer: true }, steerCtx(senderUserId));
+  /** The CLI finishes its work now, if nobody stopped it. */
+  const finish = async () => { for (const open of gates) open(); releaseStream(); return run; };
+  return { stops, write, finish };
+}
+const answered = () => sent.some(p => p.kind === 'text' && p.content === 'the answer') && sent.some(p => p.kind === 'complete');
+
+for (const [who, senderUserId] of [['the owner', 1], ['another member', 2]] as const) {
+  test(`B-2322: another session woke this reply, ${who} joins it, the time cap passes, the reply carries on to its answer`, async () => {
+    prepare([[text('the answer'), result(0.1, 1)]]);
+    const { stops, write, finish } = await wokenReply();
+    const { peerRun } = sdk.findClaudePeerSteerTarget(SID);
+    const before = structuredClone(guardsOf(peerRun));
+    assert.equal(write('person-joins', 'also check the tests', senderUserId).ok, true);
+    await promptIterator!.next();
+    await sleep(CAP_MS * 2);
+    assert.deepEqual(stops, [], 'the time cap no longer stops a reply a person joined');
+    assert.deepEqual(guardsOf(peerRun), before, 'hop, chain, parent, mode, denials and the spend cap did not move');
+    assert.match(await schedulingVerdict(), /"deny"/u);
+    assert.deepEqual(await finish(), { started: true, code: null, permanent: false });
+    assert.equal(answered(), true, 'the reply reached its answer');
+  });
+}
+
+for (const [name, tried] of [
+  ['nobody joined', () => undefined],
+  ['a message row of another session joined', () => sdk.findClaudePeerSteerTarget(SID).steer.enqueue(peerItem(1))],
+  ['a person was refused', (write: (id: string, body: string) => { code?: string }) => {
+    assert.equal(write('empty', ' ').code, 'text_empty');
+  }],
+] as const) {
+  test(`B-2322: ${name}: the reply stops at the time cap`, async () => {
+    prepare([[text('the answer'), result(0.1, 1)]]);
+    const { stops, write, finish } = await wokenReply();
+    tried(write as never);
+    await sleep(CAP_MS * 2);
+    assert.deepEqual(stops, [SID]);
+    assert.deepEqual(await finish(), { started: true, code: 'wall_clock_cap', permanent: false });
+    assert.equal(answered(), false);
+  });
+}
+
+test('B-2322: a message sent while the time cap is stopping the reply is refused at once and stays with its sender', async () => {
+  const { stops, write, finish } = await wokenReply();
+  // The stop waits for the CLI to answer its interrupt; until then the run still looks live.
+  let answerInterrupt = () => {};
+  interruptAnswer = new Promise<void>(r => { answerInterrupt = r; });
+  await sleep(CAP_MS * 1.5);
+  assert.deepEqual(stops, [SID]);
+  assert.equal(write('too-late', 'and one more thing').code, 'turn_not_active');
+  assert.equal(messageCoordinationDb.listSteerBySession(SID).length, 0, 'nothing of it was taken');
+  answerInterrupt();
+  await finish();
+});
+
+test('B-2322: a failed stop at the time cap is tried again on the real run, by its turn key, until it ends', async () => {
+  prepare([[text('the answer'), result(0.1, 1)]]);
+  const { stops, finish } = await wokenReply();
+  interruptAnswer = Promise.reject(new Error('interrupt failed'));
+  interruptAnswer.catch(() => {}); // nobody has asked for it yet
+  await sleep(CAP_MS * 2);
+  assert.equal(stops.length, 1);
+  assert.ok(sdk.findClaudePeerSteerTarget(SID), 'the first stop failed: the reply still runs');
+  interruptAnswer = Promise.resolve();
+  await sleep(5000);
+  assert.deepEqual(stops, [SID, SID]);
+  assert.equal(sdk.findClaudePeerSteerTarget(SID), null, 'the second one ended it');
+  assert.equal((await finish()).code, 'wall_clock_cap');
+  assert.equal(answered(), false);
+});
+
+test('B-2322: a Stop by a member still ends a reply he joined', async () => {
+  const { stops, write, finish } = await wokenReply();
+  assert.equal(write('joined', 'go on').ok, true);
+  assert.equal((await sdk.abortClaudeSDKSession(SID)).aborted, true);
+  await finish();
+  assert.deepEqual([stops, answered()], [[], false]);
+});
+
+const overCap = (cost = 5) => ({ ...result(cost, 1), subtype: 'error_max_budget_usd', is_error: true });
+const echo = (uuid: string): SdkMessage => ({ type: 'user', session_id: SID, parent_tool_use_id: null, uuid,
+  message: { role: 'user', content: 'echo' } });
+const spendNotices = () => sent.filter(p => p.kind === 'notice').map(p => [p.noticeCode, p.spendLimitUsd]);
+/** The verdict of each message, by the last thing its viewers were told. */
+const verdicts = () => Object.fromEntries(sent.filter(p => p.type === 'steer-delivered' || p.type === 'steer-rejected')
+  .map(p => [p.clientMsgId, [p.deliveryStatus, p.unanswered ?? false]]));
+
+test('B-2322: at the spend cap a message picked up but not answered is unconfirmed, one still waiting is refused', async () => {
+  const phase: SdkMessage[] = [];
+  prepare([phase, [overCap()]]);
+  const { write, finish } = await wokenReply(60_000);
+  assert.equal(write('answered', 'first').ok, true);
+  const first = (await promptIterator!.next()).value.uuid;
+  phase.push(echo(first), text('on it'));
+  assert.equal(write('picked-up', 'second').ok, true);
+  const second = (await promptIterator!.next()).value.uuid;
+  phase.push(echo(second));
+  assert.equal(write('waiting', 'third').ok, true);
+  await finish();
+  assert.deepEqual(verdicts(), { 'picked-up': ['unconfirmed', true], waiting: ['rejected', false] },
+    'the answered one is left to its transcript proof, as ever');
+  assert.deepEqual(spendNotices(), [['peer_spend_limit', 5]]);
+  assert.equal(closeReason(), 'peer-spend-limit');
+});
+
+test('B-2322: a message the CLI picks up only after its spend cap is never shown as delivered', async () => {
+  const phase: SdkMessage[] = [];
+  prepare([phase]);
+  const { write, finish } = await wokenReply(60_000);
+  assert.equal(write('late', 'go on').ok, true);
+  phase.push(overCap(), echo((await promptIterator!.next()).value.uuid), overCap());
+  await finish();
+  const echoed = sent.filter(p => p.kind === 'text' && p.steerClientMsgId === 'late');
+  assert.deepEqual(echoed.map(p => p.deliveryStatus), ['unconfirmed']);
+  assert.deepEqual(verdicts(), { late: ['unconfirmed', true] });
+  assert.deepEqual(spendNotices(), [['peer_spend_limit', 5]], 'a second budget error says nothing new');
+});
+
+// Without --replay-user-messages (how nassaj runs it) the CLI never echoes a message. Frames as measured on
+// CLI 2.1.325 and 2.1.358 with a stand-in API: `command_lifecycle` when it takes one, and in a turn it did not
+// begin with a person's message, the ids on the first `assistant` after each.
+const took = (uuid: string): SdkMessage => ({ type: 'command_lifecycle', session_id: SID, command_uuid: uuid, state: 'started' });
+const answering = (...uuids: string[]): SdkMessage => ({ ...text('on it'), user_message_uuid: uuids.at(-1), user_message_uuids: uuids });
+
+test('B-2322: without any echo, a message the reply answered before its spend cap is not shown as unanswered', async () => {
+  const phase: SdkMessage[] = [];
+  prepare([phase]);
+  const { write, finish } = await wokenReply(60_000);
+  assert.equal(write('answered', 'first').ok, true);
+  const first = (await promptIterator!.next()).value.uuid;
+  assert.equal(write('taken', 'second').ok, true);
+  const second = (await promptIterator!.next()).value.uuid;
+  phase.push(answering('uuid-prompt', first),
+    { ...overCap(), user_message_uuid: second, user_message_uuids: ['uuid-prompt', first, second] });
+  await finish();
+  assert.deepEqual(verdicts(), { taken: ['unconfirmed', true] }, 'the error names what it consumed; only the answered one is left to its proof');
+});
+
+test('B-2322: without any echo, a message taken into a turn a person began counts as answered once the model went on', async () => {
+  const phase: SdkMessage[] = [];
+  prepare([phase]);
+  const { write, finish } = await wokenReply(60_000);
+  assert.equal(write('answered', 'first').ok, true);
+  const first = (await promptIterator!.next()).value.uuid;
+  assert.equal(write('taken', 'second').ok, true);
+  const second = (await promptIterator!.next()).value.uuid;
+  phase.push(took(first), text('on it'), took(second), overCap());
+  await finish();
+  assert.deepEqual(verdicts(), { taken: ['unconfirmed', true] });
+});
+
+test('B-2322: the notice names the background work the CLI itself stopped when that work reached the cap', async () => {
+  const phase: SdkMessage[] = [];
+  const task = { type: 'system', session_id: SID, task_id: 'bg-1', tool_use_id: 'tu-1' };
+  prepare([[{ ...task, subtype: 'task_started', task_type: 'local_agent', description: 'x', is_backgrounded: true }, result(1, 1),
+    { ...task, subtype: 'task_updated', patch: { status: 'killed' } }, { ...task, subtype: 'task_notification', status: 'stopped' }], phase]);
+  const { write, finish } = await wokenReply(60_000);
+  assert.equal(write('joined', 'go on').ok, true);
+  phase.push(overCap());
+  await finish();
+  assert.deepEqual(sent.filter(p => p.kind === 'notice').map(p => p.noticeReason), ['background_stopped']);
+});
+
+test('B-2322: the CLI\'s cap and the relay\'s watch in one result: one notice, and the ending run is not stopped a second time', async () => {
+  prepare([[overCap(9)]]);
+  const { write, finish } = await wokenReply(60_000);
+  const target = sdk.findClaudePeerSteerTarget(SID);
+  assert.equal(write('joined', 'go on').ok, true);
+  let trips = 0;
+  target.peerRun.steerWatches.push({ onResult: () => { trips += 1; target.interrupt('budget_stop', 5); } });
+  assert.deepEqual(await finish(), { started: true, code: null, permanent: false });
+  assert.equal(trips, 1);
+  assert.deepEqual(spendNotices(), [['peer_spend_limit', 5]]);
+  assert.deepEqual(sent.filter(p => p.kind === 'complete').map(p => p.aborted ?? false), [false]);
+});
+
+test('B-2322: with nobody in it, the relay\'s watch stops the reply with the notice it always had', async () => {
+  const { finish } = await wokenReply(60_000);
+  sdk.findClaudePeerSteerTarget(SID).interrupt('budget_stop', 5);
+  await finish();
+  assert.deepEqual(sent.filter(p => p.kind === 'notice').map(p => [p.noticeCode, p.noticeReason]), [['peer_steer_stopped', 'budget_stop']]);
+});
+
+test('B-2322: a reply a person started never gets the spend notice, whatever a result says', async () => {
+  prepare([[overCap()]]);
+  const { run } = await startRun();
+  assert.equal(memberSteer('m-own').ok, true);
+  gates[0]();
+  await sleep(100);
+  assert.deepEqual(spendNotices(), []);
+  assert.notEqual(closeReason(), 'peer-spend-limit');
+  releaseStream();
+  await run;
+});
+
+test('B-2322: a message after the CLI reported its spend cap is refused, not swallowed by a CLI that will not answer', async () => {
+  // A pending task keeps the input open after the result, as in a real run.
+  scripted = [init, text('working'), { type: 'system', subtype: 'task_started', session_id: SID, task_id: 'bg-1',
+    tool_use_id: 'tu-1', description: 'watch', is_backgrounded: true }];
+  prepare([[{ ...result(5, 1), subtype: 'error_max_budget_usd', is_error: true }]]);
+  const { stops, write, finish } = await wokenReply(60_000);
+  assert.equal(write('before', 'join').ok, true);
+  assert.equal(lastOptions!.maxBudgetUsd, 5, 'joining leaves the spend cap of the running CLI as it was');
+  await promptIterator!.next();
+  gates[0]();
+  await sleep(20);
+  assert.equal(write('after', 'go on').code, 'turn_not_active');
+  await finish();
+  assert.deepEqual(stops, []);
+});
 
 test('armed run: turn announced, injection yielded by the same generator with our uuid', async () => {
   prepare([[result(0.1, 10)], [text('adjusted'), result(0.3, 7)]]);

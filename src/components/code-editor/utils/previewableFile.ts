@@ -51,6 +51,9 @@ const EXTENSION_MIME: Record<string, string> = {
 
 const extensionOf = (filename: string): string => filename.split('.').pop()?.toLowerCase() ?? '';
 
+/** HTML pages the editor can show rendered as well as edit. */
+export const isHtmlFile = (filename: string): boolean => ['html', 'htm'].includes(extensionOf(filename));
+
 const kindForMime = (mime: string): PreviewKind | null => {
   if (mime === 'application/pdf') return 'pdf';
   if (mime.startsWith('image/')) return 'image';

@@ -22,6 +22,7 @@
 // Namespace import on purpose: many spawn-path tests mock the database barrel with
 // a partial export set; a missing export reads as "no registry".
 import * as database from '../../modules/database/index.js';
+import * as utils from '../../shared/utils.js';
 
 import { isMemberActor } from './credential-actor.js';
 import { extraCredentialLinked, extraServes, isExtraHandle } from './credential-extras.js';
@@ -52,6 +53,8 @@ import { multiCredentialsEnabled } from './multi-credentials-flag.js';
 
 /** The run-context key a turn's admitted handle travels under (leaf module). */
 export { CREDENTIAL_HANDLE };
+
+export const CREDENTIAL_PIN_MISMATCH = 'CREDENTIAL_PIN_MISMATCH';
 
 /** The implicit primary id of `(owner, unit)` (ADR-273 §2.1). */
 export const primaryCredentialId = (ownerId, unit) => `p${ownerId}-${unit}`;
@@ -262,6 +265,25 @@ export function delegatedProvidersFrom(granteeId, ownerId, handle = null) {
 }
 
 /**
+ * Before a provider assigns a new chat its id, the admission has no session.
+ * Once both ids are known, a handle for another chat must stop the run. Returning
+ * null here would silently pick another credential. Do not disclose the other pin.
+ * @param {CredentialHandle} handle
+ * @param {string|null|undefined} sessionId
+ */
+export function assertCredentialSession(handle, sessionId) {
+  const admitted = handle.sessionId?.trim();
+  const target = typeof sessionId === 'string' ? sessionId.trim() : null;
+  if (!admitted || !target || admitted === target) return;
+  throw new utils.AppError('The selected account belongs to a different conversation. Refresh this conversation and try again.', {
+    code: CREDENTIAL_PIN_MISMATCH, statusCode: 409, details: {
+      code: CREDENTIAL_PIN_MISMATCH, reason: 'credential_changed',
+      messageAr: 'اختير هذا الحساب لمحادثة أخرى. حدّث هذه المحادثة وحاول مجددًا.',
+    },
+  });
+}
+
+/**
  * The handle a run carries in its options (set by the entry point after
  * admission), or null. A handle of another member is never returned.
  * @param {object|null|undefined} options
@@ -270,7 +292,9 @@ export function delegatedProvidersFrom(granteeId, ownerId, handle = null) {
  */
 export function carriedCredentialHandle(options, actor) {
   const handle = options && typeof options === 'object' ? options[CREDENTIAL_HANDLE] : null;
-  return handle && isMemberActor(actor) && handle.actorId === Number(actor) ? handle : null;
+  if (!handle || !isMemberActor(actor) || handle.actorId !== Number(actor)) return null;
+  assertCredentialSession(handle, options.sessionId);
+  return handle;
 }
 
 /**
@@ -285,8 +309,9 @@ export function carriedCredentialHandle(options, actor) {
  * @returns {CredentialHandle|null}
  */
 export function turnCredentialHandle(options, actor, provider, sessionId = null) {
-  return carriedCredentialHandle(options, actor)
-    ?? resolveCredentialChoice({ user: actor, unit: provider, sessionId: sessionId || null });
+  const handle = carriedCredentialHandle(options, actor);
+  if (handle) assertCredentialSession(handle, sessionId);
+  return handle ?? resolveCredentialChoice({ user: actor, unit: provider, sessionId: sessionId || null });
 }
 
 /**

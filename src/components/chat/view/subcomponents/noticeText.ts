@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next';
 
+import { formatUsd } from '../../../quick-settings-panel/subscriptionHelpers';
 import type { ChatMessage } from '../../types/types';
 
 /** B-1699: reasons a scheduled wake-up hold closes (server WAKEUP_HOLD_CLOSE_REASONS). */
@@ -26,13 +27,25 @@ function writesLostText(message: Pick<ChatMessage, 'noticeReason' | 'lostWrites'
   ].join(' ');
 }
 
+/** Keeps a run of the other direction, an amount say, from moving the words around it (FSI … PDI). */
+const isolate = (text: string): string => `\u2068${text}\u2069`;
+
+/** B-2322: a reply another session started ended at its spend limit after a person joined it. */
+function peerSpendLimitText(limitUsd: number, noticeReason: string | undefined, t: TFunction, locale: string): string {
+  return [
+    t('chatNotice.peerSpendLimit.ended', { limit: isolate(formatUsd(limitUsd, locale)) }),
+    ...(noticeReason === 'background_stopped' ? [t('chatNotice.peerSpendLimit.backgroundStopped')] : []),
+  ].join(' ');
+}
+
 /**
  * Text of a neutral notice row: known notice codes render translated, everything
  * else shows the server text as sent (B-1624).
  */
 export function noticeText(
-  message: Pick<ChatMessage, 'content' | 'noticeCode' | 'noticeReason' | 'lostWrites'>,
+  message: Pick<ChatMessage, 'content' | 'noticeCode' | 'noticeReason' | 'lostWrites' | 'spendLimitUsd'>,
   t: TFunction,
+  locale = 'en',
 ): string {
   if (message.noticeCode === 'scheduled_wakeup') return t('chatNotice.scheduledWakeup');
   if (message.noticeCode === 'hook_no_verdict') {
@@ -48,6 +61,12 @@ export function noticeText(
   // B-2183: in `common`, the one chat text file every locale has.
   if (message.noticeCode === 'agy_conversation_unidentified') return t('common:chatNotice.agyConversationUnidentified');
   if (message.noticeCode === 'session_writes_lost') return writesLostText(message, t);
+  if (message.noticeCode === 'peer_time_limit' && message.noticeReason === 'wall_clock_cap') {
+    return t('chatNotice.peerTimeLimit');
+  }
+  if (message.noticeCode === 'peer_spend_limit' && typeof message.spendLimitUsd === 'number') {
+    return peerSpendLimitText(message.spendLimitUsd, message.noticeReason, t, locale);
+  }
   // B-1132: a drain proved the held background task gone and ended the wait.
   if (message.noticeCode === 'background_hold_closed' && message.noticeReason === 'drain_proven_idle') {
     return t('chatNotice.backgroundHoldClosed.drain_proven_idle');

@@ -38,6 +38,8 @@ assert.equal(os.homedir(), operatorHome);
 
 const { initializeDatabase, closeConnection, credentialGrantsDb, userDb } = await import('@/modules/database/index.js');
 const { SYSTEM_ACTOR } = await import('./credential-actor.js');
+const { CREDENTIAL_HANDLE, carriedCredentialHandle, ownCredentialHandle, turnCredentialHandle } = await import('./credential-choice.js');
+const { credentialTurnRefusalOf } = await import('./credential-handle-key.js');
 const { KNOWN_PROVIDERS } = await import('./known-providers.js');
 const {
   CREDENTIAL_PREDICATES, assertCredentialLinked, credentialNotLinkedPayload, hasCredentialPredicate, resolveModelRunEnv,
@@ -101,6 +103,29 @@ const LINK: Record<string, (id: number) => void> = {
 };
 
 beforeEach(() => resetWarmCredentialProcessesForTests());
+
+describe('a carried choice belongs to its writer and conversation', () => {
+  it('keeps the same handle for a pending chat and a matching resume, never for another writer', () => {
+    const handle = ownCredentialHandle(42, 'codex', 'chat-a');
+    const options = { sessionId: ' chat-a ', [CREDENTIAL_HANDLE]: handle };
+    assert.equal(carriedCredentialHandle(options, '42'), handle);
+    assert.equal(carriedCredentialHandle(options, 43), null);
+    assert.equal(turnCredentialHandle(options, 42, 'codex', 'chat-a'), handle);
+    const pending = ownCredentialHandle(42, 'codex');
+    assert.equal(turnCredentialHandle({ [CREDENTIAL_HANDLE]: pending }, 42, 'codex', 'confirmed'), pending);
+  });
+
+  it('refuses a different chat even if both would use the same primary, without revealing either id', () => {
+    const handle = ownCredentialHandle(42, 'codex', 'chat-a');
+    const options = { sessionId: 'chat-a', [CREDENTIAL_HANDLE]: handle };
+    assert.throws(() => turnCredentialHandle(options, 42, 'codex', 'chat-b'), (error: unknown) => {
+      const refusal = credentialTurnRefusalOf(error);
+      assert.equal(refusal?.code, 'CREDENTIAL_PIN_MISMATCH');
+      assert.doesNotMatch(JSON.stringify(refusal), /chat-a|chat-b|p42-codex/);
+      return true;
+    });
+  });
+});
 
 describe('predicates — every KNOWN_PROVIDER, fail closed', () => {
   it('every known provider has a predicate, and no predicate exists for an unknown one', () => {

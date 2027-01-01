@@ -2,14 +2,13 @@ import { useTranslation } from 'react-i18next';
 import { ChevronDown, CircleAlert, Info, KeyRound, TriangleAlert } from 'lucide-react';
 
 import { usePaletteOps } from '../../../../contexts/PaletteOpsContext';
+import { resolveTextDirection } from '../../../../utils/textDirection';
 import type { ChatMessage } from '../../types/types';
 
 import { isNoticeForUser, noticeText } from './noticeText';
 
 type ChatNoticeLineProps = {
   message: ChatMessage;
-  /** Base direction of the server text (neutral notices show it as sent). */
-  contentDir?: 'rtl' | 'ltr';
   /** Signed-in user, for owner-only detail folded into a shared line. */
   viewerUserId?: number | string | null;
 };
@@ -109,8 +108,9 @@ function CredentialExpiringLine({ message }: { message: ChatMessage }) {
  * One chat notice row (B-1624 neutral line; T-2113 hook health, lost writes and an
  * ending sign-in). Never an error bubble, never grouped, never a delivery verdict.
  */
-export default function ChatNoticeLine({ message, contentDir, viewerUserId }: ChatNoticeLineProps) {
-  const { t } = useTranslation('chat');
+export default function ChatNoticeLine({ message, viewerUserId }: ChatNoticeLineProps) {
+  const { t, i18n } = useTranslation('chat');
+  const text = noticeText(message, t, i18n.language);
   switch (message.noticeCode) {
     case 'hook_no_verdict':
     case 'hook_failed':
@@ -123,8 +123,8 @@ export default function ChatNoticeLine({ message, contentDir, viewerUserId }: Ch
       return (
         <p className="flex w-full items-start gap-2 py-0.5 text-xs text-muted-foreground" data-chat-notice>
           <Info className={ICON} aria-hidden="true" />
-          <span className="min-w-0 flex-1 whitespace-pre-wrap break-words" dir={contentDir}>
-            {noticeText(message, t)}
+          <span className="min-w-0 flex-1 whitespace-pre-wrap break-words" dir={resolveTextDirection(text) ?? undefined}>
+            {text}
           </span>
         </p>
       );

@@ -43,6 +43,27 @@ test('a human run (hop 0) passes; a peer-woken run is denied with hop_denied', (
   assert.match(reasonOf(decidePeerToolUse(runAt(2), call(), deps())) ?? '', /hop_denied/u);
 });
 
+test('hop_denied explains how to resume in the same chat after a peer wake, live message or inherited hop', async () => {
+  const steered = runAt(0);
+  steered.peerHop = 1;
+  for (const [run, input, origin] of [
+    [runAt(1), call(), 0],
+    [steered, call(), 0],
+    [runAt(0), call({ agent_id: 'a1b2c3' }), 1],
+  ] as const) {
+    const hook = buildPeerRelayHookMatcher(run, deps(origin)).hooks[0];
+    const decision = await hook(input);
+    assert.equal(decision.hookSpecificOutput?.permissionDecision, 'deny');
+    const reason = reasonOf(decision) ?? '';
+    assert.match(reason, /^hop_denied: .*message from another session.*started.*arrived during/iu);
+    assert.match(reason, /subagents.*created/iu);
+    assert.match(reason, /do not retry automatically/iu);
+    assert.match(reason, /after this turn ends.*normal message.*same chat/iu);
+    assert.match(reason, /no new chat.*required/iu);
+    assert.match(reason, /close.*sidebar/iu);
+  }
+});
+
 test('a subagent born in a peer-woken run is denied even inside a human run', () => {
   const subagent = call({ agent_id: 'a1b2c3' });
   assert.match(reasonOf(decidePeerToolUse(runAt(0), subagent, deps(1))) ?? '', /hop_denied/u);

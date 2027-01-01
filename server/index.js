@@ -1265,10 +1265,10 @@ const peerRelayDispatcher = createPeerRelayRuntime({
     // A hosted supervision cell would run the wrapper as ordinary text: refuse delivery there.
     isUnsupportedPath: () => hostedTurnSupervisor.enabled({ provider: 'claude', mode: 'chat' }) === true,
     // The wall-clock cap of a delivery turn stops it like the user's STOP.
-    abortSession: (sessionId) => abortClaudeSDKSession(sessionId),
+    abortSession: (sessionId, turnKey) => abortClaudeSDKSession(sessionId, null, turnKey),
     // ADR-280: live App Server turns with a bound relay can take messages before they finish.
     codex: {
-        isLive: isCodexSessionActive, abort: abortCodexSession, steer: findCodexPeerSteerTarget,
+        isLive: isCodexSessionActive, abort: (sessionId, turnKey) => abortCodexSession(sessionId, null, turnKey), steer: findCodexPeerSteerTarget,
         resolveBinary: () => acquireCodexLaunchIdentity().executablePath,
         isUnsupportedPath: () => cliTurnSupervisor.enabledCell({ provider: 'codex', mode: 'chat' }) === true,
     },

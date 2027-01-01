@@ -58,14 +58,14 @@ function send(url, { agent, limits, headers }) {
 }
 
 /** The published description of an installer, or an error when anything in it is not exactly as we write it. */
-function readDescription(text, fourPartVersion) {
+function readDescription(text, fourPartVersion, tag) {
   let found = null;
   try { found = JSON.parse(text); } catch { /* refused below */ }
   const fits = found && found.fourPartVersion === fourPartVersion && found.version === desktopVersion(fourPartVersion)
     && found.file === INSTALLER_NAME && Number.isInteger(found.size) && found.size > 0 && found.size <= DOWNLOAD_LIMIT
     && typeof found.sha512 === 'string' && SHA512.test(found.sha512);
   if (!fits) throw new Error(`${FEED_FILE} of ${fourPartVersion} is not valid`);
-  return found;
+  return { tag, version: found.version, size: found.size, sha512: found.sha512 };
 }
 
 /** Write the body of `response` to `file`; rejects unless it is exactly what was stated. The file is closed either way. */
@@ -105,7 +105,7 @@ class Feed {
     this.#options = { limits: LIMITS, ...options };
   }
 
-  /** `{version, file, sha512}` of a higher version whose installer is on the disk and checked, else null. */
+  /** `{version, tag, file, sha512}` of a higher version whose installer is on the disk and checked, else null. */
   async check() {
     const { folder, version } = this.#options;
     const fourPart = await this.#latestVersion();
@@ -114,8 +114,8 @@ class Feed {
     const file = path.join(folder, `${INSTALLER}-${fourPart}${PROGRAM}`);
     this.#clean(wanted && file);
     if (!wanted) return null;
-    if (!await hasHash(file, wanted.sha512)) await this.#download(fourPart, wanted, file);
-    return { version: fourPart, file, sha512: wanted.sha512 };
+    if (!await hasHash(file, wanted.sha512)) await this.#download(wanted, file);
+    return { version: fourPart, tag: wanted.tag, file, sha512: wanted.sha512 };
   }
 
   /** The four-part version of the latest release, or null when there is no release. */
@@ -130,8 +130,11 @@ class Feed {
   }
 
   async #describe(fourPart) {
-    const text = await this.#read(`releases/download/v${fourPart}/${FEED_FILE}`);
-    if (text !== null) return readDescription(text, fourPart);
+    // Only a 404 advances to the separate Windows release. Both tags come from the validated latest version.
+    for (const tag of [`v${fourPart}`, `windows-v${fourPart}`]) {
+      const text = await this.#read(`releases/download/${tag}/${FEED_FILE}`);
+      if (text !== null) return readDescription(text, fourPart, tag);
+    }
     this.#options.log(`release ${fourPart} has no version for Windows`);
     return null;
   }
@@ -164,13 +167,13 @@ class Feed {
   }
 
   /** Written under another name until every byte is checked; an interrupted download starts again. */
-  async #download(fourPart, stated, file) {
+  async #download(stated, file) {
     const part = `${file}.part`;
     fs.rmSync(file, { force: true });
     fs.mkdirSync(path.dirname(file), { recursive: true });
     try {
-      const response = await this.#open(`releases/download/v${fourPart}/${INSTALLER_NAME}`);
-      if (!response) throw new Error(`release ${fourPart} has no ${INSTALLER_NAME}`);
+      const response = await this.#open(`releases/download/${stated.tag}/${INSTALLER_NAME}`);
+      if (!response) throw new Error(`release ${stated.tag} has no ${INSTALLER_NAME}`);
       await store(response, stated, part);
       fs.renameSync(part, file);
     } catch (error) {
